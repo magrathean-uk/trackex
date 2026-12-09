@@ -48,6 +48,7 @@ public struct GlowMapView: UIViewRepresentable {
 
     public static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
         mapView.delegate = nil
+        coordinator.stop()
     }
 
     /// Muted dark standard map without points of interest, traffic, buildings or pitch.
@@ -97,6 +98,12 @@ public struct GlowMapView: UIViewRepresentable {
             // The renderer delegate must be in place before the overlay is added, or MapKit caches
             // an empty renderer.
             mapView.delegate = self
+            // A content swap prepared off the main actor lands later: the first fit may wait for it.
+            driver.onApplied = { [weak self, weak mapView] in
+                guard let self, let mapView else { return }
+                self.takeFitBounds()
+                self.fitRoutesOnce(on: mapView)
+            }
             MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             if driver.tileRenderer != nil { mapView.addOverlay(driver.tileOverlay, level: .aboveRoads) }
             mapView.addOverlay(driver.glowOverlay, level: .aboveRoads)
@@ -114,10 +121,18 @@ public struct GlowMapView: UIViewRepresentable {
             refresh(mapView)
         }
 
+        /// Stops every tile load (the map went away).
+        func stop() { driver.stop() }
+
         /// Swaps the drawn content when the model's revision changed, then fits the routes once.
         func refresh(_ mapView: MKMapView) {
-            if let bounds = driver.refresh(model, wantsBounds: !didFitRoutes) { routeBounds = bounds }
+            driver.refresh(model, wantsBounds: !didFitRoutes)
+            takeFitBounds()
             fitRoutesOnce(on: mapView)
+        }
+
+        private func takeFitBounds() {
+            if !didFitRoutes, let bounds = driver.fitBounds { routeBounds = bounds }
         }
 
         /// The first time there are routes and the view has a size, shows all of them.
@@ -178,6 +193,9 @@ public struct GlowMapView: UIViewRepresentable {
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             fitRoutesOnce(on: mapView)
             updateAccessibilityValue(on: mapView)
+            if mapView.bounds.width > 0, mapView.visibleMapRect.width > 0 {
+                driver.cameraMoved(zoomScale: MKZoomScale(Double(mapView.bounds.width) / mapView.visibleMapRect.width))
+            }
             let metresPerPoint = metresPerPoint(mapView)
             let model = model
             Task { await model.zoomChanged(metresPerPoint: metresPerPoint) }

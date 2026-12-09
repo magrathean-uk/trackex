@@ -140,16 +140,26 @@ extension MapModel {
     /// then the tiles under it (`RouteTileHitTest`, payload v2), then the loaded tracks (a v1 tile from an
     /// older hub carries no days, and a tile may not be loaded yet); otherwise the loaded and pending tracks.
     func tappedDay(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
+        let loadedNearTap = daysNear(coordinate, toleranceMetres: toleranceMetres)
         guard drawsFromTiles, let routeTiles else {
             return MapHitTest.day(
-                at: coordinate, toleranceMetres: toleranceMetres, in: allDays + visiblePending, clipCircles: clipCircles)
+                at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap + visiblePending, clipCircles: clipCircles)
         }
         return MapHitTest.day(
             at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: MapTileMode.today()),
             clipCircles: clipCircles)
             ?? RouteTileHitTest.day(
                 at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
-            ?? MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: allDays, clipCircles: clipCircles)
+            ?? MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap, clipCircles: clipCircles)
+    }
+
+    /// The displayed level's lines that can be within `toleranceMetres` of `coordinate` (M4: from the level's tap
+    /// index, not a scan of every vertex), deleted days left out as in `allDays`; every day when there is no index.
+    private func daysNear(_ coordinate: Coordinate, toleranceMetres: Double) -> [DayTrack] {
+        guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        guard let index = hitIndex[displayedLevel] else { return allDays }
+        return withoutLocalDeletions(
+            index.candidates(at: coordinate, toleranceMetres: toleranceMetres), readAt: set.deletionSequence)
     }
 
     /// Opens the day of the line under a tap, if there is one.

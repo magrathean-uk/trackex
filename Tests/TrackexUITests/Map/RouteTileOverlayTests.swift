@@ -101,16 +101,18 @@ import TrackexCore
         }
         #expect(Set(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key)) == Set(key.children))
         #expect(hittableKeys() == Set(key.children))
-        // Three of four would leave a hole: nothing is drawn from them.
+        // M2: three of four are still drawn (the last drawing there); without an ancestor the fourth stays empty.
         cache[key.children[0]] = nil
-        #expect(RouteTileGeometry.drawable([key], from: { cache[$0] }).isEmpty)
-        #expect(hittableKeys().isEmpty)
-        // An ancestor wins over children.
-        cache[key.children[0]] = plainTile(key.children[0], [[1, 1, 2, 2]])
+        #expect(Set(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key)) == Set(key.children.dropFirst()))
+        #expect(hittableKeys() == Set(key.children.dropFirst()))
+        // M2: finer children win over an ancestor, which fills only the quadrant no child covers.
         let parent = key.ancestor(levels: 1)!
         cache[parent] = plainTile(parent, [[1, 1, 2, 2]])
-        #expect(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key) == [parent])
-        #expect(hittableKeys() == [parent])
+        let plan = RouteTileHitTest.plan([key], from: { cache[$0] })
+        #expect(plan.map(\.tile.key) == Array(key.children.dropFirst()) + [parent])
+        #expect(plan.last?.clips == [key.children[0]])
+        cache[key.children[0]] = plainTile(key.children[0], [[1, 1, 2, 2]])
+        #expect(Set(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key)) == Set(key.children))
     }
 
     @Test func parentsOfWantedTilesArePrefetched() {

@@ -55,6 +55,55 @@ public struct GlowOverlayContent: Sendable {
 
     public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
 
+    /// The most changed lines repainted area by area; past it the whole overlay is repainted.
+    static let maxChangedAreas = 64
+
+    /// The bounds of the lines in `self` and not in `previous` and those gone since, matched by day, vertex
+    /// count and end points (a growing pending line changes its count); nil when the clip circles differ or more
+    /// than `maxChangedAreas` lines changed. A caller uses it only while nothing that reshapes old lines (a
+    /// deletion, a deleted area, a level) changed (`MapModel.drawGeneration`).
+    func changedAreas(from previous: GlowOverlayContent) -> [MKMapRect]? {
+        guard clipCircles == previous.clipCircles else { return nil }
+        var counts: [Fingerprint: Int] = [:]
+        for entry in previous.entries { counts[Fingerprint(entry), default: 0] += 1 }
+        var areas: [MKMapRect] = []
+        for entry in entries {
+            let key = Fingerprint(entry)
+            if let count = counts[key], count > 0 {
+                counts[key] = count - 1
+            } else {
+                areas.append(entry.bounds)
+                if areas.count > Self.maxChangedAreas { return nil }
+            }
+        }
+        for entry in previous.entries {
+            let key = Fingerprint(entry)
+            guard let count = counts[key], count > 0 else { continue }
+            counts[key] = count - 1
+            areas.append(entry.bounds)
+            if areas.count > Self.maxChangedAreas { return nil }
+        }
+        return areas
+    }
+
+    private struct Fingerprint: Hashable {
+        var date: LocalDay
+        var count: Int
+        var first: Coordinate
+        var last: Coordinate
+        var speed: Double?
+        var visits: Int
+
+        init(_ entry: Entry) {
+            date = entry.date
+            count = entry.line.coordinates.count
+            first = entry.line.coordinates[0]
+            last = entry.line.coordinates[entry.line.coordinates.count - 1]
+            speed = entry.line.meanSpeed
+            visits = entry.line.visits
+        }
+    }
+
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
@@ -126,17 +175,34 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     /// Bench and test seam: receives each invalidation (nil: the whole overlay) instead of MapKit.
     let invalidationHook = Mutex<(@Sendable (MKMapRect?) -> Void)?>(nil)
 
-    /// Marks `rect` (nil: everything) for drawing again.
+    /// The zoom scale of the latest draw, to widen an invalidated area by a line's reach; 0 before any.
+    private let lastZoomScale = Mutex<Double>(0)
+
+    /// Marks `rect` (nil: everything) for drawing again, widened by the reach of a line's halo at the zoom
+    /// last drawn.
     func invalidate(_ rect: MKMapRect?) {
-        MapPerf.noteInvalidation(full: rect == nil)
-        if let hook = invalidationHook.withLock({ $0 }) { return hook(rect) }
-        if let rect { setNeedsDisplay(rect) } else { setNeedsDisplay() }
+        let scale = lastZoomScale.withLock { $0 }
+        let area = rect.map { rect in
+            guard scale > 0 else { return rect }
+            let reach = Double(GlowOverlayContent.lineWidthPoints) * 3 / scale
+            return rect.insetBy(dx: -reach, dy: -reach)
+        }
+        MapPerf.noteInvalidation(full: area == nil)
+        if let hook = invalidationHook.withLock({ $0 }) { return hook(area) }
+        if let area { setNeedsDisplay(area) } else { setNeedsDisplay() }
     }
 
     /// Replaces what is drawn and redraws every tile.
     public func show(_ next: GlowOverlayContent) {
+        show(next, changedAreas: nil)
+    }
+
+    /// Replaces what is drawn and redraws only `changedAreas` (the bounds of the lines that came or went), or
+    /// every tile when nil.
+    public func show(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?) {
         content.withLock { $0 = next }
-        invalidate(nil)
+        guard let changedAreas else { return invalidate(nil) }
+        for area in changedAreas where !area.isNull { invalidate(area) }
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
@@ -145,6 +211,7 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
 
     private func drawLines(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
+        lastZoomScale.withLock { $0 = Double(zoomScale) }
         let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
         let margin = Double(lineWidth * 3)
         let tracks = content.tracks(intersecting: mapRect.insetBy(dx: -margin, dy: -margin))

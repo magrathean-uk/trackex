@@ -22,25 +22,89 @@ public final class MapOverlayDriver {
         }
     }
 
-    /// Swaps the drawn content when the model's revision changed. Returns the bounds of every route for the
-    /// first fit when `wantsBounds` and the content changed, nil otherwise.
-    @discardableResult
-    public func refresh(_ model: MapModel, wantsBounds: Bool) -> MKMapRect? {
-        guard glowRenderer.revision != model.contentRevision || model.contentRevision == 0 else { return nil }
-        return MapPerf.measure(.mainPrep) {
+    /// What a content swap must match to repaint only the lines that changed (M2): anything else changing
+    /// reshapes lines already drawn, so everything is drawn again.
+    private struct Base: Equatable {
+        var generation: Int
+        var level: Int?
+        var tiled: Bool
+    }
+
+    private var base: Base?
+    /// What the glow renderer shows now.
+    private var content = GlowOverlayContent.empty
+    /// The revision last asked for; a preparation for an older one is dropped.
+    private var requested = -1
+    private var preparation: Task<Void, Never>?
+    /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`.
+    public private(set) var fitBounds: MKMapRect?
+    /// Called on the main actor after a content swap that was prepared off it.
+    public var onApplied: (@MainActor () -> Void)?
+
+    /// Hands the model's content to the renderers when its revision changed. The tile renderer is told at once
+    /// (tiles on or off, their clip). The glow content is swapped at once when anything that reshapes lines
+    /// already drawn changed (`Base`: a deletion, a zone, a deleted area, the level, tile mode), so nothing
+    /// removed stays drawn; otherwise (pending points, today's read) it is built and compared off the main
+    /// actor and swapped when ready, repainting only the areas whose lines changed (M2, M4).
+    public func refresh(_ model: MapModel, wantsBounds: Bool) {
+        let revision = model.contentRevision
+        guard revision != requested || revision == 0 else { return }
+        requested = revision
+        MapPerf.measure(.mainPrep) {
             let tiled = model.drawsFromTiles
             let clipCircles = model.clipCircles
             // With tiles on, the glow overlay gets today and the pending points only, never the history.
-            let content = GlowOverlayContent(
-                days: model.locallyDrawnDays(today: MapTileMode.today()), clipCircles: clipCircles,
-                revision: model.contentRevision)
-            glowRenderer.show(content)
-            tileRenderer?.show(enabled: tiled, clipCircles: clipCircles, revision: model.contentRevision)
+            let days = model.locallyDrawnDays(today: MapTileMode.today())
+            tileRenderer?.show(
+                enabled: tiled, clipCircles: clipCircles, revision: revision, generation: model.drawGeneration)
             // The bounds only serve the one-off fit; with tiles on they come from the hub's tile summary,
             // or are walked without an index from a hub without it.
-            guard wantsBounds else { return nil }
-            return tiled ? Self.tileModeBounds(model) : content.bounds
+            let tileBounds = wantsBounds && tiled ? Self.tileModeBounds(model) : nil
+            let nextBase = Base(generation: model.drawGeneration, level: model.displayedLevel, tiled: tiled)
+            let sameBase = nextBase == base
+            base = nextBase
+            preparation?.cancel()
+            guard sameBase else {
+                let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
+                apply(next, changedAreas: nil, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
+                return
+            }
+            let previous = content
+            preparation = Task { [weak self] in
+                let prepared = await Task.detached(priority: .userInitiated) {
+                    let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
+                    return Prepared(
+                        content: next, changedAreas: next.changedAreas(from: previous),
+                        bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
+                }.value
+                guard let self, !Task.isCancelled, self.requested == revision else { return }
+                MapPerf.measure(.mainPrep) {
+                    self.apply(prepared.content, changedAreas: prepared.changedAreas, bounds: prepared.bounds)
+                }
+                self.onApplied?()
+            }
         }
+    }
+
+    private struct Prepared: Sendable {
+        var content: GlowOverlayContent
+        var changedAreas: [MKMapRect]?
+        var bounds: MKMapRect?
+    }
+
+    private func apply(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?, bounds: MKMapRect?) {
+        content = next
+        glowRenderer.show(next, changedAreas: changedAreas)
+        if let bounds { fitBounds = bounds }
+    }
+
+    /// The camera settled at `zoomScale` (screen points per map point): tile loads for other zooms are dropped.
+    public func cameraMoved(zoomScale: MKZoomScale) { tileRenderer?.cameraMoved(zoomScale: zoomScale) }
+
+    /// Stops every tile load and preparation (the map went away).
+    public func stop() {
+        preparation?.cancel()
+        tileRenderer?.stopLoading()
     }
 
     /// The fit with tiles on: the summary's box (with what the phone strokes itself), or the loaded days.

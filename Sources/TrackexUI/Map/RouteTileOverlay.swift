@@ -77,6 +77,19 @@ enum RouteTileGeometry {
         }
     }
 
+    /// Whether a tile arriving at `key` can change what is drawn at data zoom `zoom` (M2): a tile of that zoom,
+    /// the z12 stand-in for saturated tiles, an ancestor up to `placeholderLevels` up over a tile of `zoom` not in
+    /// memory, or a child whose parent at `zoom` is not in memory. A prefetched tile of another zoom repaints
+    /// nothing; without a zoom yet, everything counts.
+    static func changesDrawing(_ key: RouteTileKey, atZoom zoom: Int32?, cache: (RouteTileKey) -> RouteTile?) -> Bool {
+        guard let zoom, key.z != zoom, key.z != saturatedFallbackZoom else { return true }
+        if key.z == zoom + 1 { return key.ancestor(levels: 1).map { cache($0) == nil } ?? true }
+        guard key.z < zoom, zoom - key.z <= placeholderLevels else { return false }
+        var level = [key]
+        for _ in 0..<(zoom - key.z) { level = level.flatMap(\.children) }
+        return level.contains { cache($0) == nil }
+    }
+
     /// The segments of `tile` that reach `mapRect` (padded by `padding` map points), as one path in map
     /// points relative to `origin`. Culling happens in tile pixels, so a z12 tile drawn at z16 walks
     /// its segments once per draw tile without building points it does not need.
@@ -174,34 +187,61 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         var enabled = false
         var clipCircles: [ZoneCircle] = []
         var revision = -1
+        var generation = -1
     }
 
     private let content = Mutex(Content())
     private let tiles: any RouteTileProviding
     /// Keys with a partial-tile retry scheduled, so each is scheduled once.
     private let retrying = Mutex(Set<RouteTileKey>())
+    /// Debounced, cancellable loading (M3).
+    let scheduler: RouteTileLoadScheduler
 
     public init(overlay: RouteTileOverlay, tiles: any RouteTileProviding) {
         self.tiles = tiles
+        scheduler = RouteTileLoadScheduler(cached: { [tiles] in tiles.cachedTile($0) })
         super.init(overlay: overlay)
     }
+
+    deinit { scheduler.stop() }
+
+    /// Cancels every tile load this renderer started (the map went away).
+    public func stopLoading() { scheduler.stop() }
 
     public var revision: Int { content.withLock { $0.revision } }
 
     /// Bench and test seam: receives each invalidation (nil: the whole overlay) instead of MapKit.
     let invalidationHook = Mutex<(@Sendable (MKMapRect?) -> Void)?>(nil)
 
-    /// Marks `rect` (nil: everything) for drawing again.
+    /// The zoom scale of the latest draw, to widen an invalidated area by a line's reach; 0 before any.
+    let lastZoomScale = Mutex<Double>(0)
+
+    /// Marks `rect` (nil: everything) for drawing again, widened by the reach of a line's halo at the zoom
+    /// last drawn, so ink spilling over a tile edge is repainted with it.
     func invalidate(_ rect: MKMapRect?) {
-        MapPerf.noteInvalidation(full: rect == nil)
-        if let hook = invalidationHook.withLock({ $0 }) { return hook(rect) }
-        if let rect { setNeedsDisplay(rect) } else { setNeedsDisplay() }
+        let scale = lastZoomScale.withLock { $0 }
+        let area = rect.map { rect in
+            guard scale > 0 else { return rect }
+            let reach = Double(GlowOverlayContent.lineWidthPoints * TrackexRoute.haloWidthFactor) / scale
+            return rect.insetBy(dx: -reach, dy: -reach)
+        }
+        MapPerf.noteInvalidation(full: area == nil)
+        if let hook = invalidationHook.withLock({ $0 }) { return hook(area) }
+        if let area { setNeedsDisplay(area) } else { setNeedsDisplay() }
     }
 
-    /// Turns tile drawing on or off and replaces the clip circles; redraws everything.
-    public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int) {
-        content.withLock { $0 = Content(enabled: enabled, clipCircles: clipCircles, revision: revision) }
-        invalidate(nil)
+    /// Turns tile drawing on or off and replaces the clip circles. Everything is drawn again when tiles turn on
+    /// or off, the clip circles change or `generation` moved (`MapModel.drawGeneration`: deletions, zones, the
+    /// tile answer, a recovery boundary); a revision alone (pending points, today's read) repaints nothing here,
+    /// and an arrived tile repaints its own area.
+    public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int, generation: Int? = nil) {
+        let next = Content(enabled: enabled, clipCircles: clipCircles, revision: revision, generation: generation ?? revision)
+        let repaint = content.withLock { current in
+            defer { current = next }
+            return current.enabled != next.enabled || current.clipCircles != next.clipCircles
+                || current.generation != next.generation
+        }
+        if repaint { invalidate(nil) }
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
@@ -211,14 +251,16 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private func drawTiles(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
         guard content.enabled else { return }
+        lastZoomScale.withLock { $0 = Double(zoomScale) }
         let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
         let reach = Double(lineWidth * TrackexRoute.haloWidthFactor)
         let zoom = RouteTileGeometry.dataZoom(for: zoomScale)
-        let wanted = RouteTileGeometry.keys(in: mapRect.insetBy(dx: -reach, dy: -reach), zoom: zoom)
+        let padded = mapRect.insetBy(dx: -reach, dy: -reach)
+        let wanted = RouteTileGeometry.keys(in: padded, zoom: zoom)
         let tiles = self.tiles
-        let drawable = RouteTileGeometry.drawable(wanted, from: tiles.cachedTile)
-        request(RouteTileGeometry.toLoad(wanted, from: tiles.cachedTile))
-        guard !drawable.isEmpty else { return }
+        let plan = RouteTileHitTest.plan(wanted, from: tiles.cachedTile)
+        request(RouteTileGeometry.toLoad(wanted, from: tiles.cachedTile), drawn: wanted)
+        guard !plan.isEmpty else { return }
 
         let origin = overlay.boundingMapRect.origin
         context.saveGState()
@@ -230,17 +272,34 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.setLineCap(.butt)
         context.setLineJoin(.bevel)
         var budget = RouteTileGeometry.maxSegmentsPerDraw
-        for tile in drawable where budget > 0 {
-            let paths = RouteTileGeometry.paths(
-                of: tile, within: mapRect.insetBy(dx: -reach, dy: -reach), origin: origin, byBand: true, budget: &budget)
-            for (stroke, batches) in paths {
-                let colour = RouteTileGeometry.colour(band: stroke.band)
-                let alpha = TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
-                for path in batches {
-                    self.stroke(path, colour, width: lineWidth * TrackexRoute.haloWidthFactor,
-                                alpha: alpha * TrackexRoute.haloAlpha, in: context)
-                    self.stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
-                }
+        for item in plan where budget > 0 {
+            guard let clips = item.clips else {
+                strokeTile(item.tile, within: padded, lineWidth: lineWidth, budget: &budget, in: context)
+                continue
+            }
+            // A stand-in ancestor: only inside the areas of the tiles it stands in for.
+            let areas = clips.map(RouteTileGeometry.mapRect).filter { $0.intersects(padded) }
+            guard !areas.isEmpty else { continue }
+            context.saveGState()
+            context.clip(to: areas.map { CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y, width: $0.width, height: $0.height) })
+            let within = areas.reduce(MKMapRect.null) { $0.union($1) }.insetBy(dx: -reach, dy: -reach).intersection(padded)
+            strokeTile(item.tile, within: within, lineWidth: lineWidth, budget: &budget, in: context)
+            context.restoreGState()
+        }
+    }
+
+    private func strokeTile(
+        _ tile: RouteTile, within mapRect: MKMapRect, lineWidth: CGFloat, budget: inout Int, in context: CGContext
+    ) {
+        let origin = overlay.boundingMapRect.origin
+        let paths = RouteTileGeometry.paths(of: tile, within: mapRect, origin: origin, byBand: true, budget: &budget)
+        for (stroke, batches) in paths {
+            let colour = RouteTileGeometry.colour(band: stroke.band)
+            let alpha = TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
+            for path in batches {
+                self.stroke(path, colour, width: lineWidth * TrackexRoute.haloWidthFactor,
+                            alpha: alpha * TrackexRoute.haloAlpha, in: context)
+                self.stroke(path, colour, width: lineWidth, alpha: alpha, in: context)
             }
         }
     }
@@ -252,23 +311,35 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.strokePath()
     }
 
-    /// Loads `keys` off the drawing thread; the area of each tile that changed is drawn again as soon as
-    /// that tile is in. A partial tile (the hub still warming) has its area drawn again when its retry is
-    /// due, which asks for it again; the store's growing wait sets when, and never sooner than
-    /// `minimumRetryDelay`.
-    private func request(_ keys: [RouteTileKey]) {
-        guard !keys.isEmpty else { return }
+    /// Hands `keys` to the scheduler (debounced, one batch for many draws, dropped on a zoom change); the area
+    /// of each tile that changed is drawn again as soon as that tile is in. A partial tile (the hub still
+    /// warming) has its area drawn again when its retry is due, which asks for it again; the store's growing
+    /// wait sets when, and never sooner than `minimumRetryDelay`.
+    private func request(_ keys: [RouteTileKey], drawn: [RouteTileKey]) {
+        guard !keys.isEmpty || !drawn.isEmpty else { return }
+        scheduler.request(keys, drawn: drawn) { [weak self] keys in await self?.load(keys) }
+    }
+
+    /// The camera settled at `zoomScale` (the map view's region change): loads for other zooms are dropped.
+    public func cameraMoved(zoomScale: MKZoomScale) {
+        scheduler.cameraMoved(toZoom: RouteTileGeometry.dataZoom(for: zoomScale))
+    }
+
+    private func load(_ keys: [RouteTileKey]) async {
         let tiles = self.tiles
-        Task.detached(priority: .utility) { [weak self] in
-            await MapPerf.measure(.tileLoad) {
-                await tiles.load(keys) { [weak self] changed in
-                    guard let renderer = self else { return }
-                    let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-                    Task { @MainActor in renderer.invalidate(area) }
-                }
+        await MapPerf.measure(.tileLoad) {
+            await tiles.load(keys) { [weak self] changed in
+                guard let renderer = self else { return }
+                let shown = renderer.lastZoomScale.withLock { $0 }
+                let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
+                let relevant = changed.filter { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }
+                guard !relevant.isEmpty else { return }
+                let area = relevant.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                Task { @MainActor in renderer.invalidate(area) }
             }
-            self?.scheduleRetry(keys)
         }
+        guard !Task.isCancelled else { return }
+        scheduleRetry(keys)
     }
 
     /// The shortest wait before a partial tile's area is drawn again, whatever its retry date says.

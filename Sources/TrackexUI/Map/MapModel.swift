@@ -31,6 +31,11 @@ public final class MapModel {
     public internal(set) var displayedFreshness: HistoryFreshness?
     /// Bumped on every change of what is drawn.
     public internal(set) var contentRevision = 0
+    /// Bumped with `contentRevision` on every change that can alter what the hub tiles or the whole history
+    /// show (deletions, zones, deleted areas, the tile answer, a recovery boundary, a new whole-history read),
+    /// but not for a change of the pending points or of today's read alone: the map then repaints only the
+    /// areas those touched (M2). Read with `contentRevision`, which carries the observation.
+    @ObservationIgnored public internal(set) var drawGeneration = 0
     /// When the last read of the tracks was answered by the hub; nil before. A read served from the
     /// saved copy does not count, so the next reload is never held back by the throttle.
     public internal(set) var lastFetchedAt: Date?
@@ -44,6 +49,9 @@ public final class MapModel {
     var loaded: [Int: HistoryValue<TrackSet>] = [:]
     /// Each loaded level's days as drawn: oldest first, deleted areas cut out (`redraw`).
     var drawn: [Int: [DayTrack]] = [:]
+    /// The tap index of each level's `drawn` days, built with them off the main actor (`accept`); nil after a
+    /// redraw on the main actor, when a tap scans the days instead.
+    @ObservationIgnored var hitIndex: [Int: MapHitIndex] = [:]
     /// Whether the coarsest level's whole-history days (`MapTileMode.isLarge`) are large enough for tiles.
     /// Decided from the coarsest level whenever it is read or redrawn, so one history gives one answer at every
     /// zoom; it survives a trim that drops the coarsest level. Not observed: `contentRevision` carries every
@@ -62,7 +70,7 @@ public final class MapModel {
     private var dayDeletions: [LocalDay: Int64] = [:]
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
-    private var purgedAreas: [PurgedArea] = []
+    var purgedAreas: [PurgedArea] = []
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
@@ -177,6 +185,7 @@ public final class MapModel {
     public func trimForBackground() {
         loaded = loaded.filter { $0.key == displayedLevel }
         drawn = drawn.filter { $0.key == displayedLevel }
+        hitIndex = hitIndex.filter { $0.key == displayedLevel }
         routeTiles?.trimMemory()
     }
 
@@ -246,6 +255,7 @@ public final class MapModel {
             let circles = current.map(\.circle)
             guard circles != zoneCircles else { continue }
             zoneCircles = circles
+            drawGeneration += 1
             contentRevision += 1
             await loadHistoryCircles()
         }
@@ -294,7 +304,7 @@ extension MapModel {
             }
             await noteHubDaysIfNeeded(value, period: period)
             guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            accept(value, at: level)
+            await accept(value, at: level)
         } catch {
             guard requestedRecoveryEpoch == recoveryEpoch else { return }
             handleFetchFailure(error, period: period)
@@ -328,7 +338,10 @@ extension MapModel {
             for level in loaded.keys { redraw(level) }
             changed = true
         }
-        if changed { contentRevision += 1 }
+        if changed {
+            drawGeneration += 1
+            contentRevision += 1
+        }
     }
 
     /// Asks the tile source whether the deletions still allow tiles (it drops its cache when they
@@ -340,6 +353,7 @@ extension MapModel {
         tilesRefused += 1
         guard tileRefresh.tilesAllowed else { return }
         tileRefresh.tilesAllowed = false
+        drawGeneration += 1
         contentRevision += 1
     }
 
@@ -353,6 +367,9 @@ extension MapModel {
         var next = await routeTiles.refresh()
         if tilesRefused != refused { next.tilesAllowed = false }
         guard next != tileRefresh else { return }
+        var samePending = next
+        samePending.pending = tileRefresh.pending
+        if samePending != tileRefresh { drawGeneration += 1 }
         tileRefresh = next
         if recoveryBoundaryChanged(from: previousRecovery, to: next.recovery) {
             clearHistoryGeometry()
@@ -373,25 +390,7 @@ extension MapModel {
               merged != dayDeletions else { return }
         dayDeletions = merged
         updateHistoryIsLarge()
+        drawGeneration += 1
         contentRevision += 1
-    }
-
-    /// The level's days as drawn, from what is loaded and the deleted areas known now.
-    func redraw(_ level: Int) {
-        guard let value = loaded[level] else {
-            drawn[level] = nil
-            return
-        }
-        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: purgedAreas)
-            .sorted { $0.date < $1.date }
-        if level == MapSimplification.coarsest { updateHistoryIsLarge() }
-    }
-
-    /// Counts the coarsest level's drawn days (stopping at the threshold, so it is cheap) when that level holds
-    /// the whole history; with it dropped or holding today alone, the earlier answer stands.
-    private func updateHistoryIsLarge() {
-        let coarsest = MapSimplification.coarsest
-        guard let set = loaded[coarsest], set.value.period == .all else { return }
-        coarsestIsLarge = MapTileMode.isLarge(withoutLocalDeletions(drawn[coarsest] ?? [], readAt: set.deletionSequence))
     }
 }

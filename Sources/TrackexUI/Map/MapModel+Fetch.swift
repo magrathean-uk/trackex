@@ -8,18 +8,53 @@ extension MapModel {
         await routeTiles.noteHubDays(Set(value.value.days.map(\.date)))
     }
 
-    func accept(_ value: HistoryValue<TrackSet>, at level: Int) {
-        MapPerf.measure(.mainPrep) { acceptNow(value, at: level) }
+    /// What `accept` prepares off the main actor (M4): the drawn days (deleted areas cut out, oldest first),
+    /// their tap index, and whether they equal what was drawn before (the tracks reply carries no revision, so
+    /// the comparison runs there too).
+    struct Prepared: Sendable {
+        var days: [DayTrack]
+        var index: MapHitIndex
+        var unchanged: Bool
     }
 
-    private func acceptNow(_ value: HistoryValue<TrackSet>, at level: Int) {
+    nonisolated static func prepare(
+        _ value: HistoryValue<TrackSet>, areas: [PurgedArea], previous: [DayTrack]?
+    ) -> Prepared {
+        let days = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: areas)
+            .sorted { $0.date < $1.date }
+        return Prepared(days: days, index: MapHitIndex(days: days), unchanged: previous == days)
+    }
+
+    /// Takes a read in: clip, sort, index and comparison off the main actor, then a short swap on it. A deleted
+    /// area learnt meanwhile is applied on the main actor instead; a recovery boundary crossed meanwhile drops
+    /// the read.
+    func accept(_ value: HistoryValue<TrackSet>, at level: Int) async {
         let previous = drawn[level]
-        loaded[level] = value
-        redraw(level)
-        let unchanged = previous == drawn[level]
-        if value.origin == .hub { lastFetchedAt = now() }
-        if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
-            show(level, redraw: !unchanged)
+        let areas = purgedAreas
+        let epoch = recoveryEpoch
+        let prepared = await Task.detached(priority: .userInitiated) {
+            Self.prepare(value, areas: areas, previous: previous)
+        }.value
+        guard epoch == recoveryEpoch else { return }
+        MapPerf.measure(.mainPrep) {
+            loaded[level] = value
+            let unchanged: Bool
+            if areas == purgedAreas {
+                drawn[level] = prepared.days
+                hitIndex[level] = prepared.index
+                if level == MapSimplification.coarsest { updateHistoryIsLarge() }
+                unchanged = prepared.unchanged
+            } else {
+                redraw(level)
+                unchanged = false
+            }
+            // A whole-history read that changed (a day deleted elsewhere drops the tile cache with it) repaints
+            // everything; today's read in tile mode repaints only what it touched.
+            if !unchanged, value.value.period == .all { drawGeneration += 1 }
+            if value.origin == .hub { lastFetchedAt = now() }
+            if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
+                show(level, redraw: !unchanged)
+            }
         }
     }
 
@@ -36,5 +71,25 @@ extension MapModel {
             phase = .ready
             contentRevision += 1
         }
+    }
+
+    /// The level's days as drawn, from what is loaded and the deleted areas known now.
+    func redraw(_ level: Int) {
+        hitIndex[level] = nil
+        guard let value = loaded[level] else {
+            drawn[level] = nil
+            return
+        }
+        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: purgedAreas)
+            .sorted { $0.date < $1.date }
+        if level == MapSimplification.coarsest { updateHistoryIsLarge() }
+    }
+
+    /// Counts the coarsest level's drawn days (stopping at the threshold, so it is cheap) when that level holds
+    /// the whole history; with it dropped or holding today alone, the earlier answer stands.
+    func updateHistoryIsLarge() {
+        let coarsest = MapSimplification.coarsest
+        guard let set = loaded[coarsest], set.value.period == .all else { return }
+        coarsestIsLarge = MapTileMode.isLarge(withoutLocalDeletions(drawn[coarsest] ?? [], readAt: set.deletionSequence))
     }
 }

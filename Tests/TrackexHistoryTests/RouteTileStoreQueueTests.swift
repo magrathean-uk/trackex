@@ -68,6 +68,24 @@ private func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
         #expect(keys.allSatisfy { tiles.cachedTile($0) != nil })
     }
 
+    @Test func aCancelledLoadFinishesItsDownloadsAndDropsTheRestOfItsQueue() async {
+        // M3: the map moved to another zoom. Claimed downloads end normally (no backoff), the rest is not asked for.
+        let hub = HoldingTileHub()
+        let directory = TempDirectory()
+        let tiles = store(hub, directory)
+        let keys = row(8)
+        let stale = Task { await tiles.load(keys) }
+        await waitFor { await hub.open == 4 }
+        stale.cancel()
+        await hub.releaseAll()
+        _ = await stale.value
+        #expect(Set(await hub.asked).count == 4, "nothing more was claimed after the cancel")
+        #expect(keys.filter { tiles.cachedTile($0) != nil }.count == 4, "the claimed downloads were kept")
+        // A later load of the dropped keys fetches them at once.
+        _ = await tiles.load(keys)
+        #expect(keys.allSatisfy { tiles.cachedTile($0) != nil })
+    }
+
     @Test func aQueuedKeyNoLongerAskedForIsDroppedAndItsAreaDrawnAgain() async {
         let hub = HoldingTileHub()
         let directory = TempDirectory()
