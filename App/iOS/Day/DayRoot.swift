@@ -95,9 +95,7 @@ struct DayMapScreen: View {
         .overlay(alignment: .bottomTrailing) {
             if model.phase == .ready, !model.dayIsGone { detailsButton }
         }
-        .overlay(alignment: .bottomLeading) {
-            if DemoMode.isOnNow { SampleDataLabel().padding(TrackexLayout.mapEdgeInset) }
-        }
+        .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: barHeight) } }
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             DayDetailsSheet(model: model, gpx: gpx, done: { showDetails = false })
@@ -188,6 +186,7 @@ struct DayMapScreen: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .environment(\.colorScheme, .dark)
         .accessibilityLabel("Day details")
         .accessibilityIdentifier("day.details")
         .padding(TrackexLayout.mapEdgeInset)
@@ -277,6 +276,7 @@ struct DayBar: View {
         .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
     }
 

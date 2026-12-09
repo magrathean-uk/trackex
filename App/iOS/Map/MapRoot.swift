@@ -123,6 +123,8 @@ struct MapRoot: View {
         .padding(MagraSpace.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // The map is always dark, so the notice floating on it is too.
+        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -184,15 +186,28 @@ struct BroadcastingDeletions: DeletionCoordinator {
 }
 
 /// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js
-/// "sample"): the map, Days and a Day.
+/// "sample"): the map, Days and a Day. One style: the same caption in a capsule. On the always-dark map and
+/// a Day's map it floats on its own dark surface (`onMap`); on Days it is a plain toolbar label, because the
+/// toolbar already draws the capsule (a second one would be a pill inside a pill).
 struct SampleDataLabel: View {
+    var onMap = true
+
     var body: some View {
+        if onMap {
+            label
+                .padding(.vertical, MagraSpace.s)
+                .padding(.horizontal, MagraSpace.m)
+                .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                .environment(\.colorScheme, .dark)
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
         Text(DemoText.chip)
             .font(TrackexType.caption)
             .foregroundStyle(MagraColor.text)
-            .padding(.vertical, MagraSpace.s)
-            .padding(.horizontal, MagraSpace.m)
-            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityIdentifier("sampleData.label")
     }
 }
@@ -204,5 +219,17 @@ struct SampleDataChip: View {
             .padding(.top, TrackexLayout.mapChromeTop)
             .padding(.leading, TrackexLayout.mapEdgeInset)
             .accessibilityIdentifier("map.sampleChip")
+    }
+}
+
+/// A Day's placement of the label: top leading as on the map, just under the day bar.
+struct SampleDataDayChip: View {
+    let barHeight: CGFloat
+
+    var body: some View {
+        SampleDataLabel()
+            .padding(.top, TrackexLayout.mapChromeTop + barHeight + MagraSpace.s)
+            .padding(.leading, TrackexLayout.mapEdgeInset)
+            .accessibilityIdentifier("day.sampleChip")
     }
 }
