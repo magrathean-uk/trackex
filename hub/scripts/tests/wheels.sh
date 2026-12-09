@@ -136,7 +136,7 @@ for wheel in "${wheels[@]}"; do
   fi
   got="$("$home/bin/trackex-hub" --version 2>&1)" || true
   [ "$got" = "trackex-hub $version" ] || fail "$name: trackex-hub --version printed '$got'"
-  "$home/bin/trackex-hub" --help | grep -q 'setup --uninstall' || fail "$name: --help lacks setup"
+  grep -q 'setup --uninstall' < <("$home/bin/trackex-hub" --help) || fail "$name: --help lacks setup"
   PIPX_HOME="$home" PIPX_BIN_DIR="$home/bin" PIPX_MAN_DIR="$home/man" \
     "${pipx_cmd[@]}" uninstall trackex-hub >/dev/null 2>&1 || fail "$name: pipx uninstall failed"
   [ ! -e "$home/bin/trackex-hub" ] || fail "$name: pipx uninstall left the command"

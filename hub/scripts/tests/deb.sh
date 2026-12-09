@@ -145,7 +145,7 @@ wait_active() {
 }
 wait_running() {
   for _ in $(seq 1 30); do
-    cx trackex-hub status 2>/dev/null | grep -q '"running":true' && return 0
+    grep -q '"running":true' < <(cx trackex-hub status 2>/dev/null) && return 0
     sleep 1
   done
   return 1
@@ -224,7 +224,7 @@ else
   cx systemctl start trackex-hub
   wait_active || fail "unit not active after manual init"
   wait_running || fail "hub not listening after manual init"
-  cx trackex-hub status | grep -q '"hub_url":"https://hub.lan:8443"' || fail "status hub_url is not the advertised host"
+  grep -q '"hub_url":"https://hub.lan:8443"' < <(cx trackex-hub status) || fail "status hub_url is not the advertised host"
   cx dpkg -P trackex-hub >/dev/null 2>&1 || fail "purge after manual init failed"
   docker network connect "$network" "$name"
   pass "offline install: service skipped, manual init and start work"
@@ -238,8 +238,8 @@ status="$(cx trackex-hub status)"
 [[ "$status" == *"$want_lan"* ]] || fail "status lan flag: $status"
 [[ "$status" =~ \"hub_url\":\"$want_url\" ]] || fail "unexpected hub_url: $status"
 cx grep -qxF "$want_bind" /etc/trackex-hub/config.toml || fail "config does not bind $want_bind"
-cx trackex-hub invite | grep -q '"hub_url"' || fail "invite printed no invitation"
-cx trackex-hub --version | grep -q '^trackex-hub [0-9]' || fail "--version failed"
+grep -q '"hub_url"' < <(cx trackex-hub invite) || fail "invite printed no invitation"
+grep -q '^trackex-hub [0-9]' < <(cx trackex-hub --version) || fail "--version failed"
 owners="$(cx sh -c 'find /var/lib/trackex-hub ! -user trackex-hub' )"
 [ -z "$owners" ] || fail "files in /var/lib/trackex-hub not owned by trackex-hub: $owners"
 [ "$(cx stat -c '%a %U' /var/lib/trackex-hub)" = "700 trackex-hub" ] || fail "state dir not 0700 trackex-hub"
