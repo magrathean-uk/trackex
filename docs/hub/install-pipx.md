@@ -75,7 +75,7 @@ pipx install trackex-hub
 trackex-hub --version
 ```
 
-You should see `trackex-hub` and a version number such as `trackex-hub 1.0.0`. If the shell says `command not found`, open a new terminal (step 2's `ensurepath` has not taken effect yet).
+You should see `trackex-hub` and a version number such as `trackex-hub 1.0.2`. If the shell says `command not found`, open a new terminal (step 2's `ensurepath` has not taken effect yet).
 
 ## Step 4: set it up
 
@@ -89,6 +89,15 @@ trackex-hub setup
 2. Installs the hub as a service for your user and starts it: a LaunchAgent on macOS, a systemd user service on Linux. It starts again after a restart or a crash.
 3. Waits until the hub answers.
 4. Prints a QR code. In Trackex on the phone choose **Pair with your hub** > **Scan** within 15 minutes. Continue with [pairing.md](pairing.md).
+
+The output ends like this (the QR code is drawn above the JSON line, and the values differ on your machine):
+
+```text
+installed and started the hub service (/home/you/.config/systemd/user/trackex-hub.service)
+the hub is ready at https://192.168.1.20:8443
+...QR code...
+{"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}
+```
 
 To choose the address or port yourself (a DHCP reservation, a host name, port 9443), pass them the first time: `trackex-hub setup --advertise-host 192.168.1.20 --port 9443`. With a host name the hub still listens only on this computer's private address, never on every interface; if `setup` finds no private address it stops and asks for one (`--advertise-host` with the address, or `--advertise-host 127.0.0.1` to serve this computer only). Once the config exists `setup` never changes it; edit the file and run `trackex-hub setup` again, which restarts the hub on the new port.
 
@@ -160,3 +169,7 @@ This stops and removes the service, turns lingering off again if `setup` turned 
 - [Mac app](install-mac.md): a menu-bar app with a DMG, for a Mac without the terminal.
 - [Docker](install-docker.md): for a machine that already runs containers.
 - [Debian package](install-debian.md): a system service under its own user on Debian or Ubuntu.
+
+## If it does not work
+
+See [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start). `command not found` after step 3 means a new terminal is needed after `pipx ensurepath`. Every command and flag is in [cli.md](cli.md), and the config keys are in [configuration.md](configuration.md).
