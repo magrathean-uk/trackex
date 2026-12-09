@@ -89,7 +89,7 @@ extension TrackexAppUITests {
         magraShot(app, mode, "day-details")
         audit(app, "day details", &findings)
         app.buttons["day.detailsDone"].tap()
-        app.buttons["day.back"].tap()
+        dayBack(app).tap()
     }
 
     private func captureSettings(_ app: XCUIApplication, _ mode: ShotMode, _ findings: inout [String]) {

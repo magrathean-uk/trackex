@@ -16,6 +16,9 @@ public struct TrackexSeriesCanvas: View {
         /// Draw as a step function rather than interpolating between samples. Required where the
         /// source step-holds its last known value, interpolating a staircase invents readings.
         public let isStepped: Bool
+        /// One colour per line segment of each run (`runs[r].count - 1` entries), for a line coloured by what it
+        /// measures, such as the speed bands; nil draws the whole series in its role's colour.
+        public let segmentColours: [[Color]]?
         public let id: String
 
         public init(
@@ -25,9 +28,11 @@ public struct TrackexSeriesCanvas: View {
             axis: Axis = .primary,
             lineWidth: CGFloat = 2,
             dash: [CGFloat] = [],
-            isStepped: Bool = false
+            isStepped: Bool = false,
+            segmentColours: [[Color]]? = nil
         ) {
             self.id = id
+            self.segmentColours = segmentColours
             self.runs = runs
             self.role = role
             self.axis = axis
@@ -215,19 +220,28 @@ public struct TrackexSeriesCanvas: View {
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {
         for series in model.series {
-            for run in series.runs where run.count > 1 {
-                let path = buildPath(run: run, series: series, plot: plot)
-                context.stroke(
-                    path,
-                    with: .color(series.role.color),
-                    style: StrokeStyle(
-                        lineWidth: series.lineWidth,
-                        lineCap: .round,
-                        lineJoin: .round,
-                        dash: series.dash
-                    )
-                )
+            let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
+            for (index, run) in series.runs.enumerated() where run.count > 1 {
+                if let colours = series.segmentColours?[safe: index], colours.count == run.count - 1 {
+                    drawColouredRun(run, colours: colours, series: series, style: style, context: &context, plot: plot)
+                } else {
+                    context.stroke(buildPath(run: run, series: series, plot: plot), with: .color(series.role.color), style: style)
+                }
             }
+        }
+    }
+
+    /// One stroke per stretch of equal colour, so a run of one band is still one path.
+    private func drawColouredRun(
+        _ run: [CGPoint], colours: [Color], series: Series, style: StrokeStyle, context: inout GraphicsContext, plot: CGRect
+    ) {
+        var start = 0
+        while start < colours.count {
+            var end = start
+            while end + 1 < colours.count, colours[end + 1] == colours[start] { end += 1 }
+            let stretch = Array(run[start...(end + 1)])
+            context.stroke(buildPath(run: stretch, series: series, plot: plot), with: .color(colours[start]), style: style)
+            start = end + 1
         }
     }
 
@@ -294,4 +308,8 @@ public struct TrackexSeriesCanvas: View {
                 scrubX = nil
             }
     }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

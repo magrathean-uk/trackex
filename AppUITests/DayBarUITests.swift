@@ -2,13 +2,19 @@ import XCTest
 
 /// The day bar, Day details and Zones at the largest accessibility text size.
 extension TrackexAppUITests {
-    /// The day bar wraps the date in full, keeps Back and the day steps in 44 pt cells, and lists the three
+    /// The system Back of a pushed Day (N1): the navigation bar's leading button.
+    func dayBack(_ app: XCUIApplication) -> XCUIElement {
+        app.navigationBars.firstMatch.buttons.element(boundBy: 0)
+    }
+
+    /// The day bar wraps the date in full, keeps the day steps in 44 pt cells, and lists the three
     /// readings; Day details opens large and reaches all four readings, Export GPX and Delete this day.
     func checkDayBarAtLargestTextSize(_ app: XCUIApplication, title: String) {
         let date = app.staticTexts["day.pill"]
         XCTAssertTrue(date.waitForExistence(timeout: 15), "tapping the route opens its day")
         XCTAssertEqual(date.label, title, "the day bar shows the date")
-        for identifier in ["day.back", "day.previous", "day.next"] {
+        XCTAssertTrue(dayBack(app).exists, "the system Back shows")
+        for identifier in ["day.previous", "day.next"] {
             let button = app.buttons[identifier]
             XCTAssertTrue(button.exists, "\(identifier) shows")
             XCTAssertGreaterThanOrEqual(button.frame.height, 44, "\(identifier) is at least 44 pt tall")

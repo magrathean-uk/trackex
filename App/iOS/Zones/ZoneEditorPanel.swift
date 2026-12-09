@@ -170,7 +170,7 @@ extension ZoneEditorView {
         Button { Task { await model.saveDraft() } } label: {
             Text("Save")
         }
-        .buttonStyle(MagraPrimaryButtonStyle())
+        .buttonStyle(TrackexPrimaryButtonStyle())
         .disabled(model.isSaving)
         .accessibilityIdentifier("zones.save")
     }

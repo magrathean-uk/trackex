@@ -151,7 +151,7 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                             .padding(.horizontal, MagraSpace.l)
                             .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .buttonStyle(TrackexPrimaryButtonStyle())
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {

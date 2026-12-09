@@ -195,7 +195,7 @@ struct PairingView: View {
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             Button(busy ? "Pairing" : "Pair") { pair() }
-                .buttonStyle(MagraPrimaryButtonStyle())
+                .buttonStyle(TrackexPrimaryButtonStyle())
                 .disabled(busy || text.isEmpty)
                 .padding(.horizontal, MagraSpace.xl)
                 .padding(.top, MagraSpace.s)

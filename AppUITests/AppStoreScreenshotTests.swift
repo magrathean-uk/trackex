@@ -97,7 +97,7 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         shot(app, "appstore-05-day-details")
         app.buttons["day.detailsDone"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "Day details closes")
-        app.buttons["day.back"].tap()
+        dayBack(app).tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back returns to Days")
     }
 
