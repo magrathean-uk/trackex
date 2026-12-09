@@ -509,6 +509,11 @@ pub fn router(state: ApiState) -> Router {
 }
 
 fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
+    let delete_keys = if include_recovery_status {
+        post(delete_keys::keys)
+    } else {
+        post(delete::legacy_keys)
+    };
     let routes = Router::new()
         .route("/v1/pair", post(auth::pair))
         .route("/v1/device/rotate", post(auth::rotate))
@@ -521,7 +526,7 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
             get(history::day_detail).delete(delete::day),
         )
         .route("/v1/points/delete-area", post(delete::area))
-        .route("/v1/points/delete-keys", post(delete_keys::keys))
+        .route("/v1/points/delete-keys", delete_keys)
         .route("/v1/tracks", get(history::tracks))
         .route("/v1/tiles/summary", get(tiles::summary))
         .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));

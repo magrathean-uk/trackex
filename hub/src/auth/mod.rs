@@ -148,6 +148,12 @@ pub struct Device {
     token: String,
 }
 
+impl Device {
+    pub(crate) fn bearer_hash(&self) -> [u8; 32] {
+        token::sha256(self.token.as_bytes())
+    }
+}
+
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")

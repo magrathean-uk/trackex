@@ -439,6 +439,77 @@ async fn rotation_upgrades_a_legacy_grace_pair_without_repairing() {
 }
 
 #[tokio::test]
+async fn incomplete_delete_cannot_commit_after_revocation() {
+    incomplete_delete_after_revocation(
+        "revoke-area",
+        "/v1/points/delete-area",
+        r#"{"lat":51,"lon":1,"radius_m":10}"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn incomplete_import_undo_cannot_commit_after_revocation() {
+    incomplete_delete_after_revocation(
+        "revoke-undo",
+        "/v1/points/delete-keys",
+        r#"{"source":"health","run":"synthetic-run","timestamps":["2026-06-14T11:00:00Z"]}"#,
+    )
+    .await;
+}
+
+async fn incomplete_delete_after_revocation(tag: &str, path: &str, body: &str) {
+    let hub = Hub::start(tag).await;
+    let (id, bearer) = hub.pair().await;
+    let point = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,51]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"synthetic"}}]}"#;
+    assert_eq!(
+        hub.send("POST", "/v1/ingest/overland", Some(&bearer), point)
+            .await
+            .status,
+        200
+    );
+
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let headers = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Authorization: Bearer {bearer}\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_exact(&mut interim),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert!(hub::store::auth::revoke_device(&hub.db(), &id, T0).unwrap());
+
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
+    let points: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM points", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(points, 1);
+    let tombstones: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM deleted_keys", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tombstones, 0);
+}
+
+#[tokio::test]
 async fn auth_grace_never_outlives_the_pairing_deadline() {
     let hub = Hub::start("grace-cap").await;
     let (_, previous) = hub.pair().await;

@@ -24,11 +24,13 @@ use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use super::delete_keys::{delete_keys_tx, parse_keys};
 use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr, recovery_gate};
+use crate::auth::Device;
 use crate::geo::day::rebuild_day;
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::{
@@ -36,7 +38,7 @@ use crate::geo::{
 };
 use crate::recovery::PointKey;
 use crate::store::points::Source;
-use crate::store::{StoreError, geometry, tiles};
+use crate::store::{StoreError, auth, geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
@@ -88,7 +90,7 @@ impl Circle {
 pub async fn day(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
-    Extension(device): Extension<crate::auth::Device>,
+    Extension(device): Extension<Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -128,9 +130,10 @@ pub async fn day(
             )),
         )
     } else {
-        let deleted = state
-            .with_store(move |store| delete_day(store.conn_mut(), &date))
-            .await?;
+        let deleted = with_delete_transaction(&state, &device, move |tx| {
+            Ok(delete_day_tx(tx, &date, &BTreeSet::new())?.removed.len())
+        })
+        .await?;
         (deleted, None)
     };
     state.nudge_warmer(Vec::new());
@@ -149,7 +152,7 @@ pub async fn day(
 /// `POST /v1/points/delete-area` with `{"lat","lon","radius_m"}`.
 pub async fn area(
     State(state): State<ApiState>,
-    Extension(device): Extension<crate::auth::Device>,
+    Extension(device): Extension<Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -189,9 +192,10 @@ pub async fn area(
         )
     } else {
         let circle = parse_circle(&bytes)?;
-        let deleted = state
-            .with_store(move |store| delete_area(store.conn_mut(), &circle))
-            .await?;
+        let deleted = with_delete_transaction(&state, &device, move |tx| {
+            Ok(delete_area_tx(tx, &circle, &BTreeSet::new())?.removed.len())
+        })
+        .await?;
         (deleted, None)
     };
     state.nudge_warmer(Vec::new());
@@ -205,6 +209,60 @@ pub async fn area(
         applied_revision,
         suppressed,
     }))
+}
+
+#[derive(Serialize)]
+pub(super) struct LegacyUndo {
+    deleted: usize,
+    kept: usize,
+}
+
+/// The unmanaged import undo uses the same grant check as day and area deletions.
+pub(super) async fn legacy_keys(
+    State(state): State<ApiState>,
+    Extension(device): Extension<Device>,
+    body: Body,
+) -> Result<Json<LegacyUndo>, ApiError> {
+    let set = parse_keys(&body_bytes(body).await?)?;
+    let reply = with_delete_transaction(&state, &device, move |tx| {
+        let effects = delete_keys_tx(tx, &set)?;
+        Ok(LegacyUndo {
+            deleted: effects.removed.len(),
+            kept: effects.kept.len(),
+        })
+    })
+    .await?;
+    state.nudge_warmer(Vec::new());
+    log_stderr(&format!(
+        "trackex-hub: delete keys deleted={} kept={}",
+        reply.deleted, reply.kept
+    ));
+    Ok(Json(reply))
+}
+
+async fn with_delete_transaction<T: Send + 'static>(
+    state: &ApiState,
+    device: &Device,
+    delete: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let hash = device.bearer_hash();
+    let clock = state.clock();
+    state
+        .with_store(move |store| {
+            // Take the SQLite writer lock before checking the grant. The CLI can revoke on a
+            // separate connection, and a deletion may have waited for its body or the writer.
+            let tx = store
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !auth::recognises(&tx, &hash, &*clock)? {
+                return Ok(None);
+            }
+            let result = delete(&tx)?;
+            tx.commit()?;
+            Ok(Some(result))
+        })
+        .await?
+        .ok_or_else(ApiError::unauthorized)
 }
 
 /// A managed day deletion's optional body (`managed-delete-day.schema.json`).
