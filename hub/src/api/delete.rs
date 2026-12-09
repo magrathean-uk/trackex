@@ -960,6 +960,36 @@ mod tests {
         t.assert_clear(&c, "mixed offsets");
     }
 
+    /// An area purge must record its own break on a same-day edge that a Watch privacy gap only
+    /// derives a break for: a late fix after the gap takes the derived break over, and its edge
+    /// to the old endpoint would then cross the purged circle.
+    #[test]
+    fn delete_area_stores_a_break_a_watch_gap_only_derives() {
+        let mut t = TempStore::new("watch-gap-edge");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Watch, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Watch, T0 + 10_000, 60, at_m(0.0, 500.0)),
+            fix(Source::Watch, T0 + 20_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        t.store
+            .conn()
+            .execute(
+                "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('d', ?1)",
+                params![T0 + 5_000],
+            )
+            .unwrap();
+        t.warm();
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
+        t.assert_clear(&c, "after the purge");
+        // A late same-day fix after the gap, beside the first one.
+        let late = fix(Source::Watch, T0 + 15_000, 0, at_m(-300.0, 10.0));
+        insert_point(t.store.conn(), &late).unwrap();
+        t.assert_clear(&c, "after a late fix");
+    }
+
     /// Issue #115: deleting one populated day read every stored point under the store lock. The
     /// scan now reads each source's span of that day and the point after it, and decides exactly
     /// what the full scan decides: the same removals and the same breaks, here with a second
