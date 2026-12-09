@@ -769,3 +769,59 @@ fn store_migration_10_clears_the_version_9_tile_cache() {
     assert_eq!(left, 0, "no tile built by the version 9 rules survives");
     assert_eq!((rows, bytes), (0, 0));
 }
+
+/// A latitude no other fixture uses, stored by SQLite as these eight big-endian bytes.
+const CARVE_LAT: f64 = 51.123_456_789_012_3;
+
+fn carvable(path: &std::path::Path) -> bool {
+    let bytes = std::fs::read(path).unwrap();
+    let needle = CARVE_LAT.to_be_bytes();
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+fn carve_point() -> NewPoint {
+    NewPoint {
+        lat: CARVE_LAT,
+        ..point(1_700_000_000_000)
+    }
+}
+
+#[test]
+fn store_deleted_points_leave_no_coordinates_in_the_file() {
+    let db = TempDb::new("secure-delete");
+    let store = Store::open(&db.0).unwrap();
+    assert!(insert_point(store.conn(), &carve_point()).unwrap());
+    store.conn().execute("DELETE FROM points", []).unwrap();
+    drop(store);
+    assert!(
+        !carvable(&db.0),
+        "a deleted point's latitude is still in the database file"
+    );
+}
+
+#[test]
+fn store_open_scrubs_residue_left_by_an_older_hub_once() {
+    let db = TempDb::new("scrub");
+    {
+        // An older hub: migrated, then a point deleted without secure delete.
+        let mut conn = Connection::open(&db.0).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "secure_delete", false).unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        assert!(insert_point(&conn, &carve_point()).unwrap());
+        conn.execute("DELETE FROM points", []).unwrap();
+    }
+    assert!(carvable(&db.0), "fixture must start with residue");
+    let store = Store::open(&db.0).unwrap();
+    let auto_vacuum: i64 = store
+        .conn()
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .unwrap();
+    // 2 is INCREMENTAL: the persisted mark that the one-off scrub has run.
+    assert_eq!(auto_vacuum, 2);
+    drop(store);
+    assert!(
+        !carvable(&db.0),
+        "upgrade left a deleted point's latitude in the database file"
+    );
+}

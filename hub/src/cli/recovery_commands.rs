@@ -226,6 +226,9 @@ pub(super) fn migrate(config: &Config) -> Result<(), CliError> {
             migrations::LATEST
         ),
     }
+    // Offline and under every lock: the one rewrite that clears what an older hub deleted
+    // without secure delete. It changes no row, so the witnessed digest and marker stand.
+    crate::store::scrub_once(&conn);
     Ok(())
 }
 
@@ -297,6 +300,7 @@ fn open_database(config: &Config, enrol_fresh: bool) -> Result<Connection, CliEr
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    crate::store::scrub_deletes(&conn)?;
     if created {
         migrations::migrate(&mut conn).map_err(recovery_error)?;
     }

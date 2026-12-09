@@ -85,7 +85,9 @@ impl Store {
         // crash of the host, and the phone never resends a batch the hub has acknowledged. The
         // write volume is a few batches a minute, so the extra sync per commit costs nothing.
         conn.pragma_update(None, "synchronous", "FULL")?;
+        scrub_deletes(&conn)?;
         migrations::migrate(&mut conn)?;
+        scrub_once(&conn);
         Ok(Self { conn })
     }
 
@@ -97,6 +99,40 @@ impl Store {
     /// Mutable access, for transactions.
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+}
+
+/// Makes every later delete on `conn` overwrite the freed bytes (in the database and its WAL)
+/// and truncates the WAL to nothing once it has been checkpointed, so a deleted point's
+/// coordinates cannot be carved out of the live file. Per connection: every connection that
+/// deletes history sets it.
+pub fn scrub_deletes(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "secure_delete", true)?;
+    conn.pragma_update(None, "journal_size_limit", 0)?;
+    Ok(())
+}
+
+/// Rewrites a database that an older hub wrote without secure delete, once, so coordinates it
+/// deleted are gone from the free pages too. The persisted `auto_vacuum` mode records that the
+/// rewrite has run: switching it from NONE takes a full VACUUM, and every database this function
+/// has rewritten (or created) is INCREMENTAL. Nothing ever runs an incremental vacuum; freed pages
+/// are already zeroed by [`scrub_deletes`]. Best effort: a failed VACUUM (a full disk, another
+/// process holding the database) rolls back, leaves the mode at NONE and is retried at the next
+/// open, and the hub serves meanwhile.
+pub(crate) fn scrub_once(conn: &Connection) {
+    let result = (|| -> rusqlite::Result<()> {
+        let mode: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
+        if mode != 0 {
+            return Ok(());
+        }
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        conn.execute_batch("VACUUM")
+    })();
+    if let Err(e) = result {
+        eprintln!(
+            "trackex-hub: could not rewrite the database to clear deleted history ({e}); \
+             retrying at the next start"
+        );
     }
 }
 

@@ -1393,6 +1393,7 @@ impl Witness {
             state,
         } = proved;
         let file = file_id(&self.db_path)?;
+        crate::store::scrub_deletes(conn).map_err(err)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
