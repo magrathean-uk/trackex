@@ -84,14 +84,16 @@ struct WatchPhoneStatus: Equatable {
         guard isStale(now: now) else { return nil }
         guard let lastHeard else { return Self.unheardLine }
         let hours = Int(now.timeIntervalSince(lastHeard) / 3600)
-        return "No word from the watch for \(hours) hours. It may not be tracking."
+        return "Not heard from the watch for \(hours) hours. It may not be tracking."
     }
 
     static let needsReArmLine = "The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm."
 
-    static let noContact = "No word from the watch yet. Open Trackex on the watch."
+    static let noContact = "Not heard from the watch yet. Trackex on Apple Watch records your route when you leave "
+        + "this iPhone behind and hands the points over when they are back together. Open Trackex on the watch once "
+        + "to connect it."
 
-    static let unheardLine = "No recent word from the watch. It may not be tracking."
+    static let unheardLine = "Not heard from the watch lately. It may not be tracking."
 
     static let reportTitle = "Last report"
 

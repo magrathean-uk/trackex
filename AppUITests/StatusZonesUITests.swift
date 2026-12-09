@@ -9,8 +9,10 @@ extension TrackexAppUITests {
         selectTab(app, "tab.settings", "Settings")
         XCTAssertTrue(app.descendants(matching: .any)["settings.header"].firstMatch.waitForExistence(timeout: 10),
                       "Settings opens on the tracking card")
-        for reading in ["settings.waiting", "settings.heldBack", "settings.deletions", "settings.lastUpload"] {
-            XCTAssertTrue(app.descendants(matching: .any)[reading].exists, "Settings shows \(reading)")
+        XCTAssertTrue(app.descendants(matching: .any)["settings.upload"].exists, "Settings shows Upload details")
+        // N7: the counters live in the Upload details row, not in rows of their own.
+        for folded in ["settings.waiting", "settings.heldBack", "settings.deletions", "settings.lastUpload"] {
+            XCTAssertFalse(app.descendants(matching: .any)[folded].exists, "Settings no longer has \(folded)")
         }
         designShot(app, "design-settings")
         for retired in ["settings.units", "settings.aboutMap"] {

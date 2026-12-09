@@ -92,8 +92,8 @@ extension TrackexAppUITests {
     private func checkImportFocusAndChooser(_ app: XCUIApplication) {
         // Import GPX opens Import at Files.
         openSettingsRow(app, "settings.importGPX", title: "Import")
-        XCTAssertTrue(app.buttons["Choose GPX files"].waitForExistence(timeout: 10), "Import shows Files")
-        XCTAssertTrue(app.buttons["Choose GPX files"].isHittable, "Files is in view")
+        XCTAssertTrue(app.buttons["Choose GPX Files"].waitForExistence(timeout: 10), "Import shows Files")
+        XCTAssertTrue(app.buttons["Choose GPX Files"].isHittable, "Files is in view")
         designShot(app, "design-import-files")
         goBack(app, from: "Import")
 

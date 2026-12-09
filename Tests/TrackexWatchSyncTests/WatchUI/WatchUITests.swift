@@ -95,8 +95,8 @@ import TrackexWatchSync
 
     @Test func aQuietPhoneWhileDormantIsNotSaidToBeLeftBehind() {
         let quiet = phone(status(.dormant), absent: true, lastHeard: now.addingTimeInterval(-600))
-        #expect(quiet.hasPrefix("No word from phone since "))
-        #expect(phone(status(.dormant), absent: true) == "No word from phone")
+        #expect(quiet.hasPrefix("Not heard from phone since "))
+        #expect(phone(status(.dormant), absent: true) == "Not heard from phone")
     }
 
     @Test func aPendingPresenceCheckIsSaidInPlainWords() {
@@ -105,7 +105,7 @@ import TrackexWatchSync
 
     @Test func aFreshHeartbeatMeansThePhoneIsWithYou() {
         #expect(phone(status(.dormant), absent: false, lastHeard: now) == "Phone with you")
-        #expect(phone(status(.dormant), absent: false) == "No word from phone")
+        #expect(phone(status(.dormant), absent: false) == "Not heard from phone")
     }
 
     // MARK: Handover
@@ -211,7 +211,7 @@ import TrackexWatchSync
             #expect(!tracking.isStale(now: now.addingTimeInterval(3_600)))
             #expect(tracking.staleLine(now: now.addingTimeInterval(3_600)) == nil)
             #expect(tracking.stateText(now: later) == "\(tracking.stateWord), last known")
-            #expect(tracking.staleLine(now: later) == "No word from the watch for 14 hours. It may not be tracking.")
+            #expect(tracking.staleLine(now: later) == "Not heard from the watch for 14 hours. It may not be tracking.")
         }
         // A watch last known to be stopped or idle promised nothing; a restart has its own line.
         #expect(WatchPhoneStatus(received(.stopped, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)

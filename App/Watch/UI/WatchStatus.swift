@@ -179,8 +179,8 @@ enum WatchCaption {
         if far, status.isTracking { return "Phone is elsewhere" }
         if absent, status.isTracking { return "Phone left behind" }
         if checking { return "Checking for phone" }
-        if absent, let lastHeard { return "No word from phone since \(time(lastHeard, now: now, calendar: calendar))" }
-        if absent || lastHeard == nil { return "No word from phone" }
+        if absent, let lastHeard { return "Not heard from phone since \(time(lastHeard, now: now, calendar: calendar))" }
+        if absent || lastHeard == nil { return "Not heard from phone" }
         return "Phone with you"
     }
 
