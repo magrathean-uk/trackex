@@ -4,15 +4,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as BlockingMutex, PoisonError};
 use std::{fs, path::Path};
 
+use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
-use crate::api::{ApiError, ApiState, Clock};
+use crate::api::{ApiError, ApiState, Clock, buffer_history_body};
 use crate::config::RecoveryConfig;
 use crate::recovery::TrustedHead;
 use crate::recovery::witness::{Error as WitnessError, ProofCache, Settlement, Witness};
@@ -33,7 +34,7 @@ struct Inner {
     authority: PathBuf,
     journal: PathBuf,
     deltas: PathBuf,
-    serial: Mutex<()>,
+    serial: Arc<Mutex<()>>,
     proofs: Arc<ProofCache>,
 }
 
@@ -84,7 +85,7 @@ impl RecoveryGate {
                 authority: config.authority,
                 journal: config.journal,
                 deltas: config.deltas,
-                serial: Mutex::new(()),
+                serial: Arc::default(),
                 proofs: Arc::default(),
             }),
         }
@@ -103,6 +104,17 @@ impl RecoveryGate {
     pub async fn ready(&self) -> bool {
         let _serial = self.inner.serial.lock().await;
         self.verify(false).await.is_ok()
+    }
+
+    /// Prove a warmer read or cache write without settling an interrupted revision.
+    /// The caller holds both guards for the database step, and releases them before building.
+    pub(super) async fn admit_warmer(&self) -> Result<(Witness, OwnedMutexGuard<()>), ApiError> {
+        let serial = Arc::clone(&self.inner.serial).lock_owned().await;
+        let (_, witness) = self
+            .verify(false)
+            .await
+            .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
+        Ok((witness, serial))
     }
 
     /// Settle an interrupted ordinary revision with the offline proofs before serving: commit it
@@ -446,7 +458,7 @@ fn is_history_read(method: &Method, path: &str) -> bool {
             }))
 }
 
-fn is_history_mutation(method: &Method, path: &str) -> bool {
+pub(crate) fn is_history_mutation(method: &Method, path: &str) -> bool {
     (method == Method::POST
         && matches!(
             path,
@@ -461,16 +473,16 @@ fn is_history_mutation(method: &Method, path: &str) -> bool {
                 .is_some_and(|tail| !tail.is_empty() && !tail.contains('/')))
 }
 
-fn held(message: &'static str) -> Response {
-    let mut response = (
+fn history_unavailable(message: &'static str) -> ApiError {
+    ApiError::new(
         StatusCode::SERVICE_UNAVAILABLE,
-        axum::Json(serde_json::json!({"error":{"code":"history_unavailable","message":message}})),
+        "history_unavailable",
+        message,
     )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+}
+
+fn held(message: &'static str) -> Response {
+    history_unavailable(message).into_response()
 }
 
 fn changed() -> Response {
@@ -575,28 +587,58 @@ pub(crate) async fn admit_request(
         return next.run(request).await;
     }
 
-    let _serial = gate.inner.serial.lock().await;
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     let is_pair = method == Method::POST && path == "/v1/pair";
-    // An interrupted ordinary revision passes the preflight only for bearer routes, which settle
-    // it after recognition; pairing stays held until then.
-    let database = match gate.preflight(!is_pair).await {
-        Ok(database) => database,
-        Err(_) => return held("history recovery proof is unavailable"),
+    let is_mutation = is_history_mutation(&method, &path);
+    // Credential changes disclose no history and never advance the witnessed history revision.
+    let credential_action = if method == Method::POST {
+        match path.as_str() {
+            "/v1/device/rotate" => Some("rotate"),
+            "/v1/device/revoke" => Some("revoke"),
+            _ => None,
+        }
+    } else {
+        None
     };
-    if value(request.headers(), RECOVERY_OPT_IN) != Some("1") {
-        return held("client has not opted in to recovery-aware history");
+    let mut pair_bytes = None;
+    if is_pair || is_mutation || credential_action.is_some() {
+        // Refuse an unrecognised bearer before buffering its body. Check again after acquiring
+        // the serial lock because the grant or the authority may change during the read.
+        if let Err(error) = pre_admit(&gate, &api, request.headers(), is_pair).await {
+            return error.into_response();
+        }
+        if is_pair {
+            let (parts, body) = request.into_parts();
+            let bytes = match crate::auth::pair_body(body).await {
+                Ok(bytes) => bytes,
+                Err(error) => return error.into_response(),
+            };
+            request = Request::from_parts(parts, Body::from(bytes.clone()));
+            pair_bytes = Some(bytes);
+        } else if let Some(action) = credential_action {
+            let (parts, body) = request.into_parts();
+            if let Err(error) = crate::auth::require_empty_body(&parts.headers, body, action).await
+            {
+                return error.into_response();
+            }
+            request = Request::from_parts(parts, Body::empty());
+        } else {
+            request = match buffer_history_body(request).await {
+                Ok(request) => request,
+                Err(error) => return error.into_response(),
+            };
+        }
     }
-    if is_pair {
-        // The cheap invitation check comes first, so an unknown, used or expired code is refused
-        // before a cold proof can run. The body is restored for the pairing handler.
+
+    let _serial = gate.inner.serial.lock().await;
+    let database = match pre_admit(&gate, &api, request.headers(), is_pair).await {
+        Ok(database) => database,
+        Err(error) => return error.into_response(),
+    };
+    if let Some(bytes) = pair_bytes {
+        // Refuse an unknown, used or expired invitation before a cold proof can run.
         let peer = crate::auth::pair_peer(&request);
-        let (parts, body) = request.into_parts();
-        let bytes = match crate::auth::pair_body(body).await {
-            Ok(bytes) => bytes,
-            Err(error) => return error.into_response(),
-        };
         let code_hash = match crate::auth::pair_code_hash(&bytes) {
             Ok(hash) => hash,
             Err(error) => return error.into_response(),
@@ -606,27 +648,13 @@ pub(crate) async fn admit_request(
             Some(false) => return crate::auth::pair_refused(&api, peer).into_response(),
             None => return held("history recovery proof is unavailable"),
         }
-        request = Request::from_parts(parts, axum::body::Body::from(bytes));
-    } else {
-        let Some(bearer) = crate::auth::bearer_from(request.headers()) else {
-            return ApiError::unauthorized().into_response();
-        };
-        match gate.recognises(database, bearer, api.clock()).await {
-            Some(true) => {}
-            Some(false) => return ApiError::unauthorized().into_response(),
-            None => return held("history recovery proof is unavailable"),
-        }
     }
     let (head, witness) = match gate.verify(!is_pair).await {
         Ok(verified) => verified,
         Err(_) => return held("history recovery proof is unavailable"),
     };
     let is_status = path == "/v1/history/status";
-    // Credential changes remain protected by the pinned bearer and the same admission check.
-    // They disclose no history and never advance the independently witnessed history revision.
-    let changes_credentials = method == Method::POST
-        && matches!(path.as_str(), "/v1/device/rotate" | "/v1/device/revoke");
-    if !is_status && !is_pair && !changes_credentials {
+    if !is_status && !is_pair && credential_action.is_none() {
         let supplied_id = value(request.headers(), RECOVERY_ID);
         let supplied_generation = value(request.headers(), RESTORE_GENERATION);
         let expected_generation = head.generation.to_string();
@@ -639,7 +667,7 @@ pub(crate) async fn admit_request(
             return changed();
         }
 
-        if is_history_mutation(&method, &path) {
+        if is_mutation {
             // Day and area predicates have no measurement-time cutoff. They name the revision the
             // owner authorised; the witness keeps every point input revisions after it inserted
             // (except listed batches the calling device submitted itself), and only after a
@@ -664,7 +692,7 @@ pub(crate) async fn admit_request(
             return held("history operations are held pending recovery-aware support");
         }
 
-        if !is_history_mutation(&method, &path) {
+        if !is_mutation {
             let has_cursor = query_has_cursor(request.uri());
             let has_cache_validator = request.headers().contains_key(header::IF_NONE_MATCH)
                 || request.headers().contains_key(header::IF_MODIFIED_SINCE);
@@ -708,6 +736,33 @@ pub(crate) async fn admit_request(
     }
     drop(admission);
     response
+}
+
+async fn pre_admit(
+    gate: &RecoveryGate,
+    api: &ApiState,
+    headers: &HeaderMap,
+    is_pair: bool,
+) -> Result<PathBuf, ApiError> {
+    // Only a recognised bearer can ask the gate to settle an interrupted revision.
+    let database = gate
+        .preflight(!is_pair)
+        .await
+        .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
+    if value(headers, RECOVERY_OPT_IN) != Some("1") {
+        return Err(history_unavailable(
+            "client has not opted in to recovery-aware history",
+        ));
+    }
+    if !is_pair {
+        let bearer = crate::auth::bearer_from(headers).ok_or_else(ApiError::unauthorized)?;
+        match gate.recognises(database.clone(), bearer, api.clock()).await {
+            Some(true) => {}
+            Some(false) => return Err(ApiError::unauthorized()),
+            None => return Err(history_unavailable("history recovery proof is unavailable")),
+        }
+    }
+    Ok(database)
 }
 
 #[cfg(test)]

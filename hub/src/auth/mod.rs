@@ -148,6 +148,12 @@ pub struct Device {
     token: String,
 }
 
+impl Device {
+    pub(crate) fn bearer_hash(&self) -> [u8; 32] {
+        token::sha256(self.token.as_bytes())
+    }
+}
+
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
@@ -291,16 +297,15 @@ pub(crate) fn pair_peer(request: &Request) -> Option<IpAddr> {
 }
 
 /// The pairing body, at most [`PAIR_BODY_LIMIT`] bytes.
-pub(crate) async fn pair_body(body: axum::body::Body) -> Result<axum::body::Bytes, ApiError> {
-    axum::body::to_bytes(body, PAIR_BODY_LIMIT)
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "payload_too_large",
-                format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
-            )
-        })
+pub(crate) async fn pair_body(body: Body) -> Result<Bytes, ApiError> {
+    crate::api::read_body(body, PAIR_BODY_LIMIT, || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("pairing body above {PAIR_BODY_LIMIT} bytes"),
+        )
+    })
+    .await
 }
 
 /// The hash of a well-formed pairing request's code, for a read-only invitation check that
@@ -347,12 +352,6 @@ fn parse_pair(bytes: &[u8]) -> Result<PairRequest, ApiError> {
     Ok(request)
 }
 
-fn derive_successor(secret: &[u8], device_id: &str, replaced_hash: &[u8]) -> (String, [u8; 32]) {
-    let successor = token::rotation_successor(secret, device_id, replaced_hash);
-    let hash = token::sha256(successor.as_bytes());
-    (successor, hash)
-}
-
 /// `POST /v1/device/rotate`: issues the successor bearer (see `store::auth::rotate_bearer`).
 pub async fn rotate(
     State(state): State<ApiState>,
@@ -360,10 +359,8 @@ pub async fn rotate(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Response, ApiError> {
-    if !body_is_empty(&headers, body).await {
-        return Err(ApiError::invalid_body("rotate takes no body"));
-    }
-    let hash = token::sha256(device.token.as_bytes());
+    require_empty_body(&headers, body, "rotate").await?;
+    let bearer = device.token.clone();
     let before = match device.kind {
         BearerKind::Current { expires_ms } => Some(expires_ms),
         BearerKind::Grace => None,
@@ -372,14 +369,7 @@ pub async fn rotate(
     let fresh = token::random_bytes::<32>();
     let rotation = state
         .with_store(move |store| {
-            store_auth::rotate_bearer(
-                store.conn_mut(),
-                &hash,
-                before,
-                &*clock,
-                &fresh,
-                &derive_successor,
-            )
+            store_auth::rotate_bearer(store.conn_mut(), &bearer, before, &*clock, &fresh)
         })
         .await?;
     let credential = match rotation {
@@ -408,9 +398,7 @@ pub async fn revoke(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    if !body_is_empty(&headers, body).await {
-        return Err(ApiError::invalid_body("revoke takes no body"));
-    }
+    require_empty_body(&headers, body, "revoke").await?;
     let now = state.now_ms();
     let id = device.device_id;
     let revoked = state
@@ -423,16 +411,24 @@ pub async fn revoke(
     }
 }
 
-async fn body_is_empty(headers: &HeaderMap, body: Body) -> bool {
+pub(crate) async fn require_empty_body(
+    headers: &HeaderMap,
+    body: Body,
+    action: &str,
+) -> Result<(), ApiError> {
+    let invalid = || ApiError::invalid_body(format!("{action} takes no body"));
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    declared.unwrap_or(0) == 0
-        && axum::body::to_bytes(body, PAIR_BODY_LIMIT)
-            .await
-            .as_ref()
-            .is_ok_and(Bytes::is_empty)
+    if declared.unwrap_or(0) != 0 {
+        return Err(invalid());
+    }
+    let bytes = crate::api::read_body(body, PAIR_BODY_LIMIT, invalid).await?;
+    if !bytes.is_empty() {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ`, or with `.mmm` when the milliseconds are not zero, for UTC `ms`.

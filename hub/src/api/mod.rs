@@ -15,8 +15,9 @@ pub mod warm;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -28,6 +29,48 @@ use serde::Serialize;
 use crate::auth;
 use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
+
+/// Time allowed to receive the complete body of a mutation.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(crate) async fn read_body(
+    body: Body,
+    limit: usize,
+    read_failed: impl FnOnce() -> ApiError,
+) -> Result<Bytes, ApiError> {
+    tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, limit))
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body did not arrive in time",
+            )
+        })?
+        .map_err(|_| read_failed())
+}
+
+async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Response, ApiError> {
+    let request = if recovery_gate::is_history_mutation(request.method(), request.uri().path()) {
+        buffer_history_body(request).await?
+    } else {
+        request
+    };
+    Ok(next.run(request).await)
+}
+
+pub(crate) async fn buffer_history_body(request: Request) -> Result<Request, ApiError> {
+    let (parts, body) = request.into_parts();
+    let bytes = read_body(body, ingest::BODY_LIMIT, || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("body above {} bytes", ingest::BODY_LIMIT),
+        )
+    })
+    .await?;
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
 
 /// Writes one line to stderr, ignoring a failed write: `eprintln!` panics when stderr is closed,
 /// which would drop the connection without a reply.
@@ -67,6 +110,14 @@ pub fn system_clock() -> Clock {
 #[derive(Clone)]
 pub struct ApiState {
     inner: Arc<Inner>,
+    warmer_access: WarmerAccess,
+}
+
+#[derive(Clone)]
+enum WarmerAccess {
+    Unmanaged,
+    Managed(recovery_gate::RecoveryGate),
+    Worker(recovery_gate::RecoveryGate),
 }
 
 struct Inner {
@@ -108,6 +159,7 @@ impl ApiState {
                 warmer: warmer.then(warm::Warmer::default),
                 pair_throttle: Mutex::default(),
             }),
+            warmer_access: WarmerAccess::Unmanaged,
         }
     }
 
@@ -120,7 +172,17 @@ impl ApiState {
     /// warmer.
     pub fn nudge_warmer(&self, unreadable: Vec<String>) {
         if let Some(warmer) = self.warmer() {
-            warm::nudge(self, warmer, unreadable);
+            if let WarmerAccess::Managed(gate) = &self.warmer_access {
+                // Only the background clone acquires its own admission. HTTP handlers
+                // already hold it through the middleware when they use the shared store.
+                let worker = Self {
+                    inner: Arc::clone(&self.inner),
+                    warmer_access: WarmerAccess::Worker(gate.clone()),
+                };
+                warm::nudge(&worker, warmer, unreadable);
+            } else {
+                warm::nudge(self, warmer, unreadable);
+            }
         }
     }
 
@@ -155,8 +217,13 @@ impl ApiState {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     {
+        let admission = match &self.warmer_access {
+            WarmerAccess::Worker(gate) => Some(gate.admit_warmer().await?),
+            _ => None,
+        };
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
+            let _admission = admission;
             let mut guard = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.is_none() {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
@@ -466,6 +533,11 @@ pub fn router(state: ApiState) -> Router {
 }
 
 fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
+    let delete_keys = if include_recovery_status {
+        post(delete_keys::keys)
+    } else {
+        post(delete::legacy_keys)
+    };
     let routes = Router::new()
         .route("/v1/pair", post(auth::pair))
         .route("/v1/device/rotate", post(auth::rotate))
@@ -478,7 +550,7 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
             get(history::day_detail).delete(delete::day),
         )
         .route("/v1/points/delete-area", post(delete::area))
-        .route("/v1/points/delete-keys", post(delete_keys::keys))
+        .route("/v1/points/delete-keys", delete_keys)
         .route("/v1/tracks", get(history::tracks))
         .route("/v1/tiles/summary", get(tiles::summary))
         .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));
@@ -493,8 +565,13 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
     } else {
         routes
     };
+    let routes = routes.fallback(not_found);
+    let routes = if include_recovery_status {
+        routes
+    } else {
+        routes.layer(middleware::from_fn(limit_legacy_mutation_body))
+    };
     routes
-        .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_bearer,
@@ -591,7 +668,11 @@ async fn input_receipt(
 /// Routes for a configured recovery history. Admission is outermost: a held authority answers
 /// before anything opens the SQLite database, an unrecognised bearer is refused through a
 /// read-only lookup before any proof work, and pairing and the store open only after the proof.
-pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+    state.warmer_access = WarmerAccess::Managed(gate.clone());
+    if tokio::runtime::Handle::try_current().is_ok() {
+        state.nudge_warmer(Vec::new());
+    }
     let gate = recovery_gate::GateState {
         gate,
         api: state.clone(),

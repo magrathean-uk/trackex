@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
@@ -13,6 +14,8 @@ use hub::recovery::witness::Witness;
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 use tower::ServiceExt;
 
 const NOW: i64 = 1_781_434_800_000;
@@ -503,6 +506,127 @@ fn app_with_gate(fixture: &Fixture) -> (axum::Router, RecoveryGate) {
         gate.clone(),
     );
     (app, gate)
+}
+
+#[tokio::test]
+async fn managed_readiness_is_independent_of_pending_pairing_body() {
+    managed_readiness_during_body("pending-pair", "/v1/pair").await;
+}
+
+#[tokio::test]
+async fn managed_readiness_is_independent_of_pending_mutation_body() {
+    managed_readiness_during_body("pending-mutation", "/v1/ingest/overland").await;
+}
+
+async fn managed_readiness_during_body(tag: &str, path: &str) {
+    let fixture = fixture(tag);
+    let (app, gate) = app_with_gate(&fixture);
+    let extra = if path == "/v1/pair" {
+        String::new()
+    } else {
+        let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+        format!(
+            "Authorization: Bearer {bearer}\r\nTrackex-Recovery-Id: {identity}\r\n\
+             Trackex-Restore-Generation: {generation}\r\nTrackex-Operation-Id: synthetic-input\r\n"
+        )
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let headers = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Trackex-Recovery: 1\r\n{extra}Expect: 100-continue\r\nContent-Length: 128\r\n\r\n"
+    );
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut interim))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), gate.ready())
+            .await
+            .expect("body read prevented managed readiness")
+    );
+    let mut response = String::new();
+    tokio::time::timeout(
+        Duration::from_secs(25),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .expect("body read had no deadline")
+    .unwrap();
+    assert!(response.starts_with("HTTP/1.1 408 "), "{response}");
+    server.abort();
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+#[tokio::test]
+async fn managed_warmer_waits_for_proof_and_warms_after_ingest() {
+    let fixture = fixture("managed-warming");
+    let witness_file = fixture.recovery.authority.join("authority.json");
+    let app = app(&fixture);
+    let (bearer, identity, generation) = pair(&app, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    ingest(
+        &app,
+        &auth,
+        "first-warm-input",
+        &overland("fixture", "2026-06-14T11:00:00Z", 0.0),
+    )
+    .await;
+    drop(app);
+
+    let held_file = witness_file.with_extension("held");
+    std::fs::rename(&witness_file, &held_file).unwrap();
+    let gate = RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone());
+    let state = ApiState::with_clock_and_warmer(fixture.database.clone(), Arc::new(|| NOW));
+    let app = hub::api::managed_router(state, gate.clone());
+    assert!(!gate.ready().await);
+    let warm_rows = || -> i64 {
+        Connection::open(&fixture.database)
+            .unwrap()
+            .query_row("SELECT count(*) FROM day_geometry", [], |row| row.get(0))
+            .unwrap()
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(warm_rows(), 0);
+    std::fs::rename(&held_file, &witness_file).unwrap();
+    let wait_for_geometry = || async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while warm_rows() != 4 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("admitted geometry was not warmed");
+    };
+    wait_for_geometry().await;
+
+    ingest(
+        &app,
+        &auth,
+        "second-warm-input",
+        &overland("fixture", "2026-06-14T11:01:00Z", 0.001),
+    )
+    .await;
+    wait_for_geometry().await;
+    let mut request = Request::get("/v1/tiles/12/2048/1362?v=1")
+        .body(Body::empty())
+        .unwrap();
+    *request.headers_mut() = auth;
+    let tile = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(tile.status(), StatusCode::OK);
+    assert!(tile.headers().contains_key("etag"));
+    let body = axum::body::to_bytes(tile.into_body(), 1_048_576)
+        .await
+        .unwrap();
+    assert!(!hub::geo::tiles::decode(&body).unwrap().is_empty());
+    assert!(gate.ready().await);
+    drop(app);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
 
 #[tokio::test]

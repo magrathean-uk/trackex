@@ -390,6 +390,126 @@ async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successo
 }
 
 #[tokio::test]
+async fn rotation_upgrades_a_legacy_grace_pair_without_repairing() {
+    let hub = Hub::start("rotate-upgrade").await;
+    let (id, original) = hub.pair().await;
+    let secret = [42_u8; 32];
+    let original_hash = token::sha256(original.as_bytes());
+    let mut legacy_input = format!("trackex-hub rotate v1\0{id}\0").into_bytes();
+    legacy_input.extend_from_slice(&original_hash);
+    let legacy = token::base64url(&token::hmac_sha256(&secret, &legacy_input));
+    let conn = hub.db();
+    conn.execute(
+        "INSERT INTO hub_secret (id, secret) VALUES (1, ?1)",
+        [&secret[..]],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE devices SET bearer_hash = ?1, previous_bearer_hash = ?2,
+            previous_valid_until_ms = ?3 WHERE device_id = ?4",
+        rusqlite::params![
+            &token::sha256(legacy.as_bytes())[..],
+            &original_hash[..],
+            T0 + DAY,
+            id
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    assert_eq!(hub.probe(&legacy).await, 404);
+    let legacy_retry = hub.rotate(&original).await;
+    assert_eq!(legacy_retry.status, 200);
+    assert!(
+        legacy_retry.field("token") == legacy,
+        "the issued successor changed"
+    );
+
+    let rotated = hub.rotate(&legacy).await;
+    assert_eq!(rotated.status, 200);
+    let raw_input = format!("trackex-hub rotate v2\0{id}\0{legacy}");
+    let expected = token::base64url(&token::hmac_sha256(&secret, raw_input.as_bytes()));
+    assert!(
+        rotated.field("token") == expected,
+        "rotation did not use the raw bearer"
+    );
+    assert_eq!(hub.probe(&expected).await, 404);
+    assert!(hub.rotate(&legacy).await.field("token") == expected);
+    assert_eq!(hub.probe(&original).await, 401);
+}
+
+#[tokio::test]
+async fn incomplete_delete_cannot_commit_after_revocation() {
+    incomplete_delete_after_revocation(
+        "revoke-area",
+        "/v1/points/delete-area",
+        r#"{"lat":51,"lon":1,"radius_m":10}"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn incomplete_import_undo_cannot_commit_after_revocation() {
+    incomplete_delete_after_revocation(
+        "revoke-undo",
+        "/v1/points/delete-keys",
+        r#"{"source":"health","run":"synthetic-run","timestamps":["2026-06-14T11:00:00Z"]}"#,
+    )
+    .await;
+}
+
+async fn incomplete_delete_after_revocation(tag: &str, path: &str, body: &str) {
+    let hub = Hub::start(tag).await;
+    let (id, bearer) = hub.pair().await;
+    let point = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,51]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"synthetic"}}]}"#;
+    assert_eq!(
+        hub.send("POST", "/v1/ingest/overland", Some(&bearer), point)
+            .await
+            .status,
+        200
+    );
+
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let headers = format!(
+        "POST {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Authorization: Bearer {bearer}\r\nExpect: 100-continue\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    stream.write_all(headers.as_bytes()).await.unwrap();
+    let mut interim = [0; b"HTTP/1.1 100 Continue\r\n\r\n".len()];
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_exact(&mut interim),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&interim, b"HTTP/1.1 100 Continue\r\n\r\n");
+    assert!(hub::store::auth::revoke_device(&hub.db(), &id, T0).unwrap());
+
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_to_string(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
+    let points: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM points", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(points, 1);
+    let tombstones: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM deleted_keys", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(tombstones, 0);
+}
+
+#[tokio::test]
 async fn auth_grace_never_outlives_the_pairing_deadline() {
     let hub = Hub::start("grace-cap").await;
     let (_, previous) = hub.pair().await;

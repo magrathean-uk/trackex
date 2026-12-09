@@ -417,7 +417,12 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     if config.recovery.is_some()
         && !matches!(
             &invocation.command,
-            Command::Serve | Command::Invite { .. } | Command::Migrate | Command::Recovery(_)
+            Command::Serve
+                | Command::Invite { .. }
+                | Command::Devices
+                | Command::Revoke { .. }
+                | Command::Migrate
+                | Command::Recovery(_)
         )
     {
         return Err(CliError(
@@ -436,8 +441,17 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
-        Command::Devices => devices(&config),
-        Command::Revoke { device_id } => revoke(&config, device_id),
+        Command::Devices | Command::Revoke { .. } => {
+            let _lock = config
+                .recovery
+                .as_ref()
+                .map(|_| lock_database(&config.database))
+                .transpose()?;
+            match &invocation.command {
+                Command::Revoke { device_id } => revoke(&config, device_id),
+                _ => devices(&config),
+            }
+        }
         Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
         Command::Backup { out } => {
@@ -690,6 +704,38 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
     // Wait for a running hub's writer instead of failing at once with SQLITE_BUSY.
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
+}
+
+/// Under the database lock, check an existing file without creating or migrating it.
+fn require_unenrolled_database(database: &Path) -> Result<(), CliError> {
+    match std::fs::metadata(database) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+                        WHERE type = 'table' AND name = 'recovery_state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_table
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.recovery_state)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(CliError(
+            "enrolled database requires a [recovery] section in the hub config".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
@@ -1449,6 +1495,7 @@ pub const PRE_UPGRADE_KEPT: usize = 3;
 fn migrate(config: &Config) -> Result<(), CliError> {
     check_private_state(&config.database)?;
     let _lock = lock_database(&config.database)?;
+    require_unenrolled_database(&config.database)?;
     let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
@@ -1976,6 +2023,9 @@ fn serve(config: &Config) -> Result<(), CliError> {
         eprintln!("trackex-hub: {warning}");
     }
     let _lock = lock_database(&config.database)?;
+    if config.recovery.is_none() {
+        require_unenrolled_database(&config.database)?;
+    }
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
@@ -2070,16 +2120,10 @@ pub fn app(database: PathBuf) -> Router {
     app_with(ApiState::new(database.clone()), database)
 }
 
-/// [`app`] with the legacy background warmer started on a first pass. Managed recovery starts
-/// without a warmer so a history read cannot trigger background database work.
+/// [`app`] with a first warming pass. The managed router admits the warmer through its gate.
 fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryGate>) -> Router {
-    let managed = recovery.is_some();
-    let state = if managed {
-        ApiState::with_clock(database.clone(), api::system_clock())
-    } else {
-        ApiState::new(database.clone())
-    };
-    if !managed {
+    let state = ApiState::new(database.clone());
+    if recovery.is_none() {
         state.nudge_warmer(Vec::new());
     }
     app_configured(state, database, recovery)
