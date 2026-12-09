@@ -150,6 +150,7 @@ public struct GlowRenderCore: GlowRendering {
         context.setStrokeColor(colour.copy(alpha: alpha) ?? colour)
         context.addPath(path)
         context.strokePath()
+        MapPerf.noteStroke()
     }
 
     /// Vertices closer than this many device pixels to the last vertex kept are skipped.

@@ -36,11 +36,13 @@ public enum MapPerf {
     private static let recording = Atomic<Bool>(false)
     private static let totals = Mutex<[Interval: Totals]>([:])
     private static let invalidations = Mutex(Invalidations())
+    private static let strokes = Atomic<Int>(0)
 
     /// Clears the counters and starts counting.
     public static func startRecording() {
         totals.withLock { $0 = [:] }
         invalidations.withLock { $0 = Invalidations() }
+        strokes.store(0, ordering: .sequentiallyConsistent)
         recording.store(true, ordering: .sequentiallyConsistent)
     }
 
@@ -79,6 +81,15 @@ public enum MapPerf {
             if counting { add(interval, DispatchTime.now().uptimeNanoseconds &- start) }
         }
         return try await body()
+    }
+
+    /// Stroke calls (`strokePath`) the route renderers made since `startRecording` (M5).
+    public static var strokeCount: Int { strokes.load(ordering: .relaxed) }
+
+    @inline(__always)
+    static func noteStroke() {
+        guard recording.load(ordering: .relaxed) else { return }
+        strokes.add(1, ordering: .relaxed)
     }
 
     static func noteInvalidation(full: Bool) {

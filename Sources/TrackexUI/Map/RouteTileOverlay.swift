@@ -101,10 +101,14 @@ enum RouteTileGeometry {
         return merged
     }
 
-    /// Most segments in one stroked path (9C): Quartz fills a stroke with every outline edge of the path
-    /// live on a scanline, so a thousand days of one commute stacked in one path cost seconds a tile on the
-    /// 20M bench; strokes of a bounded batch keep that per-scanline work bounded.
-    static let maxSegmentsPerPath = 8
+    /// Most segments in one stroked path (9C, M5). Quartz fills a stroke with every outline edge of the path
+    /// live on a scanline, so on the 20M bench (no merging of repeats) a thousand days of one commute stacked in
+    /// one path cost seconds a tile, and batches of 8 bounded that. With repeats merged into weights (payload v2)
+    /// a path holds few stacked segments, and the map smoothness bench (docs/perf/map-smooth-bench.md) measured
+    /// fewer, larger paths as cheaper; `defaultSegmentsPerPath` is its pick. The bench sets other values here.
+    static let segmentsPerPath = Atomic<Int>(defaultSegmentsPerPath)
+    static let defaultSegmentsPerPath = 8
+    static var maxSegmentsPerPath: Int { segmentsPerPath.load(ordering: .relaxed) }
 
     /// As `path` (with `mapRect` already padded), split by stroke (speed band and visits, from the payload v2
     /// speed bin and weight) when
@@ -116,6 +120,7 @@ enum RouteTileGeometry {
     ) -> [RouteTileStroke: [CGMutablePath]] {
         var paths: [RouteTileStroke: [CGMutablePath]] = [:]
         var filled: [RouteTileStroke: Int] = [:]
+        let perPath = max(1, maxSegmentsPerPath)
         let count = tile.segmentCount
         guard count > 0, budget > 0 else { return paths }
         let split = byBand && tile.hasDetail
@@ -137,7 +142,7 @@ enum RouteTileGeometry {
                 ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), bucket: TrackexRoute.visitBucket(tile.weight(index)))
                 : RouteTileStroke(band: nil, bucket: 0)
             let used = filled[stroke, default: 0]
-            if used % maxSegmentsPerPath == 0 { paths[stroke, default: []].append(CGMutablePath()) }
+            if used % perPath == 0 { paths[stroke, default: []].append(CGMutablePath()) }
             filled[stroke] = used + 1
             guard let path = paths[stroke]?.last else { continue }
             path.move(to: CGPoint(x: offsetX + x1 * perPixel, y: offsetY + y1 * perPixel))
@@ -329,6 +334,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         context.setStrokeColor(colour.copy(alpha: alpha) ?? colour)
         context.addPath(path)
         context.strokePath()
+        MapPerf.noteStroke()
     }
 
     /// Hands `keys` to the scheduler (debounced, one batch for many draws, dropped on a zoom change); the area

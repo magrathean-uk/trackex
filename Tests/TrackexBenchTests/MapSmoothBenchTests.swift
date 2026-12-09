@@ -36,7 +36,8 @@ struct MapSmoothBenchTests {
         report["tiles"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
         #expect(model.drawsFromTiles)
 
-        // Phase 2: tiles held back; the coarsest whole history is drawn locally.
+        // Phase 2: tiles held back. Before M1 the coarsest whole history was drawn locally; above the local budget
+        // only today and the pending points are now (the routes come back with the tiles).
         sim.resetCounts()
         tiles.allowed.withLock { $0 = false }
         MapPerf.startRecording()
@@ -48,6 +49,26 @@ struct MapSmoothBenchTests {
         await sim.refreshAndSettle()
         report["local"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
         #expect(!model.drawsFromTiles)
+        #expect(model.routesHeldForTiles)
+
+        // M5 sweep: the tile phase again on fresh tiles for each most-segments-per-path value
+        // (TRACKEX_MAP_SMOOTH_BATCHES, e.g. "8,64,512,0"; 0 is one path per stroke).
+        let batches = (ProcessInfo.processInfo.environment["TRACKEX_MAP_SMOOTH_BATCHES"] ?? "")
+            .split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        for batch in batches {
+            RouteTileGeometry.segmentsPerPath.store(batch == 0 ? Int.max : batch, ordering: .relaxed)
+            defer { RouteTileGeometry.segmentsPerPath.store(RouteTileGeometry.defaultSegmentsPerPath, ordering: .relaxed) }
+            let freshTiles = SyntheticTiles(world: world)
+            let freshModel = MapModel(history: history, zones: nil, tiles: freshTiles)
+            let freshDriver = MapOverlayDriver(model: freshModel, renderer: GlowRenderCore())
+            let freshSim = MapSim(driver: freshDriver, model: freshModel, centre: world.home)
+            MapPerf.startRecording()
+            started = Date()
+            await freshModel.load()
+            await freshSim.refreshAndSettle()
+            try await freshSim.script(pending: { await freshTiles.addPending(world); await freshModel.refreshAfterImport() })
+            report["tiles_batch_\(batch)"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: freshSim)
+        }
 
         let data = try JSONSerialization.data(withJSONObject: report, options: [.sortedKeys])
         let line = String(bytes: data, encoding: .utf8) ?? ""
@@ -74,7 +95,8 @@ struct MapSmoothBenchTests {
             "main_prep": count(.mainPrep), "main_prep_ms": ms(.mainPrep),
             "loads": count(.tileLoad), "tile_keys_loaded": sim.loadedKeys(),
             "invalidate_full": result.invalidations.full, "invalidate_rects": result.invalidations.rects,
-            "blank_tile_draws": sim.blankTileDraws, "wall_s": (wall * 100).rounded() / 100
+            "blank_tile_draws": sim.blankTileDraws, "wall_s": (wall * 100).rounded() / 100,
+            "strokes": MapPerf.strokeCount
         ]
     }
 }
