@@ -24,7 +24,7 @@ struct DaysRoot: View {
             .navigationTitle("Days")
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) { if model.services.demo.isOn { SampleDataLabel() } }
+                ToolbarItem(placement: .topBarTrailing) { if model.services.demo.isOn { SampleDataLabel(onMap: false) } }
             }
             .navigationDestination(for: LocalDay.self) { date in
                 FeatureHost.entry(DayFeature.self, model.environment)

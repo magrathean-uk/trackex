@@ -135,6 +135,8 @@ public enum DayFormat {
             return metres.rounded() < 1000
                 ? "\(whole(metres, locale)) m" : "\(tenths(metres / 1000, locale)) km"
         }
+        // An empty total keeps the road unit; "0 yd" or "0 ft" would read as a different scale.
+        if metres < 0.5 { return "\(whole(0, locale)) mi" }
         if metres / metresPerMile < 0.1 {
             return locale.measurementSystem == .us
                 ? "\(whole(metres * feetPerMetre, locale)) ft" : "\(whole(metres * yardsPerMetre, locale)) yd"
@@ -152,6 +154,7 @@ public enum DayFormat {
                 ? words(whole(metres, locale), "metre", "metres")
                 : words(tenths(metres / 1000, locale), "kilometre", "kilometres")
         }
+        if metres < 0.5 { return "\(whole(0, locale)) miles" }
         if metres / metresPerMile < 0.1 {
             return locale.measurementSystem == .us
                 ? words(whole(metres * feetPerMetre, locale), "foot", "feet")

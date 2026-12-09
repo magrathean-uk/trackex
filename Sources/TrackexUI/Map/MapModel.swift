@@ -81,9 +81,6 @@ public final class MapModel {
         self.zones = zones
         self.sleep = sleep
         self.now = now
-        tiles?.observeRecoveryHolds { [weak self] reason in
-            Task { @MainActor [weak self] in self?.holdRecoveredHistory(reason, clearTiles: false) }
-        }
     }
 
     // MARK: What is drawn
@@ -121,6 +118,11 @@ public final class MapModel {
 
     /// Loads the clip circles and the requested level, unless already loaded.
     public func load() async {
+        // Registered here, not in `init`: the store keeps one observer slot, and SwiftUI builds a throwaway model
+        // on every re-render of the host view. Only the model that loads is the live one.
+        routeTiles?.observeRecoveryHolds { [weak self] reason in
+            Task { @MainActor [weak self] in self?.holdRecoveredHistory(reason, clearTiles: false) }
+        }
         await loadDayDeletions()
         await checkTileDeletions()
         if historyCircles.isEmpty { await loadHistoryCircles() }

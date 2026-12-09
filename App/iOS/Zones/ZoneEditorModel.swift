@@ -164,6 +164,9 @@ final class ZoneEditorModel {
             }
         }
         if wasNew {
+            // The previous zone's purge watcher must not write onto this zone's offer.
+            purgeWatcher?.cancel()
+            purgeWatcher = nil
             offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)
         }
     }
@@ -215,9 +218,11 @@ final class ZoneEditorModel {
     private func follow(_ id: DeletionID) {
         purgeWatcher?.cancel()
         let deletions = deletions
+        // The offer this watcher belongs to: a different offer on screen later is not its to change.
+        let offerID = offer?.id
         purgeWatcher = Task { [weak self] in
             for await state in deletions.updates(for: id) {
-                guard let self, self.offer != nil else { return }
+                guard let self, !Task.isCancelled, let offerID, self.offer?.id == offerID else { return }
                 switch state {
                 case let .pending(phone): self.offer?.outcome = .pending(phone: phone)
                 case let .confirmed(phone, hub): self.offer?.outcome = .confirmed(phone: phone, hub: hub)

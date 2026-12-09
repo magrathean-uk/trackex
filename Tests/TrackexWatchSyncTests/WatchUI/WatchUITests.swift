@@ -112,10 +112,16 @@ import TrackexWatchSync
 
     @Test func handoverCountsEveryPointNotYetAcknowledged() {
         let last = now.addingTimeInterval(-3_600)
-        #expect(WatchCaption.handover(waiting: 73, last: last, now: now).hasPrefix("73 waiting · last "))
-        #expect(WatchCaption.handover(waiting: 0, last: last, now: now).hasPrefix("All handed over · "))
-        #expect(WatchCaption.handover(waiting: 0, last: nil, now: now) == "Never handed over")
+        #expect(WatchCaption.handover(waiting: 73, last: last, now: now)?.hasPrefix("73 waiting · last ") == true)
+        #expect(WatchCaption.handover(waiting: 0, last: last, now: now)?.hasPrefix("All handed over · ") == true)
         #expect(WatchCaption.handover(waiting: 4, last: nil, now: now) == "4 waiting · none handed over")
+    }
+
+    /// B10: with nothing waiting and no hand-over yet there is nothing to report, so there is no line. "Never
+    /// handed over" read as a fault, and the extra line pushed the button below the fold on a 41 mm watch.
+    @Test func noHandoverLineUntilThereIsOneToReport() {
+        #expect(WatchCaption.handover(waiting: 0, last: nil, now: now) == nil)
+        #expect(WatchCaption.handover(waiting: 0, unsaved: false, last: nil, now: now) == nil)
     }
 
     /// Issue 83: after a handover the durable queue is empty, then a write fails and recent fixes are only in memory.
@@ -123,10 +129,10 @@ import TrackexWatchSync
     @Test func unsavedFixesWithholdTheAllHandedOverCaption() {
         let last = now.addingTimeInterval(-600)
         let failed = WatchCaption.handover(waiting: 0, unsaved: true, last: last, now: now)
-        #expect(!failed.hasPrefix("All handed over") && failed == "Recent points not saved yet")
+        #expect(failed?.hasPrefix("All handed over") == false && failed == "Recent points not saved yet")
         #expect(WatchCaption.handover(waiting: 3, unsaved: true, last: last, now: now) == failed)
-        #expect(WatchCaption.handover(waiting: 3, unsaved: false, last: last, now: now).hasPrefix("3 waiting · last "))
-        #expect(WatchCaption.handover(waiting: 0, unsaved: false, last: now, now: now).hasPrefix("All handed over · "))
+        #expect(WatchCaption.handover(waiting: 3, unsaved: false, last: last, now: now)?.hasPrefix("3 waiting · last ") == true)
+        #expect(WatchCaption.handover(waiting: 0, unsaved: false, last: now, now: now)?.hasPrefix("All handed over · ") == true)
     }
 
     // MARK: Complication restart

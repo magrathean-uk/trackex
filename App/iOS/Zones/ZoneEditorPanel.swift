@@ -45,6 +45,8 @@ extension ZoneEditorView {
         .padding(.bottom, MagraSpace.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // The Zones map is always dark, so the panel floating on it is too.
+        .environment(\.colorScheme, .dark)
         .padding(.horizontal, MagraSpace.s)
         .padding(.bottom, MagraSpace.s)
         .accessibilityElement(children: .contain)

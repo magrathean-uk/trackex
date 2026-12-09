@@ -40,6 +40,9 @@ public final class ImportPreviews {
     private var healthTask: Task<HealthImportPlan, any Error>?
     private var fileTask: Task<Void, Never>?
 
+    /// The most file bytes previewed together: every preview holds its parsed points until Import or Cancel.
+    public static let maximumCombinedBytes = 50_000_000
+
     public init() {}
 
     /// Reads what a Health import would add now. A preview with no routes is shown only with `offerEmpty`
@@ -103,11 +106,19 @@ public final class ImportPreviews {
         fileChecking = "Checking files"
         fileTask = Task {
             var seen: Set<StoredPointKey> = []
+            var previewedBytes = 0
             for url in urls {
                 if Task.isCancelled { break }
                 let scoped = url.startAccessingSecurityScopedResource()
                 fileChecking = "Checking \(url.lastPathComponent)"
                 do {
+                    // Every preview keeps its parsed points until Import or Cancel, so the files read together
+                    // are capped in size. An unreadable size counts as zero: the read itself then reports it.
+                    let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    guard previewedBytes + size <= Self.maximumCombinedBytes else {
+                        throw GPXImportError.combinedTooLarge(limitMegabytes: Self.maximumCombinedBytes / 1_000_000)
+                    }
+                    previewedBytes += size
                     let plan = try await GPXImporter(sink: sink).prepare(
                         at: url, fileID: url.lastPathComponent, previewer: previewer, seen: &seen)
                     files.append(FilePreview(title: url.lastPathComponent, plan: plan))
