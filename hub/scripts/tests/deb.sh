@@ -98,9 +98,18 @@ out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" invite --qr)"
 [ "$out" = "$(printf 'runuser -u trackex-hub --\nreal invite --qr')" ] || fail "root invite not run as trackex-hub: $out"
 out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" --config /etc/trackex-hub/config.toml init --advertise-host hub.lan)"
 [ "$out" = "real --config /etc/trackex-hub/config.toml init --advertise-host hub.lan" ] || fail "root init not run as root: $out"
+# A root init under a strict umask still writes a config the service user can read (P3), and a
+# command run as the service user keeps the caller's directory for relative paths (P4).
+printf '#!/bin/sh\necho "real $* $(umask) $(pwd)"\n' > "$tmp/real"
+mkdir "$tmp/cwd"
+out="$(cd "$tmp/cwd" && umask 077 && PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" init --advertise-host hub.lan)"
+[ "$out" = "real init --advertise-host hub.lan 0022 $tmp/cwd" ] || fail "root init keeps a strict umask: $out"
+out="$(cd "$tmp/cwd" && PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" backup --out backups)"
+[ "$out" = "$(printf 'runuser -u trackex-hub --\nreal backup --out backups %s %s' "$(umask)" "$tmp/cwd")" ] \
+  || fail "root backup does not resolve relative paths against the caller's directory: $out"
 printf '#!/bin/sh\necho 1000\n' > "$tmp/bin/id"
 out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" status)"
-[ "$out" = "real status" ] || fail "non-root status changed user: $out"
+[ "$out" = "real status $(umask) $PWD" ] || fail "non-root status changed user: $out"
 pass "wrapper runs commands as the service user"
 
 # 5. Argument checks happen before any docker or build step.
