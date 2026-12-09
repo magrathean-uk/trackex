@@ -1441,7 +1441,17 @@ impl Witness {
                 .iter()
                 .position(|record| record_hash(record) == prepare_hash)
         }) {
-            return Ok((local.expect("matched above"), index));
+            let journal = local.expect("matched above");
+            // A parseable journal is trusted only once its prefix proves the reserved predecessor.
+            let prefix = serde_json::to_vec(&Journal {
+                version: journal.version,
+                records: journal.records[..index].to_vec(),
+            })
+            .map_err(err)?;
+            verify_journal(Some(&activation.previous), Some(&prefix))
+                .map_err(|held| err(format!("activation predecessor held: {held:?}")))?;
+            self.check_activation_store(activation, prepare, &journal.records[..=index])?;
+            return Ok((journal, index));
         }
         // Interrupted before the journal prepare: the predecessor chain may need the store.
         let mut journal = self
@@ -1449,9 +1459,36 @@ impl Witness {
             .map_err(|e| err(format!("activation journal held: {e}")))?
             .0;
         journal.records.push(prepare.clone());
+        self.check_activation_store(activation, prepare, &journal.records)?;
         self.write_journal(&journal)?;
         let index = journal.records.len() - 1;
         Ok((journal, index))
+    }
+
+    /// The full replay record store check for an activation: every replica must match the
+    /// verified chain up to the reserved prepare (and the commit that settles it), and a record of
+    /// the history's identity outside that chain is newer evidence the reservation does not
+    /// cover, so it holds before the active image is replaced.
+    fn check_activation_store(
+        &self,
+        activation: &Activation,
+        prepare: &Record,
+        chain: &[Record],
+    ) -> Result<()> {
+        let Some(root) = &self.records else {
+            return Ok(());
+        };
+        let mut records = chain.to_vec();
+        records.push(committed(prepare));
+        super::records::check_store(
+            root,
+            &activation.previous,
+            &Journal {
+                version: 1,
+                records,
+            },
+        )
+        .map_err(|e| err(format!("activation journal held: {e}")))
     }
 
     /// Apply caller-authorised changes in one SQLite transaction. The caller must not perform

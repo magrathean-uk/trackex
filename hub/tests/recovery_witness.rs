@@ -775,3 +775,85 @@ fn accepted_input_delta_is_linked_private_and_retried() {
     assert!(load_input_delta(&root, &head, &journal, "input-1").is_err());
     assert!(w.accept_input(&mut f.db, &root, "input-1", &batch).is_err());
 }
+
+/// An enrolled history with one revision whose restore activation was reserved and then
+/// interrupted before publication. Returns the deltas root, the active database and the journal.
+fn interrupted_activation(f: &mut Fixture) -> (PathBuf, PathBuf, PathBuf) {
+    let deltas = f.root.join("deltas");
+    fs::create_dir(&deltas).unwrap();
+    fs::set_permissions(&deltas, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut witness = f.lock().with_records(&deltas).unwrap();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    witness
+        .issue(&mut f.db, |tx| {
+            tx.execute(
+                "INSERT INTO deleted_keys VALUES ('synthetic',11,'phone')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let staged = staged_copy(f);
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    drop(std::mem::replace(
+        &mut f.db,
+        Connection::open_in_memory().unwrap(),
+    ));
+    drop(witness);
+    (
+        deltas,
+        f.journal.join("db.sqlite"),
+        f.journal.join("journal.json"),
+    )
+}
+
+fn resume_leaves_the_database(f: &Fixture, deltas: &std::path::Path, live: &std::path::Path) {
+    let before = fs::read(live).unwrap();
+    let reopened = Connection::open(live).unwrap();
+    let mut resumed = Witness::lock(&f.authority, &f.journal, &reopened)
+        .unwrap()
+        .with_records(deltas)
+        .unwrap();
+    assert!(resumed.resume_activation(reopened).is_err());
+    drop(resumed);
+    assert_eq!(
+        fs::read(live).unwrap(),
+        before,
+        "the active database was replaced"
+    );
+}
+
+/// HUB-06 (check 1209-3b): a parseable working journal that holds the reserved prepare must have
+/// its prefix verified against the reserved predecessor before the active image is replaced.
+#[test]
+fn resume_verifies_the_journal_prefix_before_replacing_the_database() {
+    let mut f = Fixture::new();
+    let (deltas, live, journal) = interrupted_activation(&mut f);
+    let mut parsed: Journal = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let before_prepare = parsed.records.len() - 2;
+    let digest = &mut parsed.records[before_prepare].digest;
+    *digest = if digest.starts_with('0') {
+        "1".repeat(digest.len())
+    } else {
+        "0".repeat(digest.len())
+    };
+    write(journal, &parsed);
+    resume_leaves_the_database(&f, &deltas, &live);
+}
+
+/// HUB-06 (check 1209-3b): with the working journal lost, resume must run the full replay record
+/// store check, so surviving history newer than the old reservation holds before the active image
+/// is replaced.
+#[test]
+fn resume_without_a_journal_holds_on_newer_replay_records() {
+    let mut f = Fixture::new();
+    let (deltas, live, journal) = interrupted_activation(&mut f);
+    let parsed: Journal = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let mut newer: Record = parsed.records.last().unwrap().clone();
+    newer.revision = 99;
+    newer.state = RecordState::Committed;
+    let name = deltas.join("records").join(record_hash(&newer));
+    write(name, &newer);
+    fs::remove_file(&journal).unwrap();
+    resume_leaves_the_database(&f, &deltas, &live);
+}
