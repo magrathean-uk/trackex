@@ -23,6 +23,22 @@ import TrackexCore
         #expect(model.phase == .failed(reason.mapCaption))
     }
 
+    /// U-F1: `MapRoot.init` builds a throwaway model on every re-render; it must not take the store's one
+    /// observer slot from the live model.
+    @Test func aDiscardedModelDoesNotStealTheRecoveryObserver() async throws {
+        let reason = RouteTileRecoveryHold.recoveryInProgress
+        let history = MapStubHistory(levels: [MapSimplification.coarsest: bigHistory(days: 3, vertices: 20)])
+        let tiles = StubTiles(RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .unverified))
+        let live = MapModel(history: history, zones: nil, tiles: tiles)
+        await live.load()
+        do { _ = MapModel(history: history, zones: nil, tiles: tiles) }
+
+        tiles.reportHold(reason)
+        for _ in 0..<50 where live.recoveryHold == nil { await Task.yield() }
+
+        #expect(live.recoveryHold == reason)
+    }
+
     /// H4: a refresh that only reports a newer revision of the same recovery keeps the drawn history.
     @Test func aRevisionAdvanceKeepsDrawnHistory() async {
         let managed = RouteTileRefresh(

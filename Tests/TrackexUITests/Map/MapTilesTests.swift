@@ -31,6 +31,13 @@ final class StubTiles: RouteTileProviding, @unchecked Sendable {
     func trimMemory() { trims.withLock { $0 += 1 } }
     func checkDeletions() async -> Bool { deletionsAllow.withLock { $0 } }
     func noteHubDays(_ days: Set<LocalDay>) async { notedDays.withLock { $0.append(days) } }
+    /// One slot, as `RouteTileStore`: a later registration replaces the earlier one.
+    let observer = Mutex<(@Sendable (RouteTileRecoveryHold) -> Void)?>(nil)
+    func observeRecoveryHolds(_ observer: @escaping @Sendable (RouteTileRecoveryHold) -> Void) {
+        self.observer.withLock { $0 = observer }
+    }
+    /// What the store does when a tile request finds a recovery hold.
+    func reportHold(_ reason: RouteTileRecoveryHold) { observer.withLock { $0 }?(reason) }
 }
 
 /// One long line per day, `vertices` vertices each.
