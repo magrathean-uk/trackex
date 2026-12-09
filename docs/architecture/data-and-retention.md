@@ -37,7 +37,7 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Day routes, day summaries and map tiles built from the points | Rebuilt whenever a day changes; they hold nothing the points do not |
 | Deleted keys: install identifier, time and source of each deleted point, no coordinates | Kept, so the same point uploaded again is dropped |
 | Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
-| Unused invitations, hashed | Until used or expired |
+| Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
 | The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
 | Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |

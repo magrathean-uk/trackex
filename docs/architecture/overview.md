@@ -35,7 +35,7 @@ How the two decide who records is in [Watch handover](watch-handover.md).
 - Accepts uploads as GeoJSON batches with Trackex extensions, and keeps the first copy of each point (a point is identified by install, time and source).
 - Builds simplified day routes and map tiles from the points, so a history of millions of points still draws quickly.
 - Pairs phones with single-use invitations shown as a QR code, issues each phone its own bearer token, and pins its own self-signed certificate on the phone.
-- Ships as a PyPI package (`pipx install trackex-hub`), a Mac menu-bar app, Debian packages and a Docker kit. All of them run the same binary. See [the hub guides](../hub/README.md).
+- Ships as a PyPI package (`pipx install trackex-hub`), a Mac menu-bar app, Debian packages and a Docker kit. All of them run the same `trackex-hub` program, built from the same source. See [the hub guides](../hub/README.md).
 
 ## Data flow for one point
 
