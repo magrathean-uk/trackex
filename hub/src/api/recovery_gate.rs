@@ -633,7 +633,7 @@ pub(crate) async fn admit_request(
         }
     }
 
-    let _serial = gate.inner.serial.lock().await;
+    let serial = Arc::clone(&gate.inner.serial).lock_owned().await;
     let database = match pre_admit(&gate, &api, request.headers(), is_pair).await {
         Ok(database) => database,
         Err(error) => return error.into_response(),
@@ -730,19 +730,19 @@ pub(crate) async fn admit_request(
     let mut response = next.run(request).await;
     if (is_pair || credential_action.is_some()) && response.status().is_success() {
         // Raise the independent credential record while the witness lock is still held, so a
-        // volume rollback straight after this change is held at the next start.
-        let (database, authority, head) = (
-            gate.inner.database.clone(),
-            gate.inner.authority.clone(),
-            admission.head(),
-        );
+        // volume rollback straight after this change is held at the next start. The blocking
+        // task owns the request serial and the admission (its witness lock), so a cancelled
+        // request cannot release them while the write is still running.
+        let (database, authority) = (gate.inner.database.clone(), gate.inner.authority.clone());
+        let held_admission = Arc::clone(&admission);
         let raised = tokio::task::spawn_blocking(move || {
+            let _held = (serial, &held_admission);
             let conn = Connection::open_with_flags(
                 &database,
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| e.to_string())?;
-            crate::recovery::credentials::check(&authority, &conn, &head)
+            crate::recovery::credentials::check(&authority, &conn, &held_admission.head())
         })
         .await
         .map_err(|e| e.to_string())
@@ -751,6 +751,12 @@ pub(crate) async fn admit_request(
             crate::api::log_stderr(&format!(
                 "trackex-hub: credential record not raised: {error}"
             ));
+            // A pairing or revocation the record does not cover could come back after a volume
+            // rollback, so it is not acknowledged. A rotation changes no retired count, so the
+            // record does not cover it either way and the new bearer is still returned.
+            if credential_action != Some("rotate") {
+                return held("the credential change could not be recorded independently");
+            }
         }
     }
     if is_receipt(&path) {

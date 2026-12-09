@@ -452,13 +452,12 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
                 )?),
             };
             match &invocation.command {
-                Command::Revoke { device_id } => {
-                    revoke(&config, device_id)?;
-                    if let (Some(recovery), Some(lock)) = (&config.recovery, &_lock) {
-                        raise_credentials(&config, recovery, lock);
+                Command::Revoke { device_id } => match (&config.recovery, &_lock) {
+                    (Some(recovery), Some(lock)) => {
+                        managed_revoke(&config, recovery, lock, device_id)
                     }
-                    Ok(())
-                }
+                    _ => revoke(&config, device_id),
+                },
                 _ => devices(&config),
             }
         }
@@ -1601,35 +1600,53 @@ fn lock_grants(
     }
 }
 
-/// Raises a managed hub's independent credential record after a revocation, under the lock the
-/// revocation took ([`crate::recovery::credentials`]). A failure only warns: the revocation stands
-/// and the hub raises the record when it next admits a request.
-fn raise_credentials(config: &Config, recovery: &crate::config::RecoveryConfig, lock: &GrantLock) {
-    let result = (|| -> Result<(), String> {
-        let mut conn = open_existing(&config.database).map_err(|e| e.0)?;
-        let owned;
-        let witness = match lock {
-            GrantLock::Witness { _held } => _held,
-            _ => {
-                owned = crate::recovery::witness::Witness::lock(
-                    &recovery.authority,
-                    &recovery.journal,
-                    &conn,
-                )
-                .and_then(|witness| witness.with_records(&recovery.deltas))
-                .map_err(|e| e.to_string())?;
-                &owned
-            }
-        };
-        let head = witness.read(&mut conn).map_err(|e| e.to_string())?;
-        crate::recovery::credentials::check(&recovery.authority, &conn, &head)
-    })();
-    if let Err(error) = result {
-        eprintln!(
-            "trackex-hub: credential record not raised ({error}); the hub raises it when it next \
-             admits a request"
-        );
-    }
+/// A managed `revoke` under the lock [`lock_grants`] took. The database must first prove against
+/// the configured authority: a config naming another authority would take a witness lock the
+/// serving hub never holds and raise a record no admission reads (issue 271). The independent
+/// credential record ([`crate::recovery::credentials`]) must be usable before the revocation
+/// commits, and is raised after it; a failure there exits non-zero, since a volume rollback could
+/// revive the device until the hub raises the record at its next admission.
+fn managed_revoke(
+    config: &Config,
+    recovery: &crate::config::RecoveryConfig,
+    lock: &GrantLock,
+    device_id: &str,
+) -> Result<(), CliError> {
+    let mut conn = open_existing(&config.database)?;
+    let owned;
+    let witness = match lock {
+        GrantLock::Witness { _held } => _held,
+        _ => {
+            owned = crate::recovery::witness::Witness::lock(
+                &recovery.authority,
+                &recovery.journal,
+                &conn,
+            )
+            .and_then(|witness| witness.with_records(&recovery.deltas))
+            .map_err(|e| CliError(format!("recovery witness unavailable: {e}")))?;
+            &owned
+        }
+    };
+    let head = witness.read(&mut conn).map_err(|e| {
+        CliError(format!(
+            "the database does not prove against the configured recovery authority {} ({e}); \
+             nothing was revoked. Check that the config names the serving hub's authority",
+            recovery.authority.display()
+        ))
+    })?;
+    crate::recovery::credentials::check(&recovery.authority, &conn, &head).map_err(|e| {
+        CliError(format!(
+            "the independent credential record cannot be raised ({e}); nothing was revoked"
+        ))
+    })?;
+    revoke(config, device_id)?;
+    crate::recovery::credentials::check(&recovery.authority, &conn, &head).map_err(|e| {
+        CliError(format!(
+            "{device_id} is revoked, but the independent credential record was not raised \
+             ({e}); the hub raises it when it next admits a request, and until then a volume \
+             rollback could revive the device"
+        ))
+    })
 }
 
 fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {

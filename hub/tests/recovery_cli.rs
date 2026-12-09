@@ -262,3 +262,57 @@ fn fresh_enrolment_refuses_a_replay_root_that_holds_a_history() {
     fs::DirBuilder::new().mode(0o700).create(&deltas).unwrap();
     recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
 }
+
+fn synthetic_phone(conn: &Connection) -> [u8; 32] {
+    let bearer = hub::auth::token::sha256(b"synthetic bearer");
+    conn.execute(
+        "INSERT INTO devices (device_id, name, bearer_hash, created_ms, expires_ms, max_expires_ms)
+         VALUES ('phone', 'Synthetic phone', ?1, 0, 100, 200)",
+        [&bearer[..]],
+    )
+    .unwrap();
+    bearer
+}
+
+/// HUB-03 (check 1209-3b): a managed revoke whose credential record cannot be raised must not
+/// report success; it is refused before the revocation commits.
+#[test]
+fn managed_revoke_fails_when_the_credential_record_cannot_be_raised() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = ManagedConfig::new();
+    let conn = Connection::open(&fixture.database).unwrap();
+    let bearer = synthetic_phone(&conn);
+    let authority = fixture
+        .database
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("authority");
+    let record = authority.join(hub::recovery::credentials::FILE);
+    fs::write(&record, b"not a record").unwrap();
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(fixture.run(&["revoke", "phone"]).is_err());
+    assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+}
+
+/// Issue 271: a managed revoke while the hub serves must prove the database against the
+/// configured authority before it revokes; an authority that is not the serving one is refused.
+#[test]
+fn managed_revoke_refuses_an_authority_that_is_not_the_serving_one() {
+    let fixture = ManagedConfig::new();
+    let conn = Connection::open(&fixture.database).unwrap();
+    let bearer = synthetic_phone(&conn);
+    let root = fixture.database.parent().unwrap().parent().unwrap();
+    let authority = root.join("authority");
+    let other = root.join("other-authority");
+    fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
+    let text = fs::read_to_string(&fixture.config).unwrap();
+    let text = text.replace(&format!("{authority:?}"), &format!("{other:?}"));
+    fs::write(&fixture.config, text).unwrap();
+    let serving = cli::lock_database(&fixture.database).unwrap();
+    assert!(fixture.run(&["revoke", "phone"]).is_err());
+    assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    drop(serving);
+}

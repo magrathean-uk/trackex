@@ -20,9 +20,14 @@ use super::TrustedHead;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 /// File name in the authority root.
 pub const FILE: &str = "credentials.json";
+
+/// Test hook run just before the record is written; an error stands for a failed write.
+#[doc(hidden)]
+pub static BEFORE_WRITE: Mutex<Option<fn() -> Result<(), String>>> = Mutex::new(None);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -92,5 +97,9 @@ pub fn check(authority: &Path, conn: &Connection, head: &TrustedHead) -> Result<
         retired: current,
     };
     let bytes = serde_json::to_vec(&record).map_err(|e| e.to_string())?;
+    let hook = *BEFORE_WRITE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(hook) = hook {
+        hook()?;
+    }
     super::witness::publish(authority, FILE, &bytes).map_err(|e| e.to_string())
 }
