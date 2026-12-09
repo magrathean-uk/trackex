@@ -208,3 +208,47 @@ fn offline_commands_recover_a_stale_working_copy_without_changing_the_backup() {
     ).unwrap();
     assert_eq!(restored_state, (1, 2, 1));
 }
+
+/// HUB-12: after the database volume and the authority are lost, fresh enrolment refuses the
+/// surviving replay root of the previous hub instead of starting a new history in it, and
+/// creates no database.
+#[test]
+fn fresh_enrolment_refuses_a_replay_root_that_holds_a_history() {
+    let temp = Scratch(std::env::temp_dir().join(format!(
+        "trackex-fresh-used-{}",
+        hub::auth::token::new_uuid()
+    )));
+    let root = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(temp.0.file_name().unwrap());
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let authority = root.join("authority");
+    let journal = root.join("journal");
+    let deltas = root.join("deltas");
+    for path in [&authority, &journal, &deltas] {
+        fs::DirBuilder::new().mode(0o700).create(path).unwrap();
+    }
+    let config = root.join("config.toml");
+    let database = journal.join("db.sqlite");
+    fs::write(&config, format!(
+        "bind = '127.0.0.1:8443'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
+    )).unwrap();
+    recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
+
+    // The database volume (database and working journal) and the authority are gone.
+    for dir in [&journal, &authority] {
+        fs::remove_dir_all(dir).unwrap();
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let refused = recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]);
+    assert!(
+        refused.is_err(),
+        "fresh enrolment reused a replay root that holds a history"
+    );
+    assert!(!database.exists(), "a refused enrolment left a database");
+
+    // A genuinely new hub with an empty replay root still enrols.
+    fs::remove_dir_all(&deltas).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&deltas).unwrap();
+    recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
+}

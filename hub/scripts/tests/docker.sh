@@ -5,7 +5,8 @@
 # Usage: docker.sh          static checks and the entrypoint against a stub binary; the compose
 #                           checks need the docker CLI (skipped without it), not a daemon
 #        docker.sh --live   also builds the image, starts it with compose published on 127.0.0.1
-#                           only, checks health, status, invite and the published address, checks
+#                           only, checks health, status, invite, the published address and a
+#                           connection from the host to the published port, checks
 #                           that a public publish address is refused, then removes the project,
 #                           its volume and its image
 set -euo pipefail
@@ -43,7 +44,19 @@ stub="$tmp/hub"
 cat > "$stub" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
-case "$*" in *" init "*) : > "$2" ;; esac
+# init as the hub writes it (`--config <file> init --port <port> --advertise-host <host>`): it
+# binds a loopback advertised host itself (in a container, the container's own loopback) and
+# all interfaces of the family for an address the container does not hold.
+case "$*" in *" init "*)
+  host="$7"
+  case "$host" in
+    127.*) bind="$host:$5" ;;
+    ::1 | 0:0:0:0:0:0:0:1) bind="[$host]:$5" ;;
+    *:*) bind="[::]:$5" ;;
+    *) bind="0.0.0.0:$5" ;;
+  esac
+  printf 'bind = "%s"\nlan = true\nadvertise_host = "%s"\n' "$bind" "$host" > "$2" ;;
+esac
 EOF
 chmod +x "$stub"
 run_entry() { # <publish> [args...]; prints the exit code, the stub log goes to $tmp/log
@@ -73,6 +86,11 @@ for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.
   want="$(printf -- '--config %s init --port 8443 --advertise-host %s\n--config %s serve' \
     "$tmp/config.toml" "$host" "$tmp/config.toml")"
   [ "$(cat "$tmp/log")" = "$want" ] || fail "publish $allowed: unexpected calls: $(cat "$tmp/log")"
+  # The published port reaches the container's network address, so it listens on all of them.
+  case "$host" in *:*) any="[::]:8443" ;; *) any="0.0.0.0:8443" ;; esac
+  grep -qxF "bind = \"$any\"" "$tmp/config.toml" \
+    || fail "publish $allowed: hub not listening on all interfaces: $(grep '^bind' "$tmp/config.toml")"
+  grep -qxF "advertise_host = \"$host\"" "$tmp/config.toml" || fail "publish $allowed: advertise_host changed"
 done
 rm -f "$tmp/config.toml"
 code="$(ADVERTISE=hub.lan PORT=9443 run_entry 192.168.1.20)"
@@ -167,7 +185,11 @@ grep -q '"hub_url"' < <("${live[@]}" exec -T hub trackex-hub invite) || fail "in
 bindings="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$("${live[@]}" ps -q hub)")"
 [[ "$bindings" == *"\"HostIp\":\"127.0.0.1\""* && "$bindings" != *'"HostIp":""'* && "$bindings" != *'0.0.0.0'* ]] \
   || fail "port not bound to 127.0.0.1 only: $bindings"
-pass "image runs healthy on 127.0.0.1:$port as a non-root user; status and invite work"
+# From the host, through the published port: status and the healthcheck run inside the container,
+# where the hub's own loopback answers even when the published port reaches nothing (HUB-01).
+code="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$port/healthz" || true)"
+[ "$code" = 200 ] || fail "published port https://127.0.0.1:$port/healthz answered '$code' from the host"
+pass "image runs healthy on 127.0.0.1:$port as a non-root user; status, invite and the published port work"
 
 set +e
 TRACKEX_PUBLISH_ADDRESS=0.0.0.0 "${live[@]}" run --rm --no-deps -T hub >/dev/null 2>"$tmp/err"
