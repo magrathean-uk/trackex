@@ -250,6 +250,50 @@ pub(crate) fn chain_to_head(
     Ok((journal, bytes))
 }
 
+/// The records directory's device, inode and modification time, or `None` when it is absent.
+pub(crate) type Stamp = (u64, u64, i64, i64);
+
+pub(crate) fn store_stamp(deltas: &Path) -> Result<Option<Stamp>> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = records_dir(deltas, false)? else {
+        return Ok(None);
+    };
+    let m = fs::symlink_metadata(&dir).map_err(err)?;
+    Ok(Some((m.dev(), m.ino(), m.mtime(), m.mtime_nsec())))
+}
+
+/// [`check_store`] for a serving cache: reads only the names not yet in `covered` (each must hash
+/// to its name) and holds on one of the head's identity that `chain` (the verified chain's record
+/// hashes) lacks. Names that pass are added to `covered`.
+pub(crate) fn check_new_records(
+    deltas: &Path,
+    head: &TrustedHead,
+    chain: &HashSet<String>,
+    covered: &mut HashSet<String>,
+) -> Result<()> {
+    let Some(dir) = records_dir(deltas, false)? else {
+        return Ok(());
+    };
+    for entry in fs::read_dir(&dir).map_err(err)? {
+        let name = entry.map_err(err)?.file_name();
+        let Some(name) = name.to_str() else {
+            return Err("unexpected file in the replay record store".into());
+        };
+        if name.starts_with('.') || covered.contains(name) {
+            continue;
+        }
+        let record = read_record(&dir, name)?;
+        if record.identity == head.identity && !chain.contains(name) {
+            return Err(format!(
+                "replay record at revision {} is beyond or beside the authority head at revision {}",
+                record.revision, head.revision
+            ));
+        }
+        covered.insert(name.to_owned());
+    }
+    Ok(())
+}
+
 /// Hold when the store holds a malformed or tampered record (every replica is read and must hash
 /// to its name and equal the chain's record of that name), or a record of the head's identity
 /// that the verified `chain` does not contain: published history the trusted head does not cover.

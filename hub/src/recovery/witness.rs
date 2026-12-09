@@ -16,6 +16,7 @@ use crate::store::migrations::{self, DigestRule};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
@@ -171,6 +172,8 @@ pub struct Witness {
 #[derive(Default)]
 pub struct ProofCache {
     memo: Mutex<Memo>,
+    /// The replay record store check for the verified chain ([`Witness::check_records`]).
+    store: Mutex<Option<StoreMemo>>,
     full_scans: AtomicU64,
     verifications: AtomicU64,
 }
@@ -186,6 +189,17 @@ struct VerifiedJournal {
     bytes: Vec<u8>,
     journal: Journal,
     tip: ChainTip,
+}
+
+/// What the serving cache knows about the replay record store: the verified chain it was checked
+/// against with that chain's record hashes, the names already read and covered, and the store
+/// directory stamp after which nothing needs reading again (`None` until the stamp has settled).
+struct StoreMemo {
+    journal: Arc<VerifiedJournal>,
+    chain: HashSet<String>,
+    covered: HashSet<String>,
+    stamp: Option<super::records::Stamp>,
+    outcome: std::result::Result<(), String>,
 }
 
 #[derive(Clone)]
@@ -470,7 +484,66 @@ impl Witness {
                 state,
             })
         })();
-        proved.map_err(|e| err(format!("admission held: {e:?}")))
+        let proved = proved.map_err(|e| err(format!("admission held: {e:?}")))?;
+        self.check_records(&proved.head, &proved.journal)
+            .map_err(|e| err(format!("admission held: {e}")))?;
+        Ok(proved)
+    }
+
+    /// Hold when the replay record store proves history the settled head does not cover: a
+    /// database volume restored together with its authority to an earlier checkpoint agrees
+    /// with itself, but the surviving store still holds the later records. Uncached, every
+    /// replica is checked; through the serving cache only new names are read, and nothing at
+    /// all while the chain and the store directory are unchanged.
+    fn check_records(
+        &self,
+        head: &TrustedHead,
+        journal: &Arc<VerifiedJournal>,
+    ) -> std::result::Result<(), String> {
+        let Some(root) = &self.records else {
+            return Ok(());
+        };
+        let Some(cache) = &self.cache else {
+            return super::records::check_store(root, head, &journal.journal);
+        };
+        let stamp = super::records::store_stamp(root)?;
+        let mut guard = cache.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |memo: &StoreMemo| {
+            Arc::ptr_eq(&memo.journal, journal) || memo.journal.bytes == journal.bytes
+        };
+        if let Some(memo) = guard.as_ref()
+            && same(memo)
+            && memo.stamp.is_some()
+            && memo.stamp == stamp
+        {
+            return memo.outcome.clone();
+        }
+        // Covered names stay covered only while the chain grows by appending.
+        let reused = guard.take().and_then(|mut memo| {
+            if !same(&memo) {
+                let appended = appended_records(&memo.journal.bytes, &journal.bytes)?;
+                memo.chain.extend(appended.iter().map(record_hash));
+            }
+            memo.journal = Arc::clone(journal);
+            Some(memo)
+        });
+        let mut memo = reused.unwrap_or_else(|| StoreMemo {
+            journal: Arc::clone(journal),
+            chain: journal.journal.records.iter().map(record_hash).collect(),
+            covered: HashSet::new(),
+            stamp: None,
+            outcome: Ok(()),
+        });
+        let outcome = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
+        // A stamp from the last moments may share its timestamp tick with a record published
+        // right after the listing, so it is reused only once it is older than any such tick.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        memo.stamp = stamp.filter(|s| now.saturating_sub(s.2) >= 2);
+        memo.outcome = outcome.clone();
+        *guard = Some(memo);
+        outcome
     }
 
     /// Whether the replay record store at `deltas` already holds records of some history, which
