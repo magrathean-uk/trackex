@@ -162,7 +162,7 @@ done
 status="$("${live[@]}" exec -T hub trackex-hub status)"
 [[ "$status" == *'"lan":true'* && "$status" == *'"running":true'* ]] || fail "status: $status"
 [[ "$status" == *"\"hub_url\":\"https://127.0.0.1:$port\""* ]] || fail "hub_url not the publish address: $status"
-"${live[@]}" exec -T hub trackex-hub invite | grep -q '"hub_url"' || fail "invite printed no invitation"
+grep -q '"hub_url"' < <("${live[@]}" exec -T hub trackex-hub invite) || fail "invite printed no invitation"
 [ "$("${live[@]}" exec -T hub id -u)" != 0 ] || fail "hub runs as root"
 bindings="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$("${live[@]}" ps -q hub)")"
 [[ "$bindings" == *"\"HostIp\":\"127.0.0.1\""* && "$bindings" != *'"HostIp":""'* && "$bindings" != *'0.0.0.0'* ]] \

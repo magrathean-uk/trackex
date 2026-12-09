@@ -87,7 +87,7 @@ trap 'rm -rf "$work"' EXIT
 # a rejected notarisation) is left to release-macos.sh, which fails with its own message.
 mac_missing=""
 if [ -z "$identity" ] \
-  && ! security find-identity -v -p codesigning 2>/dev/null | grep -q '"Developer ID Application: '; then
+  && ! grep -q '"Developer ID Application: ' < <(security find-identity -v -p codesigning 2>/dev/null); then
   mac_missing="no Developer ID Application certificate in the keychain"
 elif ! xcrun notarytool history --keychain-profile "$profile" --output-format json >/dev/null 2>&1; then
   mac_missing="no notary keychain profile \"$profile\""
