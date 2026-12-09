@@ -24,3 +24,31 @@ routes exists at that zoom (mostly first sight of a tile not loaded yet).
 The after build also prefetches one level each way (321 keys loaded against 147-154). Draw time per tile is
 unchanged by design (the look and the stroking stay; M5 and M8 take that on); what fell is the number of
 repaints and the main-actor share.
+
+## Part 2: look and cost (M1, M5, M7, M8)
+
+Same replay, same machine class, 9 Dec 2026, release build. "Before" is the base of part 2 (5f7ce2a, part 1's
+after); "after" is feat/map-smooth-2. Strokes count every `strokePath` of both route renderers. The sweep runs the
+tile phase again on fresh tiles for each most-segments-per-path value (`TRACKEX_MAP_SMOOTH_BATCHES=8,64,512,0`,
+0 being one path per stroke and visit bucket). Draw counts differ between rows because cheaper draws let the
+stand-in draw more often between settles; compare time per draw.
+
+| phase | build | tile draws | tile draw ms | ms per draw | strokes | local draws | local draw ms | blank |
+|---|---|---|---|---|---|---|---|---|
+| tiles | before (batches of 8, halo always, additive) | 209 | 7,073 | 33.8 | about 80,000 (not counted) | 138 | 1 | 28 |
+| tiles | after, batches of 8 | 207 | 4,452 | 21.5 | 79,608 | 138 | 2 | 28 |
+| tiles | after, batches of 64 | 232 | 1,656 | 7.1 | 12,291 | 138 | 2 | 32 |
+| tiles | after, batches of 512 (chosen) | 261 | 1,149 | 4.4 | 3,913 | 138 | 3 | 39 |
+| tiles | after, one path per stroke | 259 | 1,474 | 5.7 | 2,923 | 138 | 2 | 36 |
+| local | before (tiles held: whole coarsest history stroked) | - | - | - | - | 145 | 174 | - |
+| local | after (tiles held: today and pending only, M1) | - | - | - | 6 | 145 | 1 | - |
+
+Findings. Batches of 8 existed because stacked repeats in one path cost seconds on the 20M bench; with repeats
+merged into weights (payload v2, and the stand-in merges as the hub does) a path holds few stacked segments, and
+512 segments a path is the cheapest: 4.4 ms a draw against 33.8 before, strokes down about 20 times. One path per
+stroke is close but slower (a long path's scanline edge list grows), so `RouteTileGeometry.defaultSegmentsPerPath`
+is 512, which still bounds a pile of unmerged repeats from an older hub. The "after, batches of 8" row isolates
+the rest: no halo pass at overview (M7), four visit buckets instead of three visits, normal blending: 4,452 ms
+against 7,073. The local row is M1: with tiles held back above the local budget nothing of the history is stroked
+locally any more. Blank first-sight draws rise with the draw count (more draws before the first load lands), not
+per draw. Phone numbers still to be confirmed on a device.

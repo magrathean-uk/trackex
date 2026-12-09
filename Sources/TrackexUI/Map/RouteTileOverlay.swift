@@ -107,7 +107,7 @@ enum RouteTileGeometry {
     /// a path holds few stacked segments, and the map smoothness bench (docs/perf/map-smooth-bench.md) measured
     /// fewer, larger paths as cheaper; `defaultSegmentsPerPath` is its pick. The bench sets other values here.
     static let segmentsPerPath = Atomic<Int>(defaultSegmentsPerPath)
-    static let defaultSegmentsPerPath = 8
+    static let defaultSegmentsPerPath = 512
     static var maxSegmentsPerPath: Int { segmentsPerPath.load(ordering: .relaxed) }
 
     /// As `path` (with `mapRect` already padded), split by stroke (speed band and visits, from the payload v2
