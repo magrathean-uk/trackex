@@ -121,3 +121,27 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         #expect(!kept.contains { set.contains($0.coordinate) })
     }
 }
+
+@Suite struct ZonesUnknownTests {
+    @Test func nothingIsPublishedBeforeTheZonesWereSetOnce() async throws {
+        let sent = Sent()
+        let p = PhoneContextPublisher(send: { try await sent.record($0) })
+        await #expect(throws: PhoneContextPublisher.ZonesUnknown.self) { try await p.publish() }
+        await #expect(throws: PhoneContextPublisher.ZonesUnknown.self) {
+            try await p.setAck(WatchAck(installID: install, ackedSeq: 4))
+        }
+        await #expect(throws: PhoneContextPublisher.ZonesUnknown.self) { try await p.launch(zones: nil) }
+        #expect(await sent.contexts.isEmpty)
+        // The held ack goes out with the first publish after a successful zone read.
+        let context = try await p.launch(zones: [])
+        #expect(context.zones.isEmpty && context.ack?.ackedSeq == 4)
+        #expect(await sent.contexts.count == 1)
+    }
+
+    @Test func zonesGivenAtInitCountAsKnown() async throws {
+        let sent = Sent()
+        let p = makePublisher(sent, zones: [])
+        _ = try await p.publish()
+        #expect(await sent.contexts.count == 1)
+    }
+}

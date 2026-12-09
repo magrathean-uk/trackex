@@ -205,7 +205,7 @@ import TrackexStore
         receiver.deliver(.batch(Data("{}".utf8)))
         receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
         receiver.finishInbox()
-        await receiver.run(zones: nil)
+        await receiver.run(zones: [])
         #expect(try await store.pendingPoints() == h.expected(watchTrack(0..<3)))
         let transfers = log.events.filter { $0.kind == .transfer }
         #expect(transfers.map { $0.fields["committed"] } == [.bool(false), .bool(true)])
@@ -224,7 +224,7 @@ import TrackexStore
         let batch = try await h.seal(watchTrack(0..<3))
         receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
         receiver.finishInbox()
-        await receiver.run(zones: nil)
+        await receiver.run(zones: [])
         let received = try #require(log.events.first { $0.kind == .transfer })
         #expect(received.fields["app_state"] == .string("not_running"))
         #expect(received.fields["timestamps"] == .string("1781604000000,1781604001000,1781604002000"))
@@ -243,7 +243,7 @@ import TrackexStore
         clock.set(Date(timeIntervalSince1970: 1_781_604_012))
         receiver.deliver(.presencePing(ping))
         receiver.finishInbox()
-        await receiver.run(zones: nil)
+        await receiver.run(zones: [])
         #expect(h.link.sent.count == 2)
         #expect(h.link.last?.heartbeatAt == Date(timeIntervalSince1970: 1_781_604_012))
         let lines = log.events.filter { $0.fields["direction"] == .string("presence_ping") }
