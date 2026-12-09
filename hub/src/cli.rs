@@ -418,6 +418,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         && !matches!(
             &invocation.command,
             Command::Serve
+                | Command::Status
                 | Command::Invite { .. }
                 | Command::Devices
                 | Command::Revoke { .. }
@@ -1995,7 +1996,10 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
     let running =
         std::net::TcpStream::connect_timeout(&probe_address(config.bind), Duration::from_secs(1))
             .is_ok();
-    let (schema_version, devices_active) = if config.database.exists() {
+    // A managed database is opened only under the witness lock: status (the container
+    // healthcheck) reports the listener and TLS and leaves it alone.
+    let (schema_version, devices_active) = if config.recovery.is_none() && config.database.exists()
+    {
         let conn = Connection::open_with_flags(
             &config.database,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
