@@ -188,13 +188,27 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     public var revision: Int { content.withLock { $0.revision } }
 
+    /// Bench and test seam: receives each invalidation (nil: the whole overlay) instead of MapKit.
+    let invalidationHook = Mutex<(@Sendable (MKMapRect?) -> Void)?>(nil)
+
+    /// Marks `rect` (nil: everything) for drawing again.
+    func invalidate(_ rect: MKMapRect?) {
+        MapPerf.noteInvalidation(full: rect == nil)
+        if let hook = invalidationHook.withLock({ $0 }) { return hook(rect) }
+        if let rect { setNeedsDisplay(rect) } else { setNeedsDisplay() }
+    }
+
     /// Turns tile drawing on or off and replaces the clip circles; redraws everything.
     public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int) {
         content.withLock { $0 = Content(enabled: enabled, clipCircles: clipCircles, revision: revision) }
-        setNeedsDisplay()
+        invalidate(nil)
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        MapPerf.measure(.tileDraw) { drawTiles(mapRect, zoomScale: zoomScale, in: context) }
+    }
+
+    private func drawTiles(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
         guard content.enabled else { return }
         let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
@@ -246,10 +260,12 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         guard !keys.isEmpty else { return }
         let tiles = self.tiles
         Task.detached(priority: .utility) { [weak self] in
-            await tiles.load(keys) { [weak self] changed in
-                guard let renderer = self else { return }
-                let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-                Task { @MainActor in renderer.setNeedsDisplay(area) }
+            await MapPerf.measure(.tileLoad) {
+                await tiles.load(keys) { [weak self] changed in
+                    guard let renderer = self else { return }
+                    let area = changed.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                    Task { @MainActor in renderer.invalidate(area) }
+                }
             }
             self?.scheduleRetry(keys)
         }
@@ -269,7 +285,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
             guard let self else { return }
             self.retrying.withLock { $0.subtract(partial) }
             let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-            await MainActor.run { self.setNeedsDisplay(area) }
+            await MainActor.run { self.invalidate(area) }
         }
     }
 }

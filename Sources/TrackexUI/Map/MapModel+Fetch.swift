@@ -9,6 +9,10 @@ extension MapModel {
     }
 
     func accept(_ value: HistoryValue<TrackSet>, at level: Int) {
+        MapPerf.measure(.mainPrep) { acceptNow(value, at: level) }
+    }
+
+    private func acceptNow(_ value: HistoryValue<TrackSet>, at level: Int) {
         let previous = drawn[level]
         loaded[level] = value
         redraw(level)

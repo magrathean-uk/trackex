@@ -123,13 +123,27 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
 
     public var revision: Int { content.withLock { $0.revision } }
 
+    /// Bench and test seam: receives each invalidation (nil: the whole overlay) instead of MapKit.
+    let invalidationHook = Mutex<(@Sendable (MKMapRect?) -> Void)?>(nil)
+
+    /// Marks `rect` (nil: everything) for drawing again.
+    func invalidate(_ rect: MKMapRect?) {
+        MapPerf.noteInvalidation(full: rect == nil)
+        if let hook = invalidationHook.withLock({ $0 }) { return hook(rect) }
+        if let rect { setNeedsDisplay(rect) } else { setNeedsDisplay() }
+    }
+
     /// Replaces what is drawn and redraws every tile.
     public func show(_ next: GlowOverlayContent) {
         content.withLock { $0 = next }
-        setNeedsDisplay()
+        invalidate(nil)
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        MapPerf.measure(.localDraw) { drawLines(mapRect, zoomScale: zoomScale, in: context) }
+    }
+
+    private func drawLines(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
         let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
         let margin = Double(lineWidth * 3)

@@ -155,7 +155,7 @@ extension MapModel {
     /// Opens the day of the line under a tap, if there is one.
     @discardableResult
     public func open(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
-        let day = tappedDay(at: coordinate, toleranceMetres: toleranceMetres)
+        let day = MapPerf.measure(.mainPrep) { tappedDay(at: coordinate, toleranceMetres: toleranceMetres) }
         if let day { openedDay = day }
         return day
     }
