@@ -164,7 +164,7 @@ import Testing
         #expect(notice.contains("Copyright (C) 2026 Magrathean UK Ltd"))
         #expect(TrackexLegal.copyrightLine == "\u{00A9} 2026 Magrathean UK Ltd")
         #expect(notice.contains("Trackex is licensed under \(TrackexLegal.spdx)"))
-        #expect(TrackexLegal.sourceCodeURL.scheme == "mailto")
-        #expect(notice.contains(TrackexLegal.sourceCodeURL.absoluteString.dropFirst("mailto:".count).prefix { $0 != "?" }))
+        #expect(TrackexLegal.sourceCodeURL.scheme == "https")
+        #expect(notice.contains(TrackexLegal.sourceCodeURL.absoluteString))
     }
 }

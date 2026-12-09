@@ -4,11 +4,9 @@ Copyright (C) 2026 Magrathean UK Ltd
 Trackex is licensed under AGPL-3.0-only (see LICENSE).
 
 Source code
-The hub's complete corresponding source is published in a public repository
-when the public hub package is released; each release names the commit it was
-built from. Until the app's source is public too, the complete corresponding
-source of any Trackex build you received is available on request from
-contact+trackex@magrathean.uk, at no charge beyond the cost of providing it.
+The complete corresponding source of the app and the hub is published in the
+public repository https://github.com/magrathean-uk/trackex; each release names
+the commit it was built from.
 
 Code from other projects
 Code copied into this repository keeps a "Source: <donor>" header naming one

@@ -232,7 +232,7 @@ struct SettingsRoot: View {
                 .accessibilityIdentifier("settings.support")
             SettingsDivider()
             SettingsRow(symbol: "doc", title: "Source code", value: nil) { openURL(TrackexLegal.sourceCodeURL) }
-                .accessibilityHint("Writes an email asking for the source code")
+                .accessibilityHint("Opens the source code repository in Safari")
                 .accessibilityIdentifier("settings.sourceCode")
         }
     }
