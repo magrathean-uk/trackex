@@ -75,7 +75,7 @@ public enum TrackexRoute {
         min(1, max(base, visitBucketAlphas[visitBucket(max(1, visits))]))
     }
 
-    /// The most the halos add over the map, however many overlap: they are summed (`plusLighter`) in a
+    /// The most the halos add over the map, however many overlap: they pile up (source-over, band order) in a
     /// layer of their own that is laid on the map at this alpha, so a busy centre never turns white. A single
     /// halo keeps its alpha (`haloLayerAlpha`).
     public static let haloCeiling: CGFloat = 0.5

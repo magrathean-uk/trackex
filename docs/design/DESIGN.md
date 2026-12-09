@@ -68,7 +68,7 @@ Custom floating surfaces (Day bar, Day details button and Zones controls) use `M
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on the filled amber action |
 | `trackexActionInk` | `TrackexActionInk` | `#804400` / `#FFC681` (light / dark) | plain action labels on neutral surfaces |
 | `onErrorFill` | `OnErrorFill` | `#FFFFFF` / `#17100A` (light / dark) | text and glyphs on a filled error action |
-| `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` like every band: core in normal blending, halo summed under the halo ceiling ("Route blending and width") |
+| `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` like every band: core in normal blending, halo in its own layer under the halo ceiling ("Route blending and width") |
 | `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
 | `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
 | `statusOK` | `StatusOK` | `#5FD49B` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
@@ -103,7 +103,7 @@ Rules for the all-time map, local lines and hub tiles alike (B4, M8; 9 Dec 2026)
 
 - **Cores blend normally, in a fixed order.** Unknown speed first, then the bands slow to fast, so the faster band is on top where routes cross; within a band the dimmer visit bucket first. The order holds across tile edges (every drawn tile's cores are drawn band by band).
 - **Visits set brightness within a band.** Visits fall into four buckets, 1, 2 to 3, 4 to 9 and 10 or more, with core alpha 0.6, 0.75, 0.9 and 1 (`TrackexRoute.visitBucketAlphas`). Lines of one band stacked any number of times reach that band's colour and never pass it. Tiles take visits from the segment weight; local lines from `visits`, and repeated local lines also compound towards the band colour.
-- **Only the halo is additive, under a ceiling.** Halos are summed (`plusLighter`) in a layer of their own laid on the map at `TrackexRoute.haloCeiling` (0.5). A single halo keeps its alpha (core x 0.4); a pile of them never goes past half white, and the cores on top keep their hue. Before this the sample city centre turned into a white knot.
+- **Halos pile up under a ceiling.** Halos are drawn in band order in a layer of their own laid on the map at `TrackexRoute.haloCeiling` (0.5). A single halo keeps its alpha (core x 0.4); a pile of them saturates to its band's colour at half strength and never goes white. Before this the sample city centre turned into a white knot; a halo-only additive sum (tried first, as the review suggested) still clamped stacked halos to a grey fringe around the commute, so the halos pile up source-over inside the layer and only the layer's ceiling bounds them.
 - **Constant on-screen width by zoom tier** (M7, A3; `TrackexRoute.allTimeStroke`, MapKit zoom): overview below 11, 1.5 pt core and no halo; region 11 to below 13, 2 pt core with a 2.5x halo; city 13 and up, 2.5 pt core with a 3x halo. Below zoom 11 a phone shows about 25 km or more across, labels are town and road names, and a 5 to 7.5 pt halo merges neighbouring routes into a band that covers their glyphs; the thin core alone keeps names readable. The Day route keeps its 2.5 pt core and 3x halo.
 
 The [colour study](mockups/speed-study.html) shows the crossing at one visit, at 10 or more, overzoomed and at overview.

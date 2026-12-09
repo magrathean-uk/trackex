@@ -12,7 +12,7 @@ figure canvas { display: block; width: 100%; height: 240px; }
 .protan { filter:url(#p); } .deutan { filter:url(#d); } .tritan { filter:url(#t); }
 .comparison { margin-top: 24px; }
 .crossing { width: 100%; background: var(--mapBackdrop); border-radius: var(--radiusCard); }
-.crossing g { isolation: isolate; } .crossing path { fill: none; } .crossing .halo path { mix-blend-mode: screen; }
+.crossing g { isolation: isolate; } .crossing path { fill: none; }
 .metrics { display: flex; justify-content: space-between; color: var(--textSecondary); }
 </style></head><body><main>
 <a href="index.html" class="t-label">Design index</a><h1 class="t-pageTitle">Route colours</h1>
@@ -23,7 +23,7 @@ figure canvas { display: block; width: 100%; height: 240px; }
 <filter id="t" color-interpolation-filters="linearRGB"><feColorMatrix values="1.255528 -.076749 -.178779 0 0 -.078411 .930809 .147602 0 0 .004733 .691367 .3039 0 0 0 0 0 1 0"/></filter>
 </defs></svg>
 <div class="grid" id="samples"></div><section class="comparison"><h2 class="t-section">Repeat visits and crossings</h2>
-<p class="t-label c-secondary">Walk, cycle and drive at a shared crossing. Halos add up in their own layer laid at 0.5 at most; cores blend normally, slow to fast, so the fastest route keeps its hue on top. Visits brighten a core up to its band colour (buckets 1, 2-3, 4-9, 10+: 0.6, 0.75, 0.9, 1). Overview (below MapKit zoom 11) draws a 1.5 pt core and no halo.</p>
+<p class="t-label c-secondary">Walk, cycle and drive at a shared crossing. Halos pile up in band order in their own layer laid at 0.5 at most; cores blend normally, slow to fast, so the fastest route keeps its hue on top. Visits brighten a core up to its band colour (buckets 1, 2-3, 4-9, 10+: 0.6, 0.75, 0.9, 1). Overview (below MapKit zoom 11) draws a 1.5 pt core and no halo.</p>
 <div class="grid" id="crossings"></div></section>
 <script>
 const views = [['Original',''],['Protanopia','protan'],['Deuteranopia','deutan'],['Tritanopia','tritan']];
@@ -48,7 +48,7 @@ figure canvas { display: block; width: 100%; height: 240px; }
 .protan { filter:url(#p); } .deutan { filter:url(#d); } .tritan { filter:url(#t); }
 .comparison { margin-top: 24px; }
 .crossing { width: 100%; background: var(--mapBackdrop); border-radius: var(--radiusCard); }
-.crossing g { isolation: isolate; } .crossing path { fill: none; } .crossing .halo path { mix-blend-mode: screen; }
+.crossing g { isolation: isolate; } .crossing path { fill: none; }
 .metrics { display: flex; justify-content: space-between; color: var(--textSecondary); }
 </style></head><body><main>
 <a href="index.html" class="t-label">Design index</a><h1 class="t-pageTitle">Route colours</h1>
@@ -59,7 +59,7 @@ figure canvas { display: block; width: 100%; height: 240px; }
 <filter id="t" color-interpolation-filters="linearRGB"><feColorMatrix values="1.255528 -.076749 -.178779 0 0 -.078411 .930809 .147602 0 0 .004733 .691367 .3039 0 0 0 0 0 1 0"/></filter>
 </defs></svg>
 <div class="grid" id="samples"></div><section class="comparison"><h2 class="t-section">Repeat visits and crossings</h2>
-<p class="t-label c-secondary">Walk, cycle and drive at a shared crossing. Halos add up in their own layer laid at 0.5 at most; cores blend normally, slow to fast, so the fastest route keeps its hue on top. Visits brighten a core up to its band colour (buckets 1, 2-3, 4-9, 10+: 0.6, 0.75, 0.9, 1). Overview (below MapKit zoom 11) draws a 1.5 pt core and no halo.</p>
+<p class="t-label c-secondary">Walk, cycle and drive at a shared crossing. Halos pile up in band order in their own layer laid at 0.5 at most; cores blend normally, slow to fast, so the fastest route keeps its hue on top. Visits brighten a core up to its band colour (buckets 1, 2-3, 4-9, 10+: 0.6, 0.75, 0.9, 1). Overview (below MapKit zoom 11) draws a 1.5 pt core and no halo.</p>
 <div class="grid" id="crossings"></div></section>
 <script>
 const views = [['Original',''],['Protanopia','protan'],['Deuteranopia','deutan'],['Tritanopia','tritan']];

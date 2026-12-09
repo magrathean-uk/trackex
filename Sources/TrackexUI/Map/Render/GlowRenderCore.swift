@@ -6,7 +6,7 @@ import TrackexCore
 ///
 /// Every clip circle is cut out of the context before anything is drawn, so no pixel inside a zone
 /// or deleted area is lit at any simplification level. Each line is stroked on its own path and
-/// two lines are never joined. Halos blend additively under a ceiling; cores blend normally in band order,
+/// two lines are never joined. Halos pile up in their own layer under a ceiling; cores blend normally in band order,
 /// so overlapping routes keep their hue and brightness grows with `visits` up to the band's colour.
 ///
 /// A tile costs what it shows, not what the history holds (after Tesatlas's route tiles): only the
@@ -24,6 +24,11 @@ public struct GlowRenderCore: GlowRendering {
         self.haloWidth = haloWidth
     }
 
+    /// Draws `tracks` with the glow. Blending (B4, M8): the halos pile up in a layer of their own laid on the
+    /// map at `TrackexRoute.haloCeiling` (`haloLayer`), so a pile of halos never turns white; the cores are drawn
+    /// over it with normal blending in `TrackexRoute.drawRank` order (unknown speed, then slow to fast, the faster
+    /// band on top), so where routes overlap the top route keeps its hue and repeated lines of one band brighten
+    /// only up to that band's colour.
     public func draw(
         _ tracks: [DayTrack],
         in context: CGContext,
@@ -63,6 +68,7 @@ public struct GlowRenderCore: GlowRendering {
             }
         }
         guard !strokes.isEmpty else { return }
+        strokes.sort(by: Stroke.drawsBefore)
         if haloWidth > 0 {
             Self.haloLayer(in: context) {
                 for item in strokes {
@@ -72,7 +78,7 @@ public struct GlowRenderCore: GlowRendering {
             }
         }
         context.setBlendMode(.normal)
-        for item in strokes.sorted(by: Stroke.drawsBefore) {
+        for item in strokes {
             stroke(item.path, width: style.lineWidth, colour: item.colour, alpha: item.alpha, in: context)
         }
     }
@@ -92,15 +98,17 @@ public struct GlowRenderCore: GlowRendering {
         }
     }
 
-    /// Runs `body` (halo strokes) in a transparency layer that sums what it draws and is laid on the context
-    /// at `TrackexRoute.haloCeiling` with normal blending: the glow and the route tiles both use it.
+    /// Runs `body` (halo strokes) in a transparency layer laid on the context at `TrackexRoute.haloCeiling`: the
+    /// glow and the route tiles both use it. Inside it the halos pile up source-over in band order, so a stack
+    /// of one band's halos saturates to that band's colour, never to white (the additive sum did: the sample
+    /// city's stacked commute wore a grey fringe), and the layer's alpha is the most any pile adds to the map.
     public static func haloLayer(in context: CGContext, _ body: () -> Void) {
         context.saveGState()
         context.setBlendMode(.normal)
         context.setAlpha(TrackexRoute.haloCeiling)
         context.beginTransparencyLayer(auxiliaryInfo: nil)
         context.setAlpha(1)
-        context.setBlendMode(.plusLighter)
+        context.setBlendMode(.normal)
         body()
         context.endTransparencyLayer()
         context.restoreGState()
