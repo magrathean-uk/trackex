@@ -182,7 +182,8 @@ struct ZoneEditorView: View {
                         .font(TrackexType.caption)
                         .foregroundStyle(MagraColor.text)
                         .multilineTextAlignment(.center)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        // The height cap: the caption stops growing at the first accessibility size (B2).
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                         .padding(.horizontal, MagraSpace.m)
                         .padding(.vertical, MagraSpace.xs)
