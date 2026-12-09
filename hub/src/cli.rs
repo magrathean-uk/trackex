@@ -1504,6 +1504,7 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     };
     backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
+    crate::store::scrub_logged(store.conn());
     let after = migrations::version(store.conn())?;
     println!(
         "applied {} migration(s); schema version {after}",
@@ -2125,6 +2126,7 @@ fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryG
     let state = ApiState::new(database.clone());
     if recovery.is_none() {
         state.nudge_warmer(Vec::new());
+        state.scrub_in_background();
     }
     app_configured(state, database, recovery)
 }

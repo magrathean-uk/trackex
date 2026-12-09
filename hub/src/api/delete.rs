@@ -118,6 +118,7 @@ pub async fn day(
                     .delete_day_authorised(store.conn_mut(), &operation_id, &date, &authorisation)
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                crate::store::truncate_wal(store.conn());
                 Ok(receipt)
             })
             .await?;
@@ -179,6 +180,7 @@ pub async fn area(
                     )
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                crate::store::truncate_wal(store.conn());
                 Ok(receipt)
             })
             .await?;
@@ -259,6 +261,7 @@ async fn with_delete_transaction<T: Send + 'static>(
             }
             let result = delete(&tx)?;
             tx.commit()?;
+            crate::store::truncate_wal(store.conn());
             Ok(Some(result))
         })
         .await?

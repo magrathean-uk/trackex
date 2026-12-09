@@ -800,7 +800,7 @@ fn store_deleted_points_leave_no_coordinates_in_the_file() {
 }
 
 #[test]
-fn store_open_scrubs_residue_left_by_an_older_hub_once() {
+fn store_scrub_clears_residue_left_by_an_older_hub_once() {
     let db = TempDb::new("scrub");
     {
         // An older hub: migrated, then a point deleted without secure delete.
@@ -813,12 +813,16 @@ fn store_open_scrubs_residue_left_by_an_older_hub_once() {
     }
     assert!(carvable(&db.0), "fixture must start with residue");
     let store = Store::open(&db.0).unwrap();
+    // Opening never runs the rewrite, so readiness does not wait for it on a large database.
+    assert!(store::scrub_pending(store.conn()).unwrap());
+    assert!(store::scrub_once(store.conn()).unwrap());
     let auto_vacuum: i64 = store
         .conn()
         .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
         .unwrap();
     // 2 is INCREMENTAL: the persisted mark that the one-off scrub has run.
     assert_eq!(auto_vacuum, 2);
+    assert!(!store::scrub_once(store.conn()).unwrap());
     drop(store);
     assert!(
         !carvable(&db.0),
@@ -935,4 +939,12 @@ fn store_upgrade_drops_watch_geometry_built_before_the_gap_rule() {
         .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
         .unwrap();
     assert_eq!(tiles, 0);
+}
+
+/// S1: a database this hub creates needs no one-off rewrite at a later start.
+#[test]
+fn store_new_database_needs_no_scrub() {
+    let db = TempDb::new("scrub-new");
+    let store = Store::open(&db.0).unwrap();
+    assert!(!store::scrub_pending(store.conn()).unwrap());
 }

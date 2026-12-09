@@ -228,7 +228,7 @@ pub(super) fn migrate(config: &Config) -> Result<(), CliError> {
     }
     // Offline and under every lock: the one rewrite that clears what an older hub deleted
     // without secure delete. It changes no row, so the witnessed digest and marker stand.
-    crate::store::scrub_once(&conn);
+    crate::store::scrub_logged(&conn);
     Ok(())
 }
 

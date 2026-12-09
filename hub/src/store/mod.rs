@@ -74,6 +74,13 @@ impl Store {
         // Set first, so two processes opening a new database at once wait instead of failing
         // with SQLITE_BUSY while one of them switches it to WAL.
         conn.busy_timeout(Duration::from_secs(5))?;
+        // A new file starts in the mode that marks the one-off rewrite of [`scrub_once`] as done;
+        // the mode only takes before anything (the switch to WAL included) is written. An
+        // existing file is rewritten off the serving path ([`scrub_logged`]), never here.
+        let tables: i64 = conn.query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))?;
+        if tables == 0 {
+            conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        }
         let mode: String =
             conn.pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
@@ -87,7 +94,6 @@ impl Store {
         conn.pragma_update(None, "synchronous", "FULL")?;
         scrub_deletes(&conn)?;
         migrations::migrate(&mut conn)?;
-        scrub_once(&conn);
         Ok(Self { conn })
     }
 
@@ -112,27 +118,59 @@ pub fn scrub_deletes(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Rewrites a database that an older hub wrote without secure delete, once, so coordinates it
-/// deleted are gone from the free pages too. The persisted `auto_vacuum` mode records that the
-/// rewrite has run: switching it from NONE takes a full VACUUM, and every database this function
-/// has rewritten (or created) is INCREMENTAL. Nothing ever runs an incremental vacuum; freed pages
-/// are already zeroed by [`scrub_deletes`]. Best effort: a failed VACUUM (a full disk, another
-/// process holding the database) rolls back, leaves the mode at NONE and is retried at the next
-/// open, and the hub serves meanwhile.
-pub(crate) fn scrub_once(conn: &Connection) {
-    let result = (|| -> rusqlite::Result<()> {
-        let mode: i64 = conn.pragma_query_value(None, "auto_vacuum", |row| row.get(0))?;
-        if mode != 0 {
-            return Ok(());
+/// Checkpoints the WAL into the database and truncates it to nothing, so the frames of rows a
+/// delete has just removed do not linger in it. Called after a delete commits; a reader still on
+/// an older snapshot can hold the checkpoint back, so it waits on the busy timeout and tries
+/// again before it logs that the frames stay until the next checkpoint.
+pub fn truncate_wal(conn: &Connection) {
+    let mut outcome = String::new();
+    for _ in 0..3 {
+        match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+            row.get::<_, i64>(0)
+        }) {
+            Ok(0) => return,
+            Ok(_) => outcome = "a reader held it".to_owned(),
+            Err(e) => outcome = e.to_string(),
         }
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        conn.execute_batch("VACUUM")
-    })();
-    if let Err(e) = result {
-        eprintln!(
+    }
+    eprintln!(
+        "trackex-hub: could not clear deleted history from the write-ahead log ({outcome}); \
+         it goes at the next checkpoint"
+    );
+}
+
+/// True while the one-off rewrite of [`scrub_once`] has not run on this database.
+pub fn scrub_pending(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(conn.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))? == 0)
+}
+
+/// Rewrites a database that an older hub wrote without secure delete, once, so coordinates it
+/// deleted are gone from the free pages too, then truncates the WAL the rewrite went through.
+/// The persisted `auto_vacuum` mode records that the rewrite has run: switching it from NONE
+/// takes a full VACUUM, and every database this function has rewritten (or created) is
+/// INCREMENTAL. Nothing ever runs an incremental vacuum; freed pages are already zeroed by
+/// [`scrub_deletes`]. Returns whether it rewrote the file. A failed VACUUM (a full disk, another
+/// process holding the database) rolls back and leaves the mode at NONE, so the next start
+/// retries it; serving hubs run it in the background ([`scrub_logged`]).
+pub fn scrub_once(conn: &Connection) -> rusqlite::Result<bool> {
+    if !scrub_pending(conn)? {
+        return Ok(false);
+    }
+    conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+    conn.execute_batch("VACUUM")?;
+    truncate_wal(conn);
+    Ok(true)
+}
+
+/// [`scrub_once`] with its outcome logged.
+pub fn scrub_logged(conn: &Connection) {
+    match scrub_once(conn) {
+        Ok(false) => {}
+        Ok(true) => eprintln!("trackex-hub: rewrote the database to clear deleted history"),
+        Err(e) => eprintln!(
             "trackex-hub: could not rewrite the database to clear deleted history ({e}); \
              retrying at the next start"
-        );
+        ),
     }
 }
 
