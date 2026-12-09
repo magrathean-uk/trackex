@@ -10,7 +10,7 @@ The iPhone app, the Watch app and the hub share one version number of three part
 | Hub | `version` in `hub/Cargo.toml` | `trackex-hub --version`, the `version` field of `trackex-hub status`, `RELEASE.txt` in each release, and the package file names |
 | Source | A git tag `v<version>`, for example `v1.0.0` | `git tag` in the repository |
 
-Each version is described in [CHANGELOG.md](../../CHANGELOG.md) and in the release notes in this folder.
+1.0.0 is described in [CHANGELOG.md](../../CHANGELOG.md); later versions have release notes in this folder, starting with [1.0.2](release-notes-1.0.2.md), which also covers 1.0.1.
 
 Worked example, checking the hub version on the hub computer:
 

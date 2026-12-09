@@ -15,6 +15,8 @@ The iPhone records whenever it is with you. The Apple Watch records only when th
 
 While the Watch is armed or tracking, the button is **Stop**.
 
+If a permission stops the Watch from recording, the label shows the problem instead of Armed or Tracking: "Location off" (allow location in Settings), "Location limited" (choose Always for background tracking) or "Precise off" (turn on Precise Location).
+
 ## The background session and the icon on the watch face
 
 To take over without you touching it, the Watch app keeps a background location session open from the moment it is armed. watchOS shows the Trackex icon at the top of the watch face while that session runs. This is expected: it means the Watch is ready to take over. Tap **Stop** on the Watch to end the session; the icon goes away and the Watch will not record until you turn tracking on again.

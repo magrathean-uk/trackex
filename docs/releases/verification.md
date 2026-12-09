@@ -6,7 +6,7 @@ The iPhone and Watch apps come from the App Store. Apple signs and checks them; 
 
 ## What a hub release contains
 
-Each hub release is one set of files, all with the version in their names:
+Each hub release is one set of files. The packages carry the version in their names:
 
 | File | What it is |
 | --- | --- |
@@ -26,7 +26,7 @@ Each hub release is one set of files, all with the version in their names:
 | --- | --- | --- |
 | `SHA256SUMS` | The file you have is the file in the release, byte for byte | Who made the release: `SHA256SUMS` is not signed, so anyone who could replace the files could replace it too |
 | Developer ID signature, notarisation and stapled ticket on the DMG and the Mac app | Apple has checked the Mac app and it is unchanged since it was signed | Anything about the other packages |
-| `RELEASE.txt` and `NOTICE` name the source commit | Which commit to read or build | That the binaries were built from it: nothing in the release proves that |
+| `RELEASE.txt` names the source commit | Which commit to read or build | That the binaries were built from it: nothing in the release proves that |
 
 Not provided: no GPG or other signature on `SHA256SUMS`, the `.deb` packages, the wheels or the Docker image, and no signed apt repository. If you need more assurance than a checksum, build the hub from the tagged source yourself ([Build from source](../reference/build-from-source.md)).
 
@@ -87,7 +87,7 @@ The DMG and the app inside it are signed with a Developer ID Application certifi
    spctl -a -vv -t open --context context:primary-signature Trackex-Hub-1.0.2.dmg
    ```
 
-   The output starts with `accepted` and includes `source=Notarized Developer ID`.
+   The output starts with the file name followed by `: accepted`, and includes `source=Notarized Developer ID`.
 
 2. Check the stapled ticket (needs the Xcode command line tools):
 
@@ -105,7 +105,7 @@ The DMG and the app inside it are signed with a Developer ID Application certifi
    spctl -a -vv -t exec "/Applications/Trackex Hub.app"
    ```
 
-   Again the output starts with `accepted` and includes `source=Notarized Developer ID`.
+   Again the output says `: accepted` after the path and includes `source=Notarized Developer ID`.
 
 ## Check the source commit
 
@@ -118,7 +118,7 @@ built: <UTC build time>
 status: complete
 ```
 
-`status: complete` means every package, including the Mac DMG, was built. In a clone of the repository, `git rev-parse v1.0.2^{commit}` prints the commit the version tag points at; it should equal the `commit:` line.
+`status: complete` means every package, including the Mac DMG, was built. Use the `commit:` line to find the source the release names, and the version tag `v<version>` in the repository for the released source.
 
 ## Report a problem
 

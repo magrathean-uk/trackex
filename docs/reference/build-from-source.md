@@ -12,7 +12,7 @@ If you only want to run a hub, you do not need to build anything: install it fro
 | The iPhone and Watch apps | A Mac with Xcode 27.2, XcodeGen and SwiftLint |
 | The whole gate | Both of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks` and Python 3. `shellcheck` and the Docker CLI are used when present |
 
-Every script in `scripts/` writes its build output under `$CLEAN_DEV_BUILDS/trackex` and refuses to run without that variable. Set it once per shell to any folder you like:
+The build, test and lint scripts in `scripts/` write their output under `$CLEAN_DEV_BUILDS/trackex` and refuse to run without that variable. Set it once per shell to any folder you like:
 
 ```sh
 export CLEAN_DEV_BUILDS="$HOME/trackex-builds"
@@ -111,7 +111,8 @@ The gate runs every check below, carries on past a failure, and exits non-zero i
 | `contract` | Every API fixture matches its schema |
 | `appstore` | App Store readiness: `Info.plist` keys, purpose strings, privacy manifests, version, entitlements |
 | `legal`, `legal-test` | Third-party licence files are up to date |
-| `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker`, `hub-macos-package` | Hub packaging scripts, in their static modes |
+| `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker` | Hub packaging scripts, in their static modes (no containers) |
+| `hub-macos-package` | Builds the Mac hub app and DMG, without starting the service |
 
 The advisory lookup needs the network. Without it, set `TRACKEX_AUDIT_OFFLINE=1`; the step then skips the lookup with a warning.
 

@@ -14,7 +14,7 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 | Deletion records (which day, area or import you deleted) | The same database | Kept, so that a late upload or a cached reply never brings deleted points back |
 | The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked or the phone pairs again |
 | Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app |
-| Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded |
+| Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
 
 Points inside a zone are dropped as they are recorded, so they are never stored.
 
@@ -24,6 +24,7 @@ Points inside a zone are dropped as they are recorded, so they are never stored.
 | --- | --- |
 | Points recorded while the iPhone was absent | Until the iPhone acknowledges the batch they were sent in |
 | Zones, received from the iPhone | Replaced each time the iPhone sends them |
+| Diagnostic log, which includes location details for the fixes the Watch kept | On the Watch; never uploaded automatically |
 
 The Watch never uploads to the hub.
 
@@ -36,16 +37,18 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Every uploaded point: time, coordinates, altitude, accuracy, speed, direction, source and an install identifier | Until you delete it |
 | Day routes, day summaries and map tiles built from the points | Rebuilt whenever a day changes; they hold nothing the points do not |
 | Deleted keys: install identifier, time and source of each deleted point, no coordinates | Kept, so the same point uploaded again is dropped |
+| Watch gaps: install identifier and time of each fix the Watch dropped inside a zone, no position | Kept, so the route is never drawn across the zone |
 | Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
 | Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
 | The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
 | Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |
-| Backups you make with `trackex-hub backup --out <dir>` | Wherever you put them, until you delete them |
+| Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them |
+| With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
 
 The database is not encrypted at rest. See the [security model](security-model.md).
 
-The hub's log has one line per request: the route, the status and the first 8 characters of a device id. No coordinates, bodies, tokens or codes. Where the log goes and how long it is kept depends on the install: the systemd journal, the Mac app or Docker's log driver.
+The hub's log has one line per `/v1/` request: the method, the route, the status, any error code, the duration and the first 8 characters of a device id. No coordinates, bodies, tokens or codes. Where the log goes and how long it is kept depends on the install: the systemd journal, the Mac app or Docker's log driver.
 
 ## Deleting data
 

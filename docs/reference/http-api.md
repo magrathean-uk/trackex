@@ -1,6 +1,6 @@
 # HTTP API
 
-The hub's HTTP API is version 1. The full contract, with every rule, limit and error code, is [docs/api/hub-v1.md](../api/hub-v1.md); each request and reply body has a JSON Schema in [docs/api/schemas/](../api/schemas/). This page is a map of that contract, not a copy of it. Where they differ, the contract wins.
+The hub's HTTP API is version 1. The full contract, with every rule, limit and error code, is [docs/api/hub-v1.md](../api/hub-v1.md); the JSON bodies have JSON Schemas in [docs/api/schemas/](../api/schemas/); the binary tile format is described in the contract itself. This page is a map of that contract, not a copy of it. Where they differ, the contract wins.
 
 You do not need the API to use Trackex: the app is the only client. It is documented so that you can audit what the app and hub exchange, test a hub, or write a tool of your own against your own hub.
 
@@ -55,7 +55,7 @@ Run these on the hub computer.
    It prints one JSON line. The fields that matter here are `hub_url` and `tls_pin`:
 
    ```text
-   {"version":"1.0.2", ... ,"hub_url":"https://192.0.2.10:8443","lan":true,"running":true, ... ,"tls_pin":"9f2c0000000000000000000000000000000000000000000000000000000000f0d1", ...}
+   {"version":"1.0.2", ... ,"hub_url":"https://192.0.2.10:8443","lan":true,"running":true, ... ,"tls_pin":"9f2c00000000000000000000000000000000000000000000000000000000f0d1", ...}
    ```
 
 2. Ask the hub whether it is alive, using your `hub_url`. `-k` is needed because the certificate is self-signed:
@@ -75,10 +75,10 @@ Run these on the hub computer.
    ```
 
    ```text
-   9f2c0000000000000000000000000000000000000000000000000000000000f0d1  -
+   9f2c00000000000000000000000000000000000000000000000000000000f0d1  -
    ```
 
-If the value matches `tls_pin`, the hub on that address is the one your phone pins. On Linux use `sha256sum` in place of `shasum -a 256`. The address `192.0.2.10` above stands for your hub's own address.
+If the value matches `tls_pin`, the hub on that address is the one your phone pins. A hub with managed recovery refuses `trackex-hub status`; there, take the pin from `trackex-hub invite`, which prints it as `tls_pin`. On Linux use `sha256sum` in place of `shasum -a 256`. The address `192.0.2.10` above stands for your hub's own address.
 
 If the commands fail, see [Troubleshooting](../guides/troubleshooting.md).
 

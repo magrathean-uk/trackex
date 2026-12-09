@@ -51,7 +51,7 @@ If you lose the certificate and key (for example by restoring the database witho
 - Every request except pairing and the health checks (`/healthz`, `/readyz`) needs a bearer token.
 - Each phone has its own token. Tokens are random and stored by the hub only as SHA-256 hashes.
 - A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours so a lost reply does not lock the phone out. At 180 days the phone has to pair again.
-- `trackex-hub revoke <device-id>` ends a token at once. `trackex-hub devices` lists the device ids. Pairing the same phone again also revokes its previous token.
+- `trackex-hub revoke <device-id>` ends a token at once. `trackex-hub devices` lists the device ids. When you pair a phone again, the app also tries to revoke its previous token on that hub; if that fails, the old token stays valid until it expires, so revoke it with `trackex-hub revoke`.
 
 Worked example, removing a lost phone. Run on the hub computer:
 
@@ -75,6 +75,8 @@ revoked 0b7c2e4a-1111-4c2d-9e3f-000000000001
 ```
 
 From then on that phone gets `401 unauthorized` on every request. Points already on the lost phone stay on it.
+
+On a hub with managed recovery (a `[recovery]` section in its configuration), `devices`, `revoke`, `status` and `backup` are refused; such a hub is run only through `serve`, `invite`, `migrate` and the `recovery` commands ([Maintenance](../hub/maintenance.md#managed-recovery)).
 
 ## The network listener
 
@@ -113,10 +115,10 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 
 ## Zones and what leaves the phone
 
-Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. The circles themselves never go to the hub. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
+Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. Zones are never uploaded to or stored by the hub. The one exception is a deletion: when you accept removing the points already inside a new zone, the app sends that circle once in the delete request, and the hub keeps no record of it. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
 
 ## Logs
 
-The hub logs one line per request with the route, the status and the first 8 characters of a device id. It never logs coordinates, request bodies, tokens or invitation codes. The app's diagnostic log stays on the device and is never uploaded.
+The hub logs one line per request with the route, the status and the first 8 characters of a device id. It never logs coordinates, request bodies, tokens or invitation codes. The hub's request log covers the `/v1/` routes, so the health checks are not logged. The app's diagnostic log stays on the device and is never uploaded automatically; coordinates and zones are removed from a log you choose to share.
 
 If something does not work, see [Troubleshooting](../guides/troubleshooting.md).
