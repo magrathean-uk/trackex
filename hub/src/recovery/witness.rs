@@ -2833,7 +2833,7 @@ fn sync_journal(root: &Path) -> Result<()> {
     file.sync_all().map_err(err)?;
     File::open(root).and_then(|d| d.sync_all()).map_err(err)
 }
-fn read_private(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn read_private(path: &Path) -> Result<Vec<u8>> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -2847,7 +2847,7 @@ fn read_private(path: &Path) -> Result<Vec<u8>> {
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
 }
-fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let temp = root.join(format!(".{}-{}", name, crate::auth::token::new_uuid()));
     let mut f = OpenOptions::new()
         .write(true)

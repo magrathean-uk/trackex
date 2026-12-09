@@ -253,6 +253,7 @@ fn prove_blocking(
         .and_then(|witness| witness.with_records(deltas))
         .map_err(witness_message)?;
     let head = witness.read(&mut conn).map_err(witness_message)?;
+    crate::recovery::credentials::check(authority, &conn, &head)?;
     Ok((head, witness))
 }
 
@@ -727,6 +728,31 @@ pub(crate) async fn admit_request(
     });
     request.extensions_mut().insert(Arc::clone(&admission));
     let mut response = next.run(request).await;
+    if (is_pair || credential_action.is_some()) && response.status().is_success() {
+        // Raise the independent credential record while the witness lock is still held, so a
+        // volume rollback straight after this change is held at the next start.
+        let (database, authority, head) = (
+            gate.inner.database.clone(),
+            gate.inner.authority.clone(),
+            admission.head(),
+        );
+        let raised = tokio::task::spawn_blocking(move || {
+            let conn = Connection::open_with_flags(
+                &database,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| e.to_string())?;
+            crate::recovery::credentials::check(&authority, &conn, &head)
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|raised| raised);
+        if let Err(error) = raised {
+            crate::api::log_stderr(&format!(
+                "trackex-hub: credential record not raised: {error}"
+            ));
+        }
+    }
     if is_receipt(&path) {
         response
             .headers_mut()
