@@ -235,7 +235,7 @@ final class TrackexAppUITests: XCTestCase {
         let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 15)
         XCTAssertEqual(result, .completed, "the card names \(cause) (saw \(label.label))")
         XCTAssertEqual(app.buttons.matching(identifier: "settings.fix").count, 1, "one Fix button")
-        XCTAssertGreaterThanOrEqual(app.buttons["settings.fix"].frame.height, 44, "Fix has a 44 pt hit area")
+        XCTAssertGreaterThanOrEqual(app.buttons["settings.fix"].frame.height, minimumTargetSide, "Fix has a 44 pt hit area")
     }
 
     /// Fix brings iOS Settings to the foreground; the test takes no step inside Settings and returns.

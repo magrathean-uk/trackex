@@ -86,7 +86,7 @@ extension TrackexAppUITests {
         case 1:
             let sample = app.buttons["onboarding.sample"]
             XCTAssertEqual(sample.label, "Try with Sample Data")
-            XCTAssertGreaterThanOrEqual(sample.frame.height, 44)
+            XCTAssertGreaterThanOrEqual(sample.frame.height, minimumTargetSide)
             XCTAssertEqual(primary.label, "Get Started")
             XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
             if primary.exists, primary.isEnabled { primary.tap() }

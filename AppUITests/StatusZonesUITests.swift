@@ -62,7 +62,7 @@ extension TrackexAppUITests {
         openSettingsRow(app, "settings.zones", title: "Zones")
         let add = app.buttons["zones.addHere"]
         XCTAssertTrue(add.waitForExistence(timeout: 10), "Zones offers Add zone here")
-        XCTAssertGreaterThanOrEqual(add.frame.height, 44, "Add zone here has a 44 pt cell")
+        XCTAssertGreaterThanOrEqual(add.frame.height, minimumTargetSide, "Add zone here has a 44 pt cell")
         designShot(app, "design-zones")
         // Moving the map gives "Add zone here" a real place.
         app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
@@ -86,7 +86,9 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.buttons["zones.delete"].waitForExistence(timeout: 10), "an existing zone can be deleted")
         designShot(app, "design-zones-edit")
         app.buttons["zones.delete"].tap()
-        let confirm = app.buttons["Delete Zone"]
+        // The editor's own button (N4) shares the title, so the confirmation's is the one without its identifier.
+        let confirm = app.buttons.matching(
+            NSPredicate(format: "label == %@ AND identifier != %@", "Delete Zone", "zones.delete")).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5), "deleting a zone asks first")
         confirm.tap()
         XCTAssertTrue(zoneRow.waitForNonExistence(timeout: 10), "the zone is gone")
@@ -109,7 +111,7 @@ extension TrackexAppUITests {
     func openDayDetails(_ app: XCUIApplication) {
         let details = app.buttons["day.details"]
         XCTAssertTrue(details.waitForExistence(timeout: 10), "the chart button opens Day details")
-        XCTAssertGreaterThanOrEqual(details.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(details.frame.width, minimumTargetSide)
         details.tap()
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "Day details opens")
