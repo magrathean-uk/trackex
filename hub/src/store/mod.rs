@@ -10,8 +10,11 @@ pub mod migrations;
 pub mod points;
 pub mod tiles;
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::io::Write;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::Connection;
@@ -121,22 +124,92 @@ pub fn scrub_deletes(conn: &Connection) -> rusqlite::Result<()> {
 /// Checkpoints the WAL into the database and truncates it to nothing, so the frames of rows a
 /// delete has just removed do not linger in it. Called after a delete commits; a reader still on
 /// an older snapshot can hold the checkpoint back, so it waits on the busy timeout and tries
-/// again before it logs that the frames stay until the next checkpoint.
+/// again before it logs that the frames stay. The truncate is then owed: [`retry_owed_truncate`]
+/// tries it again on the next use of the store and on a timer, once the reader has let go. A
+/// failed log write is ignored, so it never turns a committed delete into an error.
 pub fn truncate_wal(conn: &Connection) {
+    truncate_wal_logging(conn, &mut std::io::stderr());
+}
+
+/// [`truncate_wal`] with its warning written to `log`.
+pub fn truncate_wal_logging(conn: &Connection, log: &mut dyn Write) {
     let mut outcome = String::new();
     for _ in 0..3 {
-        match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
-            row.get::<_, i64>(0)
-        }) {
-            Ok(0) => return,
-            Ok(_) => outcome = "a reader held it".to_owned(),
+        match checkpoint_truncate(conn) {
+            Ok(true) => {
+                owe_truncate(conn, false);
+                return;
+            }
+            Ok(false) => outcome = "a reader held it".to_owned(),
             Err(e) => outcome = e.to_string(),
         }
     }
-    eprintln!(
+    owe_truncate(conn, true);
+    let _ = writeln!(
+        log,
         "trackex-hub: could not clear deleted history from the write-ahead log ({outcome}); \
-         it goes at the next checkpoint"
+         retrying once the reader lets go"
     );
+}
+
+/// Databases (by file path) whose WAL may still hold frames of deleted rows.
+static WAL_OWED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+fn owe_truncate(conn: &Connection, owed: bool) {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+        return;
+    };
+    let mut set = WAL_OWED.lock().unwrap_or_else(PoisonError::into_inner);
+    if owed {
+        set.insert(path.to_owned());
+    } else {
+        set.remove(path);
+    }
+}
+
+/// True when a truncate of `conn`'s WAL is owed.
+pub fn truncate_owed(conn: &Connection) -> bool {
+    conn.path().is_some_and(|path| {
+        WAL_OWED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(path)
+    })
+}
+
+/// True when any database of this process is owed a truncate (the timer's cheap look).
+pub fn any_truncate_owed() -> bool {
+    !WAL_OWED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_empty()
+}
+
+/// Tries an owed truncate once, without waiting on a reader (the caller holds the store), and
+/// logs when it clears the log. Returns whether nothing is owed any more.
+pub fn retry_owed_truncate(conn: &Connection) -> bool {
+    if !truncate_owed(conn) {
+        return true;
+    }
+    let cleared =
+        conn.busy_timeout(Duration::ZERO).is_ok() && checkpoint_truncate(conn).unwrap_or(false);
+    let _ = conn.busy_timeout(Duration::from_secs(5));
+    if cleared {
+        owe_truncate(conn, false);
+        let _ = writeln!(
+            std::io::stderr(),
+            "trackex-hub: cleared deleted history from the write-ahead log"
+        );
+    }
+    cleared
+}
+
+/// One `wal_checkpoint(TRUNCATE)`: true when it completed.
+fn checkpoint_truncate(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .map(|busy| busy == 0)
 }
 
 /// True while the one-off rewrite of [`scrub_once`] has not run on this database.
@@ -164,14 +237,25 @@ pub fn scrub_once(conn: &Connection) -> rusqlite::Result<bool> {
 
 /// [`scrub_once`] with its outcome logged.
 pub fn scrub_logged(conn: &Connection) {
-    match scrub_once(conn) {
-        Ok(false) => {}
-        Ok(true) => eprintln!("trackex-hub: rewrote the database to clear deleted history"),
-        Err(e) => eprintln!(
+    let line = match scrub_once(conn) {
+        Ok(false) => return,
+        Ok(true) => "trackex-hub: rewrote the database to clear deleted history".to_owned(),
+        Err(e) => format!(
             "trackex-hub: could not rewrite the database to clear deleted history ({e}); \
              retrying at the next start"
         ),
-    }
+    };
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
+/// Opens a connection of its own for the one-off rewrite, so [`scrub_logged`] runs beside the
+/// serving store instead of under its lock: reads go on from the WAL meanwhile, and a write waits
+/// on the busy timeout as it would for any other writer.
+pub fn open_for_scrub(path: &Path) -> Result<Connection, StoreError> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    scrub_deletes(&conn)?;
+    Ok(conn)
 }
 
 /// Creates the database file empty and private (0600, whatever the umask) when it is missing;
@@ -220,4 +304,87 @@ fn restrict_sidecars(path: &Path) -> std::io::Result<()> {
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+#[cfg(test)]
+mod wal_tests {
+    use super::*;
+
+    struct Db(std::path::PathBuf);
+
+    impl Db {
+        fn new(tag: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("trackex-wal-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn carvable(&self, needle: &[u8]) -> bool {
+            let wal = std::fs::read(self.0.join("hub.sqlite-wal")).unwrap_or_default();
+            wal.windows(needle.len()).any(|w| w == needle)
+        }
+    }
+
+    impl Drop for Db {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("stderr closed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::other("stderr closed"))
+        }
+    }
+
+    /// Issue #271: a reader that pins the WAL while a delete commits makes the truncate fail; it
+    /// is owed, and the first retry after the reader lets go clears the deleted row's frames. The
+    /// warning goes to a broken log without failing anything.
+    #[test]
+    fn store_wal_truncate_is_retried_after_a_pinned_reader_lets_go() {
+        let db = Db::new("owed");
+        let path = db.0.join("hub.sqlite");
+        let store = Store::open(&path).unwrap();
+        store
+            .conn()
+            .busy_timeout(Duration::from_millis(20))
+            .unwrap();
+        let lat = 50.123_456_789_f64;
+        store
+            .conn()
+            .execute_batch("CREATE TABLE secret (lat REAL)")
+            .unwrap();
+        store
+            .conn()
+            .execute("INSERT INTO secret VALUES (?1)", [lat])
+            .unwrap();
+        let needle = lat.to_be_bytes();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM secret;")
+            .unwrap();
+        store.conn().execute("DELETE FROM secret", []).unwrap();
+        truncate_wal_logging(store.conn(), &mut Broken);
+        assert!(truncate_owed(store.conn()));
+        assert!(any_truncate_owed());
+        assert!(
+            db.carvable(&needle),
+            "fixture must leave the row in the WAL"
+        );
+        assert!(
+            !retry_owed_truncate(store.conn()),
+            "the reader still pins it"
+        );
+        reader.execute_batch("COMMIT").unwrap();
+        assert!(retry_owed_truncate(store.conn()));
+        assert!(!truncate_owed(store.conn()));
+        assert!(!db.carvable(&needle), "the deleted row is still in the WAL");
+    }
 }
