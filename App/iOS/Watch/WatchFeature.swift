@@ -107,6 +107,11 @@ struct WatchStatusScreen: View {
                 .font(MagraType.footnote)
                 .foregroundStyle(MagraColor.text2)
                 .fixedSize(horizontal: false, vertical: true)
+            // A5: the page always says what the watch does and why its icon shows on the watch face while armed.
+            Text(WatchPhoneStatus.about)
+                .font(MagraType.footnote)
+                .foregroundStyle(MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -145,25 +150,6 @@ struct UserDefaultsWatchInstallStore: WatchInstallStoring, @unchecked Sendable {
     func save(_ id: UUID) { defaults.set(id.uuidString, forKey: Self.key) }
 }
 
-/// Refuses to send the watch an empty zone list the zone store has not confirmed. A zone read that failed at
-/// launch leaves the publisher holding its initial `[]`; sent, that would wake the watch's GPS inside a zone
-/// (F3). The refused context's acknowledgement stays held, and the next publish (the heartbeat) asks again.
-final class EmptyZoneGate: @unchecked Sendable {
-    struct Unconfirmed: Error {}
-
-    private let store: any ZoneStoring
-    private let lock = NSLock()
-    private var confirmedEmpty = false
-
-    init(store: any ZoneStoring) { self.store = store }
-
-    func check(_ context: PhoneContext) async throws {
-        guard context.zones.isEmpty, !lock.withLock({ confirmedEmpty }) else { return }
-        guard let stored = try? await store.zones(), stored.isEmpty else { throw Unconfirmed() }
-        lock.withLock { confirmedEmpty = true }
-    }
-}
-
 /// The objects that live for the whole process.
 @MainActor
 struct WatchRuntime {
@@ -178,10 +164,7 @@ struct WatchRuntime {
         let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let context = ContextPublisher(
             zoneStore: environment.zones, settings: settings, restored: { await ZoneRestore.settled() },
-            send: { [gate = EmptyZoneGate(store: environment.zones)] in
-                try await gate.check($0)
-                try link.send($0)
-            })
+            send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,

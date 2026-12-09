@@ -244,7 +244,8 @@ private actor PilotSendStub {
             try await transport.send(context)
         }
         defer { phone.stop(); input.finish() }
-        await #expect(throws: ScriptedFailure.self) { _ = try await phone.publisher.publish() }
+        // The zones are set first: until they were, the publisher refuses to send anything.
+        await #expect(throws: ScriptedFailure.self) { _ = try await phone.publisher.setZones([]) }
         let first = try #require(await contexts.next())
         settings.update { $0.staleAfterSeconds = 120 }
         let ack = WatchAck(installID: UUID(), ackedSeq: 9)
