@@ -118,9 +118,10 @@ public final class ImportPreviews {
                     guard previewedBytes + size <= Self.maximumCombinedBytes else {
                         throw GPXImportError.combinedTooLarge(limitMegabytes: Self.maximumCombinedBytes / 1_000_000)
                     }
-                    previewedBytes += size
                     let plan = try await GPXImporter(sink: sink).prepare(
                         at: url, fileID: url.lastPathComponent, previewer: previewer, seen: &seen)
+                    // Charged only once a preview is kept: a file the importer refuses retains nothing.
+                    previewedBytes += size
                     files.append(FilePreview(title: url.lastPathComponent, plan: plan))
                 } catch is CancellationError {
                 } catch {
