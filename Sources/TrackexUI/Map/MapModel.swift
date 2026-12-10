@@ -337,8 +337,12 @@ extension MapModel {
             changed = true
         }
         if let areas, areas != purgedAreas {
+            let learnt = areas.filter { !purgedAreas.contains($0) }
             purgedAreas = areas
             for level in loaded.keys { redraw(level) }
+            // The pending layer was read before these areas were known (APP-06): cut them out now, not at the
+            // next tile refresh, which may still be waiting on the hub.
+            tileRefresh.pending = Self.clipPending(tileRefresh.pending, to: learnt)
             changed = true
         }
         if changed {
@@ -367,8 +371,11 @@ extension MapModel {
         guard let routeTiles else { return }
         let refused = tilesRefused
         let previousRecovery = tileRefresh.recovery
+        let areasBefore = purgedAreas
         var next = await routeTiles.refresh()
         if tilesRefused != refused { next.tilesAllowed = false }
+        // An area learnt while the source was asked may postdate its pending read (APP-06).
+        next.pending = Self.clipPending(next.pending, to: purgedAreas.filter { !areasBefore.contains($0) })
         guard next != tileRefresh else { return }
         var samePending = next
         samePending.pending = tileRefresh.pending
@@ -385,6 +392,13 @@ extension MapModel {
             contentRevision += 1
             if let reason = next.recovery.hold { phase = .failed(reason.mapCaption) }
         }
+    }
+
+    /// Pending tracks with `areas` cut out whatever their time (lines carry none, and pending points never
+    /// reached the hub, so a confirmation does not cover them); `pending` itself when `areas` is empty.
+    static func clipPending(_ pending: [DayTrack], to areas: [PurgedArea]) -> [DayTrack] {
+        guard !areas.isEmpty else { return pending }
+        return PurgedArea.clip(pending, fetchedAt: .distantPast, areas: areas)
     }
 
     /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
