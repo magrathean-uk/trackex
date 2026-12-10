@@ -43,10 +43,10 @@ struct StatusUploadDetail: View {
     private func heldBack(_ status: OutboxStatus?) -> some View {
         StatusGroup(title: "Not sent", notes: [SyncText.uploadNote(status)]) {
             StatusValueRow(
-                title: "Points not sent", value: SyncText.count(status?.quarantinedPoints),
+                title: "Points", value: SyncText.count(status?.quarantinedPoints),
                 tint: (status?.quarantinedPoints ?? 0) > 0 ? MagraColor.danger : nil)
             StatusDivider()
-            StatusValueRow(title: "Operations not sent", value: SyncText.operations(status?.quarantinedOperations))
+            StatusValueRow(title: "Operations", value: SyncText.operations(status?.quarantinedOperations))
             if let reason = SyncText.heldBackReason(status) {
                 StatusDivider()
                 StatusValueRow(title: "Hub reason", value: reason, selectable: true)

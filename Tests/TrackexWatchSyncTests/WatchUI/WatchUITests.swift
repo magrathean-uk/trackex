@@ -50,7 +50,10 @@ import TrackexWatchSync
     @Test func blockedIsNotShownWhenNothingIsPromised() {
         #expect(status(.idle, blocked: .locationOff).label == "Not armed")
         #expect(status(.stopped, blocked: .locationOff).label == "Stopped")
-        #expect(status(.needsReArm, blocked: .locationOff).label == "Re-arm")
+        #expect(status(.needsReArm, blocked: .locationOff).label == "Paused")
+        // The screen's title does not repeat its Re-arm button; the complication, with no button, still says it.
+        #expect(status(.needsReArm).label != status(.needsReArm).controlTitle)
+        #expect(status(.needsReArm).complicationText == "Re-arm")
     }
 
     @Test func theCaptionNamesTheFixInsteadOfThePhoneLine() {

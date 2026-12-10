@@ -88,7 +88,8 @@ struct OnboardingHealthPage: View {
     // MARK: Places to leave out
 
     /// "Places to leave out" (07-places.png): restore or add zones, or start without. The restore choices keep
-    /// their `zones.restoring.*` identifiers; "No zones to restore" is the inline text action.
+    /// their `zones.restoring.*` identifiers. "No zones to restore" is not offered beside "Start without zones":
+    /// both go on at once and adopt zones that arrive later, so the page offers that choice once.
     private var places: some View {
         OnboardingPage(
             symbol: "circle.dashed", title: "Places to leave out",
@@ -96,11 +97,7 @@ struct OnboardingHealthPage: View {
             primary: OnboardingAction(ZoneRestoreText.choosePlaces) { reviewingZones = true },
             secondary: OnboardingAction(ZoneRestoreText.startWithoutZones) {
                 model.chooseWithoutZones(startWithoutZones: true)
-            }) {
-                OnboardingTextButton(ZoneRestoreText.noZonesToRestore, identifier: "zones.restoring.none") {
-                    model.chooseWithoutZones(startWithoutZones: false)
-                }
-            }
+            })
     }
 
     /// "Your excluded places" (onboarding-zones.png): the zones so far, then Done adding zones. Saving a zone
@@ -119,13 +116,11 @@ struct OnboardingHealthPage: View {
             back: .action { reviewingZones = false }) {
                 OnboardingFactGroup {
                     if zoneList.isEmpty {
-                        OnboardingFactRow(
-                            symbol: "circle.dashed", title: ZoneRestoreText.noZonesYet,
-                            detail: nil, tone: .pending)
+                        OnboardingFactRow(symbol: nil, title: ZoneRestoreText.noZonesYet, tone: .pending)
                     } else {
                         ForEach(zoneList) { zone in
                             OnboardingFactRow(
-                                symbol: "circle.dashed", title: ZoneRestoreText.displayName(zone.name),
+                                symbol: nil, title: ZoneRestoreText.displayName(zone.name),
                                 detail: ZoneRestoreText.radius(zone.circle.radiusMetres))
                         }
                     }

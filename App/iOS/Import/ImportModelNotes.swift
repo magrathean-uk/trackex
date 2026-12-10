@@ -23,7 +23,8 @@ extension ImportModel {
                 + "Preview again to check the new counts."
         }
         if r.routesAlreadyImported > 0 { return alreadyImportedNote(r) }
-        return r.routesSeen == 0 ? "Background import is on." : nil
+        // Nothing for an empty run: the footnote under the card already says new routes arrive in the background.
+        return nil
     }
 
     /// Previewed routes a background import took first: skipped here, and said so.

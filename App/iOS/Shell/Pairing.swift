@@ -91,12 +91,12 @@ enum InvitationInput {
 }
 
 extension PairingLoss {
-    /// The line on the card over the map.
+    /// The line on the card over the map; its Pair Again button carries the action, so the line does not.
     var cardText: String {
         switch self {
         case .notPaired: "Pair with your hub to see your history."
-        case .expiredOrRevoked: "Your pairing expired or was revoked. Pair again."
-        case .certificateChanged: "The hub's certificate has changed. Pair again."
+        case .expiredOrRevoked: "Your pairing expired or was revoked."
+        case .certificateChanged: "The hub's certificate has changed."
         }
     }
 
@@ -109,12 +109,12 @@ extension PairingLoss {
         }
     }
 
-    /// The line above the invitation field, when pairing was lost rather than never done.
+    /// The line above the invitation field, when pairing was lost rather than never done. The sheet's next line
+    /// already says to create an invitation on the hub.
     var pairingLine: String? {
         switch self {
         case .notPaired: nil
-        case .expiredOrRevoked: "Your pairing expired or was revoked. Create a new invitation on the hub."
-        case .certificateChanged: "The hub's certificate has changed. Create a new invitation on the hub."
+        case .expiredOrRevoked, .certificateChanged: cardText
         }
     }
 }

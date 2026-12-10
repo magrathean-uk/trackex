@@ -131,7 +131,7 @@ final class ConnectionTest {
     }
 
     private(set) var states: [ConnectionCheckState] = Array(repeating: .pending, count: ConnectionCheck.allCases.count)
-    /// The hub's host once known (for "Your iPhone can read history from <host>").
+    /// The hub's host once known (the connection test page's message).
     private(set) var hubHost: String?
     private(set) var hubIsLocal = false
 

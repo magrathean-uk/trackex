@@ -18,7 +18,7 @@ struct ImportRunsSection: View {
             if !model.runs.isEmpty {
                 MagraRows(model.runs) { run in runRow(run) }
             }
-            Text("Undo removes only the points that import added. Importing the same file again later adds nothing.")
+            Text("Undo removes only the points that import added.")
                 .font(MagraType.footnote)
                 .foregroundStyle(MagraColor.text2)
         }

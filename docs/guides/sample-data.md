@@ -33,7 +33,7 @@ Sample data is saved as a setting. If you close the app and open it again, the s
 1. Open **Settings**.
 2. Choose **Connect your own hub**.
 
-The sample goes, and the app returns to the hub setup step of the first-run pages: **Set up your hub on a computer**. Follow [getting-started.md](getting-started.md) from step 1.
+The sample goes, and the app returns to the hub setup step of the first-run pages: **Set up hub**. Follow [getting-started.md](getting-started.md) from step 1.
 
 ## If it does not work
 

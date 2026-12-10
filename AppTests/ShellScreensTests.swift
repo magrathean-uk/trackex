@@ -80,7 +80,11 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 
     @Test func aLostPairingSaysWhy() {
-        #expect(PairingLoss.expiredOrRevoked.cardText == "Your pairing expired or was revoked. Pair again.")
+        #expect(PairingLoss.expiredOrRevoked.cardText == "Your pairing expired or was revoked.")
+        // The card's button and the sheet's own line carry the action; the loss lines only say what happened.
+        for loss in [PairingLoss.expiredOrRevoked, .certificateChanged] {
+            #expect(!loss.cardText.contains("Pair again") && loss.pairingLine?.contains("invitation") == false)
+        }
         #expect(PairingLoss.notPaired.pairingLine == nil)
         #expect(PairingLoss.certificateChanged.pairingLine?.contains("certificate") == true)
         #expect(SettingsText.pairing(.unpaired, loss: .expiredOrRevoked) == "Expired or removed on the hub")

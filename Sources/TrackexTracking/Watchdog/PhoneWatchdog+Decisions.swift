@@ -256,7 +256,7 @@ extension PhoneWatchdog {
             guard self.isCurrentRecording(generation) else { return self.retireEpisode() }
             let result = await centre.scheduleReporting(WatchdogNotification(
                 identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
-                title: "Tracking has stopped", body: "You are on the move but trackex is not recording. Tap to resume.",
+                title: "Tracking has stopped", body: "You are on the move. Tap to resume.",
                 trigger: .immediate))
             self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.

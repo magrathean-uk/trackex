@@ -82,7 +82,7 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 | --- | --- |
 | **Recording** | Location tracking is on |
 | **Sleeping in a zone** | You are inside a zone. Recording resumes when you leave |
-| **Restoring zones** | Nothing inside your zones is recorded until they are back |
+| **Recording on hold** | Trackex is waiting for your zones; nothing is recorded until they are back or you start without them |
 | **Checking tracking** | The app is reading the phone's tracking state |
 | **Stopped** | Tracking has stopped. The line under it says why, for example **Location is set to While Using**, **Location is off**, **Precise location is off**, **Location is not set up** or **Recording is paused**. **Fix** opens the iPhone's settings for Trackex, asks for Location when it was never asked (**Location is not set up**), or re-arms tracking after a pause |
 | **Sample data** | Recording and uploads are off |

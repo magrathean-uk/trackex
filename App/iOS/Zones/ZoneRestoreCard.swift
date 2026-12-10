@@ -29,8 +29,9 @@ struct ZoneRestoreCard: View {
                 if zoneCount > 0 {
                     action(ZoneRestoreText.doneAddingZones, id: "zones.restoring.done", doneAdding)
                 }
+                // "No zones to restore" is not offered beside it: both go on at once and adopt zones that arrive
+                // later, so the card offers that choice once.
                 action(ZoneRestoreText.startWithoutZones, id: "zones.restoring.start") { choose(true) }
-                action(ZoneRestoreText.noZonesToRestore, id: "zones.restoring.none") { choose(false) }
             }
         }
         .accessibilityElement(children: .contain)

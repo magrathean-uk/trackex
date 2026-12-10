@@ -30,12 +30,16 @@ import UIKit
     }
 
     @Test func theThreePagesKeepOnlyTheirFacts() {
-        #expect(OnboardingCopy.Welcome.facts.map(\.title) == ["History on your own hub"])
-        #expect(OnboardingCopy.Tracking.facts.map(\.title) == ["Background location", "Apple Watch"])
-        #expect(OnboardingCopy.Privacy.facts.count == 3)
+        #expect(OnboardingCopy.Tracking.facts.map(\.title) == ["Choose While Using, then Always", "Apple Watch"])
+        #expect(OnboardingCopy.Privacy.facts.count == 2)
         #expect(OnboardingCopy.Welcome.message == nil && OnboardingCopy.Tracking.message == nil)
+        // Zones being left out is said once, on Places to leave out, not again on Privacy.
+        #expect(!OnboardingCopy.Privacy.facts.contains { ($0.detail ?? $0.title).contains("left out") })
+        // No row repeats its page's hero glyph (location.fill on Location access, lock on Privacy).
+        #expect(OnboardingCopy.Tracking.facts.allSatisfy { $0.symbol == nil })
+        #expect(!OnboardingCopy.Privacy.facts.contains { $0.symbol == "lock" })
         // The rows of one group are told apart by title.
-        for facts in [OnboardingCopy.Welcome.facts, OnboardingCopy.Tracking.facts, OnboardingCopy.Privacy.facts] {
+        for facts in [OnboardingCopy.Tracking.facts, OnboardingCopy.Privacy.facts] {
             #expect(Set(facts.map(\.id)).count == facts.count)
         }
     }
@@ -54,8 +58,9 @@ import UIKit
         // The strings enum is named HubSetupCopy, so look for the removed command rows and copy buttons by type.
         #expect(!tree.contains("Instruction") && !tree.contains("CopyButton") && !tree.contains("Pasteboard"),
                 "no copy button or copyable command: \(tree)")
-        #expect(HubSetupCopy.title == "Set up your hub on a computer")
+        #expect(HubSetupCopy.title == "Set up hub")
         for text in HubSetupCopy.allText {
+            #expect(!text.localizedCaseInsensitiveContains("computer"), "computer named in: \(text)")
             #expect(!text.localizedCaseInsensitiveContains("copy"), "copy offered in: \(text)")
             #expect(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "dash in: \(text)")
         }

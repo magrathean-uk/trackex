@@ -15,8 +15,7 @@ enum HubSetupCopy {
         var id: String { title }
     }
 
-    static let title = "Set up your hub on a computer"
-    static let message = "Use a Mac or Linux computer on the same network as your iPhone."
+    static let title = "Set up hub"
 
     static let steps = [
         Step(
@@ -37,7 +36,7 @@ enum HubSetupCopy {
 
     /// Every string above, for the checks on dashes and on what the page asks of the phone.
     static var allText: [String] {
-        [title, message, sendLink, shareSubject, primary, secondary]
+        [title, sendLink, shareSubject, primary, secondary]
             + steps.flatMap { [$0.title, $0.detail] }
     }
 }
@@ -55,7 +54,7 @@ struct OnboardingHubSetupPage: View {
 
     var body: some View {
         OnboardingPage(
-            symbol: "desktopcomputer", title: HubSetupCopy.title, message: HubSetupCopy.message,
+            symbol: "server.rack", title: HubSetupCopy.title,
             primary: OnboardingAction(HubSetupCopy.primary, perform: onContinue),
             secondary: OnboardingAction(HubSetupCopy.secondary, perform: onSetUpLater)) {
                 OnboardingFactGroup {

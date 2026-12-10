@@ -33,7 +33,7 @@ One state word, a glyph, two caption lines and one button.
 | **Tracking** | The Watch is recording | **Stop** |
 | **In a zone** | Inside a zone: resting | **Stop** |
 | **Stopped** | You pressed Stop | **Turn On Tracking** |
-| **Re-arm** | The Watch restarted and is not tracking | **Re-arm** |
+| **Paused** | The Watch restarted and is not tracking (the complication says **Re-arm**) | **Re-arm** |
 | **Location off**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
 
 The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). It can also say **Notifications off**.
@@ -45,7 +45,7 @@ The second line is the handover: **312 waiting · last 10:42**, **312 waiting ·
 After a restart the Watch is not tracking until you re-arm it, and re-arming needs the app opened once.
 
 1. After a restart, open Trackex on the Watch once.
-2. The screen shows **Re-arm**. Choose **Re-arm**. The state goes back to **Armed**.
+2. The screen shows **Paused**. Choose **Re-arm**. The state goes back to **Armed**.
 
 Trackex sends a notification after a restart that says so (the iPhone app's Watch page says: *The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm.*). Tapping it, or the complication, also re-arms. Until then the complication reads **Re-arm** and **Tap to restore tracking**.
 

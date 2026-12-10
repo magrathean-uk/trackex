@@ -69,7 +69,7 @@ Pair Again, and **Unpair** on the same page, remove the pairing from the phone o
 
 1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **Queue** counts what is on the phone and **Last upload** says when the hub last took some.
 2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points not sent** and **Operations not sent** with the hub's reason. **Send Again** tries once more. If it keeps failing, check that the hub and the app are the same release.
+3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the hub's reason. **Send Again** tries once more. If it keeps failing, check that the hub and the app are the same release.
 4. If **Pending deletions** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 
@@ -91,7 +91,7 @@ Pair Again, and **Unpair** on the same page, remove the pairing from the phone o
 | **Stopped: Precise location is off** | Choose **Fix**, then turn Precise Location on |
 | **Stopped: Location is not set up** | You skipped the permission at first run. Choose **Fix** |
 | **Stopped: Recording is paused** | Choose **Fix**. It re-arms tracking |
-| **Restoring zones** | Trackex is waiting for zones from iCloud Keychain ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
+| **Recording on hold** | Trackex is waiting for zones from iCloud Keychain ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
 
 Trackex can tell you if recording stops: allow notifications (**Settings > Stop alerts**). It does not record at all in sample data mode.
 
@@ -101,7 +101,7 @@ Background recording uses battery: continued use of GPS running in the backgroun
 
 | Symptom | Fix |
 | --- | --- |
-| The Watch screen says **Re-arm** | The Watch restarted. Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
+| The Watch screen says **Paused** | The Watch restarted. Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
 | **Not armed** | Choose **Turn On Tracking** |
 | **Allow location in Settings**, **Choose Always for background tracking**, **Turn on Precise Location** | Fix the location setting on the Watch |
 | **Notifications off** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |

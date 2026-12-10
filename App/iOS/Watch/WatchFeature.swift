@@ -106,7 +106,8 @@ struct WatchStatusScreen: View {
 
     private func readings(_ status: WatchPhoneStatus) -> some View {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
-            SettingsSection("Watch") {
+            // No "Watch" header under the screen's own "Watch" title.
+            SettingsSection("") {
                 StatusValueRow(title: "State", value: status.stateText())
                 SettingsDivider()
                 StatusValueRow(title: WatchPhoneStatus.reportTitle, value: status.reportText())

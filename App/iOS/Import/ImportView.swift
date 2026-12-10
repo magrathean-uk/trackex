@@ -218,7 +218,7 @@ struct ImportView: View {
     }
 
     @ViewBuilder private var zoneGateChoices: some View {
-        Text("Your zones are not restored yet, so an import now could add points from inside them.")
+        Text("An import now could add points from inside them.")
             .font(MagraType.body)
             .foregroundStyle(MagraColor.text)
         NavigationLink {
@@ -231,9 +231,6 @@ struct ImportView: View {
         Button(ZoneRestoreText.startWithoutZones) { Task { await model.startWithoutZones() } }
             .buttonStyle(MagraSecondaryButtonStyle())
             .accessibilityHint("Tracking, watch zones and imports go on without zones. Zones that arrive later still apply.")
-        Button(ZoneRestoreText.noZonesToRestore) { Task { await model.noZonesToRestore() } }
-            .buttonStyle(MagraSecondaryButtonStyle())
-            .accessibilityHint("You have no zones to bring back. Tracking and imports go on without asking again.")
     }
 }
 

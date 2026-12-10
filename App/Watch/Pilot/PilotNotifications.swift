@@ -58,8 +58,8 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     /// Posts the re-arm notification. A fixed identifier means a repeat replaces it rather than adding one.
     func postReArm() async -> String? {
         let content = UNMutableNotificationContent()
-        content.title = "Trackex needs re-arming"
-        content.body = "The watch restarted. Tap to re-arm tracking."
+        content.title = "Watch restarted"
+        content.body = "Tap to re-arm tracking."
         content.sound = .default
         return await post(Self.reArmIdentifier, content)
     }

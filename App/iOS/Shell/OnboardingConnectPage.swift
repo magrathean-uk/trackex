@@ -84,9 +84,10 @@ struct OnboardingConnectPage: View {
                     OnboardingTextButton("Paste from Clipboard", identifier: "onboarding.connect.clipboard") {
                         text = UIPasteboard.general.string ?? ""
                     }
-                } else {
+                } else if scanning {
+                    // The live scanner only: at rest the page hero is the one QR glyph.
                     finder
-                    if scanning, scanIgnoredOther {
+                    if scanIgnoredOther {
                         Text("That is not a Trackex invitation.")
                             .font(MagraType.footnote)
                             .foregroundStyle(MagraColor.text2)
@@ -129,15 +130,19 @@ struct OnboardingConnectPage: View {
 
     private var cameraUnusable: Bool { cameraStopped || !DataScannerViewController.isSupported }
 
-    /// Paste and photo have the same standing as each other, and neither needs the camera.
+    /// Paste and photo have the same standing as each other, and neither needs the camera. An action the pinned
+    /// primary already offers (Paste Invitation with no usable camera) is not repeated here, and Use Camera shows
+    /// only where there is a camera to use.
     private var fallbacks: some View {
         HStack(spacing: MagraSpace.m) {
             if pasting {
-                OnboardingTextButton("Use Camera", identifier: "onboarding.connect.camera") {
-                    pasting = false
-                    error = nil
+                if !cameraUnusable {
+                    OnboardingTextButton("Use Camera", identifier: "onboarding.connect.camera") {
+                        pasting = false
+                        error = nil
+                    }
                 }
-            } else {
+            } else if !cameraUnusable {
                 OnboardingTextButton("Paste Invitation", identifier: "onboarding.connect.paste") { showPaste() }
             }
             PhotosPicker(selection: $photo, matching: .images) {
@@ -152,31 +157,21 @@ struct OnboardingConnectPage: View {
         }
     }
 
-    /// The viewfinder card: the live scanner while scanning, otherwise the resting glyph.
+    /// The viewfinder card with the live scanner, shown only while scanning.
     private var finder: some View {
-        ZStack {
-            if scanning {
-                QRScannerView(
-                    accepts: InvitationInput.isInvitation,
-                    ignored: { scanIgnoredOther = true },
-                    found: { code in review(code) },
-                    failed: { failure in
-                        error = PairingMessage.cameraText(for: failure)
-                        cameraStopped = true
-                        scanning = false
-                    }
-                )
-                .accessibilityLabel("QR code scanner")
-            } else {
-                Image(systemName: "qrcode.viewfinder")
-                    .font(TrackexType.heroSymbol)
-                    .imageScale(.large)
-                    .foregroundStyle(MagraColor.text2)
-                    .accessibilityHidden(true)
+        QRScannerView(
+            accepts: InvitationInput.isInvitation,
+            ignored: { scanIgnoredOther = true },
+            found: { code in review(code) },
+            failed: { failure in
+                error = PairingMessage.cameraText(for: failure)
+                cameraStopped = true
+                scanning = false
             }
-        }
+        )
+        .accessibilityLabel("QR code scanner")
         .frame(maxWidth: .infinity)
-        .frame(height: scanning ? Self.scanningHeight : Self.restingHeight)
+        .frame(height: Self.scanningHeight)
         .background(MagraColor.card)
         .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .overlay {
@@ -186,7 +181,6 @@ struct OnboardingConnectPage: View {
         .accessibilityIdentifier("onboarding.connect.finder")
     }
 
-    private static let restingHeight: CGFloat = 160
     private static let scanningHeight: CGFloat = 300
 
     private var invitationField: some View {
@@ -351,7 +345,7 @@ extension OnboardingConnectPage {
         let summary = pairedSummary
         return OnboardingPage(
             symbol: "checkmark.circle.fill", title: "Already paired",
-            message: summary.map { "Paired with \($0.host)." },
+            message: summary?.host,
             primary: OnboardingAction("Continue", perform: onContinue)) {
                 if let summary {
                     OnboardingFactGroup {
