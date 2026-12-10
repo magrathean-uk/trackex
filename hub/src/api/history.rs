@@ -53,9 +53,25 @@ pub async fn days(
             return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
-        state
-            .with_store(move |store| days_page(store.conn(), &from, &to, after.as_deref()))
-            .await
+        // Stale days are summed in one snapshot on the read connection, off the store lock, so
+        // a cold page never holds up uploads or bearer checks; the sums are written back in one
+        // short step that skips any day whose generation has moved since.
+        let (body, computed) = state
+            .with_reader(move |conn| days_page(conn, &from, &to, after.as_deref()))
+            .await?;
+        // The stored summaries are only a cache: the page is already computed, so a failed write
+        // is logged and the next read sums those days again.
+        if !computed.is_empty()
+            && let Err(e) = state
+                .with_store(move |store| store_summaries(store.conn(), &computed))
+                .await
+        {
+            log_stderr(&format!(
+                "trackex-hub: day summary cache write failed: {}",
+                e.message
+            ));
+        }
+        Ok(body)
     }
     .await;
     respond(reply, &headers)
@@ -236,17 +252,20 @@ async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bo
     Ok((index.expect("at least one refresh"), false))
 }
 
+/// A day summary a days page summed: the day, the generation it was summed at, the summary.
+type Summed = (String, i64, StoredSummary);
+
 fn days_page(
     conn: &Connection,
     from: &str,
     to: &str,
     after: Option<&str>,
-) -> Result<String, StoreError> {
+) -> Result<(String, Vec<Summed>), StoreError> {
     let mut days = geometry::day_rows(conn, from, to, after, DAYS_PER_PAGE as i64 + 1)?;
     let more = days.len() > DAYS_PER_PAGE;
     days.truncate(DAYS_PER_PAGE);
-    // Days whose stored summary is missing or stale are summed from their points and stored in
-    // one transaction, so a cold read costs one commit, not one per day.
+    // Days whose stored summary is missing or stale are summed from their points; the caller
+    // stores them in one transaction, so a cold read costs one commit, not one per day.
     let mut computed = Vec::new();
     let mut s = String::from(r#"{"days":["#);
     for (i, row) in days.iter().enumerate() {
@@ -261,7 +280,7 @@ fn days_page(
                     max_speed_mps: sum.max_speed_mps,
                     point_count: i64::try_from(sum.point_count).unwrap_or(i64::MAX),
                 };
-                computed.push((row.day.as_str(), row.generation, stored));
+                computed.push((row.day.clone(), row.generation, stored));
                 stored
             }
         };
@@ -277,13 +296,6 @@ fn days_page(
             sum.point_count,
         ));
     }
-    // The stored summaries are only a cache: the page is already computed, so a failed write is
-    // logged and the next read sums those days again.
-    if !computed.is_empty()
-        && let Err(e) = store_summaries(conn, &computed)
-    {
-        log_stderr(&format!("trackex-hub: day summary cache write failed: {e}"));
-    }
     s.push_str("],\"cursor\":");
     let key = format!("days|{from}|{to}");
     push_cursor(
@@ -292,16 +304,21 @@ fn days_page(
         more.then(|| days.last().map(|r| r.day.clone())).flatten(),
     );
     s.push('}');
-    Ok(s)
+    Ok((s, computed))
 }
 
-fn store_summaries(
-    conn: &Connection,
-    computed: &[(&str, i64, StoredSummary)],
-) -> Result<(), StoreError> {
+/// Stores the summaries a days page summed, each only while its day is still at the generation
+/// it was summed at (an upload or deletion since then makes it stale).
+fn store_summaries(conn: &Connection, computed: &[Summed]) -> Result<(), StoreError> {
     let tx = conn.unchecked_transaction()?;
     for (day, generation, stored) in computed {
-        geometry::put_summary(&tx, day, *generation, stored)?;
+        let current: Option<i64> = tx
+            .prepare_cached("SELECT generation FROM day_index WHERE day = ?1")?
+            .query_row([day], |r| r.get(0))
+            .optional()?;
+        if current == Some(*generation) {
+            geometry::put_summary(&tx, day, *generation, stored)?;
+        }
     }
     tx.commit()?;
     Ok(())
@@ -355,8 +372,9 @@ fn detail_page(
 
 /// Sets `break_before` on each point of a day detail page whose previous point of the same source
 /// on that day (on this page or an earlier one) has a tombstoned key of that source between them
-/// (DEC-060), so a client joining consecutive points never draws across an undone span. One
-/// lookup of the previous point and one of the tombstones per source on the page. The previous
+/// (DEC-060) or a purged run breaks their edge (issue #270, `DeletedGaps::purged_within`), so a client
+/// joining consecutive points never draws across an undone span or a purged area. One lookup of
+/// the previous point and one of the tombstones per source on the page, and one of the runs. The previous
 /// point is the one before in reply order (for one source: timestamp, then device), so a point
 /// sharing its timestamp with the last one of the page before is not split from it.
 fn mark_deleted_gaps(
@@ -365,33 +383,50 @@ fn mark_deleted_gaps(
     points: &mut [NewPoint],
 ) -> Result<(), StoreError> {
     let mut ranges: Vec<(crate::store::points::Source, i64, i64)> = Vec::new();
+    let mut installs: Vec<String> = Vec::new();
     let mut before = conn.prepare_cached(
-        "SELECT max(ts_ms) FROM points WHERE day = ?1 AND source = ?2
-         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))",
+        "SELECT ts_ms, device_id FROM points WHERE day = ?1 AND source = ?2
+         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))
+         ORDER BY ts_ms DESC, device_id DESC LIMIT 1",
     )?;
     for p in points.iter() {
         match ranges.iter_mut().find(|r| r.0 == p.source) {
             Some(r) => r.2 = r.2.max(p.ts_ms),
             None => {
-                let prev: Option<i64> = before.query_row(
-                    rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
-                    |r| r.get(0),
-                )?;
-                ranges.push((p.source, prev.unwrap_or(p.ts_ms), p.ts_ms));
+                let prev: Option<(i64, String)> = before
+                    .query_row(
+                        rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let (from, install) = prev.unwrap_or((p.ts_ms, p.device_id.clone()));
+                ranges.push((p.source, from, p.ts_ms));
+                installs.push(install);
             }
         }
     }
-    let gaps = DeletedGaps::in_ranges(conn, &ranges)?;
-    let mut previous: Vec<(crate::store::points::Source, i64)> = ranges
+    let mut gaps = DeletedGaps::in_ranges(conn, &ranges)?;
+    if let (Some(from), Some(to)) = (
+        ranges.iter().map(|r| r.1).min(),
+        ranges.iter().map(|r| r.2).max(),
+    ) {
+        gaps = gaps.with_purged(conn, from, to)?;
+    }
+    let mut previous: Vec<(crate::store::points::Source, i64, String)> = ranges
         .iter()
-        .map(|&(source, from, _)| (source, from))
+        .zip(installs)
+        .map(|(&(source, from, _), install)| (source, from, install))
         .collect();
     for p in points.iter_mut() {
         if let Some(prev) = previous.iter_mut().find(|r| r.0 == p.source) {
-            if prev.1 < p.ts_ms && gaps.between(p.source, prev.1, p.ts_ms) {
+            if prev.1 < p.ts_ms
+                && (gaps.between(p.source, prev.1, p.ts_ms)
+                    || gaps.purged_within([&prev.2, &p.device_id], prev.1, p.ts_ms))
+            {
                 p.break_before = true;
             }
             prev.1 = p.ts_ms;
+            prev.2.clone_from(&p.device_id);
         }
     }
     Ok(())
@@ -714,6 +749,57 @@ fn decode(s: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Day-detail point replies carry the purged-run breaks (issue #270) in the same break field
+    /// as the tombstone rule: two Watch fixes of a day whose times span a run removed from the
+    /// phone are not joined by a client either.
+    #[test]
+    fn history_day_points_break_across_a_purged_run() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        let dir = std::env::temp_dir().join(format!("trackex-day-purged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let conn = store.conn();
+        let t0 = 1_781_420_400_000_i64;
+        let p = |ts_ms: i64, lon: f64| NewPoint {
+            device_id: "w".into(),
+            ts_ms,
+            utc_offset_min: 60,
+            lat: 50.0,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 5.0,
+            course: -1.0,
+            source: Source::Watch,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        for (ts, lon) in [(t0, 10.0), (t0 + 10_000, 10.001), (t0 + 20_000, 10.002)] {
+            insert_point(conn, &p(ts, lon)).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('d', ?1, ?1)",
+            [t0 + 15_000],
+        )
+        .unwrap();
+        let day = crate::store::points::day_key(t0, 60);
+        let mut points = geometry::day_points_page(conn, &day, 0, 10).unwrap();
+        mark_deleted_gaps(conn, &day, &mut points).unwrap();
+        let breaks: Vec<bool> = points.iter().map(|p| p.break_before).collect();
+        assert_eq!(breaks, [false, false, true]);
+        // A later page starting at the third fix still breaks it from the page before.
+        let mut page = geometry::day_points_page(conn, &day, 2, 10).unwrap();
+        mark_deleted_gaps(conn, &day, &mut page).unwrap();
+        assert!(page[0].break_before);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Round 2 verify (medium): the visit index is read in one snapshot of the read connection.
     /// A deletion committed while that read is under way is not in it, so the page counted a

@@ -560,7 +560,22 @@ fn overland_timestamp_forms_and_edge_cases() {
         "2026-06-00T00:00:00Z",
         "+026-06-15T08:00:00Z",
         "2026-06-15T08:00:00+01:00:00",
+        // H3 (review 1209): instants outside 0000-01-01Z..=9999-12-31T23:59:59.999Z, which the
+        // hub could not echo as a four-digit year nor name in a key deletion.
+        "0000-01-01T05:00:00+14:00",
+        "0000-01-01T00:00:00.000+00:01",
+        "9999-12-31T23:59:59.999-00:01",
+        "9999-12-31T20:00:00-14:00",
     ] {
         assert!(parse_timestamp(s).is_err(), "{s:?} accepted");
+    }
+    // The edges themselves stay valid.
+    for s in [
+        "0000-01-01T00:00:00Z",
+        "0000-01-01T14:00:00+14:00",
+        "9999-12-31T23:59:59.999Z",
+        "9999-12-31T09:59:59.999-14:00",
+    ] {
+        assert!(parse_timestamp(s).is_ok(), "{s:?} refused");
     }
 }

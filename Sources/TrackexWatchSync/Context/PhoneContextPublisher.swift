@@ -6,12 +6,22 @@ import TrackexCore
 /// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones or
 /// threshold change. A publish that throws leaves the state as set; `publish()` sends it again.
 ///
+/// Zones are unknown until they were set once (the `zones` init argument, `launch(zones:)` or `setZones`)
+/// from a successful read: until then every publish throws `ZonesUnknown`, because an empty list sent for a
+/// failed read would wake the watch's GPS inside a zone. Acknowledgements and settings are still kept and go
+/// out with the first publish after the zones are known.
+///
 /// `zonesGeneration` rises with every zone update, so a launch whose zone snapshot was read before a
 /// newer update (`launch(zones:ack:zonesAsOf:)`) keeps the newer zones and still takes the acknowledgement.
 public actor PhoneContextPublisher {
     public typealias Send = @Sendable (PhoneContext) async throws -> Void
 
+    /// Thrown by every publish while no zone list has been set.
+    public struct ZonesUnknown: Error, Equatable {}
+
     private var zones: [ZoneCircle]
+    /// False until the zones were set once; the initial `[]` is a placeholder, not a read.
+    private var zonesKnown: Bool
     private var staleAfterSeconds: Int
     private var configVersion: Int
     /// Rises with every zone update; Int64 so it cannot wrap on a 32-bit watch build.
@@ -21,10 +31,11 @@ public actor PhoneContextPublisher {
     private let send: Send
 
     public init(
-        zones: [ZoneCircle] = [], staleAfterSeconds: Int = 300, configVersion: Int = 1,
+        zones: [ZoneCircle]? = nil, staleAfterSeconds: Int = 300, configVersion: Int = 1,
         ack: WatchAck? = nil, now: @escaping @Sendable () -> Date = { Date() }, send: @escaping Send
     ) {
-        self.zones = zones
+        self.zones = zones ?? []
+        zonesKnown = zones != nil
         self.staleAfterSeconds = Self.clamp(staleAfterSeconds)
         self.configVersion = max(1, configVersion)
         self.ack = ack
@@ -77,6 +88,7 @@ public actor PhoneContextPublisher {
     /// Heartbeat timer or retry: the whole context with a fresh heartbeat.
     @discardableResult
     public func publish() async throws -> PhoneContext {
+        guard zonesKnown else { throw ZonesUnknown() }
         let context = current()
         try await send(context)
         return context
@@ -84,6 +96,7 @@ public actor PhoneContextPublisher {
 
     private func replaceZones(_ new: [ZoneCircle]) {
         zonesGeneration += 1
+        zonesKnown = true
         guard new != zones else { return }
         zones = new
         configVersion += 1

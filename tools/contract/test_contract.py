@@ -300,8 +300,132 @@ class DeleteAreaTests(unittest.TestCase):
         day = ref.by_day(remaining)["2026-06-14"]
         self.assertEqual([p["break_before"] for p in day], [False, False])
 
+    def test_late_fixes_across_a_purged_run_break(self):
+        """Issue #270: the purge keeps no circle, only the time run it removed per install, so two
+        late Watch fixes outside the circle but inside that run are never joined (the tombstones lie
+        outside the pair); another install's fixes inside the run stay, since they hold no run boundary."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        watch = lambda ts, x: dict(self.fix(ts, 0, x, 0), source="watch")
+        points = [watch("2026-06-14T10:00:00Z", -300), watch("2026-06-14T10:00:10Z", -20),
+                  watch("2026-06-14T10:00:12Z", 20), watch("2026-06-14T10:00:20Z", 300)]
+        runs = ref.purged_runs(points, circle)
+        self.assertEqual(runs, [("d", ref.epoch_ms(points[1]), ref.epoch_ms(points[2]))])
+        remaining, deleted = ref.delete_area(points, circle)
+        tombstones = [("d", ref.epoch_ms(p), "watch") for p in points[1:3]]
+        self.assertEqual(deleted, 2)
+        late = [watch("2026-06-14T10:00:11Z", -150), watch("2026-06-14T10:00:11.500Z", 150)]
+        self.assertEqual(len(ref.segments(late, tombstones)), 1)
+        self.assertEqual(len(ref.segments(late, tombstones, runs)), 2)
+        other = [dict(p, device_id="other") for p in late]
+        self.assertEqual(len(ref.segments(other, tombstones, runs)), 1)
+
+    def test_a_long_purged_run_keeps_another_installs_route_inside_it(self):
+        """A phone logging for hours inside the circle leaves one hours-long run; a Watch-only route
+        of another install inside that window stays whole, since no edge reaches a run boundary."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        phone = [self.fix(f"2026-06-14T{10 + m // 60:02d}:{m % 60:02d}:00Z", 0, 0, 0) for m in range(0, 181, 5)]
+        runs = ref.purged_runs(phone, circle)
+        self.assertEqual(runs, [("d", ref.epoch_ms(phone[0]), ref.epoch_ms(phone[-1]))])
+        watch = [dict(self.fix(f"2026-06-14T11:00:{s:02d}Z", 0, 5000 + s, 0), source="watch", device_id="w")
+                 for s in range(0, 60, 10)]
+        self.assertEqual(len(ref.segments(watch, (), runs)), 1)
+
+    def test_another_installs_edge_breaks_only_across_a_run_boundary(self):
+        """An edge of another install breaks where it spans a short run, starts before it and ends
+        inside, or starts inside and ends after; one inside the run stays, while the run's own
+        install breaks there as before."""
+        run = [("d", ref.epoch_ms({"timestamp": "2026-06-14T10:00:10Z"}),
+                ref.epoch_ms({"timestamp": "2026-06-14T10:00:12Z"}))]
+        pair = lambda device, a, b: [dict(self.fix(f"2026-06-14T10:00:{a}Z", 0, -150, 0), source="watch",
+                                          device_id=device),
+                                     dict(self.fix(f"2026-06-14T10:00:{b}Z", 0, 150, 0), source="watch",
+                                          device_id=device)]
+        for case, edge, broken in [("spans", pair("w", "05", "15"), True),
+                                   ("ends-inside", pair("w", "05", "11"), True),
+                                   ("starts-inside", pair("w", "11", "15"), True),
+                                   ("inside", pair("w", "10.500", "11.500"), False),
+                                   ("own-install-inside", pair("d", "10.500", "11.500"), True)]:
+            self.assertEqual(len(ref.segments(edge, (), run)), 2 if broken else 1, case)
+
+    def test_purged_runs_are_short_and_contiguous(self):
+        """A run ends at the first remaining point of its source (any install) and never joins two
+        removed points more than 600 s apart: removed fixes months apart are two one-point runs, and
+        a route between them stays whole."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-03-01T10:00:00Z", 0, -300, 0), self.fix("2026-03-01T10:00:10Z", 0, 0, 0),
+                  dict(self.fix("2026-03-01T10:00:15Z", 0, 300, 0), device_id="e"),
+                  self.fix("2026-03-01T10:00:20Z", 0, 10, 0), self.fix("2026-03-01T10:10:21Z", 0, 0, 10),
+                  self.fix("2026-06-01T10:00:00Z", 0, 0, 0), self.fix("2026-06-01T10:00:10Z", 0, 300, 0)]
+        ms = lambda i: ref.epoch_ms(points[i])
+        self.assertEqual(ref.purged_runs(points, circle),
+                         [("d", ms(1), ms(1)), ("d", ms(3), ms(3)), ("d", ms(4), ms(4)), ("d", ms(5), ms(5))])
+        watch = [dict(self.fix(f"2026-04-15T12:00:{s:02d}Z", 0, 5000 + s, 0), source="watch") for s in (0, 10, 20)]
+        self.assertEqual(len(ref.segments(watch, (), ref.purged_runs(points, circle))), 1)
+
+    def test_a_watch_privacy_gap_breaks_across_local_days(self):
+        """HUB-08: the gap's first later Watch fix falls on the next local day (UTC offset), yet the
+        same-day edge after the gap must not be drawn either."""
+        watch = lambda ts, offset, x: dict(self.fix(ts, offset, x, 0), source="watch", device_id="watch-a")
+        before = watch("2026-06-14T21:00:00Z", 120, 0)
+        successor = watch("2026-06-14T21:01:00Z", 180, 10)
+        same_day = watch("2026-06-14T21:02:00Z", 120, 20)
+        points = [before, successor, same_day]
+        self.assertEqual([ref.day_key(p) for p in points], ["2026-06-14", "2026-06-15", "2026-06-14"])
+        gap = ("watch-a", ref.epoch_ms(before) + 1)
+        marked = ref.watch_gap_breaks(points, [gap])
+        self.assertEqual([p["break_before"] for p in points], [False, True, True])
+        self.assertEqual(len(marked), 2)
+        self.assertEqual(len(ref.segments(ref.by_day(points)["2026-06-14"])), 2)
+
+    def test_timestamps_outside_years_0000_to_9999_are_refused(self):
+        self.assertTrue(ref.instant_in_range(ref.MIN_INSTANT_MS))
+        self.assertTrue(ref.instant_in_range(ref.MAX_INSTANT_MS))
+        self.assertFalse(ref.instant_in_range(ref.MIN_INSTANT_MS - 1))
+        self.assertFalse(ref.instant_in_range(ref.MAX_INSTANT_MS + 1))
+        self.assertEqual(ref.epoch_ms({"timestamp": "9999-12-31T23:59:59.999Z"}), ref.MAX_INSTANT_MS)
+
 
 class SimplifyTests(unittest.TestCase):
+    def test_coarse_levels_keep_a_sharp_corner_within_their_tolerance(self):
+        """M6 curve guard: a corner 40 m off its chord is within the level 3 tolerance (60 m) but
+        turns 77 degrees, so it stays; a gentle bend 40 m off a 1 km chord is still dropped."""
+        def at(x, y):
+            lat, lon = ref.unproject(50.0, 10.0, x, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        # Level 3 (60 m) at 40 m off, level 2 (25 m) at 20 m off: both turn 77 degrees.
+        for level, off in ((3, 40.0), (2, 20.0)):
+            sharp = [at(0, 0), at(1.25 * off, off), at(2.5 * off, 0)]
+            gentle = [at(0, 0), at(500, off), at(1000, 0)]
+            self.assertEqual(len(ref.simplify(sharp, level)), 3, f"level {level}")
+            self.assertEqual(len(ref.simplify(gentle, level)), 2, f"level {level}")
+        # Jitter under half the tolerance turns sharply but is dropped.
+        self.assertEqual(len(ref.simplify([at(0, 0), at(5, 20), at(10, 0)], 3)), 2)
+
+    def test_the_curve_guard_weighs_every_qualifying_point(self):
+        """A gentle bulge 55 m off the chord turns 31 degrees; a sharp corner 40 m off it turns 69
+        degrees. Level 3 keeps the corner although the bulge is farther."""
+        def at(x, y):
+            lat, lon = ref.unproject(50.0, 10.0, x, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+        seg = [at(0, 0), at(200, 55), at(380, 40), at(400, 0)]
+        self.assertIn(seg[2], ref.simplify(seg, 3))
+
+    def test_coarse_levels_cap_their_chord_length(self):
+        """M6 hop cap: a straight 3 km route sampled every 50 m keeps no chord over 1 km at level 1,
+        2 km at level 2 and 4 km at level 3."""
+        def at(y):
+            lat, lon = ref.unproject(50.0, 10.0, 0, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+
+        seg = [at(i * 50.0) for i in range(61)]
+        for level in range(1, 4):
+            line = ref.simplify(seg, level)
+            longest = max(ref.haversine_m(a, b) for a, b in zip(line, line[1:]))
+            self.assertLessEqual(longest, ref.MAX_HOP_M[level], f"level {level}")
+        self.assertEqual(len(ref.simplify(seg, 3)), 2)
+        self.assertGreater(len(ref.simplify(seg, 1)), 3)
+
     def test_a_bend_round_a_circle_far_south_of_the_segment_start_is_kept(self):
         """Issue #122: a flight south from 80 degrees north, then a bend 130 m east round a 50 m
         circle at 50 degrees north. No raw edge is within KEEP_MARGIN_M, so nothing is forced; the

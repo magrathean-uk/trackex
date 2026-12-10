@@ -53,6 +53,12 @@ sudo trackex-hub status
 journalctl -u trackex-hub -e
 ```
 
+`systemctl status` should say `active (running)`. `trackex-hub status` prints one line of JSON, for example:
+
+```text
+{"version":"1.0.2",...,"hub_url":"https://192.168.1.20:8443","lan":true,"running":true,...,"devices_active":0}
+```
+
 ## Firewall
 
 If the machine runs a firewall, allow the hub's port from your LAN only. With `ufw` and a 192.168.1.x network:
@@ -62,3 +68,7 @@ sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp
 ```
 
 Do not forward the port on your router. The hub refuses connections from outside private address ranges, and the way in from outside is a VPN ([away-from-home.md](away-from-home.md)).
+
+## If it does not work
+
+See [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start). Every command and flag is in [cli.md](cli.md), and the keys in `/etc/trackex-hub/config.toml` are in [configuration.md](configuration.md).

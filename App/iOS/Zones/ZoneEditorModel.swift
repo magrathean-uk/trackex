@@ -39,7 +39,11 @@ struct PurgeOffer: Equatable, Identifiable {
 @Observable
 final class ZoneEditorModel {
     static let defaultRadiusMetres: Double = 150
-    static let radiusRange = Contract.circleRadiusRange
+    /// The editor starts at 25 m (A12): a smaller circle is under phone GPS accuracy and would let points
+    /// through its edge. Zones saved earlier at 10 to 20 m stay valid (`Contract.circleRadiusRange`).
+    static let radiusRange: ClosedRange<Double> = 25...Contract.circleRadiusRange.upperBound
+    /// Slider step: 5 m keeps 25 m on the grid.
+    static let radiusStep: Double = 5
     static let polarMessage = "A zone cannot be centred beyond 84 degrees latitude, near where the map ends."
 
     private(set) var zones: [Zone] = []
@@ -133,7 +137,9 @@ final class ZoneEditorModel {
         var zone = started
         isSaving = true
         defer { isSaving = false }
-        zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
+        // The 25 m floor is for new zones and explicit resizes (`setRadius` clamps); an existing zone saved
+        // earlier at 10 to 24 m keeps its radius through a rename, or its added ring would lose points (APP-05).
+        if isNewDraft { zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres) }
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
         guard zone.circle.staysWithinMapLatitudes else {
@@ -164,6 +170,9 @@ final class ZoneEditorModel {
             }
         }
         if wasNew {
+            // The previous zone's purge watcher must not write onto this zone's offer.
+            purgeWatcher?.cancel()
+            purgeWatcher = nil
             offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)
         }
     }
@@ -215,9 +224,11 @@ final class ZoneEditorModel {
     private func follow(_ id: DeletionID) {
         purgeWatcher?.cancel()
         let deletions = deletions
+        // The offer this watcher belongs to: a different offer on screen later is not its to change.
+        let offerID = offer?.id
         purgeWatcher = Task { [weak self] in
             for await state in deletions.updates(for: id) {
-                guard let self, self.offer != nil else { return }
+                guard let self, !Task.isCancelled, let offerID, self.offer?.id == offerID else { return }
                 switch state {
                 case let .pending(phone): self.offer?.outcome = .pending(phone: phone)
                 case let .confirmed(phone, hub): self.offer?.outcome = .confirmed(phone: phone, hub: hub)

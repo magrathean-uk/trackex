@@ -769,3 +769,184 @@ fn store_migration_10_clears_the_version_9_tile_cache() {
     assert_eq!(left, 0, "no tile built by the version 9 rules survives");
     assert_eq!((rows, bytes), (0, 0));
 }
+
+/// A latitude no other fixture uses, stored by SQLite as these eight big-endian bytes.
+const CARVE_LAT: f64 = 51.123_456_789_012_3;
+
+fn carvable(path: &std::path::Path) -> bool {
+    let bytes = std::fs::read(path).unwrap();
+    let needle = CARVE_LAT.to_be_bytes();
+    bytes.windows(needle.len()).any(|w| w == needle)
+}
+
+fn carve_point() -> NewPoint {
+    NewPoint {
+        lat: CARVE_LAT,
+        ..point(1_700_000_000_000)
+    }
+}
+
+#[test]
+fn store_deleted_points_leave_no_coordinates_in_the_file() {
+    let db = TempDb::new("secure-delete");
+    let store = Store::open(&db.0).unwrap();
+    assert!(insert_point(store.conn(), &carve_point()).unwrap());
+    store.conn().execute("DELETE FROM points", []).unwrap();
+    drop(store);
+    assert!(
+        !carvable(&db.0),
+        "a deleted point's latitude is still in the database file"
+    );
+}
+
+#[test]
+fn store_scrub_clears_residue_left_by_an_older_hub_once() {
+    let db = TempDb::new("scrub");
+    {
+        // An older hub: migrated, then a point deleted without secure delete.
+        let mut conn = Connection::open(&db.0).unwrap();
+        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+        conn.pragma_update(None, "secure_delete", false).unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        assert!(insert_point(&conn, &carve_point()).unwrap());
+        conn.execute("DELETE FROM points", []).unwrap();
+    }
+    assert!(carvable(&db.0), "fixture must start with residue");
+    let store = Store::open(&db.0).unwrap();
+    // Opening never runs the rewrite, so readiness does not wait for it on a large database.
+    assert!(store::scrub_pending(store.conn()).unwrap());
+    assert!(store::scrub_once(store.conn()).unwrap());
+    let auto_vacuum: i64 = store
+        .conn()
+        .pragma_query_value(None, "auto_vacuum", |row| row.get(0))
+        .unwrap();
+    // 2 is INCREMENTAL: the persisted mark that the one-off scrub has run.
+    assert_eq!(auto_vacuum, 2);
+    assert!(!store::scrub_once(store.conn()).unwrap());
+    drop(store);
+    assert!(
+        !carvable(&db.0),
+        "upgrade left a deleted point's latitude in the database file"
+    );
+}
+
+fn watch_point(ts_ms: i64, utc_offset_min: i32) -> NewPoint {
+    NewPoint {
+        device_id: "watch-a".to_owned(),
+        utc_offset_min,
+        source: Source::Watch,
+        ..point(ts_ms)
+    }
+}
+
+/// HUB-08: a Watch privacy gap whose first successor lies in another local day still breaks the
+/// edge between the two points of a day that straddle it.
+#[test]
+fn store_watch_gap_breaks_a_day_whose_successor_is_in_another_day() {
+    let db = TempDb::new("watch-gap-day");
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    // 2026-06-14T22:30:00Z, half an hour before local midnight at +01:00.
+    let gap = 1_781_476_200_000;
+    let before = watch_point(gap - 60_000, 60);
+    let successor = watch_point(gap + 30_000, 120);
+    let after = watch_point(gap + 90_000, 60);
+    let later = watch_point(gap + 150_000, 60);
+    for p in [&before, &successor, &after, &later] {
+        assert!(insert_point(conn, p).unwrap());
+    }
+    assert_eq!(day_key(before.ts_ms, 60), "2026-06-14");
+    assert_eq!(day_key(successor.ts_ms, 120), "2026-06-15");
+    conn.execute(
+        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
+        [gap],
+    )
+    .unwrap();
+
+    let breaks = |day: &str| -> Vec<(i64, bool)> {
+        geometry::day_points(conn, day)
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.ts_ms, p.break_before))
+            .collect()
+    };
+    assert_eq!(
+        breaks("2026-06-14"),
+        vec![
+            (before.ts_ms, false),
+            (after.ts_ms, true),
+            (later.ts_ms, false)
+        ]
+    );
+    assert_eq!(breaks("2026-06-15"), vec![(successor.ts_ms, true)]);
+    // Both days' cached geometry goes when the gap arrives after their points.
+    assert_eq!(
+        geometry::watch_gap_days(conn, "watch-a", gap)
+            .unwrap()
+            .into_iter()
+            .collect::<Vec<_>>(),
+        ["2026-06-14", "2026-06-15"]
+    );
+    let plan = plan(conn, &geometry::day_points_sql(), ("2026-06-14", 5001, 0));
+    assert!(
+        !plan.contains("SCAN points") && !plan.contains("SCAN prev"),
+        "{plan}"
+    );
+
+    // Another install's gap at the same instant breaks nothing of this one.
+    conn.execute("DELETE FROM watch_privacy_gap", []).unwrap();
+    conn.execute(
+        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-b', ?1)",
+        [gap],
+    )
+    .unwrap();
+    assert!(breaks("2026-06-14").iter().all(|&(_, b)| !b));
+    assert!(breaks("2026-06-15").iter().all(|&(_, b)| !b));
+}
+
+/// HUB-08: lines an older hub built across a Watch privacy gap are dropped once on upgrade, with
+/// every stored tile, and rebuild under the current rule; a day without Watch points keeps its own.
+#[test]
+fn store_upgrade_drops_watch_geometry_built_before_the_gap_rule() {
+    let db = TempDb::new("watch-gap-upgrade");
+    let gap = 1_781_476_200_000;
+    {
+        let store = Store::open(&db.0).unwrap();
+        let conn = store.conn();
+        assert!(insert_point(conn, &watch_point(gap - 60_000, 60)).unwrap());
+        assert!(insert_point(conn, &watch_point(gap + 90_000, 60)).unwrap());
+        assert!(insert_point(conn, &point(gap - 3 * 86_400_000)).unwrap());
+        conn.execute(
+            "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
+            [gap],
+        )
+        .unwrap();
+        for day in ["2026-06-14", "2026-06-11"] {
+            geometry::put(conn, day, 0, "{}", 0).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO tiles (z, x, y, etag, payload) VALUES (3, 4, 2, 'e', x'00')",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 13).unwrap();
+    }
+    // Up to migration 15: 16 drops every built line (the coarse-level guards).
+    let mut upgraded = Connection::open(&db.0).unwrap();
+    migrations::migrate_to(&mut upgraded, 15).unwrap();
+    let conn = &upgraded;
+    assert!(!geometry::has(conn, "2026-06-14", 0).unwrap());
+    assert!(geometry::has(conn, "2026-06-11", 0).unwrap());
+    let tiles: i64 = conn
+        .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tiles, 0);
+}
+
+/// S1: a database this hub creates needs no one-off rewrite at a later start.
+#[test]
+fn store_new_database_needs_no_scrub() {
+    let db = TempDb::new("scrub-new");
+    let store = Store::open(&db.0).unwrap();
+    assert!(!store::scrub_pending(store.conn()).unwrap());
+}

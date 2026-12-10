@@ -164,8 +164,8 @@ struct NotificationAccess: Equatable {
 }
 
 /// The screen's one caption: two short lines carrying phone presence, the points waiting and the last
-/// handover ("Phone is elsewhere" / "312 waiting · last 10:42", "All handed over · 10:42", "Never handed
-/// over"). Each line claims only what the watch knows.
+/// handover ("Phone is elsewhere" / "312 waiting · last 10:42", "All handed over · 10:42"; no line
+/// until there is a handover to report). Each line claims only what the watch knows.
 enum WatchCaption {
     /// What the watch knows about the phone. "Phone is elsewhere" when the watch tracks after a takeover and the
     /// phone is in touch again but not heard from since the takeover (`far`); "Phone left behind" while the
@@ -179,8 +179,8 @@ enum WatchCaption {
         if far, status.isTracking { return "Phone is elsewhere" }
         if absent, status.isTracking { return "Phone left behind" }
         if checking { return "Checking for phone" }
-        if absent, let lastHeard { return "No word from phone since \(time(lastHeard, now: now, calendar: calendar))" }
-        if absent || lastHeard == nil { return "No word from phone" }
+        if absent, let lastHeard { return "Not heard from phone since \(time(lastHeard, now: now, calendar: calendar))" }
+        if absent || lastHeard == nil { return "Not heard from phone" }
         return "Phone with you"
     }
 
@@ -198,10 +198,11 @@ enum WatchCaption {
     }
 
     /// `waiting` counts every point the phone has not acknowledged, whether or not it has been sent yet. `unsaved`:
-    /// a failed write left recent fixes only in memory, so nothing may claim they were handed over.
+    /// a failed write left recent fixes only in memory, so nothing may claim they were handed over. Nil when there
+    /// is nothing to report yet (nothing waiting, never handed over): "Never handed over" read as a fault.
     static func handover(
         waiting: Int, unsaved: Bool = false, last: Date?, now: Date = Date(), calendar: Calendar = .current
-    ) -> String {
+    ) -> String? {
         let when = last.map { time($0, now: now, calendar: calendar) }
         if unsaved { return "Recent points not saved yet" }
         if waiting > 0 {
@@ -209,7 +210,7 @@ enum WatchCaption {
             guard let when else { return "\(count) waiting · none handed over" }
             return "\(count) waiting · last \(when)"
         }
-        guard let when else { return "Never handed over" }
+        guard let when else { return nil }
         return "All handed over · \(when)"
     }
 

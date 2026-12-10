@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexUI
 import TrackexWatchSync
 
-/// The four read-only readings on one raised surface (`status.metrics`): Waiting, Held back, Deletions and
+/// The four read-only readings on one raised surface (`status.metrics`): Waiting, Not sent, Deletions and
 /// Last upload. One row of four, then 2 x 2, then labelled rows at accessibility sizes.
 struct StatusMetrics: View {
     let status: OutboxStatus?
@@ -26,7 +26,7 @@ struct StatusMetrics: View {
                 id: "status.waiting", label: "Waiting", value: SyncText.count(waiting),
                 spoken: waiting.map(SyncText.points) ?? "Unknown", colour: tint(waiting, MagraColor.warning)),
             Reading(
-                id: "status.heldBack", label: "Held back", value: SyncText.count(held),
+                id: "status.heldBack", label: "Not sent", value: SyncText.count(held),
                 spoken: held.map(SyncText.points) ?? "Unknown", colour: tint(held, MagraColor.danger)),
             Reading(
                 id: "status.deletions", label: "Deletions", value: SyncText.count(deletions),
@@ -173,7 +173,7 @@ struct StatusDivider: View {
 /// line; the times are on the Watch page.
 enum StatusWatchSummary {
     static func load(store: ReceivedWatchContextStore = ReceivedWatchContextStore()) -> String {
-        guard let context = store.load() else { return "No word yet" }
+        guard let context = store.load() else { return "Not heard from yet" }
         return WatchPhoneStatus(context, ackedSeq: nil).rowText
     }
 

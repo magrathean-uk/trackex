@@ -57,6 +57,8 @@ pub enum Effects {
         removals: Vec<Removal>,
         suppress: Vec<Key>,
         flags: Vec<FlagChange>,
+        /// The time runs an area purge recorded (issue #270); empty for other deletions.
+        purged_runs: Vec<super::PurgedRun>,
     },
     Input {
         points: Vec<NewPoint>,
@@ -111,6 +113,7 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
             removals,
             suppress,
             flags: changes,
+            purged_runs,
         } => {
             for removal in removals {
                 let n = match removal {
@@ -148,6 +151,16 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
                 .map_err(err)?;
             }
             flags(tx, changes)?;
+            for run in purged_runs {
+                if !crate::store::points::is_run_token(&run.device_id) || run.from_ms > run.to_ms {
+                    return Err("invalid purged run".into());
+                }
+                tx.execute(
+                    "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES (?1, ?2, ?3)",
+                    params![run.device_id, run.from_ms, run.to_ms],
+                )
+                .map_err(err)?;
+            }
         }
         Effects::Input {
             points,
@@ -246,6 +259,7 @@ pub fn stage_witnessed(
                     .collect(),
                 suppress: receipt.suppressed.iter().map(|&ts| key(ts)).collect(),
                 flags: receipt.flags.iter().map(receipt_flag).collect(),
+                purged_runs: Vec::new(),
             }
         } else if let Some(receipt) = &record.deletion_receipt {
             Effects::Deletion {
@@ -258,6 +272,7 @@ pub fn stage_witnessed(
                     .collect(),
                 suppress: receipt.suppressed.iter().map(receipt_key).collect(),
                 flags: receipt.flags.iter().map(receipt_flag).collect(),
+                purged_runs: receipt.purged_runs.clone(),
             }
         } else if let Some(receipt) = &record.input_receipt {
             // The receipt comes from the chain verified above; reverifying it per input would

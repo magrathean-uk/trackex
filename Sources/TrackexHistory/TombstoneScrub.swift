@@ -43,11 +43,7 @@ struct TombstoneScrub: Sendable {
             guard !circles.isEmpty else { return track }
             var clipped = track
             clipped.lines = track.lines.flatMap { line in
-                CircleClip.outside(line.coordinates, circles: circles).map { pieceCoordinates in
-                    var piece = line
-                    piece.coordinates = pieceCoordinates
-                    return piece
-                }
+                line.value.clipped(outside: circles).map(TrackLineRecord.init)
             }
             return clipped.lines.isEmpty ? nil : clipped
         }
@@ -80,25 +76,34 @@ struct TombstoneScrub: Sendable {
     /// (interface 5), the next remaining point of the same source after a dropped one gets
     /// `break_before`, as does one whose raw edge from its predecessor crosses a deleted circle
     /// while both are older than that circle's `deleted_at`, so no line is drawn through it.
+    ///
+    /// Kept points next to a cut are flagged (`cutBefore`, `cutAfter`), so the Day screen can tell an end made by
+    /// the scrub from a real one (APP-01) and draw it flat (APP-06), even when both surviving ends lie on the same side.
     func detail(_ pages: [PageRecord<Point>]) -> [PageRecord<Point>] {
         var droppedBefore = Set<PointSource>()
-        var previous: [PointSource: Point] = [:]
-        return pages.map { page in
-            var page = page
-            page.items = page.items.compactMap { point in
+        var previous: [PointSource: (page: Int, item: Int)] = [:]
+        var result = pages
+        for pageIndex in pages.indices {
+            let page = pages[pageIndex]
+            result[pageIndex].items = []
+            for point in page.items {
                 if tombstones.contains(where: { $0.covers(point) }) || isUndone(point, requestedAt: page.requestedAt) {
                     droppedBefore.insert(point.source)
-                    return nil
+                    if let at = previous[point.source] { result[at.page].items[at.item].cutAfter = true }
+                    continue
                 }
                 var kept = point
-                if droppedBefore.remove(point.source) != nil || crossesDeletedArea(from: previous[point.source], to: point) {
+                let before = previous[point.source].map { result[$0.page].items[$0.item] }
+                if droppedBefore.remove(point.source) != nil || crossesDeletedArea(from: before, to: point) {
                     kept.breakBefore = true
+                    kept.cutBefore = true
+                    if let at = previous[point.source] { result[at.page].items[at.item].cutAfter = true }
                 }
-                previous[point.source] = kept
-                return kept
+                previous[point.source] = (pageIndex, result[pageIndex].items.count)
+                result[pageIndex].items.append(kept)
             }
-            return page
         }
+        return result
     }
 
     /// The point's key was removed by an import undo that the hub had not confirmed when the page was

@@ -16,6 +16,9 @@ public struct TrackexSeriesCanvas: View {
         /// Draw as a step function rather than interpolating between samples. Required where the
         /// source step-holds its last known value, interpolating a staircase invents readings.
         public let isStepped: Bool
+        /// One colour per line segment of each run (`runs[r].count - 1` entries), for a line coloured by what it
+        /// measures, such as the speed bands; nil draws the whole series in its role's colour.
+        public let segmentColours: [[Color]]?
         public let id: String
 
         public init(
@@ -25,9 +28,11 @@ public struct TrackexSeriesCanvas: View {
             axis: Axis = .primary,
             lineWidth: CGFloat = 2,
             dash: [CGFloat] = [],
-            isStepped: Bool = false
+            isStepped: Bool = false,
+            segmentColours: [[Color]]? = nil
         ) {
             self.id = id
+            self.segmentColours = segmentColours
             self.runs = runs
             self.role = role
             self.axis = axis
@@ -198,15 +203,7 @@ public struct TrackexSeriesCanvas: View {
             let y = plot.maxY - plot.height * CGFloat(index) / CGFloat(lines)
             context.draw(label(text), at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
         }
-        for item in model.xLabels {
-            // The first and last labels hang inside the plot's edges, so the first never meets the
-            // y label '0' at the corner and the last is not cut off by the canvas.
-            let anchor: UnitPoint =
-                item.position <= model.xDomain.lowerBound ? .topLeading
-                : item.position >= model.xDomain.upperBound ? .topTrailing : .top
-            context.draw(
-                label(item.text), at: CGPoint(x: x(for: item.position, plot: plot), y: plot.maxY + 4), anchor: anchor)
-        }
+        drawXLabels(context: &context, plot: plot)
     }
 
     private func label(_ text: String) -> Text {
@@ -215,18 +212,13 @@ public struct TrackexSeriesCanvas: View {
 
     private func drawSeries(context: inout GraphicsContext, plot: CGRect) {
         for series in model.series {
-            for run in series.runs where run.count > 1 {
-                let path = buildPath(run: run, series: series, plot: plot)
-                context.stroke(
-                    path,
-                    with: .color(series.role.color),
-                    style: StrokeStyle(
-                        lineWidth: series.lineWidth,
-                        lineCap: .round,
-                        lineJoin: .round,
-                        dash: series.dash
-                    )
-                )
+            let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
+            for (index, run) in series.runs.enumerated() where run.count > 1 {
+                if let colours = series.segmentColours?[safe: index], colours.count == run.count - 1 {
+                    drawColouredRun(run, colours: colours, series: series, context: &context, plot: plot)
+                } else {
+                    context.stroke(buildPath(run: run, series: series, plot: plot), with: .color(series.role.color), style: style)
+                }
             }
         }
     }
@@ -294,4 +286,78 @@ public struct TrackexSeriesCanvas: View {
                 scrubX = nil
             }
     }
+}
+
+extension TrackexSeriesCanvas {
+    /// One stroke per stretch of equal colour, so a run of one band is still one path.
+    func drawColouredRun(
+        _ run: [CGPoint], colours: [Color], series: Series, context: inout GraphicsContext, plot: CGRect
+    ) {
+        let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
+        var start = 0
+        while start < colours.count {
+            var end = start
+            while end + 1 < colours.count, colours[end + 1] == colours[start] { end += 1 }
+            let stretch = Array(run[start...(end + 1)])
+            context.stroke(buildPath(run: stretch, series: series, plot: plot), with: .color(colours[start]), style: style)
+            start = end + 1
+        }
+    }
+}
+
+extension TrackexSeriesCanvas {
+    /// One x label ready to draw: its text, the x it hangs from and how it hangs there.
+    struct PlacedLabel {
+        let text: GraphicsContext.ResolvedText
+        let x: CGFloat
+        let anchor: UnitPoint
+
+        /// The horizontal extent the label covers.
+        var span: ClosedRange<CGFloat> {
+            let width = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity)).width
+            let start = x - width * anchor.x
+            return start...(start + width)
+        }
+    }
+
+    /// The labels under the plot. The first and last hang inside the plot's edges, so the first never meets
+    /// the y label '0' at the corner and the last is not cut off by the canvas. At large text sizes the clock
+    /// labels are wider than their spacing: those that would collide are left out.
+    func drawXLabels(context: inout GraphicsContext, plot: CGRect) {
+        let placed = model.xLabels.map { item in
+            let anchor: UnitPoint =
+                item.position <= model.xDomain.lowerBound ? .topLeading
+                : item.position >= model.xDomain.upperBound ? .topTrailing : .top
+            return PlacedLabel(text: context.resolve(label(item.text)), x: x(for: item.position, plot: plot), anchor: anchor)
+        }
+        for index in Self.keptLabels(placed.map(\.span), gap: Self.xLabelGap) {
+            let item = placed[index]
+            context.draw(item.text, at: CGPoint(x: item.x, y: plot.maxY + 4), anchor: item.anchor)
+        }
+    }
+
+    /// The least room between two x labels.
+    static let xLabelGap: CGFloat = 8
+
+    /// Which x labels to draw, given each one's horizontal extent in order: the first always, the last when it
+    /// clears the first, and each one between when it clears the label kept before it and the last.
+    nonisolated static func keptLabels(_ spans: [ClosedRange<CGFloat>], gap: CGFloat) -> [Int] {
+        guard let first = spans.indices.first else { return [] }
+        func clear(_ left: ClosedRange<CGFloat>, _ right: ClosedRange<CGFloat>) -> Bool {
+            left.upperBound + gap <= right.lowerBound
+        }
+        let last = spans.indices.last.flatMap { $0 != first && clear(spans[first], spans[$0]) ? $0 : nil }
+        var kept = [first]
+        for index in spans.indices.dropFirst().dropLast() {
+            guard let previous = kept.last, clear(spans[previous], spans[index]) else { continue }
+            if let last, !clear(spans[index], spans[last]) { continue }
+            kept.append(index)
+        }
+        if let last { kept.append(last) }
+        return kept
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

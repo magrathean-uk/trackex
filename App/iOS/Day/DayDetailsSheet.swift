@@ -14,12 +14,13 @@ struct DayDetailsSheet: View {
     let done: () -> Void
     @State private var scrubX: Double?
     @Environment(\.locale) private var locale
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 header
-                facts
+                if model.fromCache { facts }
                 DayFigureGrid(stats: model.stats)
                 chart
                 actions
@@ -66,16 +67,10 @@ struct DayDetailsSheet: View {
         .padding(.top, MagraSpace.s)
     }
 
-    /// The facts card: each label in text-2, its value on the right.
+    /// The facts card, only for a saved copy: the date is already on the bar above (N6).
     private var facts: some View {
         MagraCard(padding: 0) {
-            VStack(spacing: 0) {
-                factRow("Date", TrackexDateText.dayTitle(model.day))
-                if model.fromCache {
-                    Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
-                    factRow("Data", "Saved copy")
-                }
-            }
+            factRow("Data", "Saved copy")
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("day.facts")
@@ -121,6 +116,9 @@ struct DayDetailsSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // The line carries the route's speed colours, which are set for the dark map, so the chart card is the
+        // same dark instrument in both appearances, like the key below it.
+        .environment(\.colorScheme, model.chart == nil ? colorScheme : .dark)
     }
 
     private var unitLabel: some View {
@@ -128,7 +126,9 @@ struct DayDetailsSheet: View {
     }
 
     private func readout(_ chart: TrackexSeriesCanvas.Model) -> some View {
-        Text(scrubX.flatMap { chart.readout?($0) } ?? "Drag across the chart to read it")
+        // N6: the reading shows while a finger is on the chart; at rest the line keeps its height free of help text.
+        let reading = scrubX.flatMap { chart.readout?($0) }
+        return Text(reading ?? " ")
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityHidden(true)
     }
@@ -152,7 +152,7 @@ struct DayDetailsSheet: View {
                 } label: {
                     Label("Export GPX", systemImage: "square.and.arrow.up")
                 }
-                .buttonStyle(MagraPrimaryButtonStyle())
+                .buttonStyle(TrackexPrimaryButtonStyle())
                 .accessibilityLabel("Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")
             }

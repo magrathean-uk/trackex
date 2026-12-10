@@ -28,12 +28,12 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 
     @Test func heldBackPointsUsePlainWords() {
         let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
-        #expect(held.title == "3 points held back" && held.tone == .error)
-        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was held back")
+        #expect(held.title == "3 points not sent" && held.tone == .error)
+        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was not sent")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
-        #expect(note.contains("Send again"))
-        #expect(note.hasSuffix("Held back deletions are not sent again."))
+        #expect(note.contains("Send Again"))
+        #expect(note.hasSuffix("Deletions the hub did not accept are not sent again."))
     }
 
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
@@ -41,8 +41,8 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.hasHeldBack(held) && !SyncText.hasHeldBack(OutboxStatus()) && !SyncText.hasHeldBack(nil))
         #expect(SyncText.heldBackReason(held) == "invalid_body, payload_too_large")
         #expect(SyncText.heldBackReason(OutboxStatus(quarantinedOperations: 1)) == nil)
-        #expect(SyncText.sendAgainLabel(held) == "Send 3 points held back again")
-        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send held back uploads again")
+        #expect(SyncText.sendAgainLabel(held) == "Send 3 points again")
+        #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send the unsent uploads again")
     }
 
     @Test func theQueueCountsItemsNotOperations() {
@@ -327,15 +327,14 @@ private struct NoDeletions: DeletionCoordinator {
     }
 }
 
-/// Item 6: Diagnostics stays for debug, development, ad hoc and TestFlight installs, and only an App Store
-/// production install (no provisioning profile, a receipt named "receipt") hides it.
+/// Item 6 and 9 Dec review F3: Diagnostics (Stop and exit, Exit in Background, exports) is for debug builds and
+/// installs with a provisioning profile (Xcode, development, ad hoc). TestFlight and App Store installs, App
+/// Review's included, never show it, whatever their receipt is called.
 @Suite struct DiagnosticsAccessTests {
-    @Test func onlyAnAppStoreInstallHidesDiagnostics() {
-        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "receipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: "sandboxReceipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true, receiptName: "receipt"))
-        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false, receiptName: nil))
-        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false, receiptName: "receipt"))
+    @Test func onlyDebugAndProvisionedInstallsShowDiagnostics() {
+        #expect(!DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: false))
+        #expect(DiagnosticsAccess.isAvailable(debug: false, hasProvisioningProfile: true))
+        #expect(DiagnosticsAccess.isAvailable(debug: true, hasProvisioningProfile: false))
         // The test host is a debug simulator build.
         #expect(DiagnosticsAccess.isAvailable)
     }

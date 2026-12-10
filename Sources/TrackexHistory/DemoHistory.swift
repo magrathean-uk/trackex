@@ -199,8 +199,9 @@ public struct DemoHistory: HistoryReading {
     }
 
     /// A point every 10 s along each of the day's legs, in the order they start; each leg starts a new segment.
-    /// A per-day start shift and a gentle speed wave keep the days apart while each leg's mean speed stays in its
-    /// band; the lines themselves stay on the road, as a real routine does.
+    /// A per-day start shift and a trip-like speed profile keep the days apart while each leg's mean speed stays
+    /// in its band; the lines themselves stay on the road, as a real routine does. Points stay 10 s of cruise
+    /// apart in distance, so a slower stretch takes longer, as it would.
     static func points(on date: LocalDay, index: Int, utcOffsetMinutes: Int, lines: [String: [Coordinate]]) -> [Point] {
         let base = midnight(date) - Double(utcOffsetMinutes) * 60
         var result: [Point] = []
@@ -210,21 +211,44 @@ public struct DemoHistory: HistoryReading {
                 return (east: local.x, north: local.y)
             }
             var time = base + (leg.startHour + Double(index % 3) * 0.25) * 3600
-            var first = true
-            var step = 0
-            for spot in sample(route, every: leg.speed * 10) {
-                let speed = leg.speed * (1 + 0.06 * sin(Double(step + index) / 3))
+            let spots = sample(route, every: leg.speed * 10)
+            let speeds = speedProfile(count: spots.count, cruise: leg.speed, seed: index * 31 + Int(leg.startHour * 4))
+            for (step, spot) in spots.enumerated() {
                 let coordinate = offset(east: spot.east, north: spot.north)
+                if step > 0 { time += leg.speed * 10 / ((speeds[step - 1] + speeds[step]) / 2) }
                 result.append(Point(
                     timestamp: Date(timeIntervalSince1970: time), utcOffsetMinutes: utcOffsetMinutes,
                     latitude: coordinate.latitude, longitude: coordinate.longitude, altitude: 30, horizontalAccuracy: 5,
-                    speed: speed, course: spot.course, source: .phone, breakBefore: first))
-                first = false
-                step += 1
-                time += 10
+                    speed: speeds[step], course: spot.course, source: .phone, breakBefore: step == 0))
             }
         }
         return result
+    }
+
+    /// Speeds that move like a trip (A10): pulling away and slowing to the end, an uneven cruise from two
+    /// incommensurate waves and, on a drive, a few slow-downs at junctions at uneven gaps. Scaled so the mean is
+    /// exactly `cruise`, so each leg keeps its band; never below a crawl, so time between points stays finite.
+    static func speedProfile(count: Int, cruise: Double, seed: Int) -> [Double] {
+        guard count > 0 else { return [] }
+        let phase = Double(seed % 97) * 0.61
+        let edge = max(2.0, min(6.0, Double(count) / 8))
+        var stops: Set<Int> = []
+        if cruise > 8 {
+            var next = 14 + seed % 9
+            while next < count - 8 {
+                stops.formUnion([next - 1, next, next + 1])
+                next += 18 + (next * 7 + seed) % 23
+            }
+        }
+        let raw = (0..<count).map { step -> Double in
+            let rise = min(1, (Double(step) + 1) / edge, Double(count - step) / edge)
+            let wave = 1 + 0.09 * sin(Double(step) * 0.29 + phase) + 0.05 * sin(Double(step) * 0.83 + 2 * phase)
+            let junction = stops.contains(step) ? 0.35 : 1
+            return max(0.2, rise) * wave * junction
+        }
+        let mean = raw.reduce(0, +) / Double(count)
+        // Capped so a walk never reads as a run at its peak: the bands sit about 1.4 times apart.
+        return raw.map { min($0 / mean, 1.3) * cruise }
     }
 
     /// A position in metres east and north of `centre`, with the course in degrees from north.

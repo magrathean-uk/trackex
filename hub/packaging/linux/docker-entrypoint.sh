@@ -5,9 +5,10 @@
 # publishing on a private host address is what keeps it off the internet. IPv4 (RFC 1918,
 # 100.64/10, 127/8) and IPv6 (unique local fc00::/7, ::1) are accepted, an IPv6 address with or
 # without brackets. On the first start it writes a LAN config into the volume (`init`),
-# advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address; for an IPv6
-# address the container does not hold, `init` listens on [::], which on Linux also takes the IPv4
-# connections Docker forwards. Every other command (invite, status, backup...) is passed through.
+# advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address, and listening on
+# all interfaces whatever that address is: 0.0.0.0, or [::] for an IPv6 one, which on Linux also
+# takes the IPv4 connections Docker forwards; an existing config that binds loopback is rewritten
+# the same way. Every other command (invite, status, backup...) is passed through.
 set -eu
 
 bin="${TRACKEX_HUB_BIN:-/usr/bin/trackex-hub}"
@@ -73,6 +74,69 @@ is_private() {
   esac
 }
 
+# Reads the TOML config file $2 for its top-level `bind` key and, with $1 `get`, prints its value
+# when the file holds exactly one; with $1 `set`, prints the file with that value replaced by $3.
+# A hand-edited file is parsed, not matched line for line: spacing round the key and `=`, a bare,
+# basic or literal key, a basic or literal string and a trailing comment are all read, while
+# comment lines and keys under a table header (where `bind` would mean something else) are never
+# taken. Every other line is printed unchanged.
+toml_bind() {
+  awk -v mode="$1" -v new="${3:-}" '
+    function ltrim(s) { sub(/^[ \t]+/, "", s); return s }
+    BEGIN { top = 1; found = 0; sq = sprintf("%c", 39) }
+    {
+      line = $0
+      s = ltrim(line)
+      if (s ~ /^\[/) {
+        top = 0
+      } else if (top) {
+        rest = ""
+        if (s ~ /^bind[ \t]*=/) rest = substr(s, 5)
+        else if (s ~ /^"bind"[ \t]*=/ || index(s, sq "bind" sq) == 1) rest = substr(s, 7)
+        rest = ltrim(rest)
+        if (substr(rest, 1, 1) == "=") {
+          rest = ltrim(substr(rest, 2))
+          q = substr(rest, 1, 1)
+          body = substr(rest, 2)
+          end = index(body, q)
+          if ((q == "\"" || q == sq) && end > 0) {
+            value = substr(body, 1, end - 1)
+            tail = ltrim(substr(body, end + 1))
+            if ((tail == "" || substr(tail, 1, 1) == "#") && (q == sq || index(value, "\\") == 0)) {
+              found++
+              if (tail != "") tail = " " tail
+              line = "bind = \"" new "\"" tail
+            }
+          }
+        }
+      }
+      if (mode == "set") print line
+    }
+    END { if (mode == "get" && found == 1) print value }
+  ' "$2"
+}
+
+# The bind address in the config file $1.
+bind_of() {
+  toml_bind get "$1"
+}
+
+# Rewrites the bind of the config file $1 to all interfaces of its family on the same port: Docker
+# forwards the published port to the container's network address, never to its loopback, so the
+# hub always listens on all interfaces (0.0.0.0, or [::] for IPv6). init cannot tell: a loopback
+# advertised host is the container's own loopback to it, and it would bind only that. The file is
+# replaced in one rename and keeps its mode.
+listen_all() {
+  bind="$(bind_of "$1")"
+  case "$bind" in
+    \[*) any="[::]:${bind##*:}" ;;
+    *) any="0.0.0.0:${bind##*:}" ;;
+  esac
+  cp -p "$1" "$1.new"
+  toml_bind set "$1" "$any" > "$1.new"
+  mv "$1.new" "$1"
+}
+
 if [ "$#" -eq 0 ]; then
   set -- serve
 fi
@@ -93,8 +157,19 @@ if [ "$1" = serve ]; then
     '' | *[!0-9]*) echo "trackex-hub: TRACKEX_PORT must be a port number" >&2; exit 64 ;;
   esac
   if [ ! -e "$config" ]; then
-    "$bin" --config "$config" init --port "$port" \
+    # init writes beside the config and the bind is rewritten there, so an interrupted first
+    # start leaves no config and the next one starts again from init.
+    rm -f "$config.init"
+    "$bin" --config "$config.init" init --port "$port" \
       --advertise-host "${TRACKEX_ADVERTISE_HOST:-$host}"
+    listen_all "$config.init"
+    mv "$config.init" "$config"
+  else
+    # A config an older image wrote (or init bound to a loopback advertised host) can bind only
+    # the container's loopback, which the published port never reaches.
+    case "$(bind_of "$config")" in
+      127.* | \[::1\]:* | \[0:0:0:0:0:0:0:1\]:*) listen_all "$config" ;;
+    esac
   fi
 fi
 

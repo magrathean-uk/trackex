@@ -107,6 +107,11 @@ struct WatchStatusScreen: View {
                 .font(MagraType.footnote)
                 .foregroundStyle(MagraColor.text2)
                 .fixedSize(horizontal: false, vertical: true)
+            // A5: the page always says what the watch does and why its icon shows on the watch face while armed.
+            Text(WatchPhoneStatus.about)
+                .font(MagraType.footnote)
+                .foregroundStyle(MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

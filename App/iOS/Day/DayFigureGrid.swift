@@ -57,10 +57,12 @@ struct DayFigureGrid: View {
             .accessibilityValue(item.spoken)
     }
 
+    /// N6: each reading its own glyph; Max and Mean speed no longer share one.
     private static func icon(_ title: String) -> MagraIcon {
         switch title {
         case "Distance": .mapPin
         case "Duration": .clock
+        case "Max speed": .award
         default: .chartColumn
         }
     }

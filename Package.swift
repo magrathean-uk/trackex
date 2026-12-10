@@ -50,7 +50,7 @@ let package = Package(
         .testTarget(name: "TrackexUITests", dependencies: ["TrackexUI"]),
         .testTarget(name: "TrackexE2ETests", dependencies: ["TrackexE2E", "TrackexCore"]),
         // v1.1 map-at-scale benchmark, phone side: skipped unless TRACKEX_V11_DIR is set (scripts/bench-v11-phone.sh).
-        .testTarget(name: "TrackexBenchTests", dependencies: ["TrackexCore", "TrackexHubClient", "TrackexUI"])
+        .testTarget(name: "TrackexBenchTests", dependencies: ["TrackexCore", "TrackexHubClient", "TrackexHistory", "TrackexUI"])
     ],
     swiftLanguageModes: [.v6]
 )

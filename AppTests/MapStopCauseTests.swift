@@ -65,3 +65,39 @@ import Testing
         #expect(MapStopCause.current(location: nil, runtimeStopped: true) == .paused)
     }
 }
+
+/// Review 9 Dec F5: Location that was never asked (Continue Anyway, or sample data left before the Tracking page)
+/// has no row in the system settings, so Fix asks for it; every other permission cause opens the system settings
+/// and a confirmed runtime stop re-arms.
+@Suite struct StopCauseFixActionTests {
+    @Test func fixPerCause() {
+        #expect(MapStopCause.notSetUp.fixAction == .requestLocation)
+        #expect(MapStopCause.paused.fixAction == .rearm)
+        for cause in [MapStopCause.whileUsing, .locationOff, .preciseOff] {
+            #expect(cause.fixAction == .openSystemSettings)
+        }
+    }
+}
+
+/// Review 9 Dec F6: recording held for unsettled zones (a deferred hub skips onboarding's zone page) badges
+/// Settings like a stop does, and the tracking card says recording is on hold.
+@Suite struct SettingsBadgeTests {
+    @Test func zonesHeldBadgesSettings() {
+        #expect(SettingsBadge.count(stopCause: nil, recordingHeld: true) == 1)
+        #expect(SettingsBadge.accessibilityValue(stopCause: nil, recordingHeld: true) == "Recording on hold")
+    }
+
+    @Test func aStopKeepsItsOwnWords() {
+        #expect(SettingsBadge.count(stopCause: .locationOff, recordingHeld: true) == 1)
+        #expect(SettingsBadge.accessibilityValue(stopCause: .locationOff, recordingHeld: true) == "Tracking stopped")
+    }
+
+    @Test func nothingWrongNoBadge() {
+        #expect(SettingsBadge.count(stopCause: nil, recordingHeld: false) == 0)
+        #expect(SettingsBadge.accessibilityValue(stopCause: nil, recordingHeld: false).isEmpty)
+    }
+
+    @Test func theRestoringCardSaysRecordingIsOnHold() {
+        #expect(TrackingCardText.restoring.contains("on hold"))
+    }
+}

@@ -36,10 +36,15 @@ struct OnboardingAction {
     let title: String
     let identifier: String?
     let perform: @MainActor () async -> Void
+    /// False shows the action in its disabled style, for example Continue with nothing entered (N5).
+    var isEnabled = true
 
-    init(_ title: String, identifier: String? = nil, perform: @escaping @MainActor () async -> Void) {
+    init(
+        _ title: String, identifier: String? = nil, isEnabled: Bool = true, perform: @escaping @MainActor () async -> Void
+    ) {
         self.title = title
         self.identifier = identifier
+        self.isEnabled = isEnabled
         self.perform = perform
     }
 }
@@ -151,7 +156,8 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                             .padding(.horizontal, MagraSpace.l)
                             .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(MagraPrimaryButtonStyle())
+                    .buttonStyle(TrackexPrimaryButtonStyle())
+                    .disabled(!primary.isEnabled)
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
                 if let secondary {
@@ -200,7 +206,9 @@ extension OnboardingPage where Hero == OnboardingHeroTile, Content == EmptyView 
     }
 }
 
-/// The eight segments; `index` of them filled. One accessibility element: "Step N of 8".
+/// The eight segments; `index` of them filled. The empty track is magra's meter track (text 2 at 18%): the well
+/// colour it used is the page ground in light appearance, which hid it (design review 9 Dec B3).
+/// One accessibility element: "Step N of 8".
 struct OnboardingProgressBar: View {
     let progress: OnboardingProgress
 
@@ -212,7 +220,7 @@ struct OnboardingProgressBar: View {
         HStack(spacing: MagraSpace.xs) {
             ForEach(1...max(1, progress.count), id: \.self) { segment in
                 Capsule()
-                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.well)
+                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.track)
                     .frame(height: Self.height)
             }
         }

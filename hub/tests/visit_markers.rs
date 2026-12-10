@@ -145,9 +145,11 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
         points_before = rows(&conn);
     }
 
-    let store = Store::open(&db.0).unwrap();
-    let conn = store.conn();
-    assert_eq!(migrations::version(conn).unwrap(), migrations::LATEST);
+    // Up to migration 15: 16 drops every built line again (the coarse-level guards).
+    let mut upgraded = Connection::open(&db.0).unwrap();
+    migrations::migrate_to(&mut upgraded, 15).unwrap();
+    let conn = &upgraded;
+    assert_eq!(migrations::version(conn).unwrap(), 15);
 
     let after = generations(conn);
     assert_eq!(after[0].1, before[0].1 + 1, "day 14 has a new generation");
@@ -207,4 +209,13 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
         ),
         4
     );
+    // Migration 16 then drops every built line, so it rebuilds under the coarse-level guards.
+    drop(upgraded);
+    let store = Store::open(&db.0).unwrap();
+    assert_eq!(scalar(store.conn(), "SELECT count(*) FROM day_geometry"), 0);
+    assert_eq!(
+        scalar(store.conn(), "SELECT count(*) FROM day_line_boxes"),
+        0
+    );
+    assert_eq!(scalar(store.conn(), "SELECT count(*) FROM points"), 10);
 }

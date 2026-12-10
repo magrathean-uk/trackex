@@ -23,21 +23,8 @@ public enum SpeedChartModel {
         let ordered = points.sorted { $0.timestamp < $1.timestamp }
         guard let first = ordered.first else { return nil }
         let start = first.timestamp
-        var runs: [[CGPoint]] = []
-        var samples: [Sample] = []
-        for segment in DayRoute.segments(of: ordered) {
-            var run: [CGPoint] = []
-            for point in segment {
-                guard let speed = DisplayedPoints.plausibleSpeed(of: point) else {
-                    if !run.isEmpty { runs.append(run); run = [] }
-                    continue
-                }
-                let hours = point.timestamp.timeIntervalSince(start) / 3600
-                run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
-                samples.append(Sample(hours: hours, metresPerSecond: speed, utcOffsetMinutes: point.utcOffsetMinutes))
-            }
-            if !run.isEmpty { runs.append(run) }
-        }
+        let plot = plotted(ordered, start: start, locale: locale)
+        let runs = plot.runs, colours = plot.colours, samples = plot.samples
         let known = runs.flatMap { $0 }
         guard let maxY = known.map(\.y).max(), let maxX = known.map(\.x).max() else { return nil }
         let top = niceCeiling(maxY)
@@ -51,7 +38,7 @@ public enum SpeedChartModel {
         }
         let fallbackOffset = first.utcOffsetMinutes
         return TrackexSeriesCanvas.Model(
-            series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion)],
+            series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion, segmentColours: colours)],
             xDomain: 0...xTop,
             primaryDomain: 0...top,
             gridLineCount: 3,
@@ -69,6 +56,47 @@ public enum SpeedChartModel {
                     start.addingTimeInterval(near.hours * 3600), offsetMinutes: near.utcOffsetMinutes, locale: locale)
                 return "\(time), \(DayFormat.speed(near.metresPerSecond, locale: locale))"
             })
+    }
+
+    /// The day's runs in chart units, each stretch's band colour and the readable samples. Segments and unknown
+    /// or implausible speeds end a run.
+    private static func plotted(
+        _ ordered: [Point], start: Date, locale: Locale
+    ) -> Plotted {
+        var runs: [[CGPoint]] = []
+        var colours: [[Color]] = []
+        var samples: [Sample] = []
+        for segment in DayRoute.segments(of: ordered) {
+            var run: [CGPoint] = []
+            var runColours: [Color] = []
+            var previous: Double?
+            for point in segment {
+                guard let speed = DisplayedPoints.plausibleSpeed(of: point) else {
+                    if !run.isEmpty { runs.append(run); colours.append(runColours); run = []; runColours = [] }
+                    previous = nil
+                    continue
+                }
+                let hours = point.timestamp.timeIntervalSince(start) / 3600
+                // Each stretch takes the band of its mean speed, as on the route (principle 2, N6).
+                if let previous { runColours.append(bandColour((previous + speed) / 2)) }
+                previous = speed
+                run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
+                samples.append(Sample(hours: hours, metresPerSecond: speed, utcOffsetMinutes: point.utcOffsetMinutes))
+            }
+            if !run.isEmpty { runs.append(run); colours.append(runColours) }
+        }
+        return Plotted(runs: runs, colours: colours, samples: samples)
+    }
+
+    private struct Plotted {
+        let runs: [[CGPoint]]
+        let colours: [[Color]]
+        let samples: [Sample]
+    }
+
+    /// The route colour of a speed: its band, or the glow for an unknown band.
+    private static func bandColour(_ metresPerSecond: Double) -> Color {
+        TrackexRoute.band(for: metresPerSecond).map { Color.speedBandColours[$0.rawValue] } ?? .routeGlow
     }
 
     /// Clock labels at the start, middle and end of the domain, each in the UTC offset of the sample
@@ -135,6 +163,8 @@ public enum DayFormat {
             return metres.rounded() < 1000
                 ? "\(whole(metres, locale)) m" : "\(tenths(metres / 1000, locale)) km"
         }
+        // An empty total keeps the road unit; "0 yd" or "0 ft" would read as a different scale.
+        if metres < 0.5 { return "\(whole(0, locale)) mi" }
         if metres / metresPerMile < 0.1 {
             return locale.measurementSystem == .us
                 ? "\(whole(metres * feetPerMetre, locale)) ft" : "\(whole(metres * yardsPerMetre, locale)) yd"
@@ -152,6 +182,7 @@ public enum DayFormat {
                 ? words(whole(metres, locale), "metre", "metres")
                 : words(tenths(metres / 1000, locale), "kilometre", "kilometres")
         }
+        if metres < 0.5 { return "\(whole(0, locale)) miles" }
         if metres / metresPerMile < 0.1 {
             return locale.measurementSystem == .us
                 ? words(whole(metres * feetPerMetre, locale), "foot", "feet")

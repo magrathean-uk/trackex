@@ -7,6 +7,8 @@
 //! making the prepare durable and keep it held until the SQLite and journal commits are durable.
 
 #[cfg(unix)]
+pub mod credentials;
+#[cfg(unix)]
 pub(crate) mod records;
 #[cfg(unix)]
 pub mod replay;
@@ -102,6 +104,20 @@ pub struct DeletionReceipt {
     pub removed: Vec<PointKey>,
     pub suppressed: Vec<PointKey>,
     pub flags: Vec<UndoFlag>,
+    /// The `purged_run` rows an area purge added (issue #270), so replay keeps breaking edges
+    /// across the purged time runs. Absent on day deletions and on receipts written before runs
+    /// were recorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub purged_runs: Vec<PurgedRun>,
+}
+
+/// The time span of one run of points an area purge removed from an install, with no coordinates.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PurgedRun {
+    pub device_id: String,
+    pub from_ms: i64,
+    pub to_ms: i64,
 }
 
 /// An in-place schema upgrade of a managed database (`trackex-hub migrate`), witnessed as one
@@ -274,12 +290,16 @@ const POINT_COLUMNS: &[&str] = &[
 ];
 const DELETED_KEY_COLUMNS: &[&str] = &["device_id", "ts_ms", "source"];
 const WATCH_GAP_COLUMNS: &[&str] = &["device_id", "t_ms"];
+const PURGED_RUN_COLUMNS: &[&str] = &["device_id", "from_ms", "to_ms"];
 /// `(tag, table, columns, required)`. An absent optional table hashes like an empty one, so an
-/// older snapshot keeps its digest after an additive migration.
-const DIGEST_TABLES: [(u8, &str, &[&str], bool); 3] = [
+/// older snapshot keeps its digest after an additive migration. Purged runs are history like Watch
+/// gap markers: they hold no point payload but decide which edges are drawn, so a restore that
+/// lost them would join fixes across a purged area.
+const DIGEST_TABLES: [(u8, &str, &[&str], bool); 4] = [
     (1, "points", POINT_COLUMNS, true),
     (2, "deleted_keys", DELETED_KEY_COLUMNS, true),
     (3, "watch_privacy_gap", WATCH_GAP_COLUMNS, false),
+    (4, "purged_run", PURGED_RUN_COLUMNS, false),
 ];
 const MAX_DIGEST_COLUMNS: usize = 16;
 const LANES: usize = 16;
@@ -404,8 +424,8 @@ pub fn state_accumulator(conn: &Connection) -> rusqlite::Result<StateAccumulator
     Ok(state)
 }
 
-/// Digest a stable logical snapshot, including canonical keys, every point field, tombstones and
-/// Watch privacy-gap markers. Value types and lengths are framed per row and rows are combined
+/// Digest a stable logical snapshot, including canonical keys, every point field, tombstones,
+/// Watch privacy-gap markers and purged runs. Value types and lengths are framed per row and rows are combined
 /// order-independently, so neither locale nor query plan affects the result. An empty optional
 /// table preserves the digest of an older, otherwise equivalent snapshot.
 pub fn logical_digest(conn: &Connection) -> rusqlite::Result<String> {

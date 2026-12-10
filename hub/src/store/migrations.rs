@@ -19,6 +19,12 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0011_recovery_state.sql"),
     include_str!("../../migrations/0012_watch_privacy_gaps.sql"),
     include_str!("../../migrations/0013_history_changes.sql"),
+    include_str!("../../migrations/0014_watch_gap_geometry.sql"),
+    include_str!("../../migrations/0015_purged_runs.sql"),
+    include_str!("../../migrations/0016_coarse_level_guards.sql"),
+    include_str!("../../migrations/0017_purged_run_history.sql"),
+    include_str!("../../migrations/0018_purged_run_split.sql"),
+    include_str!("../../migrations/0019_purged_run_by_from.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -27,8 +33,8 @@ pub const LATEST: u32 = MIGRATIONS.len() as u32;
 /// How a migration may change the witnessed logical digest of a managed history.
 #[derive(Clone, Copy, Debug)]
 pub enum DigestRule {
-    /// The logical history (points, deletion keys and Watch gap markers) digests exactly as
-    /// before the migration.
+    /// The logical history (points, deletion keys, Watch gap markers and purged runs) digests
+    /// exactly as before the migration.
     Unchanged,
     /// The migration rewrites digested rows. The function computes, from the state before the
     /// migration and inside the same transaction, the exact logical digest expected after it.
@@ -47,7 +53,22 @@ pub struct Step {
 /// [`DigestRule::Transform`] here, or a managed `migrate` refuses it and rolls back.
 pub fn digest_rule(version: u32) -> DigestRule {
     debug_assert!((1..=LATEST).contains(&version));
-    DigestRule::Unchanged
+    match version {
+        18 => DigestRule::Transform(digest_after_purged_run_split),
+        _ => DigestRule::Unchanged,
+    }
+}
+
+/// Migration 18 splits purged runs an integrate build wrote too wide (issue #270), a rewrite of
+/// digested rows. Its expected digest is that of its own result: the split is a pure function of
+/// the stored runs, tombstones and points, so it is computed under a savepoint and rolled back.
+fn digest_after_purged_run_split(conn: &Connection) -> rusqlite::Result<String> {
+    conn.execute_batch("SAVEPOINT purged_run_split")?;
+    let digest = conn
+        .execute_batch(MIGRATIONS[17])
+        .and_then(|()| crate::recovery::logical_digest(conn));
+    conn.execute_batch("ROLLBACK TO purged_run_split; RELEASE purged_run_split")?;
+    digest
 }
 
 /// Every migration with its digest rule, in order: step `n` (0-based) moves `user_version` from
@@ -74,6 +95,13 @@ pub fn version(conn: &Connection) -> Result<u32, StoreError> {
 /// transaction, so two processes starting together apply each migration exactly once: the second
 /// waits for the lock (the connection's busy timeout) and then sees the version already bumped.
 pub fn migrate(conn: &mut Connection) -> Result<usize, StoreError> {
+    migrate_to(conn, LATEST)
+}
+
+/// [`migrate`] up to `target` (at most [`LATEST`]) only: an upgrade test stops before the later
+/// migrations that drop the caches it checks.
+pub fn migrate_to(conn: &mut Connection, target: u32) -> Result<usize, StoreError> {
+    let target = target.min(LATEST);
     let mut applied = 0;
     loop {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -84,7 +112,7 @@ pub fn migrate(conn: &mut Connection) -> Result<usize, StoreError> {
                 supported: LATEST,
             });
         }
-        if found == LATEST {
+        if found >= target {
             tx.commit()?;
             return Ok(applied);
         }

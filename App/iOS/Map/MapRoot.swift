@@ -18,6 +18,7 @@ struct MapRoot: View {
     @Environment(\.mapShellStatus) private var shellStatus
     @Environment(\.reportHistoryFreshness) private var reportFreshness
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -35,18 +36,31 @@ struct MapRoot: View {
                 .padding(.top, TrackexLayout.mapEdgeInset)
                 .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            if showsRoutesReturn {
+                ShowMyRoutesButton { model.showMyRoutes() }
+                    .padding(.horizontal, TrackexLayout.mapEdgeInset)
+                    .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity)
+            }
         }
+        .animation(TrackexMotion.contentSwap(reduceMotion: reduceMotion), value: showsRoutesReturn)
         .overlay(alignment: .topLeading) {
             if DemoMode.isOnNow {
                 SampleDataChip()
-            } else if model.recoveryHold != nil {
-                historyNotice
-                    .padding(.horizontal, MagraSpace.screenPadding)
-                    .padding(.top, MagraSpace.s)
-            } else if shellStatus.isPaired, shellStatus.pairingLoss == nil {
-                historyNotice
-                    .padding(.horizontal, MagraSpace.screenPadding)
-                    .padding(.top, MagraSpace.s)
+            } else {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
+                    if model.recoveryHold != nil || (shellStatus.isPaired && shellStatus.pairingLoss == nil) {
+                        historyNotice
+                    }
+                    if shellStatus.recordingHeld {
+                        // U-F6: recording waits for the zones; Settings carries the badge and the way to settle them.
+                        notice("Recording is on hold until your zones are set up. Settings has the details.",
+                               identifier: "map.recordingHeld")
+                    }
+                }
+                .padding(.horizontal, MagraSpace.screenPadding)
+                .padding(.top, MagraSpace.s)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
@@ -89,6 +103,13 @@ struct MapRoot: View {
         .onChange(of: model.displayedFreshness, initial: true) { _, value in reportFreshness(value) }
     }
 
+    /// A2: no route in view of a history that has some, while nothing more pressing is shown.
+    private var showsRoutesReturn: Bool {
+        guard model.routesOutOfView, model.recoveryHold == nil, model.recordedDayCount > 0 else { return false }
+        if case .ready = model.phase { return true }
+        return false
+    }
+
     @ViewBuilder private var historyNotice: some View {
         switch model.phase {
         case .loading:
@@ -99,7 +120,12 @@ struct MapRoot: View {
             notice(NetworkPath.shared.isOffline ? "Offline. Check your connection and try again." : "Map history could not be loaded.",
                    identifier: "map.historyUnavailable", retry: true)
         case .ready where model.isStale:
-            notice(model.staleCause?.mapCaption ?? "Showing saved history", identifier: "map.historySaved")
+            notice(model.staleNotice.caption, identifier: model.staleNotice.retry ? "map.historyUnavailable" : "map.historySaved",
+                   retry: model.staleNotice.retry)
+        case .ready where model.routesHeldForTiles:
+            // M1: above the local budget the history is drawn from tiles only; while they are held back (a
+            // deletion the hub has not confirmed) the map says so instead of stroking every line itself.
+            notice("Your routes come back once the hub confirms the latest change.", identifier: "map.routesHeld")
         case .ready where model.recordedDayCount == 0:
             notice("Your first recorded day will appear here.", identifier: "map.historyEmpty")
         case .ready:
@@ -123,6 +149,8 @@ struct MapRoot: View {
         .padding(MagraSpace.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // The map is always dark, so the notice floating on it is too.
+        .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(identifier)
     }
@@ -135,6 +163,7 @@ struct MapRoot: View {
             if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
             return "History could not be loaded"
         case .ready:
+            if model.loadFailed { return String(model.staleNotice.caption.dropLast()) }
             let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
@@ -184,15 +213,28 @@ struct BroadcastingDeletions: DeletionCoordinator {
 }
 
 /// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js
-/// "sample"): the map, Days and a Day.
+/// "sample"): the map, Days and a Day. One style: the same caption in a capsule. On the always-dark map and
+/// a Day's map it floats on its own dark surface (`onMap`); on Days it is a plain toolbar label, because the
+/// toolbar already draws the capsule (a second one would be a pill inside a pill).
 struct SampleDataLabel: View {
+    var onMap = true
+
     var body: some View {
+        if onMap {
+            label
+                .padding(.vertical, MagraSpace.s)
+                .padding(.horizontal, MagraSpace.m)
+                .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                .environment(\.colorScheme, .dark)
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
         Text(DemoText.chip)
             .font(TrackexType.caption)
             .foregroundStyle(MagraColor.text)
-            .padding(.vertical, MagraSpace.s)
-            .padding(.horizontal, MagraSpace.m)
-            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityIdentifier("sampleData.label")
     }
 }
@@ -204,5 +246,39 @@ struct SampleDataChip: View {
             .padding(.top, TrackexLayout.mapChromeTop)
             .padding(.leading, TrackexLayout.mapEdgeInset)
             .accessibilityIdentifier("map.sampleChip")
+    }
+}
+
+/// A Day's placement of the label: top leading as on the map, just under the day bar.
+struct SampleDataDayChip: View {
+    let barHeight: CGFloat
+
+    var body: some View {
+        SampleDataLabel()
+            .padding(.top, TrackexLayout.mapChromeTop + barHeight + MagraSpace.s)
+            .padding(.leading, TrackexLayout.mapEdgeInset)
+            .accessibilityIdentifier("day.sampleChip")
+    }
+}
+
+/// A2's way back to the routes (`map.showRoutes`): a small floating capsule at bottom trailing, level with the
+/// speed key, that frames the whole history. It is not a locate-me control: it never shows the owner's position.
+struct ShowMyRoutesButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Show My Routes", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                .font(TrackexType.mapPill)
+                .foregroundStyle(MagraColor.text)
+                .padding(.horizontal, MagraSpace.m)
+                .frame(minHeight: MagraLayout.minimumTapTarget)
+                .trackexFloatingSurface(Capsule())
+        }
+        .buttonStyle(.plain)
+        // The map is always dark, so the control floating on it is too.
+        .environment(\.colorScheme, .dark)
+        .accessibilityHint("Shows all of your routes on the map")
+        .accessibilityIdentifier("map.showRoutes")
     }
 }

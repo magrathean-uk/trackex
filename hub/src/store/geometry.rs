@@ -147,6 +147,44 @@ pub fn days_spanning(
     Ok(days)
 }
 
+/// The local days whose derived Watch breaks a new privacy gap of `device` at `after_ms` can
+/// change: the day of the install's first later Watch point, and every day holding a Watch point
+/// of the install on each side of the gap. A local day spans at most 52 hours of UTC (offsets run
+/// from -14:00 to +14:00), so its later points lie within that of the gap.
+pub fn watch_gap_days(
+    conn: &Connection,
+    device: &str,
+    after_ms: i64,
+) -> Result<BTreeSet<String>, StoreError> {
+    const DAY_SPAN_MS: i64 = 52 * 3_600_000;
+    let mut days = BTreeSet::new();
+    let successor: Option<String> = conn
+        .prepare_cached(
+            "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2
+             ORDER BY ts_ms LIMIT 1",
+        )?
+        .query_row(params![device, after_ms], |row| row.get(0))
+        .optional()?;
+    days.extend(successor);
+    let mut stmt = conn.prepare_cached(
+        "SELECT DISTINCT q.day FROM points AS q
+         WHERE q.device_id=?1 AND q.source='watch' AND q.ts_ms>?2 AND q.ts_ms<=?3
+           AND EXISTS (
+               SELECT 1 FROM points AS p
+               WHERE p.day=q.day AND p.ts_ms<=?2 AND p.device_id=q.device_id
+                 AND p.source='watch'
+           )",
+    )?;
+    let rows = stmt.query_map(
+        params![device, after_ms, after_ms.saturating_add(DAY_SPAN_MS)],
+        |row| row.get::<_, String>(0),
+    )?;
+    for day in rows {
+        days.insert(day?);
+    }
+    Ok(days)
+}
+
 /// Ascending `keys` grouped so that each key lies no more than two `SEGMENT_GAP_MS` after the
 /// previous one in its group: each group with the UTC range a scan for it reads, widened by
 /// `SEGMENT_GAP_MS` each side.
@@ -171,11 +209,32 @@ pub fn key_windows(keys: &[i64]) -> Vec<(i64, i64, &[i64])> {
 const POINT_ORDER: &str = "ts_ms, CASE source WHEN 'phone' THEN 0 WHEN 'watch' THEN 1
     WHEN 'health' THEN 2 WHEN 'gpx' THEN 3 WHEN 'timeline' THEN 3 ELSE 4 END, device_id, source";
 
+/// A Watch point breaks before itself when it is the first later point of its install after a
+/// privacy gap, or when a gap of its install lies between it and the install's previous point of
+/// the same local day: with mixed UTC offsets the first successor can belong to another day, and
+/// the day's own edge must still not cross the gap (HUB-08). Only gaps within 52 hours (the
+/// longest UTC span of a local day) can lie after a same-day predecessor, so a point with no gap
+/// that close costs one primary key seek.
 const POINT_COLUMNS: &str = "device_id, ts_ms, utc_offset_min, lat, lon, altitude,
     horizontal_accuracy, speed, course, source, event, synthetic,
-    (break_before OR (source = 'watch' AND id IN (
+    (break_before OR (source = 'watch' AND (id IN (
         SELECT point_id FROM watch_gap_successor WHERE point_id IS NOT NULL
-    ))), keep";
+    ) OR EXISTS (
+        SELECT 1 FROM watch_privacy_gap AS gap
+        WHERE gap.device_id = points.device_id AND gap.t_ms < points.ts_ms
+          AND gap.t_ms > points.ts_ms - 187200000
+          AND NOT EXISTS (
+              SELECT 1 FROM points AS mid
+              WHERE mid.day = points.day AND mid.ts_ms > gap.t_ms AND mid.ts_ms < points.ts_ms
+                AND mid.device_id = points.device_id AND mid.source = 'watch'
+          )
+          AND EXISTS (
+              SELECT 1 FROM points AS prev
+              WHERE prev.day = points.day AND prev.ts_ms <= gap.t_ms
+                AND prev.ts_ms > points.ts_ms - 187200000
+                AND prev.device_id = points.device_id AND prev.source = 'watch'
+          )
+    )))), keep";
 
 fn source_of(s: &str) -> Source {
     match s {
@@ -227,15 +286,21 @@ pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreEr
     day_points_page(conn, day, 0, i64::MAX)
 }
 
-/// Every point of `day` with its row id, in interface 3 rule 2 order.
+/// Every point of `day` with its row id, in interface 3 rule 2 order. `break_before` is the
+/// stored flag only, never a derived Watch break: a later Watch fix can move that one away.
 pub fn day_points_with_ids(
     conn: &Connection,
     day: &str,
 ) -> Result<Vec<(i64, NewPoint)>, StoreError> {
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {POINT_COLUMNS}, id FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}"
+        "SELECT {POINT_COLUMNS}, id, break_before FROM points WHERE day = ?1
+         ORDER BY {POINT_ORDER}"
     ))?;
-    let rows = stmt.query_map(params![day], |r| Ok((r.get(14)?, point_from_row(r)?)))?;
+    let rows = stmt.query_map(params![day], |r| {
+        let mut point = point_from_row(r)?;
+        point.break_before = r.get(15)?;
+        Ok((r.get(14)?, point))
+    })?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

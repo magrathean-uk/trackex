@@ -31,6 +31,13 @@ final class StubTiles: RouteTileProviding, @unchecked Sendable {
     func trimMemory() { trims.withLock { $0 += 1 } }
     func checkDeletions() async -> Bool { deletionsAllow.withLock { $0 } }
     func noteHubDays(_ days: Set<LocalDay>) async { notedDays.withLock { $0.append(days) } }
+    /// One slot, as `RouteTileStore`: a later registration replaces the earlier one.
+    let observer = Mutex<(@Sendable (RouteTileRecoveryHold) -> Void)?>(nil)
+    func observeRecoveryHolds(_ observer: @escaping @Sendable (RouteTileRecoveryHold) -> Void) {
+        self.observer.withLock { $0 = observer }
+    }
+    /// What the store does when a tile request finds a recovery hold.
+    func reportHold(_ reason: RouteTileRecoveryHold) { observer.withLock { $0 }?(reason) }
 }
 
 /// One long line per day, `vertices` vertices each.
@@ -209,10 +216,10 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
             return RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: byBand, budget: &budget)
         }
         #expect(Set(strokes(detail, byBand: true).keys.map(\.band)) == [0, 3, nil])
-        #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, visits: 1)])
+        #expect(Array(strokes(detail, byBand: false).keys) == [RouteTileStroke(band: nil, bucket: 0)])
         // A v1 tile has no bands: one glow path even on the speed map.
         let plain = tile(key, [[10, 10, 20, 20]])
-        #expect(Array(strokes(plain, byBand: true).keys) == [RouteTileStroke(band: nil, visits: 1)])
+        #expect(Array(strokes(plain, byBand: true).keys) == [RouteTileStroke(band: nil, bucket: 0)])
     }
 
     @Test func aDeletionTurnsTilesOffBeforeTheReloadWaitsOnTheHub() async {

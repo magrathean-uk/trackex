@@ -43,6 +43,8 @@ If the hub was installed with `pipx` and `trackex-hub setup`, the app leaves tha
 
 ## If something is wrong
 
+More in [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start).
+
 - **The phone cannot connect**: check that it is on the same Wi-Fi, that you chose Allow in step 4 (System Settings > Network > Firewall > Options lists `trackex-hub`), and that the status line says the hub is running.
 - **Port 8443 is in use**: another program holds it. Quit that program, then choose **Start Hub**.
 - **Uploads stop overnight**: turn on **Keep Mac Awake While Hub Runs**, or set the Mac not to sleep in System Settings > Energy.

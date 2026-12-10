@@ -3,7 +3,7 @@ import TrackexUI
 
 /// The watch app's status screen (`docs/design/mockups/watch.html`), on magra's Watch tokens (`WatchColorRoles`,
 /// the `MagraType` and `MagraSpace` mirror): the state glyph beside the state word
-/// (`watch.state`), one caption with the phone line and the handover line, and one full-width control
+/// (`watch.state`), one caption with the phone line and, once there is one to report, the handover line, and one full-width control
 /// (`watch.control`). At the default text size it fits the 49 mm Ultra 2 on one screen; with larger text
 /// the whole column scrolls with the Crown, the control included. Nothing is forced onto one line or scaled
 /// to fit.
@@ -77,8 +77,10 @@ struct WatchStatusView: View {
     private var caption: some View {
         VStack(spacing: 0) {
             Text(model.phoneLine).fixedSize(horizontal: false, vertical: true)
-            Text(WatchCaption.handover(waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover))
-                .fixedSize(horizontal: false, vertical: true)
+            // No line until there is a hand-over, or points waiting, to report (B10).
+            let handover = WatchCaption.handover(
+                waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover)
+            if let handover { Text(handover).fixedSize(horizontal: false, vertical: true) }
         }
         .font(MagraType.caption.monospacedDigit())
         .foregroundStyle(WatchColorRoles.text2)

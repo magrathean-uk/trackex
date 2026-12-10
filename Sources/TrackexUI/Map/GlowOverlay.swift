@@ -13,7 +13,7 @@ public final class GlowOverlay: NSObject, MKOverlay {
 /// the colour mode. Built on the main actor whenever the map's selection changes; read by MapKit's
 /// tile drawing on any thread.
 public struct GlowOverlayContent: Sendable {
-    /// Width of a line's core on screen, in points; the halo is three times as wide.
+    /// Width of a line's core on screen at city zoom, in points (`TrackexRoute.allTimeStroke` has the tiers).
     public static let lineWidthPoints: CGFloat = TrackexRoute.allTimeLineWidth
     /// Alpha of one visit; brightness adds up with visits and overlapping routes.
     public static let baseAlpha: CGFloat = TrackexRoute.allTimeBaseAlpha
@@ -35,17 +35,50 @@ public struct GlowOverlayContent: Sendable {
     public let revision: Int
 
     public init(days: [DayTrack], clipCircles: [ZoneCircle], revision: Int) {
-        let built = days.flatMap { track in
-            track.lines.compactMap { line -> Entry? in
-                guard line.coordinates.count >= 2 else { return nil }
-                return Entry(date: track.date, line: line, bounds: Self.bounds(of: line.coordinates))
+        // Never cancelled, so always built.
+        let built = Self.entries(of: days, cancelled: { false }) ?? []
+        self.init(
+            entries: built, order: Self.order(of: built, cancelled: { false }) ?? Array(built.indices),
+            clipCircles: clipCircles, revision: revision)
+    }
+
+    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day and
+    /// every `cancellationStride` comparisons of the index sort.
+    static func prepared(
+        days: [DayTrack], clipCircles: [ZoneCircle], revision: Int, cancelled: () -> Bool
+    ) -> GlowOverlayContent? {
+        guard let built = entries(of: days, cancelled: cancelled), !cancelled(),
+              let order = order(of: built, cancelled: cancelled)
+        else { return nil }
+        return GlowOverlayContent(entries: built, order: order, clipCircles: clipCircles, revision: revision)
+    }
+
+    private struct Cancelled: Error {}
+
+    /// Entry indices ordered by the left edge of their bounds, ties by index; nil once `cancelled` says so, checked
+    /// every `cancellationStride` comparisons (APP-10).
+    private static func order(of built: [Entry], cancelled: () -> Bool) -> [Int]? {
+        var comparisons = 0
+        return try? built.indices.sorted { a, b in
+            if comparisons % cancellationStride == 0, cancelled() { throw Cancelled() }
+            comparisons += 1
+            return built[a].bounds.minX != built[b].bounds.minX ? built[a].bounds.minX < built[b].bounds.minX : a < b
+        }
+    }
+
+    private static func entries(of days: [DayTrack], cancelled: () -> Bool) -> [Entry]? {
+        var built: [Entry] = []
+        for track in days {
+            if cancelled() { return nil }
+            for line in track.lines where line.coordinates.count >= 2 {
+                built.append(Entry(date: track.date, line: line, bounds: bounds(of: line.coordinates)))
             }
         }
+        return built
+    }
+
+    private init(entries built: [Entry], order: [Int], clipCircles: [ZoneCircle], revision: Int) {
         entries = built
-        let order = built.indices.sorted {
-            built[$0].bounds.minX != built[$1].bounds.minX
-                ? built[$0].bounds.minX < built[$1].bounds.minX : $0 < $1
-        }
         indexByMinX = order
         sortedMinX = order.map { built[$0].bounds.minX }
         widest = built.map(\.bounds.width).max() ?? 0
@@ -54,6 +87,72 @@ public struct GlowOverlayContent: Sendable {
     }
 
     public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
+
+    /// The most changed lines repainted area by area; past it the whole overlay is repainted.
+    static let maxChangedAreas = 64
+    /// Lines compared between two checks for cancellation.
+    static let cancellationStride = 64
+
+    /// The bounds of the lines in `self` and not in `previous` and those gone since, matched by day, vertex
+    /// count and end points (a growing pending line changes its count); nil when the clip circles differ or more
+    /// than `maxChangedAreas` lines changed. A caller uses it only while nothing that reshapes old lines (a
+    /// deletion, a deleted area, a level) changed (`MapModel.drawGeneration`).
+    /// Off the main actor, `cancelled` is checked every `cancellationStride` lines and ends it with nil (APP-10).
+    func changedAreas(from previous: GlowOverlayContent, cancelled: () -> Bool = { false }) -> [MKMapRect]? {
+        guard clipCircles == previous.clipCircles else { return nil }
+        var counts: [Fingerprint: Int] = [:]
+        for (index, entry) in previous.entries.enumerated() {
+            if index % Self.cancellationStride == 0, cancelled() { return nil }
+            counts[Fingerprint(entry), default: 0] += 1
+        }
+        var areas: [MKMapRect] = []
+        for (index, entry) in entries.enumerated() {
+            if index % Self.cancellationStride == 0, cancelled() { return nil }
+            let key = Fingerprint(entry)
+            if let count = counts[key], count > 0 {
+                counts[key] = count - 1
+            } else {
+                areas.append(entry.bounds)
+                if areas.count > Self.maxChangedAreas { return nil }
+            }
+        }
+        return Self.adding(gone: previous, counts: counts, to: areas, cancelled: cancelled)
+    }
+
+    /// `areas` with the bounds of the lines of `previous` left in `counts` (gone since), checking `cancelled` every
+    /// `cancellationStride` lines (APP-10); nil once cancelled or past `maxChangedAreas`.
+    private static func adding(
+        gone previous: GlowOverlayContent, counts: [Fingerprint: Int], to areas: [MKMapRect], cancelled: () -> Bool
+    ) -> [MKMapRect]? {
+        var counts = counts, areas = areas
+        for (index, entry) in previous.entries.enumerated() {
+            if index % cancellationStride == 0, cancelled() { return nil }
+            let key = Fingerprint(entry)
+            guard let count = counts[key], count > 0 else { continue }
+            counts[key] = count - 1
+            areas.append(entry.bounds)
+            if areas.count > maxChangedAreas { return nil }
+        }
+        return areas
+    }
+
+    private struct Fingerprint: Hashable {
+        var date: LocalDay
+        var count: Int
+        var first: Coordinate
+        var last: Coordinate
+        var speed: Double?
+        var visits: Int
+
+        init(_ entry: Entry) {
+            date = entry.date
+            count = entry.line.coordinates.count
+            first = entry.line.coordinates[0]
+            last = entry.line.coordinates[entry.line.coordinates.count - 1]
+            speed = entry.line.meanSpeed
+            visits = entry.line.visits
+        }
+    }
 
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
@@ -123,23 +222,61 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
 
     public var revision: Int { content.withLock { $0.revision } }
 
+    /// Bench and test seam: receives each invalidation (nil: the whole overlay) instead of MapKit.
+    let invalidationHook = Mutex<(@Sendable (MKMapRect?) -> Void)?>(nil)
+
+    /// The zoom scale of the latest draw, to widen an invalidated area by a line's reach; 0 before any.
+    private let lastZoomScale = Mutex<Double>(0)
+
+    /// Marks `rect` (nil: everything) for drawing again, widened by the reach of a line's halo at the zoom
+    /// last drawn.
+    func invalidate(_ rect: MKMapRect?) {
+        let scale = lastZoomScale.withLock { $0 }
+        let area = rect.map { rect in
+            guard scale > 0 else { return rect }
+            let reach = Double(TrackexRoute.allTimeMaximumReach) / scale
+            return rect.insetBy(dx: -reach, dy: -reach)
+        }
+        MapPerf.noteInvalidation(full: area == nil)
+        if let hook = invalidationHook.withLock({ $0 }) { return hook(area) }
+        if let area { setNeedsDisplay(area) } else { setNeedsDisplay() }
+    }
+
     /// Replaces what is drawn and redraws every tile.
     public func show(_ next: GlowOverlayContent) {
+        show(next, changedAreas: nil)
+    }
+
+    /// Replaces what is drawn and redraws only `changedAreas` (the bounds of the lines that came or went), or
+    /// every tile when nil.
+    public func show(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?) {
         content.withLock { $0 = next }
-        setNeedsDisplay()
+        guard let changedAreas else { return invalidate(nil) }
+        for area in changedAreas where !area.isNull { invalidate(area) }
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
+        MapPerf.measure(.localDraw) { drawLines(mapRect, zoomScale: zoomScale, in: context) }
+    }
+
+    private func drawLines(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
-        let lineWidth = GlowOverlayContent.lineWidthPoints / zoomScale
-        let margin = Double(lineWidth * 3)
+        lastZoomScale.withLock { $0 = Double(zoomScale) }
+        // M7: the width tier of this zoom, constant on screen within it; no halo at overview.
+        let tier = TrackexRoute.allTimeStroke(zoomScale: zoomScale)
+        let lineWidth = tier.coreWidth / zoomScale
+        let haloWidth = tier.haloWidth / zoomScale
+        let margin = Double(max(lineWidth, haloWidth))
         let tracks = content.tracks(intersecting: mapRect.insetBy(dx: -margin, dy: -margin))
         guard !tracks.isEmpty else { return }
-        renderer.draw(
-            tracks, in: context,
-            projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
-            clipCircles: content.clipCircles,
-            style: GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha))
+        let projection = MapPointProjection(origin: overlay.boundingMapRect.origin)
+        let style = GlowStyle(lineWidth: lineWidth, baseAlpha: GlowOverlayContent.baseAlpha)
+        if renderer is GlowRenderCore {
+            GlowRenderCore(haloWidth: haloWidth)
+                .draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
+        } else {
+            renderer.draw(tracks, in: context, projection: projection, clipCircles: content.clipCircles, style: style)
+        }
     }
 }
 

@@ -50,7 +50,10 @@ extension StoreOutbox {
         if try await requiresManagedInput(operation) {
             // The managed boundary requires a witnessed receipt to settle this operation.
             try await store.releaseHandoff(operation, mayLand: outcome != .acknowledged)
-            return true
+            // This completion still counts as uploading until `finish` returns, so a flush now would only
+            // wait: come back once it is settled.
+            scheduleStaleCheck(in: 0)
+            return false
         }
         // Set when an in-process rescue was refused while this task was still out: its outcome decides first.
         let refusedInProcess = batch.errorCode

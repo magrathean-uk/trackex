@@ -171,7 +171,7 @@ public actor PhoneWatchReceiver {
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(batch.installID)
         let receipt = try await sink.commit(batch.points, origin: .watch(batch.key), endOfStream: true)
-        NotificationCenter.default.post(name: Self.didAcknowledge, object: self)
+        ReceivedWatchContextStore.postOnMain(Self.didAcknowledge, object: self)
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: batch.installID) }
         var fields: [String: DiagnosticsValue] = [
@@ -230,7 +230,7 @@ public actor PhoneWatchReceiver {
         // Saved first, so a launch after any later step republishes this install's stored value.
         installs.save(installID)
         let receipt = try await sink.raiseFloor(installID: installID, ackedThrough: floor)
-        if receipt.floorRaised { NotificationCenter.default.post(name: Self.didAcknowledge, object: self) }
+        if receipt.floorRaised { ReceivedWatchContextStore.postOnMain(Self.didAcknowledge, object: self) }
         var acked = receipt.ackedSeq ?? 0
         if receipt.ackedSeq == nil { acked = try await sink.ackedSeq(installID: installID) }
         let held = await publisher.current().ack

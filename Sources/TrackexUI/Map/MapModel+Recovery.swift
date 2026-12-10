@@ -7,12 +7,14 @@ extension MapModel {
         recoveryEpoch += 1
         loaded.removeAll()
         drawn.removeAll()
+        hitIndex.removeAll()
         displayedLevel = nil
         coarsestIsLarge = false
         isStale = false
         staleCause = nil
         displayedFreshness = nil
         lastFetchedAt = nil
+        drawGeneration += 1
         contentRevision += 1
     }
 

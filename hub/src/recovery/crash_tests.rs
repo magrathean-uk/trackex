@@ -561,3 +561,38 @@ fn a_forged_abort_record_is_an_invalid_chain() {
         );
     }
 }
+
+/// Issue 271: settling an interrupted managed delete at service start checkpoints and truncates
+/// the WAL, so the deleted rows' frames do not linger in it.
+#[test]
+fn settling_an_interrupted_delete_truncates_the_wal() {
+    let f = fixture();
+    // An open reader keeps the WAL file when the deleting connection closes.
+    let keep = Connection::open(&f.database).unwrap();
+    keep.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .unwrap();
+    let mut conn = Connection::open(&f.database).unwrap();
+    let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn).unwrap();
+    witness
+        .delete_day(&mut conn, "delete-first", "2026-06-13")
+        .unwrap();
+    fault::arm(&f.database, Step::BeforeJournalCommit, Mode::Crash);
+    assert!(
+        witness
+            .delete_day(&mut conn, "delete-crash", "2026-06-14")
+            .is_err()
+    );
+    drop((witness, conn));
+    let mut wal = f.database.clone().into_os_string();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+    assert!(matches!(
+        gate(&f).settle_interrupted(),
+        Ok(Some(Settlement::Committed(_)))
+    ));
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    drop(keep);
+}

@@ -54,6 +54,22 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
                       "Settings offers Connect your own hub")
         sleep(1)
         shot(app, "appstore-06-settings")
+
+        // Review captures (not store pictures): the map and a day again in dark appearance, when asked for with
+        // TRACKEX_APPSTORE_DARK=1 (tools/appstore/export-screenshots.sh passes it through).
+        guard ProcessInfo.processInfo.environment["TRACKEX_APPSTORE_DARK"] == "1" else { return }
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        tab(app, "tab.map", "Map").tap()
+        sleep(4)
+        shot(app, "appstore-review-map-dark")
+        tab(app, "tab.days", "Days").tap()
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 30), "sample days are listed")
+        rows.element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["day.pill"].waitForExistence(timeout: 20), "a Days row opens its day")
+        sleep(4)
+        shot(app, "appstore-review-day-dark")
+        dayBack(app).tap()
     }
 
     /// Scenes 1 and 2: the fitted all-time map, then the town up close.
@@ -97,7 +113,7 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         shot(app, "appstore-05-day-details")
         app.buttons["day.detailsDone"].tap()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "Day details closes")
-        app.buttons["day.back"].tap()
+        dayBack(app).tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back returns to Days")
     }
 

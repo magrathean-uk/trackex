@@ -2,6 +2,62 @@
 
 All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The app and the hub share one version number.
 
+## [1.0.2] - 2026-12-10
+
+### Added
+
+iPhone and Apple Watch apps
+- A new look across every screen (the magra design system), with Title Case buttons and the iPhone's own Back button on a day.
+- Map: **Show My Routes** appears when no route is in view and frames your whole history. Lines are thinner when zoomed out, and overlapping routes keep their speed colour instead of turning white. A large history is drawn from the hub's tiles, and the map says when routes are held back until the hub confirms a change (**Your routes come back once the hub confirms the latest change.**) or when recording is on hold for your zones.
+- Day: a ring marks where each trip started and a square where it ended, left out inside zones and deleted areas.
+- Settings: the sync counters sit inside **Upload details** (for example **12 waiting**, **3 not sent**). **Hub** has a copyable address and **Unpair**. **Version** replaces **Build**. **Source code** opens the public repository. The tab shows a **Recording on hold** badge while zones are being restored.
+- Zones: the smallest radius for a new zone is 25 m, in 5 m steps (zones made earlier keep theirs). **Add Zone Here** opens on your last recorded point, or your region, when there is no fix.
+- Pairing: **Scan QR Code** leads, with **Paste Invitation** and **Choose Photo** as fallbacks. **Pair** waits until there is an invitation.
+- Watch: the iPhone's Watch page says what the Watch does, and the Watch shows no handover line until there is one.
+- Sample data: the trips' speeds vary more, with slow junctions.
+
+Hub (`trackex-hub`)
+- TLS 1.3 only, preferring the hybrid post-quantum key exchange X25519MLKEM768 with X25519 as the fallback. Existing pins stay valid.
+- Deleted points are overwritten in the database file and its write-ahead log, and a database written by an older hub is rewritten once.
+- After an area deletion the hub keeps the time ranges of the removed points (no coordinates), so a later fix is never joined by a line across the cleared area. Area deletions made before this update kept no such record; delete such an area again after updating.
+- A request body must arrive within 15 seconds, or the hub answers 408 `request_timeout`.
+- Docker: a loopback publish (`TRACKEX_PUBLISH_ADDRESS=127.0.0.1`) now works.
+- Managed recovery (experimental in 1.0, [issue 272](https://github.com/magrathean-uk/trackex/issues/272)): `status`, `devices` and `revoke` work on a managed hub, and `revoke` can run while the hub serves. A managed hub holds its history when its database has lost a revocation or pairing.
+- Database schema 17 (1.0.1 was 12).
+
+### Changed
+
+- Diagnostics is hidden everywhere except test installs.
+- GPX import accepts files up to 25 MB, and up to 50 MB when previewed together (it was 200 MB a file).
+- **Fix** on **Location is not set up** now asks for Location.
+
+### Fixed
+
+- A point held back by a deletion no longer stops the other points in its batch from uploading.
+- Points not yet uploaded are clipped to an area you deleted, even when they were read before the deletion, so no line crosses the cleared area.
+- A GPX file that is refused no longer uses up the 50 MB preview allowance.
+- The Days total keeps the miles unit when it is empty.
+- A late Watch fix clears every affected day on the hub, and a Watch gap is kept when the next point is on another day.
+- The Watch is never sent a zone list the phone has not confirmed.
+
+## [1.0.1] - 2026-12-02
+
+### Added
+
+- Managed recovery for the hub, an optional mode (a `[recovery]` section) for restoring a hub from backup without serving a rolled-back history, with `trackex-hub recovery` commands and `migrate` for managed hubs. If a hub cannot prove its history, Days and the day view say **History is held**.
+- Watch gaps: where the Watch drops a fix inside a zone it records a gap with no position, and the hub never draws a line across the zone (`POST /v1/ingest/watch-gaps`).
+- "Try with Sample Data" routes its trips along real roads with Apple Maps when online, and with built-in routes offline.
+
+### Changed
+
+- Watch points keep their own identity through upload and upgrade. The Watch asks for its permissions when tracking is turned on, and a normal suspension while armed no longer raises an alert.
+- Uploads that fail briefly keep their place in the queue. Location events held while the app starts are replayed at their own times, and the store opens off the main thread.
+- The hub reads decimal numbers in uploads exactly.
+
+### Corrected
+
+- The 1.0.0 entry below listed a period filter on the Map. There never was one: the Map shows your whole history.
+
 ## [1.0.0] - 2026-11-29
 
 ### Added
@@ -41,4 +97,6 @@ Project
 
 - Google Timeline import (dropped), uploads made directly by the watch, and any Trackex-run cloud, relay or account.
 
+[1.0.2]: https://github.com/magrathean-uk/trackex/compare/v1.0.1...main
+[1.0.1]: https://github.com/magrathean-uk/trackex/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/magrathean-uk/trackex/commits/main

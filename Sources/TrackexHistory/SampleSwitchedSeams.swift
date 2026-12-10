@@ -230,4 +230,20 @@ public final class SampleSwitchedRouteTiles: RouteTileProviding, Sendable {
     }
 
     public func trimMemory() { real.trimMemory() }
+
+    /// The track reader's hold reaches the real store (APP-04); none passes while sample data is on, when the
+    /// map reads the sample alone.
+    public func holdForRecovery(_ reason: RouteTileRecoveryHold) {
+        guard !sampleData.isOn else { return }
+        real.holdForRecovery(reason)
+    }
+
+    /// Registered on the real store whatever the mode, so holds found by tile requests reach the map once sample
+    /// data is left; none is reported while it is on.
+    public func observeRecoveryHolds(_ observer: @escaping @Sendable (RouteTileRecoveryHold) -> Void) {
+        let sampleData = sampleData
+        real.observeRecoveryHolds { reason in
+            if !sampleData.isOn { observer(reason) }
+        }
+    }
 }

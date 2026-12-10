@@ -8,15 +8,65 @@ extension MapModel {
         await routeTiles.noteHubDays(Set(value.value.days.map(\.date)))
     }
 
-    func accept(_ value: HistoryValue<TrackSet>, at level: Int) {
+    /// What `accept` prepares off the main actor (M4): the drawn days (deleted areas cut out, oldest first),
+    /// their tap index, and whether they equal what was drawn before (the tracks reply carries no revision, so
+    /// the comparison runs there too).
+    struct Prepared: Sendable {
+        var days: [DayTrack]
+        var index: MapHitIndex
+        var unchanged: Bool
+    }
+
+    nonisolated static func prepare(
+        _ value: HistoryValue<TrackSet>, areas: [PurgedArea], previous: [DayTrack]?
+    ) -> Prepared {
+        let days = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: areas)
+            .sorted { $0.date < $1.date }
+        return Prepared(days: days, index: MapHitIndex(days: days), unchanged: previous == days)
+    }
+
+    /// Takes a read in: clip, sort, index and comparison off the main actor, then a short swap on it. A deleted
+    /// area learnt meanwhile is applied on the main actor instead; a recovery boundary crossed meanwhile drops
+    /// the read.
+    func accept(_ value: HistoryValue<TrackSet>, at level: Int) async {
         let previous = drawn[level]
-        loaded[level] = value
-        redraw(level)
-        let unchanged = previous == drawn[level]
-        if value.origin == .hub { lastFetchedAt = now() }
-        if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
-            show(level, redraw: !unchanged)
+        let areas = purgedAreas
+        let epoch = recoveryEpoch
+        let prepared = await Task.detached(priority: .userInitiated) {
+            Self.prepare(value, areas: areas, previous: previous)
+        }.value
+        guard epoch == recoveryEpoch else { return }
+        MapPerf.measure(.mainPrep) {
+            loaded[level] = value
+            let unchanged: Bool
+            if areas == purgedAreas {
+                drawn[level] = prepared.days
+                hitIndex[level] = prepared.index
+                if level == MapSimplification.coarsest { updateHistoryIsLarge() }
+                unchanged = prepared.unchanged
+            } else {
+                redraw(level)
+                unchanged = false
+            }
+            // A whole-history read that changed (a day deleted elsewhere drops the tile cache with it) repaints
+            // everything; today's read in tile mode repaints only what it touched.
+            if !unchanged, value.value.period == .all { drawGeneration += 1 }
+            if value.origin == .hub { lastFetchedAt = now() }
+            if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
+                show(level, redraw: !unchanged)
+            }
         }
+    }
+
+    /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
+    /// map could not be loaded, never that saved history is showing; over cached tiles or pending routes it says
+    /// the map may be out of date (APP-08).
+    public var staleNotice: (caption: String, retry: Bool) {
+        if loadFailed {
+            let shown = !visiblePending.isEmpty || (drawsFromTiles && tileRefresh.hasCache)
+            return (shown ? "Map may be out of date." : "Map could not be loaded.", true)
+        }
+        return (staleCause?.mapCaption ?? "Showing saved history", false)
     }
 
     func handleFetchFailure(_ error: Error, period: TrackPeriod) {
@@ -28,9 +78,51 @@ extension MapModel {
         guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
         isStale = true
         staleCause = .unreachable
-        if drawsFromTiles {
+        // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the
+        // notice shows and the next foreground refresh retries (APP-08). Tiles held stay held.
+        if drawsFromTiles || routesHeldForTiles {
+            loadFailed = true
             phase = .ready
             contentRevision += 1
+        } else {
+            phase = .failed("History is unavailable. Check the connection to the hub.")
         }
+    }
+
+    /// The level's days as drawn, from what is loaded and the deleted areas known now.
+    func redraw(_ level: Int) {
+        hitIndex[level] = nil
+        guard let value = loaded[level] else {
+            drawn[level] = nil
+            return
+        }
+        drawn[level] = PurgedArea.clip(value.value.days, fetchedAt: value.fetchedAt, dayFetchedAt: value.dayFetchedAt, areas: purgedAreas)
+            .sorted { $0.date < $1.date }
+        if level == MapSimplification.coarsest { updateHistoryIsLarge() }
+    }
+
+    /// Counts the coarsest level's drawn days (stopping at the threshold, so it is cheap) when that level holds
+    /// the whole history; with it dropped or holding today alone, the earlier answer stands.
+    func updateHistoryIsLarge() {
+        let coarsest = MapSimplification.coarsest
+        guard let set = loaded[coarsest], set.value.period == .all else { return }
+        coarsestIsLarge = MapTileMode.isLarge(withoutLocalDeletions(drawn[coarsest] ?? [], readAt: set.deletionSequence))
+    }
+
+    /// Pending tracks with `areas` cut out whatever their time (lines carry none, and pending points never
+    /// reached the hub, so a confirmation does not cover them); `pending` itself when `areas` is empty.
+    static func clipPending(_ pending: [DayTrack], to areas: [PurgedArea]) -> [DayTrack] {
+        guard !areas.isEmpty else { return pending }
+        return PurgedArea.clip(pending, fetchedAt: .distantPast, areas: areas)
+    }
+
+    /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
+    func loadDayDeletions() async {
+        guard let read = try? await history.dayDeletions(), case let merged = dayDeletions.merging(read, uniquingKeysWith: max),
+              merged != dayDeletions else { return }
+        dayDeletions = merged
+        updateHistoryIsLarge()
+        drawGeneration += 1
+        contentRevision += 1
     }
 }

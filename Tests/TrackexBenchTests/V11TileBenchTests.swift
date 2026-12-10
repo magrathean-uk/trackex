@@ -74,7 +74,7 @@ struct V11TileBenchTests {
             of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
         for (stroke, batches) in paths {
             let colour = RouteTileGeometry.colour(band: stroke.band)
-            let alpha = TrackexRoute.coreAlpha(base: GlowOverlayContent.baseAlpha, visits: stroke.visits)
+            let alpha = stroke.alpha
             for path in batches {
                 for (width, a) in [(lineWidth * TrackexRoute.haloWidthFactor, alpha * TrackexRoute.haloAlpha), (lineWidth, alpha)] {
                     context.setLineWidth(width)

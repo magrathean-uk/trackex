@@ -62,9 +62,22 @@ struct HistoryDiskCache: Sendable {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    /// Points are kept in their cache form, with the scrub's cut flags (APP-01).
+    private static var encoder: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.userInfo[Point.cacheFormKey] = true
+        return encoder
+    }
+
+    private static var decoder: JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.userInfo[Point.cacheFormKey] = true
+        return decoder
+    }
+
     func load<Item>(_ key: CacheKey, as _: Item.Type = Item.self) -> CacheEntry<Item>? {
         guard let data = try? Data(contentsOf: url(key)),
-              let entry = try? JSONDecoder().decode(CacheEntry<Item>.self, from: data),
+              let entry = try? Self.decoder.decode(CacheEntry<Item>.self, from: data),
               entry.key == key
         else { return nil }
         return entry
@@ -72,7 +85,7 @@ struct HistoryDiskCache: Sendable {
 
     @discardableResult
     func save<Item>(_ entry: CacheEntry<Item>) -> Bool {
-        guard let data = try? JSONEncoder().encode(entry) else { return false }
+        guard let data = try? Self.encoder.encode(entry) else { return false }
         return (try? data.write(to: url(entry.key), options: .atomic)) != nil
     }
 
@@ -162,15 +175,20 @@ struct TrackLineRecord: Codable, Sendable, Hashable {
     var source: PointSource
     var meanSpeed: Double?
     var visits: Int
+    /// Circles a scrub cut the line at (APP-06); absent in what the hub sent and in older caches.
+    var cutAt: [ZoneCircle]?
 
     init(_ l: TrackLine) {
         coordinates = l.coordinates
         source = l.source
         meanSpeed = l.meanSpeed
         visits = l.visits
+        cutAt = l.cutAt.isEmpty ? nil : l.cutAt
     }
 
-    var value: TrackLine { TrackLine(coordinates: coordinates, source: source, meanSpeed: meanSpeed, visits: visits) }
+    var value: TrackLine {
+        TrackLine(coordinates: coordinates, source: source, meanSpeed: meanSpeed, visits: visits, cutAt: cutAt ?? [])
+    }
 }
 
 struct DayTrackRecord: Codable, Sendable, Hashable {

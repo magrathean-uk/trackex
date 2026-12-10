@@ -14,6 +14,11 @@ struct ZoneEditorView: View {
     @State var position: MapCameraPosition
     /// The point under the cross, as last converted after the camera stopped.
     @State private var mapCentre: Coordinate?
+    /// The fallback start (last recorded point or region) has answered and moved the camera, so the map no
+    /// longer shows the placeholder over 0 N 0 E.
+    @State private var fallbackResolved = false
+    /// The fallback start the camera was sent to; readiness waits for the camera to settle on it (APP-11).
+    @State private var fallbackTarget: ZoneStartView?
     /// The panel's measured height, whole points, above the bottom safe area.
     @State var panelHeight: CGFloat = 0
     /// The screen as the container measured it. Nothing on this screen sizes the container, so neither the
@@ -29,13 +34,17 @@ struct ZoneEditorView: View {
     @Environment(\.accessibilityReduceMotion) var reduceMotion
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     let start: Coordinate?
+    /// Where to open without a location fix: the last recorded point, then the device's region (`ZoneStart`).
+    let fallbackStart: (@Sendable () async -> ZoneStartView?)?
 
     /// `start` is the phone's last known position; the map opens there, about 1 km across, and without it
-    /// follows the user's location.
-    init(model: ZoneEditorModel, start: Coordinate? = nil) {
+    /// follows the user's location. With neither, it moves to `fallbackStart` once that answers, unless the
+    /// owner has already moved the map.
+    init(model: ZoneEditorModel, start: Coordinate? = nil, fallbackStart: (@Sendable () async -> ZoneStartView?)? = nil) {
         _model = State(initialValue: model)
         _position = State(initialValue: Self.startPosition(start))
         self.start = start
+        self.fallbackStart = fallbackStart
     }
 
     /// How far above the start position the camera hangs, in metres: a street-level view.
@@ -49,6 +58,26 @@ struct ZoneEditorView: View {
         }
         let centre = CLLocationCoordinate2D(latitude: fix.latitude, longitude: fix.longitude)
         return .camera(MapCamera(centerCoordinate: centre, distance: startDistance))
+    }
+
+    /// Without a fix, moves the camera to the owner's history or region instead of leaving it over 0 N 0 E.
+    /// The camera still follows the user's location if it becomes known, and an owner who has already moved the
+    /// map keeps their view.
+    private func moveToFallbackStart() async {
+        guard start == nil, let fallbackStart, let view = await fallbackStart() else { return }
+        // Discarded once the owner has moved the map or a zone is open: a late answer must not reframe an edit.
+        guard Self.acceptsLateFallback(
+            draftOpen: model.draft != nil, selected: model.selection != nil, movedByOwner: position.positionedByUser)
+        else { return }
+        let centre = CLLocationCoordinate2D(latitude: view.centre.latitude, longitude: view.centre.longitude)
+        position = .userLocation(fallback: .camera(MapCamera(centerCoordinate: centre, distance: view.distanceMetres)))
+        // Ready only once the camera has settled there (onMapCameraChange): until then the cross and the centre
+        // still show the old view (APP-11).
+        fallbackTarget = view
+    }
+
+    static func acceptsLateFallback(draftOpen: Bool, selected: Bool, movedByOwner: Bool) -> Bool {
+        !draftOpen && !selected && !movedByOwner
     }
 
     // Layout runs one way only (UI test run 7 hung on a loop): the container's frame sizes the panel's room,
@@ -77,8 +106,12 @@ struct ZoneEditorView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Material.regularMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
+        // The bar floats on the always-dark map like the panel, so it is dark in both appearances (B5, B7: the
+        // title failed contrast as light chrome on the night map).
+        .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
+            await moveToFallbackStart()
         }
         .onDisappear { model.stop() }
         .onChange(of: panelHeight) {
@@ -142,14 +175,26 @@ struct ZoneEditorView: View {
 
     private static let metresPerDegreeLatitude = 111_320.0
 
-    /// "Add zone here" has a real place to use: the phone's last position, or a map the owner has moved.
-    /// Without either, the map shows an arbitrary default view and a zone there would be wrong.
+    /// "Add zone here" has a real place to use: the phone's last position, a fallback start that has answered, or a
+    /// map the owner has moved. Without any, the map shows the placeholder view and a zone there would be wrong.
     var canAddHere: Bool {
-        Self.canAddZoneHere(start: start, centre: mapCentre, movedByOwner: position.positionedByUser)
+        Self.canAddZoneHere(
+            start: start, centre: mapCentre, movedByOwner: position.positionedByUser, fallbackResolved: fallbackResolved)
     }
 
-    static func canAddZoneHere(start: Coordinate?, centre: Coordinate?, movedByOwner: Bool) -> Bool {
-        start != nil || (centre != nil && movedByOwner)
+    static func canAddZoneHere(
+        start: Coordinate?, centre: Coordinate?, movedByOwner: Bool, fallbackResolved: Bool = false
+    ) -> Bool {
+        start != nil || fallbackResolved || (centre != nil && movedByOwner)
+    }
+
+    /// Where the button opens a draft: nil until the map has a place (APP-11).
+    static func addZoneHereTarget(
+        start: Coordinate?, underCross: Coordinate?, centre: Coordinate?, movedByOwner: Bool, fallbackResolved: Bool
+    ) -> Coordinate? {
+        guard canAddZoneHere(start: start, centre: centre, movedByOwner: movedByOwner, fallbackResolved: fallbackResolved)
+        else { return nil }
+        return underCross ?? centre ?? start
     }
 
     private func coordinate(at point: CGPoint, _ proxy: MapProxy) -> Coordinate? {
@@ -157,37 +202,57 @@ struct ZoneEditorView: View {
     }
 
     /// The 36 pt "+ Add zone here" capsule in a 44 pt cell, 8 pt above the panel and the map's attribution,
-    /// while no zone is open; its position is clamped so it never goes behind the bar.
+    /// while no zone is open; its position is clamped so it never goes behind the bar. It stays enabled and
+    /// discoverable, but does nothing until the map has a place (`canAddHere`).
+    /// While the map has no place yet (no fix and not moved), a caption above it says to move the map first.
     @ViewBuilder
     private func addHereButton(_ proxy: MapProxy) -> some View {
         if model.draft == nil {
-            Button {
-                guard canAddHere, let point = coordinate(at: crossPoint, proxy) ?? mapCentre ?? start else { return }
-                model.beginNew(at: point)
-            } label: {
-                HStack(spacing: MagraSpace.xs) {
-                    if canAddHere { Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true) }
-                    Text(canAddHere ? "Add zone here" : "Move the map to the place first")
-                        .foregroundStyle(canAddHere ? MagraColor.text : MagraColor.text2)
+            VStack(spacing: MagraSpace.xs) {
+                if !canAddHere {
+                    Text("Move the map to the place first")
+                        .font(TrackexType.caption)
+                        .foregroundStyle(MagraColor.text)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
+                        // The height cap: the caption stops growing at the first accessibility size (B2).
+                        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                        .padding(.horizontal, MagraSpace.m)
+                        .padding(.vertical, MagraSpace.xs)
+                        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                        .accessibilityIdentifier("zones.addHere.caption")
                 }
-                .font(MagraType.bodyEmphasized)
-                .padding(.horizontal, MagraSpace.m)
-                .padding(.vertical, MagraSpace.xs)
-                .frame(minHeight: TrackexLayout.compactBarHeight)
-                .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-                .frame(minHeight: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
+                Button {
+                    guard let point = Self.addZoneHereTarget(
+                        start: start, underCross: coordinate(at: crossPoint, proxy), centre: mapCentre,
+                        movedByOwner: position.positionedByUser, fallbackResolved: fallbackResolved)
+                    else { return }
+                    model.beginNew(at: point)
+                } label: {
+                    HStack(spacing: MagraSpace.xs) {
+                        Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true)
+                        Text("Add Zone Here")
+                            .foregroundStyle(MagraColor.text)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(MagraType.bodyEmphasized)
+                    .padding(.horizontal, MagraSpace.m)
+                    .padding(.vertical, MagraSpace.xs)
+                    .frame(minHeight: TrackexLayout.compactBarHeight)
+                    .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                    .frame(minHeight: MagraLayout.minimumTapTarget)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(canAddHere ? "Adds a zone at the cross on the map" : "Move the map to the place first")
+                .accessibilityIdentifier("zones.addHere")
             }
-            .buttonStyle(.plain)
-            .disabled(!canAddHere)
+            .environment(\.colorScheme, .dark)
             .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { addHereHeight = $0 }
             .padding(.horizontal, MagraSpace.l)
             .padding(.bottom, ZonesLayout.addHereBottomPadding(
                 panelHeight: panelHeight, mapHeight: screen.mapSize.height, top: screen.top, bottom: screen.bottom,
                 cellHeight: addHereHeight))
-            .accessibilityHint(canAddHere ? "Adds a zone at the cross on the map" : "Move the map to the place, then add the zone")
-            .accessibilityIdentifier("zones.addHere")
         }
     }
 
@@ -242,6 +307,17 @@ struct ZoneEditorView: View {
             let centre = coordinate(at: crossPoint, proxy)
                 ?? Coordinate(latitude: context.region.center.latitude, longitude: context.region.center.longitude)
             if centre != mapCentre { mapCentre = centre }
+            let camera = context.camera.centerCoordinate
+            let settled = Coordinate(latitude: camera.latitude, longitude: camera.longitude)
+            // MapKit may settle on a real fix instead while the shell's start is still unknown (APP-11).
+            let fix = CLLocationManager().location.map {
+                Coordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+            }
+            if let target = fallbackTarget, ZoneStart.isReady(
+                stopAt: settled, distanceMetres: context.camera.distance, target: target, userLocation: fix) {
+                fallbackTarget = nil
+                fallbackResolved = true
+            }
         }
         .gesture(
             LongPressGesture(minimumDuration: 0.5)

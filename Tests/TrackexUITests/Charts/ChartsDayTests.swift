@@ -317,6 +317,17 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.speedSpoken(10, locale: metric) == "36 kilometres per hour")
     }
 
+    /// B9: an empty total keeps the locale's road unit; "0 yd" and "0 ft" read as a different scale.
+    @Test("An empty total reads in miles in a miles locale")
+    func zeroDistance() {
+        let american = Locale(identifier: "en_US")
+        #expect(DayFormat.distance(0, locale: british) == "0 mi")
+        #expect(DayFormat.distance(0, locale: american) == "0 mi")
+        #expect(DayFormat.distanceSpoken(0, locale: british) == "0 miles")
+        #expect(DayFormat.distance(0, locale: metric) == "0 m")
+        #expect(DayFormat.distance(50, locale: british) == "55 yd")
+    }
+
     @Test("Miles locales get miles and mph, with the map legend's rule")
     func milesLocales() {
         let american = Locale(identifier: "en_US")

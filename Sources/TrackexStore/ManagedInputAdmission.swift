@@ -248,12 +248,38 @@ extension PhoneStore {
                   AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = p.id)
                 """, arguments: [position.identity, Int64(position.generation), Int64(position.revision), batch, cutoffMs])
             if db.changesCount > 0 {
-                // Older rows form their own held batch; they must not prevent eligible input from sending.
+                // Older rows form their own held batch; they must not prevent eligible input from sending. A row an area
+                // delete holds back stays put: unbatched it would never be formed into a batch again.
                 try db.execute(sql: """
                     UPDATE pending_upload SET batch_id = NULL WHERE batch_id = ?
                     AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = pending_upload.point_id)
+                    AND \(PhoneStore.notHeld)
                     """, arguments: [batch])
+                try Self.separateHeldRows(of: batch, db)
             }
+        }
+    }
+}
+
+extension PhoneStore {
+    /// Rows an area delete holds back and the cutoff left unbound would make the batch's input mixed, and the managed
+    /// send would quarantine the eligible rows with them. They move to an operation of their own in the same place of
+    /// the FIFO, so the hold and the delete's ordering stay as they were.
+    fileprivate static func separateHeldRows(of batch: Int64, _ db: Database) throws {
+        let held = try Int64.fetchAll(db, sql: """
+            SELECT pending_upload.point_id FROM pending_upload
+            WHERE pending_upload.batch_id = ?
+              AND NOT EXISTS (SELECT 1 FROM point_input_position a WHERE a.point_id = pending_upload.point_id)
+            ORDER BY pending_upload.point_id
+            """, arguments: [batch])
+        guard !held.isEmpty else { return }
+        try db.execute(sql: """
+            INSERT INTO outbox_operation (kind, state, created_ms, order_key, root_id)
+            SELECT 'batch', 'queued', created_ms, COALESCE(order_key, id), NULL FROM outbox_operation WHERE id = ?
+            """, arguments: [batch])
+        let own = db.lastInsertedRowID
+        for id in held {
+            try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [own, id])
         }
     }
 }

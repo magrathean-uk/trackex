@@ -16,6 +16,7 @@ use crate::store::migrations::{self, DigestRule};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
@@ -42,6 +43,11 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+/// Why a fresh enrolment refuses a replay root that already holds records (HUB-12).
+pub const USED_REPLAY_ROOT: &str = "the replay root already holds the records of a history; a new \
+     hub needs an empty replay root, and an existing history is restored by staging and \
+     activating a witnessed package";
+
 fn err(e: impl std::fmt::Display) -> Error {
     Error(e.to_string())
 }
@@ -166,6 +172,8 @@ pub struct Witness {
 #[derive(Default)]
 pub struct ProofCache {
     memo: Mutex<Memo>,
+    /// The replay record store check for the verified chain ([`Witness::check_records`]).
+    store: Mutex<Option<StoreMemo>>,
     full_scans: AtomicU64,
     verifications: AtomicU64,
 }
@@ -181,6 +189,18 @@ struct VerifiedJournal {
     bytes: Vec<u8>,
     journal: Journal,
     tip: ChainTip,
+}
+
+/// What the serving cache knows about the replay record store: the verified chain it was checked
+/// against with that chain's record hashes, the names already read and covered, and the store's
+/// content stamp read before that listing, after which nothing needs reading again (`None` when
+/// the store has no stamp).
+struct StoreMemo {
+    journal: Arc<VerifiedJournal>,
+    chain: HashSet<String>,
+    covered: HashSet<String>,
+    stamp: Option<super::records::Stamp>,
+    outcome: std::result::Result<(), String>,
 }
 
 #[derive(Clone)]
@@ -465,7 +485,68 @@ impl Witness {
                 state,
             })
         })();
-        proved.map_err(|e| err(format!("admission held: {e:?}")))
+        let proved = proved.map_err(|e| err(format!("admission held: {e:?}")))?;
+        self.check_records(&proved.head, &proved.journal)
+            .map_err(|e| err(format!("admission held: {e}")))?;
+        Ok(proved)
+    }
+
+    /// Hold when the replay record store proves history the settled head does not cover: a
+    /// database volume restored together with its authority to an earlier checkpoint agrees
+    /// with itself, but the surviving store still holds the later records. Uncached, every
+    /// replica is checked; through the serving cache only new names are read, and nothing at
+    /// all while the chain and the store's content stamp are unchanged.
+    fn check_records(
+        &self,
+        head: &TrustedHead,
+        journal: &Arc<VerifiedJournal>,
+    ) -> std::result::Result<(), String> {
+        let Some(root) = &self.records else {
+            return Ok(());
+        };
+        let Some(cache) = &self.cache else {
+            return super::records::check_store(root, head, &journal.journal);
+        };
+        let stamp = super::records::store_stamp(root)?;
+        let mut guard = cache.store.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = |memo: &StoreMemo| {
+            Arc::ptr_eq(&memo.journal, journal) || memo.journal.bytes == journal.bytes
+        };
+        if let Some(memo) = guard.as_ref()
+            && same(memo)
+            && memo.stamp.is_some()
+            && memo.stamp == stamp
+        {
+            return memo.outcome.clone();
+        }
+        // Covered names stay covered only while the chain grows by appending.
+        let reused = guard.take().and_then(|mut memo| {
+            if !same(&memo) {
+                let appended = appended_records(&memo.journal.bytes, &journal.bytes)?;
+                memo.chain.extend(appended.iter().map(record_hash));
+            }
+            memo.journal = Arc::clone(journal);
+            Some(memo)
+        });
+        let mut memo = reused.unwrap_or_else(|| StoreMemo {
+            journal: Arc::clone(journal),
+            chain: journal.journal.records.iter().map(record_hash).collect(),
+            covered: HashSet::new(),
+            stamp: None,
+            outcome: Ok(()),
+        });
+        let outcome = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
+        // The stamp was read before the listing, so a record published since changes it.
+        memo.stamp = stamp;
+        memo.outcome = outcome.clone();
+        *guard = Some(memo);
+        outcome
+    }
+
+    /// Whether the replay record store at `deltas` already holds records of some history, which
+    /// a fresh enrolment refuses (see [`USED_REPLAY_ROOT`]).
+    pub fn replay_records_exist(deltas: &Path) -> Result<bool> {
+        super::records::has_any(deltas).map_err(err)
     }
 
     /// Freshness must be attested by the provisioner: existing empty legacy databases cannot be
@@ -482,6 +563,11 @@ impl Witness {
             || has_artifacts(&self.journal, "journal.json")?
         {
             return Err(err("not a fresh unprovisioned database"));
+        }
+        if let Some(root) = &self.records
+            && super::records::has_any(root).map_err(err)?
+        {
+            return Err(err(USED_REPLAY_ROOT));
         }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1249,6 +1335,13 @@ impl Witness {
             if pending_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
                 return Err(err("reserved staged publication is missing or changed"));
             }
+            // The journal must hold the reserved prepare before the active image is replaced:
+            // a chain that cannot be rebuilt holds here, with the old database still in place.
+            let prepare = self
+                .read_authority()?
+                .pending
+                .ok_or_else(|| err("activation prepare missing"))?;
+            self.activation_journal(&activation, &prepare)?;
             close_database(conn)?;
             ensure_no_sqlite_sidecars(&self.db_path)?;
             fs::rename(&candidate_path, &self.db_path).map_err(err)?;
@@ -1287,23 +1380,7 @@ impl Witness {
         {
             return Err(err("invalid activation reservation"));
         }
-        let mut journal = self.read_journal()?;
-        let prepare_hash = record_hash(&prepare);
-        let mut prepare_index = journal
-            .records
-            .iter()
-            .position(|record| record_hash(record) == prepare_hash);
-        if prepare_index.is_none() {
-            // Interrupted before the journal prepare: the predecessor chain may need the store.
-            journal = self
-                .chain_to(&activation.previous, false)
-                .map_err(|e| err(format!("activation journal held: {e}")))?
-                .0;
-            journal.records.push(prepare.clone());
-            self.write_journal(&journal)?;
-            prepare_index = Some(journal.records.len() - 1);
-        }
-        let prepare_index = prepare_index.ok_or_else(|| err("activation prepare missing"))?;
+        let (mut journal, prepare_index) = self.activation_journal(&activation, &prepare)?;
         let prefix = Journal {
             version: journal.version,
             records: journal.records[..prepare_index].to_vec(),
@@ -1338,6 +1415,77 @@ impl Witness {
         authority.pending = None;
         authority.activation = None;
         self.write_authority(&authority)
+    }
+
+    /// The working journal holding the reserved activation `prepare`, and its index. Interrupted
+    /// before the journal prepare, or with the working journal lost, the predecessor chain is
+    /// rebuilt (from the replay record store where needed) and the prepare appended and
+    /// published. A journal that is present but unreadable holds.
+    fn activation_journal(
+        &self,
+        activation: &Activation,
+        prepare: &Record,
+    ) -> Result<(Journal, usize)> {
+        let path = self.journal.join("journal.json");
+        let local = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(self.read_journal()?),
+        };
+        let prepare_hash = record_hash(prepare);
+        if let Some(index) = local.as_ref().and_then(|journal| {
+            journal
+                .records
+                .iter()
+                .position(|record| record_hash(record) == prepare_hash)
+        }) {
+            let journal = local.expect("matched above");
+            // A parseable journal is trusted only once its prefix proves the reserved predecessor.
+            let prefix = serde_json::to_vec(&Journal {
+                version: journal.version,
+                records: journal.records[..index].to_vec(),
+            })
+            .map_err(err)?;
+            verify_journal(Some(&activation.previous), Some(&prefix))
+                .map_err(|held| err(format!("activation predecessor held: {held:?}")))?;
+            self.check_activation_store(activation, prepare, &journal.records[..=index])?;
+            return Ok((journal, index));
+        }
+        // Interrupted before the journal prepare: the predecessor chain may need the store.
+        let mut journal = self
+            .chain_to(&activation.previous, false)
+            .map_err(|e| err(format!("activation journal held: {e}")))?
+            .0;
+        journal.records.push(prepare.clone());
+        self.check_activation_store(activation, prepare, &journal.records)?;
+        self.write_journal(&journal)?;
+        let index = journal.records.len() - 1;
+        Ok((journal, index))
+    }
+
+    /// The full replay record store check for an activation: every replica must match the
+    /// verified chain up to the reserved prepare (and the commit that settles it), and a record of
+    /// the history's identity outside that chain is newer evidence the reservation does not
+    /// cover, so it holds before the active image is replaced.
+    fn check_activation_store(
+        &self,
+        activation: &Activation,
+        prepare: &Record,
+        chain: &[Record],
+    ) -> Result<()> {
+        let Some(root) = &self.records else {
+            return Ok(());
+        };
+        let mut records = chain.to_vec();
+        records.push(committed(prepare));
+        super::records::check_store(
+            root,
+            &activation.previous,
+            &Journal {
+                version: 1,
+                records,
+            },
+        )
+        .map_err(|e| err(format!("activation journal held: {e}")))
     }
 
     /// Apply caller-authorised changes in one SQLite transaction. The caller must not perform
@@ -1393,6 +1541,7 @@ impl Witness {
             state,
         } = proved;
         let file = file_id(&self.db_path)?;
+        crate::store::scrub_deletes(conn).map_err(err)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
@@ -2084,6 +2233,7 @@ impl Witness {
             let effects = change(tx, &protected).map_err(err)?;
             let removed = effects.removed.clone();
             let suppressed = effects.suppressed.clone();
+            let purged_runs = effects.purged_runs.clone();
             let flags = effects.flags();
             let receipt = super::DeletionReceipt {
                 operation_id: operation_id.to_owned(),
@@ -2093,6 +2243,7 @@ impl Witness {
                 removed,
                 suppressed,
                 flags,
+                purged_runs,
             };
             outcome = Some(receipt.clone());
             Ok((None, Some(receipt), None))
@@ -2718,7 +2869,7 @@ fn sync_journal(root: &Path) -> Result<()> {
     file.sync_all().map_err(err)?;
     File::open(root).and_then(|d| d.sync_all()).map_err(err)
 }
-fn read_private(path: &Path) -> Result<Vec<u8>> {
+pub(super) fn read_private(path: &Path) -> Result<Vec<u8>> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -2732,7 +2883,7 @@ fn read_private(path: &Path) -> Result<Vec<u8>> {
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
 }
-fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+pub(super) fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let temp = root.join(format!(".{}-{}", name, crate::auth::token::new_uuid()));
     let mut f = OpenOptions::new()
         .write(true)

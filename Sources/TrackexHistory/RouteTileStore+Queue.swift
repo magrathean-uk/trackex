@@ -27,38 +27,68 @@ extension RouteTileStore {
 
     /// Queues `keys` and downloads while slots are free. A `probe` asks for `probeKey` only to learn
     /// whether the hub serves tiles: unless a draw asks for the same key, its reply is not kept.
+    ///
+    /// A cancelled caller (the map moved to another zoom, or went away; M3) drops the keys it queued that nothing
+    /// asked for since; downloads it already started run to the end in their own tasks (a cancelled request would
+    /// count as a failure and back the tile off). It keeps draining what other draws queued as its slots free: a
+    /// newer draw that found every slot taken by it has returned and relies on it (APP-07).
     private func run(_ keys: [RouteTileKey], probe: Bool, onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
         guard state.withLock({ $0.recoveryVerified && $0.recovery.isVerified }) else { return }
         let now = clock()
         applyDeferredRevalidation(now: now)
-        let excess: [RouteTileKey] = state.withLock { state in
-            Self.markProbe(keys, probe: probe, &state)
-            for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {
-                state.order &+= 1
-                state.queue[key] = Queued(requestedAt: now, order: state.order)
-            }
-            guard state.queue.count > Self.queueLimit else { return [] }
-            let excess = state.queue.sorted { $0.value.order < $1.value.order }.prefix(state.queue.count - Self.queueLimit)
-            for (key, _) in excess { state.queue[key] = nil }
-            return excess.map(\.key)
-        }
+        let (excess, queued) = enqueue(keys, probe: probe, now: now)
         if !excess.isEmpty { onChange(excess) }
+        defer { if Task.isCancelled { dropQueued(queued) } }
         // This call downloads while slots are free and the queue holds keys, its own or another draw's;
         // with every slot taken it returns and the running calls take its keys. Each key is handed to
         // `onChange` when its download ends, not when the whole group has.
         await withTaskGroup(of: (RouteTileKey, Bool).self) { group in
             var active = 0
+            var droppedOwn = false
             while true {
+                if !droppedOwn, Task.isCancelled {
+                    dropQueued(queued)
+                    droppedOwn = true
+                }
                 let next = takeClaims(now: clock())
                 if !next.dropped.isEmpty { onChange(next.dropped) }
                 for claim in next.claims {
-                    group.addTask { (claim.key, await self.loadOne(claim)) }
+                    // Its own task: a cancelled caller does not cancel a download already claimed.
+                    group.addTask { (claim.key, await Task { await self.loadOne(claim) }.value) }
                     active += 1
                 }
                 guard active > 0, let (key, changed) = await group.next() else { break }
                 active -= 1
                 if changed { onChange([key]) }
             }
+        }
+    }
+
+    /// Queues `keys` that need a load; returns the keys pushed out past `queueLimit` and the order each queued
+    /// key got.
+    private func enqueue(
+        _ keys: [RouteTileKey], probe: Bool, now: Date
+    ) -> (excess: [RouteTileKey], queued: [RouteTileKey: UInt64]) {
+        state.withLock { state in
+            Self.markProbe(keys, probe: probe, &state)
+            var queued: [RouteTileKey: UInt64] = [:]
+            for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {
+                state.order &+= 1
+                state.queue[key] = Queued(requestedAt: now, order: state.order)
+                queued[key] = state.order
+            }
+            guard state.queue.count > Self.queueLimit else { return ([], queued) }
+            let excess = state.queue.sorted { $0.value.order < $1.value.order }.prefix(state.queue.count - Self.queueLimit)
+            for (key, _) in excess { state.queue[key] = nil }
+            return (excess.map(\.key), queued)
+        }
+    }
+
+    /// Drops the keys a cancelled call queued that nothing asked for again since (same order).
+    private func dropQueued(_ queued: [RouteTileKey: UInt64]) {
+        guard !queued.isEmpty else { return }
+        state.withLock { state in
+            for (key, order) in queued where state.queue[key]?.order == order { state.queue[key] = nil }
         }
     }
 

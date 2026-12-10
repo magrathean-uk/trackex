@@ -15,8 +15,9 @@ pub mod warm;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
@@ -28,6 +29,50 @@ use serde::Serialize;
 use crate::auth;
 use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
+
+/// Time allowed to receive the complete body of a mutation.
+const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often an idle hub retries a WAL truncate a reader held back (issue #271).
+const WAL_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+pub(crate) async fn read_body(
+    body: Body,
+    limit: usize,
+    read_failed: impl FnOnce() -> ApiError,
+) -> Result<Bytes, ApiError> {
+    tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, limit))
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body did not arrive in time",
+            )
+        })?
+        .map_err(|_| read_failed())
+}
+
+async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Response, ApiError> {
+    let request = if recovery_gate::is_history_mutation(request.method(), request.uri().path()) {
+        buffer_history_body(request).await?
+    } else {
+        request
+    };
+    Ok(next.run(request).await)
+}
+
+pub(crate) async fn buffer_history_body(request: Request) -> Result<Request, ApiError> {
+    let (parts, body) = request.into_parts();
+    let bytes = read_body(body, ingest::BODY_LIMIT, || {
+        ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "payload_too_large",
+            format!("body above {} bytes", ingest::BODY_LIMIT),
+        )
+    })
+    .await?;
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
 
 /// Writes one line to stderr, ignoring a failed write: `eprintln!` panics when stderr is closed,
 /// which would drop the connection without a reply.
@@ -67,6 +112,14 @@ pub fn system_clock() -> Clock {
 #[derive(Clone)]
 pub struct ApiState {
     inner: Arc<Inner>,
+    warmer_access: WarmerAccess,
+}
+
+#[derive(Clone)]
+enum WarmerAccess {
+    Unmanaged,
+    Managed(recovery_gate::RecoveryGate),
+    Worker(recovery_gate::RecoveryGate),
 }
 
 struct Inner {
@@ -108,6 +161,7 @@ impl ApiState {
                 warmer: warmer.then(warm::Warmer::default),
                 pair_throttle: Mutex::default(),
             }),
+            warmer_access: WarmerAccess::Unmanaged,
         }
     }
 
@@ -115,12 +169,81 @@ impl ApiState {
         self.inner.warmer.as_ref()
     }
 
+    /// Runs the one-off rewrite that clears what an older hub deleted without secure delete
+    /// ([`crate::store::scrub_once`]) in the background on a connection of its own, holding
+    /// neither the store lock nor (on a managed hub) an admission, so readiness and requests never
+    /// wait for it: reads go on from the WAL, and a write meanwhile waits on SQLite's busy timeout
+    /// like any other. The store is opened (and migrated) first, so its own open never meets the
+    /// rewrite. The outcome is logged; a rewrite that fails is retried at the next start. Also
+    /// starts the timer that retries an owed WAL truncate on an idle hub
+    /// ([`crate::store::retry_owed_truncate`]).
+    pub fn scrub_in_background(&self) {
+        let worker = match &self.warmer_access {
+            WarmerAccess::Managed(gate) => Self {
+                inner: Arc::clone(&self.inner),
+                warmer_access: WarmerAccess::Worker(gate.clone()),
+            },
+            _ => self.clone(),
+        };
+        let database = self.inner.database.clone();
+        tokio::spawn(async move {
+            // A cheap look first: a hub that has rewritten (or created) its file takes no lock.
+            let pending = tokio::task::spawn_blocking(move || {
+                open_reader(&database)
+                    .and_then(|conn| Ok(crate::store::scrub_pending(&conn)?))
+                    .unwrap_or(true)
+            })
+            .await
+            .unwrap_or(true);
+            let timer = worker.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(WAL_RETRY_INTERVAL).await;
+                    if crate::store::any_truncate_owed() {
+                        let _ = timer.with_store(|_| Ok(())).await;
+                    }
+                }
+            });
+            if !pending {
+                return;
+            }
+            if worker.with_store(|_| Ok(())).await.is_err() {
+                log_stderr(
+                    "trackex-hub: could not rewrite the database to clear deleted history \
+                     (store not opened); retrying at the next start",
+                );
+                return;
+            }
+            let database = worker.inner.database.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                match crate::store::open_for_scrub(&database) {
+                    Ok(conn) => crate::store::scrub_logged(&conn),
+                    Err(e) => log_stderr(&format!(
+                        "trackex-hub: could not rewrite the database to clear deleted history \
+                         ({e}); retrying at the next start"
+                    )),
+                }
+            })
+            .await;
+        });
+    }
+
     /// Asks the background warmer (started on first use, on the current Tokio runtime) for a pass
     /// over the days without geometry, rebuilding the `unreadable` ones first; nothing without a
     /// warmer.
     pub fn nudge_warmer(&self, unreadable: Vec<String>) {
         if let Some(warmer) = self.warmer() {
-            warm::nudge(self, warmer, unreadable);
+            if let WarmerAccess::Managed(gate) = &self.warmer_access {
+                // Only the background clone acquires its own admission. HTTP handlers
+                // already hold it through the middleware when they use the shared store.
+                let worker = Self {
+                    inner: Arc::clone(&self.inner),
+                    warmer_access: WarmerAccess::Worker(gate.clone()),
+                };
+                warm::nudge(&worker, warmer, unreadable);
+            } else {
+                warm::nudge(self, warmer, unreadable);
+            }
         }
     }
 
@@ -155,14 +278,21 @@ impl ApiState {
         T: Send + 'static,
         F: FnOnce(&mut Store) -> Result<T, StoreError> + Send + 'static,
     {
+        let admission = match &self.warmer_access {
+            WarmerAccess::Worker(gate) => Some(gate.admit_warmer().await?),
+            _ => None,
+        };
         let inner = Arc::clone(&self.inner);
         tokio::task::spawn_blocking(move || {
+            let _admission = admission;
             let mut guard = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
             if guard.is_none() {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
             }
             let store = guard.as_mut().expect("store opened above");
-            f(store).map_err(ApiError::internal)
+            let result = f(store).map_err(ApiError::internal);
+            crate::store::retry_owed_truncate(store.conn());
+            result
         })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
@@ -192,7 +322,9 @@ impl ApiState {
                 *guard = Some(Store::open(&inner.database).map_err(ApiError::unavailable)?);
             }
             let store = guard.as_mut().expect("store opened above");
-            admission.with_witness(|witness, head| f(store, witness, head))
+            let result = admission.with_witness(|witness, head| f(store, witness, head));
+            crate::store::retry_owed_truncate(store.conn());
+            result
         })
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
@@ -466,6 +598,11 @@ pub fn router(state: ApiState) -> Router {
 }
 
 fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
+    let delete_keys = if include_recovery_status {
+        post(delete_keys::keys)
+    } else {
+        post(delete::legacy_keys)
+    };
     let routes = Router::new()
         .route("/v1/pair", post(auth::pair))
         .route("/v1/device/rotate", post(auth::rotate))
@@ -478,7 +615,7 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
             get(history::day_detail).delete(delete::day),
         )
         .route("/v1/points/delete-area", post(delete::area))
-        .route("/v1/points/delete-keys", post(delete_keys::keys))
+        .route("/v1/points/delete-keys", delete_keys)
         .route("/v1/tracks", get(history::tracks))
         .route("/v1/tiles/summary", get(tiles::summary))
         .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));
@@ -493,8 +630,13 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
     } else {
         routes
     };
+    let routes = routes.fallback(not_found);
+    let routes = if include_recovery_status {
+        routes
+    } else {
+        routes.layer(middleware::from_fn(limit_legacy_mutation_body))
+    };
     routes
-        .fallback(not_found)
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_bearer,
@@ -591,7 +733,12 @@ async fn input_receipt(
 /// Routes for a configured recovery history. Admission is outermost: a held authority answers
 /// before anything opens the SQLite database, an unrecognised bearer is refused through a
 /// read-only lookup before any proof work, and pairing and the store open only after the proof.
-pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) -> Router {
+    state.warmer_access = WarmerAccess::Managed(gate.clone());
+    if tokio::runtime::Handle::try_current().is_ok() {
+        state.nudge_warmer(Vec::new());
+        state.scrub_in_background();
+    }
     let gate = recovery_gate::GateState {
         gate,
         api: state.clone(),
@@ -607,6 +754,48 @@ pub fn managed_router(state: ApiState, gate: recovery_gate::RecoveryGate) -> Rou
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #271: the one-off rewrite runs on its own connection, so a store request does not
+    /// wait for it, here while another writer holds the rewrite back; once that writer lets go
+    /// the rewrite completes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn scrub_in_background_holds_no_store_lock() {
+        let dir = std::env::temp_dir().join(format!("trackex-scrub-bg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.sqlite");
+        {
+            // An older hub's file: WAL, migrated, never rewritten.
+            let mut conn = rusqlite::Connection::open(&path).unwrap();
+            conn.pragma_update(None, "journal_mode", "WAL").unwrap();
+            crate::store::migrations::migrate(&mut conn).unwrap();
+        }
+        let state = ApiState::with_clock(path.clone(), Arc::new(|| 0));
+        state.with_store(|_| Ok(())).await.unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        state.scrub_in_background();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let started = std::time::Instant::now();
+        state.with_store(|_| Ok(())).await.unwrap();
+        let waited = started.elapsed();
+        writer.execute_batch("COMMIT").unwrap();
+        assert!(
+            waited < Duration::from_secs(2),
+            "a request waited {waited:?}"
+        );
+        let mut done = false;
+        for _ in 0..100 {
+            // A fresh connection each look: one reads the vacuum mode once, when it first opens.
+            if !crate::store::scrub_pending(&open_reader(&path).unwrap()).unwrap() {
+                done = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(done, "the rewrite never completed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn route_templates_hide_path_values() {

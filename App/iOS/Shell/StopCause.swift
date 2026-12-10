@@ -21,6 +21,22 @@ enum MapStopCause: Equatable, Sendable {
         return runtimeStopped ? .paused : nil
     }
 
+    /// What Fix does: re-arm a confirmed runtime stop, ask for Location that was never asked (the system
+    /// settings have no Location row for an app that never asked), otherwise open the system settings.
+    enum FixAction: Equatable, Sendable {
+        case rearm
+        case requestLocation
+        case openSystemSettings
+    }
+
+    var fixAction: FixAction {
+        switch self {
+        case .paused: .rearm
+        case .notSetUp: .requestLocation
+        case .whileUsing, .locationOff, .preciseOff: .openSystemSettings
+        }
+    }
+
     /// True when Fix re-arms tracking; false when it opens the system settings.
     var fixRearms: Bool { self == .paused }
 

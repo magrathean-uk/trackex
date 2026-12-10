@@ -98,9 +98,18 @@ out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" invite --qr)"
 [ "$out" = "$(printf 'runuser -u trackex-hub --\nreal invite --qr')" ] || fail "root invite not run as trackex-hub: $out"
 out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" --config /etc/trackex-hub/config.toml init --advertise-host hub.lan)"
 [ "$out" = "real --config /etc/trackex-hub/config.toml init --advertise-host hub.lan" ] || fail "root init not run as root: $out"
+# A root init under a strict umask still writes a config the service user can read (P3), and a
+# command run as the service user keeps the caller's directory for relative paths (P4).
+printf '#!/bin/sh\necho "real $* $(umask) $(pwd)"\n' > "$tmp/real"
+mkdir "$tmp/cwd"
+out="$(cd "$tmp/cwd" && umask 077 && PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" init --advertise-host hub.lan)"
+[ "$out" = "real init --advertise-host hub.lan 0022 $tmp/cwd" ] || fail "root init keeps a strict umask: $out"
+out="$(cd "$tmp/cwd" && PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" backup --out backups)"
+[ "$out" = "$(printf 'runuser -u trackex-hub --\nreal backup --out backups %s %s' "$(umask)" "$tmp/cwd")" ] \
+  || fail "root backup does not resolve relative paths against the caller's directory: $out"
 printf '#!/bin/sh\necho 1000\n' > "$tmp/bin/id"
 out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" status)"
-[ "$out" = "real status" ] || fail "non-root status changed user: $out"
+[ "$out" = "real status $(umask) $PWD" ] || fail "non-root status changed user: $out"
 pass "wrapper runs commands as the service user"
 
 # 5. Argument checks happen before any docker or build step.
@@ -174,7 +183,7 @@ if [ "$mode" = --live-host ]; then
   trap cleanup_host EXIT
   want_url="https://127\.0\.0\.1:$host_port"
   want_lan='"lan":false'
-  want_bind="bind = \"127.0.0.1:$host_port\""
+  want_bind="bind = \"127\\.0\\.0\\.1:$host_port\""
 else
   docker info >/dev/null 2>&1 || { echo "not ok - docker is not running (start colima)" >&2; exit 1; }
   # The container's architecture follows the package. systemd does not boot under emulation on
@@ -209,7 +218,8 @@ else
   docker cp "$deb" "$name:$pkgfile"
   want_url='https://(10|172|192)\.[0-9.]+:8443'
   want_lan='"lan":true'
-  want_bind='bind = "0.0.0.0:8443"'
+  # init binds the detected LAN address itself, not every interface.
+  want_bind='bind = "(10|172|192)\.[0-9.]+:8443"'
 
   # A: no network, so init cannot find a LAN address: the install still succeeds, nothing starts.
   network="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$name")"
@@ -237,7 +247,7 @@ wait_running || fail "hub not listening after install"
 status="$(cx trackex-hub status)"
 [[ "$status" == *"$want_lan"* ]] || fail "status lan flag: $status"
 [[ "$status" =~ \"hub_url\":\"$want_url\" ]] || fail "unexpected hub_url: $status"
-cx grep -qxF "$want_bind" /etc/trackex-hub/config.toml || fail "config does not bind $want_bind"
+cx grep -qxE "$want_bind" /etc/trackex-hub/config.toml || fail "config does not bind $want_bind"
 grep -q '"hub_url"' < <(cx trackex-hub invite) || fail "invite printed no invitation"
 grep -q '^trackex-hub [0-9]' < <(cx trackex-hub --version) || fail "--version failed"
 owners="$(cx sh -c 'find /var/lib/trackex-hub ! -user trackex-hub' )"

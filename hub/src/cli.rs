@@ -417,7 +417,13 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
     if config.recovery.is_some()
         && !matches!(
             &invocation.command,
-            Command::Serve | Command::Invite { .. } | Command::Migrate | Command::Recovery(_)
+            Command::Serve
+                | Command::Status
+                | Command::Invite { .. }
+                | Command::Devices
+                | Command::Revoke { .. }
+                | Command::Migrate
+                | Command::Recovery(_)
         )
     {
         return Err(CliError(
@@ -436,8 +442,25 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
         Command::Status => status(&invocation.config, &config),
-        Command::Devices => devices(&config),
-        Command::Revoke { device_id } => revoke(&config, device_id),
+        Command::Devices | Command::Revoke { .. } => {
+            let _lock = match &config.recovery {
+                None => None,
+                Some(recovery) => Some(lock_grants(
+                    &config,
+                    recovery,
+                    matches!(invocation.command, Command::Revoke { .. }),
+                )?),
+            };
+            match &invocation.command {
+                Command::Revoke { device_id } => match (&config.recovery, &_lock) {
+                    (Some(recovery), Some(lock)) => {
+                        managed_revoke(&config, recovery, lock, device_id)
+                    }
+                    _ => revoke(&config, device_id),
+                },
+                _ => devices(&config),
+            }
+        }
         Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
         Command::Backup { out } => {
@@ -690,6 +713,38 @@ fn open_existing(database: &Path) -> Result<Connection, CliError> {
     // Wait for a running hub's writer instead of failing at once with SQLITE_BUSY.
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(conn)
+}
+
+/// Under the database lock, check an existing file without creating or migrating it.
+fn require_unenrolled_database(database: &Path) -> Result<(), CliError> {
+    match std::fs::metadata(database) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    }
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let has_table: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema
+                        WHERE type = 'table' AND name = 'recovery_state')",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_table
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM main.recovery_state)",
+            [],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(CliError(
+            "enrolled database requires a [recovery] section in the hub config".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Exclusive ownership of a database, held by `serve` for its whole run and by `migrate` while it
@@ -1449,6 +1504,7 @@ pub const PRE_UPGRADE_KEPT: usize = 3;
 fn migrate(config: &Config) -> Result<(), CliError> {
     check_private_state(&config.database)?;
     let _lock = lock_database(&config.database)?;
+    require_unenrolled_database(&config.database)?;
     let _listener = reserve_listener(config.bind)?;
     let before = if config.database.exists() {
         migrations::version(&open_existing(&config.database)?)?
@@ -1457,6 +1513,7 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     };
     backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
+    crate::store::scrub_logged(store.conn());
     let after = migrations::version(store.conn())?;
     println!(
         "applied {} migration(s); schema version {after}",
@@ -1493,6 +1550,103 @@ fn devices(config: &Config) -> Result<(), CliError> {
         );
     }
     Ok(())
+}
+
+/// What a managed `devices` or `revoke` holds while it runs.
+enum GrantLock {
+    /// The hub is stopped: the database lock, as every offline command takes.
+    Database { _held: DatabaseLock },
+    /// The hub is serving: the witness lock each of its requests takes, so the revocation lands
+    /// between two requests and the next one rechecks its bearer against it.
+    Witness {
+        _held: crate::recovery::witness::Witness,
+    },
+    /// The hub is serving and the command only reads.
+    None,
+}
+
+/// How long a managed `revoke` waits for the serving hub's request in flight.
+const WITNESS_WAIT: Duration = Duration::from_secs(10);
+
+/// The lock a managed `devices` or `revoke` (`writes`) takes: the database lock when no hub runs,
+/// else the serving hub's witness lock (for a revocation), waiting out a request in flight.
+fn lock_grants(
+    config: &Config,
+    recovery: &crate::config::RecoveryConfig,
+    writes: bool,
+) -> Result<GrantLock, CliError> {
+    match try_lock_database(&config.database)? {
+        LockAttempt::Locked(lock) => return Ok(GrantLock::Database { _held: lock }),
+        LockAttempt::Busy(_) if !writes => return Ok(GrantLock::None),
+        LockAttempt::Busy(_) => {}
+    }
+    let conn = open_existing(&config.database)?;
+    let deadline = std::time::Instant::now() + WITNESS_WAIT;
+    loop {
+        match crate::recovery::witness::Witness::lock(&recovery.authority, &recovery.journal, &conn)
+        {
+            Ok(witness) => return Ok(GrantLock::Witness { _held: witness }),
+            Err(_) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => {
+                return Err(CliError(format!(
+                    "{} is in use by another trackex-hub process and its witness lock stayed \
+                     held ({error}); try again",
+                    config.database.display()
+                )));
+            }
+        }
+    }
+}
+
+/// A managed `revoke` under the lock [`lock_grants`] took. The database must first prove against
+/// the configured authority: a config naming another authority would take a witness lock the
+/// serving hub never holds and raise a record no admission reads (issue 271). The independent
+/// credential record ([`crate::recovery::credentials`]) must be usable before the revocation
+/// commits, and is raised after it; a failure there exits non-zero, since a volume rollback could
+/// revive the device until the hub raises the record at its next admission.
+fn managed_revoke(
+    config: &Config,
+    recovery: &crate::config::RecoveryConfig,
+    lock: &GrantLock,
+    device_id: &str,
+) -> Result<(), CliError> {
+    let mut conn = open_existing(&config.database)?;
+    let owned;
+    let witness = match lock {
+        GrantLock::Witness { _held } => _held,
+        _ => {
+            owned = crate::recovery::witness::Witness::lock(
+                &recovery.authority,
+                &recovery.journal,
+                &conn,
+            )
+            .and_then(|witness| witness.with_records(&recovery.deltas))
+            .map_err(|e| CliError(format!("recovery witness unavailable: {e}")))?;
+            &owned
+        }
+    };
+    let head = witness.read(&mut conn).map_err(|e| {
+        CliError(format!(
+            "the database does not prove against the configured recovery authority {} ({e}); \
+             nothing was revoked. Check that the config names the serving hub's authority",
+            recovery.authority.display()
+        ))
+    })?;
+    crate::recovery::credentials::check(&recovery.authority, &conn, &head).map_err(|e| {
+        CliError(format!(
+            "the independent credential record cannot be raised ({e}); nothing was revoked"
+        ))
+    })?;
+    revoke(config, device_id)?;
+    crate::recovery::credentials::check(&recovery.authority, &conn, &head).map_err(|e| {
+        CliError(format!(
+            "{device_id} is revoked, but the independent credential record was not raised \
+             ({e}); the hub raises it when it next admits a request, and until then a volume \
+             rollback could revive the device"
+        ))
+    })
 }
 
 fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
@@ -1896,7 +2050,10 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
     let running =
         std::net::TcpStream::connect_timeout(&probe_address(config.bind), Duration::from_secs(1))
             .is_ok();
-    let (schema_version, devices_active) = if config.database.exists() {
+    // A managed database is opened only under the witness lock: status (the container
+    // healthcheck) reports the listener and TLS and leaves it alone.
+    let (schema_version, devices_active) = if config.recovery.is_none() && config.database.exists()
+    {
         let conn = Connection::open_with_flags(
             &config.database,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -1976,6 +2133,9 @@ fn serve(config: &Config) -> Result<(), CliError> {
         eprintln!("trackex-hub: {warning}");
     }
     let _lock = lock_database(&config.database)?;
+    if config.recovery.is_none() {
+        require_unenrolled_database(&config.database)?;
+    }
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
@@ -2070,17 +2230,12 @@ pub fn app(database: PathBuf) -> Router {
     app_with(ApiState::new(database.clone()), database)
 }
 
-/// [`app`] with the legacy background warmer started on a first pass. Managed recovery starts
-/// without a warmer so a history read cannot trigger background database work.
+/// [`app`] with a first warming pass. The managed router admits the warmer through its gate.
 fn app_warming(database: PathBuf, recovery: Option<api::recovery_gate::RecoveryGate>) -> Router {
-    let managed = recovery.is_some();
-    let state = if managed {
-        ApiState::with_clock(database.clone(), api::system_clock())
-    } else {
-        ApiState::new(database.clone())
-    };
-    if !managed {
+    let state = ApiState::new(database.clone());
+    if recovery.is_none() {
         state.nudge_warmer(Vec::new());
+        state.scrub_in_background();
     }
     app_configured(state, database, recovery)
 }

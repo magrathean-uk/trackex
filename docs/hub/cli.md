@@ -1,0 +1,279 @@
+# Command reference
+
+Every `trackex-hub` command and flag, as of version 1.0.2. Run `trackex-hub --help` for the same list from the program itself, and `trackex-hub --version` for the version (`trackex-hub 1.0.2`).
+
+## How commands find the config
+
+```text
+trackex-hub [--config <path>] <command>
+```
+
+`--config <path>` goes before the command. Without it the hub reads the default config for the platform:
+
+| Platform | Default config |
+| --- | --- |
+| macOS | `~/Library/Application Support/Trackex Hub/config.toml` |
+| Linux, after `trackex-hub setup` | `~/.local/share/trackex-hub/config.toml` (below `$XDG_DATA_HOME` if you set it) |
+| Linux, Debian package | `/etc/trackex-hub/config.toml` |
+
+`setup` and `setup --uninstall` never take `--config`: they always use the per-user config. Every key in the file is explained in [configuration.md](configuration.md).
+
+Which prefix to type depends on how you installed the hub:
+
+| Install | Prefix for every command below |
+| --- | --- |
+| pipx | none: `trackex-hub status` |
+| Mac app | `"/Applications/Trackex Hub.app/Contents/MacOS/trackex-hub" status` |
+| Debian | `sudo trackex-hub status` |
+| Docker | `docker compose exec hub trackex-hub status` |
+
+## Commands at a glance
+
+| Command | What it does |
+| --- | --- |
+| [`setup`](#setup) | Write a config, install and start the service, print a pairing QR code (pipx installs) |
+| [`setup --uninstall`](#setup---uninstall) | Stop and remove the service |
+| [`init`](#init) | Write a config only (the Debian package and the Docker kit use it) |
+| [`serve`](#serve) | Run the HTTPS server in the foreground |
+| [`invite`](#invite) | Make a single-use pairing invitation |
+| [`status`](#status) | Print the hub's state as one line of JSON |
+| [`devices`](#devices) | List paired phones and watches |
+| [`revoke`](#revoke) | Stop one device from uploading or reading |
+| [`migrate`](#migrate) | Apply pending database changes |
+| [`backup`](#backup) | Write a consistent copy of the database |
+| [`remove-data`](#remove-data) | Delete the config, database and certificate directory |
+| [`recovery`](#recovery) | Offline recovery of a managed history |
+| `--version`, `--help` | Print the version, print the usage text |
+
+An unknown command or flag prints the usage text and exits with status 1. Errors go to standard error, and a failed command exits with status 1.
+
+## setup
+
+```sh
+trackex-hub setup [--port <n>] [--advertise-host <host>]
+```
+
+Sets the hub up for your user in one step: writes a config if there is none, installs the service (a LaunchAgent on macOS, a systemd user service on Linux), starts it, waits until it answers (up to 90 seconds) and prints a pairing QR code. It is safe to run again. See [install-pipx.md](install-pipx.md#step-4-set-it-up) for the full walk-through.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port <n>` | `8443` | The port, 1 to 65535. Only used when the config is first written, and when you pass it again after editing the port |
+| `--advertise-host <host>` | this computer's private address | The host name or address phones connect to. No scheme, port or path |
+
+Example, on a computer with the LAN address `192.168.1.20`:
+
+```sh
+trackex-hub setup --advertise-host 192.168.1.20 --port 9443
+```
+
+Expected output (the QR code is drawn before the last line):
+
+```text
+installed and started the hub service (/home/you/.config/systemd/user/trackex-hub.service)
+the hub is ready at https://192.168.1.20:9443
+...QR code...
+{"hub_url":"https://192.168.1.20:9443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}
+Next: scan the code with Trackex on the phone. Another code: trackex-hub invite --qr. State: trackex-hub status. Remove: trackex-hub setup --uninstall (keeps the data).
+```
+
+On a second run the first line reads `the hub service is already installed (...)`. If your session cannot reach systemd's user manager, `setup` prints one `sudo` command to run instead and asks you to run `setup` again afterwards.
+
+## setup --uninstall
+
+```sh
+trackex-hub setup --uninstall [--delete-data]
+```
+
+Stops and removes the service. Your data stays unless you add `--delete-data`, which also deletes the data folder (history, certificate, config). Take a backup first ([maintenance.md](maintenance.md#back-up)). It refuses while any hub still uses the data, and it names the reason when it refuses.
+
+```text
+stopped and removed the hub service (/home/you/.config/systemd/user/trackex-hub.service)
+kept the data in /home/you/.local/share/trackex-hub (setup --uninstall --delete-data removes it)
+```
+
+## init
+
+```sh
+trackex-hub [--config <path>] init [--port <n>] [--advertise-host <host>] [--database <path>]
+```
+
+Writes a config for a hub on your LAN and nothing else. The Debian package runs it for you, and so does the Docker kit on its first start. It never replaces an existing config: it stops with `<path> already exists; init never replaces a config`.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--port <n>` | `8443` | The port |
+| `--advertise-host <host>` | this machine's private address; fails if none is found | The host name or address phones connect to |
+| `--database <path>` | `/var/lib/trackex-hub/trackex.sqlite` on Linux, `trackex.sqlite` in the macOS data folder on a Mac | Where the database lives |
+
+If the advertised address belongs to this machine and is private, the hub listens on that address only. For a host name, or an address this machine does not hold, it listens on all interfaces and accepts only private source addresses (`lan = true`). In that case `init` prints a warning that you must never put a proxy in front of the hub.
+
+```text
+wrote /etc/trackex-hub/config.toml
+hub address for phones: https://192.168.1.20:8443
+next: trackex-hub --config '/etc/trackex-hub/config.toml' serve, then in another terminal trackex-hub --config '/etc/trackex-hub/config.toml' invite --qr
+```
+
+## serve
+
+```sh
+trackex-hub serve
+```
+
+Runs the HTTPS server in the foreground until you press Ctrl+C or the process gets SIGTERM. Services run this for you. It migrates the database first, takes a snapshot in `pre-upgrade/` when that is needed ([`backup_before_upgrade`](configuration.md#backup_before_upgrade)), creates the certificate on the first start, and logs one line:
+
+```text
+trackex-hub: listening on https://192.168.1.20:8443 (tls_pin <64 hex digits>), LAN mode: private source addresses only
+```
+
+`GET /readyz` on the same port answers whether the database is ready. If the address in `bind` does not exist yet (a VPN address that comes up late), `serve` retries every 2 seconds instead of failing. A second hub on the same database stops with `... is in use by another trackex-hub process`.
+
+## invite
+
+```sh
+trackex-hub invite [--qr] [--minutes <n>]
+```
+
+Prints one single-use pairing invitation as a line of JSON. See [pairing.md](pairing.md).
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--qr` | off | Also draw the invitation as a QR code for the phone's camera. Refuses, and writes nothing, if the terminal is too narrow |
+| `--minutes <n>` | 60, or 15 with `--qr` | How long the invitation lasts, 1 to 1440 |
+
+```sh
+trackex-hub invite --minutes 30
+```
+
+```text
+{"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:30:00Z"}
+```
+
+The code is stored only as a hash on the hub. `invite` reads the database, so it works while the hub runs.
+
+## status
+
+```sh
+trackex-hub status
+```
+
+Prints the hub's state as one line of JSON. It takes no lock and changes nothing, so it is safe beside a running hub.
+
+```text
+{"version":"1.0.2","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"schema_version":17,"schema_latest":17,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `version` | The hub version |
+| `config`, `database` | The files in use |
+| `hub_url` | The address phones are told to use |
+| `lan` | Whether LAN mode is on |
+| `running` | Whether something accepts connections on the configured port (a one-second connect test) |
+| `schema_version`, `schema_latest` | The database's version and the newest this hub knows. `null` for `schema_version` before the first start |
+| `tls_pin` | The certificate fingerprint phones pin. `null` before the first start |
+| `certificate_names_host` | Whether the certificate names the advertised host |
+| `devices_active` | Paired devices that are not revoked |
+
+`"running":false` means nothing answers on the port: start the hub ([troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub)).
+
+On a managed hub (a `[recovery]` section in the config) `status` does not open the database, so `schema_version` and `devices_active` are `null`. The container healthcheck relies on this.
+
+## devices
+
+```sh
+trackex-hub devices
+```
+
+Lists every paired device, oldest first, as tab-separated columns:
+
+```text
+device_id	name	paired	expires	status
+3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b	Example iPhone	2026-01-01T09:00:00Z	2026-01-31T09:00:00Z	active
+```
+
+`expires` moves forward each time the phone uses the hub (30 days after last use, never past 180 days after pairing). A phone that keeps syncing renews itself. A revoked device shows `revoked <time>`.
+
+On a managed hub (a `[recovery]` section in the config), `trackex-hub devices` only reads: beside a serving hub it takes no lock, and with the hub stopped it takes the database lock.
+
+## revoke
+
+```sh
+trackex-hub revoke <device-id>
+```
+
+Stops one device from uploading or reading. The device id comes from `devices`.
+
+```text
+revoked 3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b
+```
+
+Revoking a device that is already revoked says `<id> was already revoked at <time>`. An id that does not exist fails with `unknown device`.
+
+On a managed hub, `trackex-hub revoke <device-id>` first proves the database against the configured recovery authority and checks the independent credential record, and revokes nothing if either fails. While the hub is serving, it waits up to 10 seconds for the hub's witness lock, so the revocation lands between two requests and the next request rechecks its bearer. If the credential record cannot be raised after the revocation, the command exits non-zero: the device is revoked, and the hub raises the record when it next admits a request (until then a volume rollback could revive the device). Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)).
+
+## migrate
+
+```sh
+trackex-hub migrate
+```
+
+Applies pending database changes. Normally you never run it: `serve` does it at start. It needs the configured address free, so it refuses while a hub runs, and it takes a snapshot first when `backup_before_upgrade` is on.
+
+```text
+applied 1 migration(s); schema version 17
+```
+
+A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its history first and records the upgrade as one witnessed revision ([maintenance.md](maintenance.md#managed-schema-upgrades)).
+
+## backup
+
+```sh
+trackex-hub backup --out <dir>
+```
+
+Writes a consistent snapshot of the database into `<dir>` (created, private to you, if it does not exist) and prints its path. The hub can keep running. It never overwrites a snapshot, and it leaves no partial file if it fails.
+
+```sh
+trackex-hub backup --out ~/Backups/trackex
+```
+
+```text
+/home/you/Backups/trackex/trackex-20260101T030000Z.sqlite
+```
+
+The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`.
+
+## remove-data
+
+```sh
+trackex-hub remove-data --yes
+```
+
+Deletes the directory that holds the config and the database, including snapshots in `pre-upgrade/`. The Mac app runs it for **Delete Hub and Data**. It cannot be undone. Without `--yes` it does nothing. It refuses, and deletes nothing, while a hub uses the database, if the directory holds anything that is not the hub's own, if the folder is a symbolic link, if it is your home folder or a parent of it, or if the config names recovery-managed history.
+
+## recovery
+
+```sh
+trackex-hub --config <path> recovery <command>
+```
+
+Offline commands for a hub with a `[recovery]` section. Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). Stop the hub first: they refuse a running hub. They are explained, with the order to run them in, in [maintenance.md](maintenance.md#managed-recovery); `trackex-hub recovery help` prints the list.
+
+| Command | Purpose |
+| --- | --- |
+| `enrol --fresh` | Enrol a new, empty managed database |
+| `enrol --existing <baseline>` | Enrol an existing history, proved by a separate backup |
+| `snapshot <directory> <name>` | Write a witnessed snapshot |
+| `stage <package> <directory> <name>` | Build a private stage from the anchored history |
+| `activate <staged.sqlite>` | Publish the verified stage |
+| `resume-activation` | Finish an interrupted activation |
+| `settle` | Finish an interrupted revision that can be proved |
+| `abort-prepare` | Abort an interrupted revision whose database still holds its predecessor |
+| `reenrol-v1` | Re-enrol a history proved under the retired version 1 digest |
+| `status` | Print the settled generation and revision |
+
+Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). On a managed hub only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and `recovery` run; `status` and `devices` only read, and `revoke` works as described [above](#revoke). Other commands, such as `backup`, refuse with `recovery-managed history is available only through verified serving operations`.
+
+## If it does not work
+
+See [troubleshooting.md](../guides/troubleshooting.md). For a command that says `cannot read config`, check the path, or pass `--config <path>` before the command.

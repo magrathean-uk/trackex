@@ -31,12 +31,14 @@ enum DayOrigin: Sendable, Equatable {
 }
 
 /// What the shell knows that the map reads: the outbox status (a new upload refreshes the history), a lost
-/// pairing and whether notifications are allowed.
+/// pairing, whether notifications are allowed and whether recording is held for unsettled zones.
 struct MapShellStatus: Equatable, Sendable {
     var outbox: OutboxStatus?
     var pairingLoss: PairingLoss?
     var isPaired = false
     var notificationsAllowed = true
+    /// Recording is held until the zones are settled (DEC-062, U-F6): the map says so quietly.
+    var recordingHeld = false
 }
 
 /// Tells the shell where the map's history came from, for Settings > Upload details.

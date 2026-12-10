@@ -5,7 +5,8 @@
 # Usage: docker.sh          static checks and the entrypoint against a stub binary; the compose
 #                           checks need the docker CLI (skipped without it), not a daemon
 #        docker.sh --live   also builds the image, starts it with compose published on 127.0.0.1
-#                           only, checks health, status, invite and the published address, checks
+#                           only, checks health, status, invite, the published address and a
+#                           connection from the host to the published port, checks
 #                           that a public publish address is refused, then removes the project,
 #                           its volume and its image
 set -euo pipefail
@@ -43,7 +44,19 @@ stub="$tmp/hub"
 cat > "$stub" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$STUB_LOG"
-case "$*" in *" init "*) : > "$2" ;; esac
+# init as the hub writes it (`--config <file> init --port <port> --advertise-host <host>`): it
+# binds a loopback advertised host itself (in a container, the container's own loopback) and
+# all interfaces of the family for an address the container does not hold.
+case "$*" in *" init "*)
+  host="$7"
+  case "$host" in
+    127.*) bind="$host:$5" ;;
+    ::1 | 0:0:0:0:0:0:0:1) bind="[$host]:$5" ;;
+    *:*) bind="[::]:$5" ;;
+    *) bind="0.0.0.0:$5" ;;
+  esac
+  printf 'bind = "%s"\nlan = true\nadvertise_host = "%s"\n' "$bind" "$host" > "$2" ;;
+esac
 EOF
 chmod +x "$stub"
 run_entry() { # <publish> [args...]; prints the exit code, the stub log goes to $tmp/log
@@ -70,19 +83,67 @@ for allowed in 192.168.1.20 10.1.2.3 172.16.0.1 172.31.255.255 100.64.0.1 127.0.
   [ "$code" = 0 ] || { fail "publish address $allowed refused (exit $code)"; continue; }
   # init gets the address without brackets (the hub takes a bare IPv6 literal).
   host="${allowed#[}"; host="${host%]}"
-  want="$(printf -- '--config %s init --port 8443 --advertise-host %s\n--config %s serve' \
+  want="$(printf -- '--config %s.init init --port 8443 --advertise-host %s\n--config %s serve' \
     "$tmp/config.toml" "$host" "$tmp/config.toml")"
   [ "$(cat "$tmp/log")" = "$want" ] || fail "publish $allowed: unexpected calls: $(cat "$tmp/log")"
+  # The published port reaches the container's network address, so it listens on all of them.
+  case "$host" in *:*) any="[::]:8443" ;; *) any="0.0.0.0:8443" ;; esac
+  grep -qxF "bind = \"$any\"" "$tmp/config.toml" \
+    || fail "publish $allowed: hub not listening on all interfaces: $(grep '^bind' "$tmp/config.toml")"
+  grep -qxF "advertise_host = \"$host\"" "$tmp/config.toml" || fail "publish $allowed: advertise_host changed"
 done
 rm -f "$tmp/config.toml"
 code="$(ADVERTISE=hub.lan PORT=9443 run_entry 192.168.1.20)"
-[ "$code" = 0 ] && [ "$(head -n 1 "$tmp/log")" = "--config $tmp/config.toml init --port 9443 --advertise-host hub.lan" ] \
+[ "$code" = 0 ] && [ "$(head -n 1 "$tmp/log")" = "--config $tmp/config.toml.init init --port 9443 --advertise-host hub.lan" ] \
   || fail "advertise host or port not passed to init: $(cat "$tmp/log")"
 [ "$(tail -n 1 "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "no arguments did not mean serve"
 code="$(run_entry 192.168.1.20 serve)"
 [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "init ran over an existing config"
 code="$(PORT=84x3 run_entry 192.168.1.20 serve)"
 [ "$code" = 64 ] || fail "bad TRACKEX_PORT accepted"
+# HUB-01: a volume whose config binds loopback (an older image, or an interrupted first start
+# under one) is rewritten to all interfaces on its own port, without init; another bind is kept.
+for pair in '127.0.0.1:8443 0.0.0.0:8443' '[::1]:9443 [::]:9443' '0.0.0.0:8443 0.0.0.0:8443'; do
+  read -r from to <<< "$pair"
+  printf 'bind = "%s"\nlan = true\nadvertise_host = "127.0.0.1"\n' "$from" > "$tmp/config.toml"
+  chmod 600 "$tmp/config.toml"
+  code="$(run_entry 127.0.0.1 serve)"
+  [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] \
+    || fail "existing config $from: unexpected calls: $(cat "$tmp/log")"
+  grep -qxF "bind = \"$to\"" "$tmp/config.toml" || fail "existing bind $from not rewritten to $to"
+  [ "$(stat -c %a "$tmp/config.toml" 2>/dev/null || stat -f %Lp "$tmp/config.toml")" = 600 ] \
+    || fail "existing config $from lost its mode"
+done
+# Issue #271: a hand-edited config is read as TOML, not as the line init writes: spacing, a
+# quoted key, a literal string and comments still find the top-level bind, a commented-out bind
+# or one inside a table is never taken, and the rest of the file is kept.
+hand_edited() { # <case>
+  case "$1" in
+    spaced) printf '# edited by hand\nlan = true\n  bind\t=\t"127.0.0.1:8443"   # loopback\n[extra]\nbind = "127.0.0.1:1"\n' ;;
+    literal) printf "'bind' = '[::1]:9443'\nlan = true\n" ;;
+    quoted) printf '"bind"="127.0.0.2:8443"#x\nlan = true\n' ;;
+    commented) printf '# bind = "127.0.0.1:8443"\nbind = "0.0.0.0:8443"\nlan = true\n' ;;
+  esac
+}
+for pair in 'spaced 0.0.0.0:8443' 'literal [::]:9443' 'quoted 0.0.0.0:8443' 'commented 0.0.0.0:8443'; do
+  read -r case to <<< "$pair"
+  hand_edited "$case" > "$tmp/config.toml"
+  code="$(run_entry 127.0.0.1 serve)"
+  [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] \
+    || fail "hand-edited config ($case): unexpected calls: $(cat "$tmp/log")"
+  [ "$(sed -n 's/^bind = "\([^"]*\)"\( *#.*\)\{0,1\}$/\1/p' "$tmp/config.toml" | head -n 1)" = "$to" ] \
+    || fail "hand-edited config ($case): bind not rewritten to $to: $(cat "$tmp/config.toml")"
+  hand_edited "$case" | grep -vE '^ *[\"'"'"']?bind' | diff - <(grep -vE '^ *[\"'"'"']?bind' "$tmp/config.toml") >/dev/null \
+    || fail "hand-edited config ($case): other lines changed: $(cat "$tmp/config.toml")"
+done
+grep -qxF 'bind = "127.0.0.1:1"' <(hand_edited spaced) && { hand_edited spaced > "$tmp/config.toml"; run_entry 127.0.0.1 serve >/dev/null; } \
+  && grep -qxF 'bind = "127.0.0.1:1"' "$tmp/config.toml" || fail "hand-edited config: a table's bind was rewritten"
+# An interrupted first start leaves only the staged config; the next start runs init again.
+rm -f "$tmp/config.toml"
+printf 'bind = "127.0.0.1:8443"\n' > "$tmp/config.toml.init"
+code="$(run_entry 127.0.0.1 serve)"
+[ "$code" = 0 ] && grep -qxF 'bind = "0.0.0.0:8443"' "$tmp/config.toml" && [ ! -e "$tmp/config.toml.init" ] \
+  || fail "interrupted first start: $(cat "$tmp/log")"
 code="$(run_entry "" invite --qr)"
 [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml invite --qr" ] || fail "invite not passed through"
 pass "entrypoint refuses public publish addresses (IPv4 and IPv6), inits once, passes commands through"
@@ -167,7 +228,11 @@ grep -q '"hub_url"' < <("${live[@]}" exec -T hub trackex-hub invite) || fail "in
 bindings="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$("${live[@]}" ps -q hub)")"
 [[ "$bindings" == *"\"HostIp\":\"127.0.0.1\""* && "$bindings" != *'"HostIp":""'* && "$bindings" != *'0.0.0.0'* ]] \
   || fail "port not bound to 127.0.0.1 only: $bindings"
-pass "image runs healthy on 127.0.0.1:$port as a non-root user; status and invite work"
+# From the host, through the published port: status and the healthcheck run inside the container,
+# where the hub's own loopback answers even when the published port reaches nothing (HUB-01).
+code="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$port/healthz" || true)"
+[ "$code" = 200 ] || fail "published port https://127.0.0.1:$port/healthz answered '$code' from the host"
+pass "image runs healthy on 127.0.0.1:$port as a non-root user; status, invite and the published port work"
 
 set +e
 TRACKEX_PUBLISH_ADDRESS=0.0.0.0 "${live[@]}" run --rm --no-deps -T hub >/dev/null 2>"$tmp/err"

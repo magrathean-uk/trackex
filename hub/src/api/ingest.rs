@@ -322,9 +322,11 @@ pub(crate) fn store_batch_tx(
             params![gap.device_id, gap.after_ms],
         )? != 0 {
             delta.watch_privacy_gaps.push(gap.clone());
-            if let Some(day) = watch_successor_day(conn, &gap.device_id, gap.after_ms)? {
-                changed_gap_days.insert(day);
-            }
+            changed_gap_days.extend(geometry::watch_gap_days(
+                conn,
+                &gap.device_id,
+                gap.after_ms,
+            )?);
         }
     }
     for day in changed_gap_days {
@@ -603,7 +605,18 @@ pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
     let local_ms = days_from_civil(year, month, day) * 86_400_000
         + (hour * 3600 + minute * 60 + second) * 1000
         + millis;
-    Ok((local_ms - i64::from(offset_min) * 60_000, offset_min))
+    let ts_ms = local_ms - i64::from(offset_min) * 60_000;
+    // The instant itself must fall in 0000-01-01Z..=9999-12-31T23:59:59.999Z: a local year 0000
+    // or 9999 with an offset can leave it, and the hub could neither echo such an instant as a
+    // four-digit year nor name it in a key deletion.
+    const MIN_MS: i64 = -62_167_219_200_000;
+    const MAX_MS: i64 = 253_402_300_799_999;
+    if !(MIN_MS..=MAX_MS).contains(&ts_ms) {
+        return Err(format!(
+            "timestamp {s:?} falls outside years 0000 to 9999 UTC"
+        ));
+    }
+    Ok((ts_ms, offset_min))
 }
 
 fn days_in_month(year: i64, month: i64) -> i64 {
@@ -729,5 +742,40 @@ mod tests {
             ingest_line("0123abcd", batch.len(), counts),
             "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
         );
+    }
+
+    /// HUB-08: a late privacy gap drops the built geometry of every day whose derived Watch
+    /// breaks it changes, not only the day of its first later Watch point.
+    #[test]
+    fn late_watch_gap_clears_every_day_it_breaks() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        // 2026-06-14T22:30:00Z, half an hour before local midnight at +01:00.
+        let gap = 1_781_476_200_000;
+        let watch = |ts_ms, utc_offset_min| NewPoint {
+            source: Source::Watch,
+            utc_offset_min,
+            ..point(ts_ms)
+        };
+        let batch = [
+            watch(gap - 60_000, 60),
+            watch(gap + 30_000, 120),
+            watch(gap + 90_000, 60),
+        ];
+        store_batch(&mut conn, &batch).unwrap();
+        for day in ["2026-06-14", "2026-06-15"] {
+            geometry::put(&conn, day, 0, "{}", 0).unwrap();
+        }
+        let gaps = [WatchPrivacyGap {
+            device_id: "dev".into(),
+            after_ms: gap,
+        }];
+        store_batch_with_gaps(&mut conn, &[], &gaps).unwrap();
+        for day in ["2026-06-14", "2026-06-15"] {
+            assert!(
+                !geometry::has(&conn, day, 0).unwrap(),
+                "{day} kept its lines"
+            );
+        }
     }
 }

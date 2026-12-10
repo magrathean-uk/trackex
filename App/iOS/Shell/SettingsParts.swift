@@ -104,12 +104,18 @@ struct TrackingCard: View {
         switch state {
         case .recording: "Location tracking is on."
         case .sleeping: "Recording resumes when you leave."
-        case .restoring: "Nothing inside your zones is recorded until they are back."
+        case .restoring: TrackingCardText.restoring
         case .checking: "Reading the phone's tracking state."
         case let .stopped(cause): cause.message
         case .sample: DemoText.detail
         }
     }
+}
+
+/// Words of the tracking card that a test pins.
+enum TrackingCardText {
+    /// A fresh install records nothing until its zones are settled (DEC-062), also after "Set Up Later".
+    static let restoring = "Recording is on hold until your zones are restored, or you start without them."
 }
 
 /// A Settings group: a section header over one card of hairline-separated rows.
@@ -151,7 +157,8 @@ struct SettingsTile: View {
     }
 }
 
-/// A destination row: tile, title, optional value and a chevron. The whole row is the hit region.
+/// A destination row: tile, title, optional value and a chevron, or `arrow.up.right` for a row that leaves the app
+/// (N9). The whole row is the hit region.
 struct SettingsRow: View {
     let symbol: String
     let title: String
@@ -161,6 +168,8 @@ struct SettingsRow: View {
     var valueTint: Color?
     /// What VoiceOver reads for the value when the shown words are shortened; the shown value otherwise.
     var spoken: String?
+    /// Opens outside the app (Safari), so the trailing mark is an outward arrow, not a push chevron.
+    var external = false
     let action: () -> Void
 
     var body: some View {
@@ -168,10 +177,12 @@ struct SettingsRow: View {
             HStack(spacing: MagraSpace.m) {
                 SettingsTile(symbol: symbol, tint: symbolTint)
                 SettingsRowText(title: title) { valueText }
-                Image(magra: .chevronRight)
-                    .font(MagraType.caption)
-                    .foregroundStyle(MagraColor.text3)
-                    .accessibilityHidden(true)
+                Group {
+                    if external { Image(systemName: "arrow.up.right") } else { Image(magra: .chevronRight) }
+                }
+                .font(MagraType.caption)
+                .foregroundStyle(MagraColor.text3)
+                .accessibilityHidden(true)
             }
             .padding(.horizontal, MagraSpace.cardPadding)
             .padding(.vertical, MagraSpace.s)
@@ -181,6 +192,7 @@ struct SettingsRow: View {
         .buttonStyle(MagraPlainButtonStyle())
         .accessibilityLabel(title)
         .accessibilityValue(spoken ?? value ?? "")
+        .accessibilityAddTraits(external ? .isLink : [])
     }
 
     @ViewBuilder private var valueText: some View {

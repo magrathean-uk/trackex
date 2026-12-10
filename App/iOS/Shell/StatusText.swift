@@ -97,8 +97,8 @@ struct StatusHeadline: Equatable {
     private static func heldBack(_ status: OutboxStatus?) -> StatusHeadline? {
         guard let status, status.quarantinedPoints > 0 || status.quarantinedOperations > 0 else { return nil }
         let title = status.quarantinedPoints > 0
-            ? "\(SyncText.points(status.quarantinedPoints)) held back" : "An upload was held back"
-        return StatusHeadline("exclamationmark.triangle.fill", title, "Held back", .error, .heldBack)
+            ? "\(SyncText.points(status.quarantinedPoints)) not sent" : "An upload was not sent"
+        return StatusHeadline("exclamationmark.triangle.fill", title, "Not sent", .error, .heldBack)
     }
 
     /// Waiting points first, then deletions, then any other queued operation.
@@ -203,7 +203,7 @@ enum SyncText {
 
     /// The Upload details disclosure's short summary.
     static func uploadSummary(_ status: OutboxStatus?, history: HistoryFreshness?) -> String {
-        if hasHeldBack(status) { return "Held back" }
+        if hasHeldBack(status) { return "Not sent" }
         guard let history else { return "History not loaded" }
         if history.isSavedCopy { return "Saved copy" }
         return "History updated \(moment(history.fetchedAt, now: .now, calendar: .current))"
@@ -215,11 +215,27 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "The hub did not accept some of what this phone sent. It stays on this phone. Send again tries the points once more. "
-                + "Held back deletions are not sent again."
+            return "The hub did not accept some of what this phone sent. It stays on this phone. Send Again tries the points once more. "
+                + "Deletions the hub did not accept are not sent again."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil
+    }
+
+    /// The Settings Upload details row (N7): the headline's short word, with the count it is about when that
+    /// count is not zero, so the waiting, unsent and deletion counters need no rows of their own.
+    static func uploadRowValue(_ status: OutboxStatus?, headline: StatusHeadline) -> String {
+        guard let status else { return headline.short }
+        switch headline.cause {
+        case .heldBack where status.quarantinedPoints > 0:
+            return "\(status.quarantinedPoints.formatted()) not sent"
+        case .waiting where status.pendingPoints > 0:
+            return "\(status.pendingPoints.formatted()) waiting"
+        case .waiting where status.pendingDeletions > 0:
+            return status.pendingDeletions == 1 ? "1 deletion waiting" : "\(status.pendingDeletions.formatted()) deletions waiting"
+        default:
+            return headline.short
+        }
     }
 
     static func hasHeldBack(_ status: OutboxStatus?) -> Bool {
@@ -251,8 +267,8 @@ enum SyncText {
 
     /// What VoiceOver says for the Send again button.
     static func sendAgainLabel(_ status: OutboxStatus?) -> String {
-        guard let status, status.quarantinedPoints > 0 else { return "Send held back uploads again" }
-        return "Send \(points(status.quarantinedPoints)) held back again"
+        guard let status, status.quarantinedPoints > 0 else { return "Send the unsent uploads again" }
+        return "Send \(points(status.quarantinedPoints)) again"
     }
 
     static func deletionsNote(_ status: OutboxStatus?) -> String? {
@@ -297,9 +313,30 @@ enum SettingsText {
         case nil: return "Checking"
         case .unpaired?: return "Not paired"
         case let .paired(credential)?:
-            let until = credential.expiresAt.formatted(date: .abbreviated, time: .omitted)
-            return credential.atMaxLifetime ? "Paired, re-pair before \(until)" : "Paired until \(until)"
+            // The date is not a deadline while the pairing renews itself (A4); it shows only on the Hub page.
+            guard credential.atMaxLifetime else { return "Paired" }
+            return "Pair again before \(credential.expiresAt.formatted(date: .abbreviated, time: .omitted))"
         }
+    }
+
+    /// The Hub page's note under the pairing: when it renews, or the date it can no longer renew past.
+    static func pairingNote(_ pairing: PairingState?) -> String? {
+        guard case let .paired(credential)? = pairing else { return nil }
+        let until = credential.expiresAt.formatted(date: .abbreviated, time: .omitted)
+        if credential.atMaxLifetime {
+            return "This pairing has reached its longest life and ends on \(until). Pair again before then."
+        }
+        return "Stays paired while you use it; renews by itself. Current term ends \(until)."
+    }
+
+    /// The hub address with break opportunities after its separators only, so it never wraps inside a number.
+    static func wrappableAddress(_ address: String) -> String {
+        var out = ""
+        for character in address {
+            out.append(character)
+            if "./:".contains(character) { out.append("\u{200B}") }
+        }
+        return out
     }
 
     static func lastUpload(_ status: OutboxStatus?) -> String {

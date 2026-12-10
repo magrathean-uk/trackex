@@ -24,11 +24,13 @@ use axum::body::Body;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use super::delete_keys::{delete_keys_tx, parse_keys};
 use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr, recovery_gate};
+use crate::auth::Device;
 use crate::geo::day::rebuild_day;
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::{
@@ -36,7 +38,7 @@ use crate::geo::{
 };
 use crate::recovery::PointKey;
 use crate::store::points::Source;
-use crate::store::{StoreError, geometry, tiles};
+use crate::store::{StoreError, auth, geometry, tiles};
 
 /// Smallest accepted delete-area radius, metres.
 pub const MIN_RADIUS_M: f64 = 10.0;
@@ -88,7 +90,7 @@ impl Circle {
 pub async fn day(
     State(state): State<ApiState>,
     path: Result<Path<String>, PathRejection>,
-    Extension(device): Extension<crate::auth::Device>,
+    Extension(device): Extension<Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -116,6 +118,7 @@ pub async fn day(
                     .delete_day_authorised(store.conn_mut(), &operation_id, &date, &authorisation)
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                crate::store::truncate_wal(store.conn());
                 Ok(receipt)
             })
             .await?;
@@ -128,9 +131,10 @@ pub async fn day(
             )),
         )
     } else {
-        let deleted = state
-            .with_store(move |store| delete_day(store.conn_mut(), &date))
-            .await?;
+        let deleted = with_delete_transaction(&state, &device, move |tx| {
+            Ok(delete_day_tx(tx, &date, &BTreeSet::new())?.removed.len())
+        })
+        .await?;
         (deleted, None)
     };
     state.nudge_warmer(Vec::new());
@@ -149,7 +153,7 @@ pub async fn day(
 /// `POST /v1/points/delete-area` with `{"lat","lon","radius_m"}`.
 pub async fn area(
     State(state): State<ApiState>,
-    Extension(device): Extension<crate::auth::Device>,
+    Extension(device): Extension<Device>,
     admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
     headers: HeaderMap,
     body: Body,
@@ -176,6 +180,7 @@ pub async fn area(
                     )
                     .map_err(ApiError::recovery)?;
                 *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+                crate::store::truncate_wal(store.conn());
                 Ok(receipt)
             })
             .await?;
@@ -189,9 +194,10 @@ pub async fn area(
         )
     } else {
         let circle = parse_circle(&bytes)?;
-        let deleted = state
-            .with_store(move |store| delete_area(store.conn_mut(), &circle))
-            .await?;
+        let deleted = with_delete_transaction(&state, &device, move |tx| {
+            Ok(delete_area_tx(tx, &circle, &BTreeSet::new())?.removed.len())
+        })
+        .await?;
         (deleted, None)
     };
     state.nudge_warmer(Vec::new());
@@ -205,6 +211,61 @@ pub async fn area(
         applied_revision,
         suppressed,
     }))
+}
+
+#[derive(Serialize)]
+pub(super) struct LegacyUndo {
+    deleted: usize,
+    kept: usize,
+}
+
+/// The unmanaged import undo uses the same grant check as day and area deletions.
+pub(super) async fn legacy_keys(
+    State(state): State<ApiState>,
+    Extension(device): Extension<Device>,
+    body: Body,
+) -> Result<Json<LegacyUndo>, ApiError> {
+    let set = parse_keys(&body_bytes(body).await?)?;
+    let reply = with_delete_transaction(&state, &device, move |tx| {
+        let effects = delete_keys_tx(tx, &set)?;
+        Ok(LegacyUndo {
+            deleted: effects.removed.len(),
+            kept: effects.kept.len(),
+        })
+    })
+    .await?;
+    state.nudge_warmer(Vec::new());
+    log_stderr(&format!(
+        "trackex-hub: delete keys deleted={} kept={}",
+        reply.deleted, reply.kept
+    ));
+    Ok(Json(reply))
+}
+
+async fn with_delete_transaction<T: Send + 'static>(
+    state: &ApiState,
+    device: &Device,
+    delete: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let hash = device.bearer_hash();
+    let clock = state.clock();
+    state
+        .with_store(move |store| {
+            // Take the SQLite writer lock before checking the grant. The CLI can revoke on a
+            // separate connection, and a deletion may have waited for its body or the writer.
+            let tx = store
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !auth::recognises(&tx, &hash, &*clock)? {
+                return Ok(None);
+            }
+            let result = delete(&tx)?;
+            tx.commit()?;
+            crate::store::truncate_wal(store.conn());
+            Ok(Some(result))
+        })
+        .await?
+        .ok_or_else(ApiError::unauthorized)
 }
 
 /// A managed day deletion's optional body (`managed-delete-day.schema.json`).
@@ -366,6 +427,9 @@ struct Plan {
     boxes: BTreeMap<String, [f64; 4]>,
     /// Rows the scan read.
     scanned: usize,
+    /// Delete-area only: per install, the time span of each run of removed points in its source
+    /// sequence (issue #270), ended by a remaining point of the install or the end of the source.
+    purged: BTreeSet<(String, i64, i64)>,
 }
 
 impl Plan {
@@ -391,6 +455,8 @@ fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError>
 pub(crate) struct DeleteEffects {
     pub removed: Vec<crate::recovery::PointKey>,
     pub suppressed: Vec<crate::recovery::PointKey>,
+    /// Area purges only: the `purged_run` rows this purge added.
+    pub purged_runs: Vec<crate::recovery::PurgedRun>,
     flags: BTreeMap<crate::recovery::PointKey, crate::recovery::UndoFlag>,
 }
 
@@ -435,6 +501,19 @@ fn apply_tx(
         for id in &plan.set_keep {
             capture_flag(tx, *id, false, &mut effects)?;
         }
+        let mut run = tx.prepare(
+            "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT DO NOTHING",
+        )?;
+        for (device, from, to) in &plan.purged {
+            if run.execute(params![device, from, to])? == 1 {
+                effects.purged_runs.push(crate::recovery::PurgedRun {
+                    device_id: device.clone(),
+                    from_ms: *from,
+                    to_ms: *to,
+                });
+            }
+        }
     }
     if let Target::Area(c) = target {
         for (day, b) in &plan.boxes {
@@ -460,6 +539,39 @@ fn apply_tx(
         rebuild_day(tx, day)?;
         tiles::retake_bounds(tx, day)?;
     }
+    // A new purged run breaks edges of every install and source whose end times touch or span it
+    // (issue #270), on whatever local day they lie, so each such day loses its built lines,
+    // summary and tiles. Such an edge has both ends within SEGMENT_GAP_MS of the run.
+    let mut run_days = BTreeSet::new();
+    if !effects.purged_runs.is_empty() {
+        let sources: Vec<String> = tx
+            .prepare("SELECT DISTINCT source FROM points")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut stmt = tx.prepare_cached(
+            "SELECT DISTINCT day FROM points WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3",
+        )?;
+        for run in &effects.purged_runs {
+            let (from, to) = (
+                run.from_ms.saturating_sub(SEGMENT_GAP_MS),
+                run.to_ms.saturating_add(SEGMENT_GAP_MS),
+            );
+            for source in &sources {
+                for day in stmt.query_map(params![source, from, to], |r| r.get::<_, String>(0))? {
+                    let day = day?;
+                    if !plan.days.contains(&day) {
+                        run_days.insert(day);
+                    }
+                }
+            }
+        }
+    }
+    for day in &run_days {
+        geometry::clear_day(tx, day)?;
+        rebuild_day(tx, day)?;
+        geometry::bump_generation(tx, day)?;
+    }
+    plan.days.extend(run_days);
     // A day none of whose rows changed can still hold remaining points of a source on both sides
     // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
     // and summary are rebuilt too.
@@ -565,6 +677,10 @@ struct Scan<'a> {
     source: Option<String>,
     pending: Option<Pending>,
     removed_before: bool,
+    /// The open purged run of each install in the current source: `(from, to)`. A run ends at
+    /// the source's next kept point (any install) and before a removed point more than
+    /// `SEGMENT_GAP_MS` after its last one.
+    runs: BTreeMap<String, (i64, i64)>,
 }
 
 impl<'a> Scan<'a> {
@@ -576,6 +692,14 @@ impl<'a> Scan<'a> {
             source: None,
             pending: None,
             removed_before: false,
+            runs: BTreeMap::new(),
+        }
+    }
+
+    /// Ends every open run (at the end of a source).
+    fn close_runs(&mut self) {
+        for (device, (from, to)) in std::mem::take(&mut self.runs) {
+            self.plan.purged.insert((device, from, to));
         }
     }
 
@@ -601,13 +725,18 @@ impl<'a> Scan<'a> {
     }
 
     fn into_plan(self) -> Plan {
-        let mut plan = self.plan;
-        plan.finish(self.pending);
+        let mut this = self;
+        this.close_runs();
+        let mut plan = this.plan;
+        plan.finish(this.pending);
         plan
     }
 
     fn feed(&mut self, row: Row) {
         self.plan.scanned += 1;
+        if self.source.as_deref() != Some(row.source.as_str()) {
+            self.close_runs();
+        }
         let plan = &mut self.plan;
         if self.source.as_deref() != Some(row.source.as_str()) {
             plan.finish(self.pending.take());
@@ -620,11 +749,29 @@ impl<'a> Scan<'a> {
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
         } && !Self::is_protected(self.protected, &row);
         if removed {
+            if matches!(self.target, Target::Area(_)) {
+                // A run never joins two removed points more than SEGMENT_GAP_MS apart.
+                match self.runs.get_mut(&row.device_id) {
+                    Some(run) if row.ts_ms - run.1 <= SEGMENT_GAP_MS => run.1 = row.ts_ms,
+                    Some(run) => {
+                        let (from, to) = std::mem::replace(run, (row.ts_ms, row.ts_ms));
+                        plan.purged.insert((row.device_id.clone(), from, to));
+                    }
+                    None => {
+                        self.runs
+                            .insert(row.device_id.clone(), (row.ts_ms, row.ts_ms));
+                    }
+                }
+            }
             plan.days.insert(row.day);
             plan.deleted
                 .push((row.id, row.device_id, row.ts_ms, row.source));
             self.removed_before = true;
             return;
+        }
+        // A kept point of the source, of any install, ends every open run of the source.
+        for (device, (from, to)) in std::mem::take(&mut self.runs) {
+            plan.purged.insert((device, from, to));
         }
         let mut brk = self.removed_before;
         let mut near = false;
@@ -741,6 +888,7 @@ fn guard_drawn_edges(
         if b.break_before
             || b.ts_ms - a.ts_ms > SEGMENT_GAP_MS
             || gaps.between(b.source, a.ts_ms, b.ts_ms)
+            || gaps.purged_between(a, b)
         {
             continue;
         }
@@ -900,6 +1048,405 @@ mod tests {
         t.warm();
         assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
         t.assert_clear(&c, "mixed offsets");
+    }
+
+    /// An area purge must record its own break on a same-day edge that a Watch privacy gap only
+    /// derives a break for: a late fix after the gap takes the derived break over, and its edge
+    /// to the old endpoint would then cross the purged circle.
+    #[test]
+    fn delete_area_stores_a_break_a_watch_gap_only_derives() {
+        let mut t = TempStore::new("watch-gap-edge");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Watch, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Watch, T0 + 10_000, 60, at_m(0.0, 500.0)),
+            fix(Source::Watch, T0 + 20_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        t.store
+            .conn()
+            .execute(
+                "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('d', ?1)",
+                params![T0 + 5_000],
+            )
+            .unwrap();
+        t.warm();
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 0);
+        t.assert_clear(&c, "after the purge");
+        // A late same-day fix after the gap, beside the first one.
+        let late = fix(Source::Watch, T0 + 15_000, 0, at_m(-300.0, 10.0));
+        insert_point(t.store.conn(), &late).unwrap();
+        t.assert_clear(&c, "after a late fix");
+    }
+
+    /// Issue #270: two late fixes that both lie outside the purged circle must not be joined
+    /// across it. The hub keeps no circle, only the time span of each removed run per install, and
+    /// breaks every edge of that install whose end times touch or span one, whenever the fixes
+    /// arrive: here Watch fixes inside a purged Watch run (the tombstones lie outside the pair),
+    /// and Watch fixes either side of a purged phone run of the same install (another source's
+    /// tombstones never break a Watch edge).
+    #[test]
+    fn delete_area_breaks_late_fixes_outside_the_circle_across_a_purged_run() {
+        for (case, purged, at) in [
+            ("inside-run", Source::Watch, [11_000, 11_500]),
+            ("other-source", Source::Phone, [5_000, 15_000]),
+        ] {
+            let mut t = TempStore::new(&format!("purged-run-{case}"));
+            let c = circle_m(0.0, 0.0, 100.0);
+            for p in [
+                fix(purged, T0, 0, at_m(-300.0, 0.0)),
+                fix(purged, T0 + 10_000, 0, at_m(-20.0, 0.0)),
+                fix(purged, T0 + 12_000, 0, at_m(20.0, 0.0)),
+                fix(purged, T0 + 20_000, 0, at_m(300.0, 0.0)),
+            ] {
+                insert_point(t.store.conn(), &p).unwrap();
+            }
+            t.warm();
+            assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2, "{case}");
+            t.assert_clear(&c, &format!("{case}: after the purge"));
+            let late = [
+                fix(Source::Watch, T0 + at[0], 0, at_m(-150.0, 0.0)),
+                fix(Source::Watch, T0 + at[1], 0, at_m(150.0, 0.0)),
+            ];
+            assert_eq!(
+                crate::api::ingest::store_batch(t.store.conn_mut(), &late).unwrap(),
+                2
+            );
+            t.assert_clear(&c, &format!("{case}: after two late fixes"));
+            // The runs hold times only, and split another install's edge that spans one; an
+            // edge of another install inside a run stays.
+            let other = |p: &NewPoint| NewPoint {
+                device_id: "other".into(),
+                ..p.clone()
+            };
+            let gaps = DeletedGaps::for_points(t.store.conn(), &late).unwrap();
+            assert!(gaps.purged_between(&late[0], &late[1]), "{case}");
+            assert_eq!(
+                gaps.purged_between(&other(&late[0]), &other(&late[1])),
+                case == "other-source",
+                "{case}"
+            );
+            let runs: Vec<(String, i64, i64)> = t
+                .store
+                .conn()
+                .prepare("SELECT * FROM purged_run")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert_eq!(runs, [("d".to_owned(), T0 + 10_000, T0 + 12_000)], "{case}");
+        }
+    }
+
+    /// A phone logging for hours inside the circle leaves one hours-long run; a Watch-only route
+    /// of another install recorded elsewhere inside that window stays whole, since none of its
+    /// edges reaches a boundary of the run.
+    #[test]
+    fn a_long_purged_run_keeps_another_installs_route_inside_it() {
+        let mut t = TempStore::new("purged-run-long");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for k in 0..=36 {
+            insert_point(
+                t.store.conn(),
+                &fix(Source::Phone, T0 + k * 300_000, 0, at_m(0.0, 0.0)),
+            )
+            .unwrap();
+        }
+        let watch: Vec<NewPoint> = (0..20)
+            .map(|k| NewPoint {
+                device_id: "w".into(),
+                ..fix(
+                    Source::Watch,
+                    T0 + 3_600_000 + k * 10_000,
+                    0,
+                    at_m(5_000.0 + k as f64 * 20.0, 0.0),
+                )
+            })
+            .collect();
+        for p in &watch {
+            insert_point(t.store.conn(), p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 37);
+        assert_eq!(purged_runs(&t), [("d".to_owned(), T0, T0 + 36 * 300_000)]);
+        let gaps = DeletedGaps::for_points(t.store.conn(), &watch).unwrap();
+        let shown: Vec<usize> = (0..watch.len()).collect();
+        assert_eq!(
+            crate::geo::segments::segments(&watch, &shown, &gaps).len(),
+            1
+        );
+    }
+
+    /// Another install's edge breaks only where it holds a boundary of a purged run: one that
+    /// spans a short run, starts before it and ends inside, or starts inside and ends after. One
+    /// that lies inside the run stays, while the run's own install breaks there as before.
+    #[test]
+    fn another_installs_edge_breaks_only_across_a_run_boundary() {
+        let mut t = TempStore::new("purged-run-boundary");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Phone, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0 + 10_000, 0, at_m(-20.0, 0.0)),
+            fix(Source::Phone, T0 + 12_000, 0, at_m(20.0, 0.0)),
+            fix(Source::Phone, T0 + 20_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
+        assert_eq!(
+            purged_runs(&t),
+            [("d".to_owned(), T0 + 10_000, T0 + 12_000)]
+        );
+        let at = |device: &str, ts: i64| NewPoint {
+            device_id: device.into(),
+            ..fix(Source::Watch, T0 + ts, 0, at_m(-150.0, 0.0))
+        };
+        for (case, device, from, to, broken) in [
+            ("spans", "w", 5_000, 15_000, true),
+            ("ends-inside", "w", 5_000, 11_000, true),
+            ("starts-inside", "w", 11_000, 15_000, true),
+            ("inside", "w", 10_500, 11_500, false),
+            ("own-install-inside", "d", 10_500, 11_500, true),
+        ] {
+            let edge = [at(device, from), at(device, to)];
+            let gaps = DeletedGaps::for_points(t.store.conn(), &edge).unwrap();
+            assert_eq!(gaps.purged_between(&edge[0], &edge[1]), broken, "{case}");
+        }
+    }
+
+    fn purged_runs(t: &TempStore) -> Vec<(String, i64, i64)> {
+        t.store
+            .conn()
+            .prepare("SELECT * FROM purged_run ORDER BY from_ms, device_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn from_device(device: &str, p: NewPoint) -> NewPoint {
+        NewPoint {
+            device_id: device.into(),
+            ..p
+        }
+    }
+
+    const DAY_MS: i64 = 86_400_000;
+
+    /// A purged run is contiguous within its source: it ends at the first kept point of that
+    /// source (here another install's phone fix) and never joins two removed points more than
+    /// 600 s apart, so two removed fixes months apart are two one-point runs.
+    #[test]
+    fn delete_area_purged_runs_end_at_kept_points_and_long_gaps() {
+        let mut t = TempStore::new("purged-run-contiguous");
+        let c = circle_m(0.0, 0.0, 100.0);
+        let late = T0 + 90 * DAY_MS;
+        for p in [
+            fix(Source::Phone, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0 + 10_000, 0, at_m(0.0, 0.0)),
+            from_device("e", fix(Source::Phone, T0 + 15_000, 0, at_m(300.0, 0.0))),
+            fix(Source::Phone, T0 + 20_000, 0, at_m(10.0, 0.0)),
+            fix(Source::Phone, T0 + 30_000, 0, at_m(0.0, 10.0)),
+            fix(Source::Phone, T0 + 631_000, 0, at_m(0.0, -10.0)),
+            fix(Source::Phone, late, 0, at_m(5.0, 5.0)),
+            fix(Source::Phone, late + 10_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 5);
+        let d = |from, to| ("d".to_owned(), from, to);
+        assert_eq!(
+            purged_runs(&t),
+            [
+                d(T0 + 10_000, T0 + 10_000),
+                d(T0 + 20_000, T0 + 30_000),
+                d(T0 + 631_000, T0 + 631_000),
+                d(late, late),
+            ]
+        );
+    }
+
+    /// Rows an earlier integrate build wrote (one run per install from the first removed point to
+    /// the last before a kept point of the install, however far apart) are split by migration 18
+    /// along the tombstones still stored, under the same rule as a new purge.
+    #[test]
+    fn migration_splits_purged_runs_an_earlier_build_wrote() {
+        let t = TempStore::new("purged-run-migrate");
+        let conn = t.store.conn();
+        let late = T0 + 90 * DAY_MS;
+        for p in [
+            fix(Source::Phone, T0, 0, at_m(-300.0, 0.0)),
+            from_device("e", fix(Source::Phone, T0 + 15_000, 0, at_m(300.0, 0.0))),
+            fix(Source::Phone, late + 10_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(conn, &p).unwrap();
+        }
+        for ts in [10_000, 20_000, 30_000, 631_000] {
+            conn.execute(
+                "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('d', ?1, 'phone')",
+                params![T0 + ts],
+            )
+            .unwrap();
+        }
+        conn.execute(
+            "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('d', ?1, 'phone')",
+            params![late],
+        )
+        .unwrap();
+        for (device, from, to) in [
+            ("d", T0 + 10_000, late),
+            ("x", T0, T0 + 60_000),
+            ("y", T0, T0 + DAY_MS),
+        ] {
+            conn.execute(
+                "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES (?1, ?2, ?3)",
+                params![device, from, to],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(crate::store::migrations::MIGRATIONS[17])
+            .unwrap();
+        let d = |device: &str, from, to| (device.to_owned(), from, to);
+        assert_eq!(
+            purged_runs(&t),
+            [
+                d("x", T0, T0 + 60_000),
+                d("d", T0 + 10_000, T0 + 10_000),
+                d("d", T0 + 20_000, T0 + 30_000),
+                d("d", T0 + 631_000, T0 + 631_000),
+                d("d", late, late),
+            ],
+            "a row without tombstones stays only when no longer than the gap rule allows"
+        );
+    }
+
+    /// A route months away from a purge stays whole: two removed phone fixes months apart with no
+    /// phone fix between them are two short runs, so a Watch route of the same install between
+    /// them is not split.
+    #[test]
+    fn delete_area_leaves_a_route_months_inside_two_removed_fixes_whole() {
+        let mut t = TempStore::new("purged-run-far");
+        let c = circle_m(0.0, 0.0, 100.0);
+        let late = T0 + 90 * DAY_MS;
+        for p in [
+            fix(Source::Phone, T0 - 10_000, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0, 0, at_m(0.0, 0.0)),
+            fix(Source::Phone, late, 0, at_m(0.0, 0.0)),
+            fix(Source::Phone, late + 10_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        let mid = T0 + 45 * DAY_MS;
+        let route: Vec<NewPoint> = (0..5)
+            .map(|k| {
+                fix(
+                    Source::Watch,
+                    mid + k * 10_000,
+                    0,
+                    at_m(5_000.0 + k as f64 * 30.0, 0.0),
+                )
+            })
+            .collect();
+        for p in &route {
+            insert_point(t.store.conn(), p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
+        let day = crate::store::points::day_key(mid, 0);
+        let points = geometry::day_points(t.store.conn(), &day).unwrap();
+        let gaps = DeletedGaps::for_points(t.store.conn(), &points).unwrap();
+        let shown = crate::geo::segments::displayed(&points);
+        assert_eq!(
+            crate::geo::segments::segments(&points, &shown, &gaps).len(),
+            1,
+            "the Watch route was split"
+        );
+    }
+
+    /// A Watch edge across the area during the purged window is broken although the removed
+    /// points were the phone's (another install): the time window is the private thing.
+    #[test]
+    fn delete_area_breaks_a_late_watch_edge_across_a_purged_phone_window() {
+        let mut t = TempStore::new("purged-run-watch");
+        let c = circle_m(0.0, 0.0, 100.0);
+        // The phone's kept fixes lie over 120 s from the Watch fixes, so they hide none of them.
+        for p in [
+            fix(Source::Phone, T0 - 400_000, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0, 0, at_m(0.0, 0.0)),
+            fix(Source::Phone, T0 + 400_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        t.warm();
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 1);
+        let late = [
+            from_device("w", fix(Source::Watch, T0 - 190_000, 0, at_m(-150.0, 0.0))),
+            from_device("w", fix(Source::Watch, T0 + 190_000, 0, at_m(150.0, 0.0))),
+        ];
+        assert_eq!(
+            crate::api::ingest::store_batch(t.store.conn_mut(), &late).unwrap(),
+            2
+        );
+        t.assert_clear(&c, "a late Watch edge across the purged phone window");
+    }
+
+    /// The verdict case: a Watch crossing on one local day is split in UTC by a Watch detour and a
+    /// purged phone fix on another local day. The purge clears and rebuilds the crossing's day
+    /// (lines and summary), and a late fix after the run does not draw it again.
+    #[test]
+    fn delete_area_rebuilds_another_days_crossing_of_a_purged_window() {
+        let mut t = TempStore::new("purged-run-other-day");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Watch, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Watch, T0 + 5_000, 60, at_m(0.0, 5_000.0)),
+            fix(Source::Watch, T0 + 10_000, 0, at_m(300.0, 0.0)),
+            fix(Source::Phone, T0 + 7_000, 60, at_m(0.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        assert_eq!(t.days(), ["2026-06-14", "2026-06-15"]);
+        t.warm();
+        let summed = |t: &TempStore| {
+            let rows =
+                geometry::day_rows(t.store.conn(), "2026-06-14", "2026-06-14", None, 1).unwrap();
+            rows[0].summary.map(|s| s.distance_m)
+        };
+        let fresh = |t: &TempStore| {
+            let points = geometry::day_points(t.store.conn(), "2026-06-14").unwrap();
+            let gaps = DeletedGaps::for_points(t.store.conn(), &points).unwrap();
+            crate::geo::segments::summary(&points, &gaps).distance_m
+        };
+        // A stored summary, as a hub that served the day holds it.
+        let before = fresh(&t);
+        let generation = geometry::day_rows(t.store.conn(), "2026-06-14", "2026-06-14", None, 1)
+            .unwrap()[0]
+            .generation;
+        geometry::put_summary(
+            t.store.conn(),
+            "2026-06-14",
+            generation,
+            &crate::store::geometry::StoredSummary {
+                distance_m: before,
+                duration_s: 10,
+                max_speed_mps: None,
+                point_count: 2,
+            },
+        )
+        .unwrap();
+        assert_eq!(summed(&t), Some(before));
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 1);
+        t.assert_clear(&c, "after the purge");
+        assert_ne!(summed(&t), Some(before), "the crossing's summary survived");
+        let late = fix(Source::Watch, T0 + 9_000, 0, at_m(290.0, 0.0));
+        assert_eq!(
+            crate::api::ingest::store_batch(t.store.conn_mut(), &[late]).unwrap(),
+            1
+        );
+        t.assert_clear(&c, "after a late fix after the run");
+        // Only the late fix's 10 m to the far fix counts; nothing across the purged window.
+        assert!((fresh(&t) - 10.0).abs() < 0.5, "{}", fresh(&t));
     }
 
     /// Issue #115: deleting one populated day read every stored point under the store lock. The

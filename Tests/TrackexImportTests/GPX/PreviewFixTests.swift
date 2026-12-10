@@ -215,6 +215,61 @@ private struct DeletingGPXPreviewer: ImportPreviewing {
         #expect(previews.health?.routeIDs.isEmpty == true)
     }
 
+    /// U-F7: files previewed together are held in memory until Import or Cancel, so their combined size is capped.
+    @Test func filesPreviewedTogetherShareACombinedSizeLimit() async throws {
+        let dir = try TempDirectory()
+        // Two of these fit under the combined limit, three do not.
+        let each = ImportPreviews.maximumCombinedBytes * 2 / 5
+        #expect(each <= GPXImporter.maximumFileBytes)
+        var urls: [URL] = []
+        for name in ["a", "b", "c"] {
+            let url = dir.url.appendingPathComponent("\(name).gpx")
+            // Trailing whitespace after the root element is valid XML: a real file of the wanted size.
+            var data = syntheticGPX([(march1, 4)])
+            data.append(Data(repeating: 0x20, count: each))
+            try data.write(to: url)
+            urls.append(url)
+        }
+        let store = try PhoneStore.inMemory()
+        let previews = ImportPreviews()
+        let failures = MessageBox()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            previews.startFiles(
+                urls, sink: store.pointSink, previewer: store.pointSink,
+                failed: { failures.messages.append($0) }, finished: { _ in done.resume() })
+        }
+        #expect(previews.files.map(\.title) == ["a.gpx", "b.gpx"])
+        #expect(failures.messages.count == 1)
+        #expect(failures.messages.allSatisfy { $0.contains("together") })
+    }
+
+    /// APP-13: a file the importer refuses (above the per-file limit, or not GPX) keeps no preview, so it does not
+    /// use up the combined allowance of the valid file chosen after it.
+    @Test func aRejectedFileDoesNotUseUpTheCombinedAllowance() async throws {
+        let dir = try TempDirectory()
+        func write(_ name: String, padding: Int, valid: Bool) throws -> URL {
+            let url = dir.url.appendingPathComponent(name)
+            var data = valid ? syntheticGPX([(march1, 4)]) : Data("not a gpx file".utf8)
+            data.append(Data(repeating: 0x20, count: padding))
+            try data.write(to: url)
+            return url
+        }
+        let oversized = try write("big.gpx", padding: GPXImporter.maximumFileBytes + 1_000_000, valid: true)
+        let malformed = try write("bad.gpx", padding: 24_000_000, valid: false)
+        let nearLimit = try write("ok.gpx", padding: GPXImporter.maximumFileBytes - 50_000, valid: true)
+        let store = try PhoneStore.inMemory()
+        let previews = ImportPreviews()
+        let failures = MessageBox()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            previews.startFiles(
+                [oversized, malformed, nearLimit], sink: store.pointSink, previewer: store.pointSink,
+                failed: { failures.messages.append($0) }, finished: { _ in done.resume() })
+        }
+        #expect(previews.files.map(\.title) == ["ok.gpx"])
+        #expect(failures.messages.count == 2)
+        #expect(failures.messages.allSatisfy { !$0.contains("together") })
+    }
+
     @Test func aBusyConfirmationLeavesThePreviewInPlace() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()
@@ -249,4 +304,9 @@ final class HeldPreviewer: ImportPreviewing, @unchecked Sendable {
     }
 
     func rulesRevision() async throws -> StoreRulesRevision { try await inner.rulesRevision() }
+}
+
+/// Messages collected on the main actor from the preview's `failed` callback.
+@MainActor final class MessageBox {
+    var messages: [String] = []
 }
