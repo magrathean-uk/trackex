@@ -241,6 +241,8 @@ for name, t in sorted(targets.items()):
             fail(f"{rel(ent_path)}: Debug-only entitlement {key}")
     if ent.get("com.apple.developer.healthkit") and "NSHealthShareUsageDescription" not in info:
         fail(f"{rel(ent_path)}: HealthKit entitlement without NSHealthShareUsageDescription")
+    if ent.get("com.apple.developer.healthkit") and "NSHealthUpdateUsageDescription" not in info:
+        fail(f"{rel(ent_path)}: HealthKit entitlement without NSHealthUpdateUsageDescription (App Store Connect rejects the upload, ITMS-90683)")
     if re.search(r"\bHKHealthStore\b", code) and not ent.get("com.apple.developer.healthkit"):
         fail(f"{rel(ent_path)}: the code uses HealthKit without the HealthKit entitlement")
 
