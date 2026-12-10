@@ -11,7 +11,7 @@ All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_D
 - Lint and format: `scripts/lint.sh` (swiftlint strict, `cargo fmt --check`, no em dashes in markdown), `scripts/lint-design.sh` (no hard-coded colour or font outside `Sources/TrackexUI/DesignSystem/`), `scripts/audit-deps.sh` (`cargo audit`, `cargo deny check licenses` with `hub/deny.toml`, exact Swift pins, OSV advisory scan of the pins; `TRACKEX_AUDIT_OFFLINE=1` skips the OSV lookup with a warning); format Rust with `cargo fmt --manifest-path hub/Cargo.toml`.
 
 ## Project rules
-- Local gates only: no hosted CI service is referenced anywhere. GitHub is a private repository used as storage only.
+- Local gates only: no hosted CI service is referenced anywhere. GitHub holds the public source repository (magrathean-uk/trackex) with Actions disabled; releases are attached there.
 - The hub is deployed only in the infra-service shape approved in Q17: native service under its own service user, a port registered in the infra `ports.tsv` and bound to the WireGuard address only, its SQLite database in the nightly backup, and no DNS, resolver, WireGuard or network configuration touched.
 - No third-party marks (Tesla, TeslaMate, Arc, Google and the like) in product names, subtitles, keywords or marketing copy (G, 2 Dec 2026); rules in `~/dev/records/research/legal/trademarks.md`.
 - Never: reference a hosted CI service, write build output outside `$CLEAN_DEV_BUILDS/trackex`, or commit pilot logs, exported zones or coordinates.
@@ -19,7 +19,7 @@ All scripts need `$CLEAN_DEV_BUILDS` and write build output only under `$CLEAN_D
 ## Done when
 - `scripts/gate.sh` exits zero (swift tests, app builds, lint, design lint, gitleaks, dependency audit, provenance and contract checks), run through `~/.agents/skills/plan/scripts/hostload.sh`.
 
-Multi-session work: `.plan/STATE.md` is the state of play; `.plan/DECISIONS.md` holds G's rulings.
+Multi-session work: `.plan/` is local and untracked; `.plan/STATE.md` is the state of play; `.plan/DECISIONS.md` holds G's rulings.
 
 <!-- plan-creator:begin -->
 ## Plan Creator workers

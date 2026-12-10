@@ -39,7 +39,7 @@ run_case() {
   (
     cd "$repo" || exit 99
     export PATH="$work/bin:$PATH" STUB_LOG="$work/log"
-    export STUB_VISIBILITY=PRIVATE STUB_ACTIONS=false STUB_HOOKS=0 STUB_KEYS=0 STUB_COMPARE=identical
+    export STUB_VISIBILITY=PUBLIC STUB_ACTIONS=false STUB_HOOKS=0 STUB_KEYS=0 STUB_COMPARE=identical
     for e in "${envs[@]+"${envs[@]}"}"; do export "${e?}"; done
     "$script" "$@"
   ) > "$out" 2>&1
@@ -70,7 +70,7 @@ run_case "ancestor of GitHub main passes" 0 "on GitHub's main (behind)" STUB_COM
 run_case "--commit is asked of GitHub" 0 "all checks passed" -- --commit "$tracked_sha"
 expect_logged "--commit sha reaches compare" "compare/main...$tracked_sha"
 
-run_case "public repository fails" 1 "visibility is 'PUBLIC'" STUB_VISIBILITY=PUBLIC
+run_case "private repository fails" 1 "visibility is 'PRIVATE'" STUB_VISIBILITY=PRIVATE
 run_case "internal repository fails" 1 "visibility is 'INTERNAL'" STUB_VISIBILITY=INTERNAL
 run_case "actions enabled fails" 1 "actions enabled is 'true'" STUB_ACTIONS=true
 run_case "webhook present fails" 1 "webhook count is '1'" STUB_HOOKS=1
@@ -84,7 +84,7 @@ run_case "gh error on actions fails" 1 "actions enabled: gh failed" STUB_ACTIONS
 run_case "gh error on hooks fails" 1 "webhook count: gh failed" STUB_HOOKS=FAIL
 run_case "gh error on keys fails" 1 "deploy key count: gh failed" STUB_KEYS=FAIL
 run_case "every failure is reported" 1 "5 check(s) failed" \
-  STUB_VISIBILITY=PUBLIC STUB_ACTIONS=true STUB_HOOKS=1 STUB_KEYS=1 STUB_COMPARE=ahead
+  STUB_VISIBILITY=PRIVATE STUB_ACTIONS=true STUB_HOOKS=1 STUB_KEYS=1 STUB_COMPARE=ahead
 original="$(git -C "$repo" remote get-url origin)"
 for rejected in "unrecognised-origin" "$original/unrecognised-origin"; do
   git -C "$repo" remote set-url origin "$rejected"
