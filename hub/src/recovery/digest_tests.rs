@@ -43,6 +43,11 @@ fn capture_round(conn: &mut Connection) {
         [],
     )
     .unwrap();
+    tx.execute(
+        "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('phone-a', 2000, 2000)",
+        [],
+    )
+    .unwrap();
     capture.finish(&tx, &mut state).unwrap();
     assert_eq!(state.digest(), logical_digest(&tx).unwrap());
     let leftovers: i64 = tx
@@ -52,6 +57,37 @@ fn capture_round(conn: &mut Connection) {
         .unwrap();
     assert_eq!(leftovers, 0, "capture objects remain");
     tx.commit().unwrap();
+}
+
+/// Purged runs are digested history, but an empty or absent `purged_run` table digests like the
+/// history before migration 15, and a deletion receipt written before runs were carried reads
+/// back and hashes byte for byte as before.
+#[test]
+fn purged_runs_are_digested_and_older_receipts_are_unchanged() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    migrations::migrate(&mut conn).unwrap();
+    point(&conn, "phone-a", 1_000, 51.5);
+    let empty = logical_digest(&conn).unwrap();
+    let changes = |conn: &Connection| -> i64 {
+        conn.query_row("SELECT changes FROM history_changes", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = changes(&conn);
+    conn.execute(
+        "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('phone-a', 2000, 3000)",
+        [],
+    )
+    .unwrap();
+    assert_ne!(logical_digest(&conn).unwrap(), empty);
+    assert_eq!(changes(&conn), before + 1);
+    conn.execute_batch("DELETE FROM purged_run; DROP TABLE purged_run;")
+        .unwrap();
+    assert_eq!(logical_digest(&conn).unwrap(), empty);
+
+    let old = r#"{"operation_id":"area-1","request_digest":"00","cutoff":1,"revision":2,"removed":[],"suppressed":[],"flags":[]}"#;
+    let receipt: super::DeletionReceipt = serde_json::from_str(old).unwrap();
+    assert!(receipt.purged_runs.is_empty());
+    assert_eq!(serde_json::to_string(&receipt).unwrap(), old);
 }
 
 /// The capture triggers write to `temp.trackex_digest_log` from TEMP triggers on main tables.

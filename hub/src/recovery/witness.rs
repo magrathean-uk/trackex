@@ -2233,6 +2233,7 @@ impl Witness {
             let effects = change(tx, &protected).map_err(err)?;
             let removed = effects.removed.clone();
             let suppressed = effects.suppressed.clone();
+            let purged_runs = effects.purged_runs.clone();
             let flags = effects.flags();
             let receipt = super::DeletionReceipt {
                 operation_id: operation_id.to_owned(),
@@ -2242,6 +2243,7 @@ impl Witness {
                 removed,
                 suppressed,
                 flags,
+                purged_runs,
             };
             outcome = Some(receipt.clone());
             Ok((None, Some(receipt), None))

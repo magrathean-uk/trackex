@@ -22,6 +22,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0014_watch_gap_geometry.sql"),
     include_str!("../../migrations/0015_purged_runs.sql"),
     include_str!("../../migrations/0016_coarse_level_guards.sql"),
+    include_str!("../../migrations/0017_purged_run_history.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -30,8 +31,8 @@ pub const LATEST: u32 = MIGRATIONS.len() as u32;
 /// How a migration may change the witnessed logical digest of a managed history.
 #[derive(Clone, Copy, Debug)]
 pub enum DigestRule {
-    /// The logical history (points, deletion keys and Watch gap markers) digests exactly as
-    /// before the migration.
+    /// The logical history (points, deletion keys, Watch gap markers and purged runs) digests
+    /// exactly as before the migration.
     Unchanged,
     /// The migration rewrites digested rows. The function computes, from the state before the
     /// migration and inside the same transaction, the exact logical digest expected after it.

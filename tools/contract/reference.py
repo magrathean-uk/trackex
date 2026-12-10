@@ -22,6 +22,19 @@ MAX_CHORD_M = 4000.0
 MAX_STRETCH_POINTS = 256
 # A line touching a rim within this distance (coordinate rounding) does not enter the circle.
 RIM_TOLERANCE_M = 0.1
+# Longest simplified chord per level (M6): a longer chord splits at its stretch's middle point.
+MAX_HOP_M = (MAX_CHORD_M, 1000.0, 2000.0, MAX_CHORD_M)
+# Sharpest turn, degrees, a level drops at the point farthest from a chord (M6); level 0 guards nothing.
+MAX_DROPPED_TURN_DEG = (180.0, 60.0, 60.0, 60.0)
+# The curve guard looks only at a point at least this fraction of the tolerance off its chord.
+CURVE_GUARD_FLOOR = 0.5
+# A Watch privacy gap breaks a later same-day edge only within this span (the longest UTC span of a local day).
+WATCH_GAP_DAY_SPAN_MS = 52 * 3600 * 1000
+# Accepted instants: 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, epoch ms.
+MIN_INSTANT_MS = -62_167_219_200_000
+MAX_INSTANT_MS = 253_402_300_799_999
+# A request body must arrive in full within this many seconds, or the reply is 408 request_timeout.
+BODY_READ_DEADLINE_S = 15
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
 # gpx and timeline share the "files" rank.
 SOURCE_RANK = {"phone": 0, "watch": 1, "health": 2, "gpx": 3, "timeline": 3, "overland": 4}
@@ -60,6 +73,12 @@ def format_utc(dt):
 def epoch_ms(p):
     dt = parse_utc(p["timestamp"])
     return int(round(dt.timestamp() * 1000))
+
+
+def instant_in_range(ms):
+    """Whether an instant (epoch ms, after applying its offset) lies in years 0000 to 9999 UTC; the hub refuses
+    any other timestamp as invalid_body, also when its local year is 0000 or 9999."""
+    return MIN_INSTANT_MS <= ms <= MAX_INSTANT_MS
 
 
 def day_key(p):
@@ -177,11 +196,61 @@ def delete_area(points, circle, deleted_keys=()):
             prev = p
             remaining.append(p)
     mark_keep(remaining, [circle])
-    guard_drawn_edges(remaining, circle, tombstones)
+    guard_drawn_edges(remaining, circle, tombstones, purged_runs(points, circle))
     return sorted(remaining, key=sort_key), deleted
 
 
-def guard_drawn_edges(points, circle, deleted_keys):
+def purged_runs(points, circle):
+    """The (device_id, first ms, last ms) runs a delete-area of `circle` records (issue #270): per source
+    sequence and install, each run of removed points, ended by a remaining point of that install in that
+    source or by the end of the source. No coordinates are kept."""
+    runs = set()
+    for seq in source_sequences(points).values():
+        open_runs = {}
+        for p in seq:
+            device, t = p.get("device_id", ""), epoch_ms(p)
+            if point_circle_gap(p, circle) < 0:
+                first, _ = open_runs.get(device, (t, t))
+                open_runs[device] = (first, t)
+            elif device in open_runs:
+                runs.add((device, *open_runs.pop(device)))
+        runs.update((device, first, last) for device, (first, last) in open_runs.items())
+    return sorted(runs)
+
+
+def purged_between(a, b, runs):
+    """Whether the edge a-b touches or spans a purged run of either end's install (closed intervals)."""
+    lo, hi = sorted((epoch_ms(a), epoch_ms(b)))
+    devices = {a.get("device_id", ""), b.get("device_id", "")}
+    return any(device in devices and first <= hi and last >= lo for device, first, last in runs)
+
+
+def watch_gap_breaks(points, gaps):
+    """Apply Watch privacy gaps (`POST /v1/ingest/watch-gaps`; (device_id, epoch ms) markers with no coordinates)
+    to `points` (all stored points): set break_before, as the hub derives it whenever geometry is built, on each Watch
+    point that is the first later Watch point of its install after a gap, whatever its local day, and on each Watch
+    point whose install has a gap after its previous Watch point of the same local day (within
+    WATCH_GAP_DAY_SPAN_MS), so neither day draws an edge across the gap. Return the points that now break."""
+    watch = sorted((p for p in points if p["source"] == "watch"), key=sort_key)
+    marked = []
+    for device, t in gaps:
+        own = [p for p in watch if p.get("device_id", "") == device]
+        later = [p for p in own if epoch_ms(p) > t]
+        if later:
+            marked.append(later[0])
+        for p in later:
+            pt = epoch_ms(p)
+            if pt - t >= WATCH_GAP_DAY_SPAN_MS:
+                continue
+            same_day = [q for q in own if day_key(q) == day_key(p) and pt - WATCH_GAP_DAY_SPAN_MS < epoch_ms(q) < pt]
+            if any(epoch_ms(q) <= t for q in same_day) and not any(t < epoch_ms(q) for q in same_day):
+                marked.append(p)
+    for p in marked:
+        p["break_before"] = True
+    return marked
+
+
+def guard_drawn_edges(points, circle, deleted_keys, runs=()):
     """The delete-area rule on every edge a local day can draw: each pair of consecutive points of
     one source on the day (visit points skipped, hidden points included) that no break_before,
     tombstone or SEGMENT_GAP_S gap keeps apart. With mixed UTC offsets such a pair need not be
@@ -201,6 +270,8 @@ def guard_drawn_edges(points, circle, deleted_keys):
             if a is None or b["break_before"] or epoch_ms(b) - epoch_ms(a) > SEGMENT_GAP_S * 1000:
                 continue
             if any(epoch_ms(a) < t < epoch_ms(b) for t in deleted.get(b["source"], ())):
+                continue
+            if purged_between(a, b, runs):
                 continue
             gap = edge_circle_gap(a, b, circle)
             if gap < 0:
@@ -259,10 +330,13 @@ def displayed(points):
     return out
 
 
-def segments(day_points, deleted_keys=()):
+def segments(day_points, deleted_keys=(), runs=()):
     """Split one local day's displayed points into route segments. `deleted_keys` holds
     (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
     a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
+    `runs` holds the purged runs of earlier area deletions (`purged_runs`): two consecutive points
+    are split when their times touch or span a run of either one's install (issue #270), whenever
+    they arrived. Watch privacy gaps arrive as break_before (`watch_gap_breaks`).
     A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
     is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
     the place, which can lie hundreds of metres from the route)."""
@@ -282,6 +356,7 @@ def segments(day_points, deleted_keys=()):
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
             or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))
+            or purged_between(prev, p, runs)
         )
         if new and current:
             segs.append(current)
@@ -339,8 +414,20 @@ def window_xy(seg, lo, hi):
     return xy
 
 
-def _dp(seg, lo, hi, tol, keep_idx):
-    """Douglas-Peucker over seg[lo..hi]; first index wins a tie; adds kept indices."""
+def turn_at(a, p, b):
+    """The turn, radians, of the path a-p-b at p; zero when a leg has no length."""
+    u, v = (p[0] - a[0], p[1] - a[1]), (b[0] - p[0], b[1] - p[1])
+    lu, lv = math.hypot(*u), math.hypot(*v)
+    if lu == 0 or lv == 0:
+        return 0.0
+    return math.acos(max(-1.0, min(1.0, (u[0] * v[0] + u[1] * v[1]) / (lu * lv))))
+
+
+def _dp(seg, lo, hi, tol, keep_idx, max_hop=MAX_CHORD_M, max_turn=math.pi):
+    """Douglas-Peucker over seg[lo..hi]; first index wins a tie; adds kept indices. Below the tolerance the
+    farthest point still splits when it is at least CURVE_GUARD_FLOOR of it off the chord and the path turns there
+    by more than max_turn (radians), and otherwise the middle point does when the chord is longer than
+    MAX_CHORD_M or max_hop."""
     if hi - lo < 2:
         return
     xy = window_xy(seg, lo, hi)
@@ -350,17 +437,19 @@ def _dp(seg, lo, hi, tol, keep_idx):
         d = point_segment_distance(xy[i], a, b)
         if d > best:
             best, best_i = d, i
-    if best_i is None or best <= tol:
-        # A chord the tiles would not draw splits at the stretch's middle point.
-        best_i = (lo + hi) // 2 if haversine_m(seg[lo], seg[hi]) > MAX_CHORD_M else None
+    if best <= tol and not (best > tol * CURVE_GUARD_FLOOR and turn_at(a, xy[best_i], b) > max_turn):
+        # A chord the tiles would not draw, or longer than the level's hop, splits at the stretch's middle point.
+        chord = haversine_m(seg[lo], seg[hi])
+        best_i = (lo + hi) // 2 if chord > MAX_CHORD_M or chord > max_hop else None
     if best_i is not None:
         keep_idx.add(best_i)
-        _dp(seg, lo, best_i, tol, keep_idx)
-        _dp(seg, best_i, hi, tol, keep_idx)
+        _dp(seg, lo, best_i, tol, keep_idx, max_hop, max_turn)
+        _dp(seg, best_i, hi, tol, keep_idx, max_hop, max_turn)
 
 
 def simplify(seg, level):
-    """Interface 3 simplification of one segment; returns the kept points in order."""
+    """Interface 3 simplification of one segment at `level`, with that level's hop cap and curve guard (M6);
+    returns the kept points in order."""
     if len(seg) <= 2:
         return list(seg)
     forced = {0, len(seg) - 1} | {i for i, p in enumerate(seg) if p["keep"] or i % MAX_STRETCH_POINTS == 0}
@@ -371,8 +460,9 @@ def simplify(seg, level):
             forced |= {i, i + 1}
     forced = sorted(forced)
     kept = set(forced)
+    max_turn = math.radians(MAX_DROPPED_TURN_DEG[level])
     for lo, hi in zip(forced, forced[1:]):
-        _dp(seg, lo, hi, TOLERANCES_M[level], kept)
+        _dp(seg, lo, hi, TOLERANCES_M[level], kept, MAX_HOP_M[level], max_turn)
     return [seg[i] for i in sorted(kept)]
 
 
