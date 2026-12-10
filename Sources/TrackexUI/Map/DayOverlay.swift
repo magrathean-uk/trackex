@@ -3,16 +3,18 @@ import MapKit
 import Synchronization
 import TrackexCore
 
-/// What the day map draws: the day's lines and the clip circles.
+/// What the day map draws: the day's lines, the clip circles and the trip marks (`DayModel.tripMarks`).
 public struct DayOverlayContent: Sendable, Hashable {
     public var day: LocalDay?
     public var lines: [TrackLine]
     public var clipCircles: [ZoneCircle]
+    public var marks: [DayTripMark]
 
-    public init(day: LocalDay?, lines: [TrackLine], clipCircles: [ZoneCircle]) {
+    public init(day: LocalDay?, lines: [TrackLine], clipCircles: [ZoneCircle], marks: [DayTripMark] = []) {
         self.day = day
         self.lines = lines
         self.clipCircles = clipCircles
+        self.marks = marks
     }
 
     public static let empty = DayOverlayContent(day: nil, lines: [], clipCircles: [])
@@ -52,7 +54,7 @@ public final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
             style: GlowStyle(
                 lineWidth: TrackexRoute.dayLineWidth / zoomScale, baseAlpha: TrackexRoute.dayBaseAlpha))
         DayTripMarks.draw(
-            DayTripMarks.trips(content.lines), in: context,
+            content.marks, in: context,
             projection: MapPointProjection(origin: overlay.boundingMapRect.origin), clipCircles: content.clipCircles,
             radius: TrackexRoute.tripMarkRadius / zoomScale)
     }
@@ -103,23 +105,34 @@ public enum DayTripMarks {
     public static func draw(
         _ trips: [Trip], in context: CGContext, projection: some GlowProjection, clipCircles: [ZoneCircle], radius: CGFloat
     ) {
-        guard !trips.isEmpty, radius > 0 else { return }
+        let marks = trips.flatMap { [DayTripMark(kind: .end, coordinate: $0.end), DayTripMark(kind: .start, coordinate: $0.start)] }
+        draw(marks, in: context, projection: projection, clipCircles: clipCircles, radius: radius)
+    }
+
+    /// Draws each mark that keeps clear of every clip circle and of its own `keepClear` circles (`clear`), inside
+    /// the clip as well.
+    public static func draw(
+        _ marks: [DayTripMark], in context: CGContext, projection: some GlowProjection, clipCircles: [ZoneCircle],
+        radius: CGFloat
+    ) {
+        guard !marks.isEmpty, radius > 0 else { return }
         context.saveGState()
         defer { context.restoreGState() }
         GlowRenderCore.clipOut(clipCircles, projection: projection, in: context)
         context.setBlendMode(.normal)
         context.setLineWidth(radius * 0.45)
-        for trip in trips {
-            let start = projection.point(for: trip.start), end = projection.point(for: trip.end)
-            if clear(end, radius: radius, of: clipCircles, projection: projection) {
-                let square = CGRect(x: end.x - radius * 0.85, y: end.y - radius * 0.85, width: radius * 1.7, height: radius * 1.7)
+        for mark in marks {
+            let at = projection.point(for: mark.coordinate)
+            guard clear(at, radius: radius, of: clipCircles + mark.keepClear, projection: projection) else { continue }
+            switch mark.kind {
+            case .end:
+                let square = CGRect(x: at.x - radius * 0.85, y: at.y - radius * 0.85, width: radius * 1.7, height: radius * 1.7)
                 context.setFillColor(TrackexRoute.tripMark)
                 context.setStrokeColor(TrackexRoute.tripMarkEdge)
                 context.addRect(square)
                 context.drawPath(using: .fillStroke)
-            }
-            if clear(start, radius: radius, of: clipCircles, projection: projection) {
-                let disc = CGRect(x: start.x - radius, y: start.y - radius, width: radius * 2, height: radius * 2)
+            case .start:
+                let disc = CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2)
                 // An open ring: dark centre, near-white rim, dark edge outside it.
                 context.setFillColor(TrackexRoute.tripMarkEdge)
                 context.fillEllipse(in: disc)

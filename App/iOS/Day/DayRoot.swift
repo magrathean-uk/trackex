@@ -69,7 +69,8 @@ struct DayMapScreen: View {
             Color.mapBackdrop.ignoresSafeArea()
             if model.phase == .ready, !model.dayIsGone {
                 DayMapView(
-                    day: model.day, lines: model.lines, clipCircles: model.clipCircles, chromeInsets: chromeInsets,
+                    day: model.day, lines: model.lines, clipCircles: model.clipCircles, marks: model.tripMarks,
+                    chromeInsets: chromeInsets,
                     sheetHeight: showDetails ? settledSheetHeight : nil, animated: !reduceMotion)
                     .ignoresSafeArea()
                     .accessibilityLabel("Route of the day")

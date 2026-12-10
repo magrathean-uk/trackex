@@ -38,6 +38,8 @@ public final class MapOverlayDriver {
     /// The revision last asked for; a preparation for an older one is dropped.
     private var requested = -1
     private var preparation: Task<Void, Never>?
+    /// The detached build and comparison behind `preparation`, cancelled with it (APP-10).
+    private(set) var preparationWork: Task<Prepared?, Never>?
     /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`.
     public private(set) var fitBounds: MKMapRect?
     /// Called on the main actor after a content swap that was prepared off it.
@@ -65,21 +67,24 @@ public final class MapOverlayDriver {
             let nextBase = Base(generation: model.drawGeneration, level: model.displayedLevel, tiled: tiled)
             let sameBase = nextBase == base
             base = nextBase
-            preparation?.cancel()
+            cancelPreparation()
             guard sameBase else {
                 let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
                 apply(next, changedAreas: nil, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
                 return
             }
             let previous = content
+            let work = Task.detached(priority: .userInitiated) { () -> Prepared? in
+                let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
+                guard !Task.isCancelled else { return nil }
+                let changedAreas = next.changedAreas(from: previous)
+                guard !Task.isCancelled else { return nil }
+                return Prepared(content: next, changedAreas: changedAreas, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
+            }
+            preparationWork = work
             preparation = Task { [weak self] in
-                let prepared = await Task.detached(priority: .userInitiated) {
-                    let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
-                    return Prepared(
-                        content: next, changedAreas: next.changedAreas(from: previous),
-                        bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
-                }.value
-                guard let self, !Task.isCancelled, self.requested == revision else { return }
+                let prepared = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+                guard let self, let prepared, !Task.isCancelled, self.requested == revision else { return }
                 MapPerf.measure(.mainPrep) {
                     self.apply(prepared.content, changedAreas: prepared.changedAreas, bounds: prepared.bounds)
                 }
@@ -88,7 +93,12 @@ public final class MapOverlayDriver {
         }
     }
 
-    private struct Prepared: Sendable {
+    private func cancelPreparation() {
+        preparation?.cancel()
+        preparationWork?.cancel()
+    }
+
+    struct Prepared: Sendable {
         var content: GlowOverlayContent
         var changedAreas: [MKMapRect]?
         var bounds: MKMapRect?
@@ -105,7 +115,7 @@ public final class MapOverlayDriver {
 
     /// Stops every tile load and preparation (the map went away).
     public func stop() {
-        preparation?.cancel()
+        cancelPreparation()
         tileRenderer?.stopLoading()
     }
 

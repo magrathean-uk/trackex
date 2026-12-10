@@ -30,6 +30,8 @@ public final class DayModel {
     public private(set) var points: [Point] = []
     public private(set) var stats = DayStats(points: [])
     public private(set) var lines: [TrackLine] = []
+    /// Where the day's trips start and end, for the Day map (A8, APP-01).
+    public private(set) var tripMarks: [DayTripMark] = []
     public private(set) var chart: TrackexSeriesCanvas.Model?
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
@@ -61,6 +63,9 @@ public final class DayModel {
         }
     }
 
+    /// The day's points as read, before any deleted area was applied: what tells a real trip end from one a
+    /// purge made (APP-01).
+    @ObservationIgnored private var recorded: [Point] = []
     private let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
@@ -94,6 +99,7 @@ public final class DayModel {
         figures.pointCount = points.count
         stats = figures
         lines = DayRoute.lines(of: shown)
+        tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
         chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
     }
 
@@ -359,6 +365,7 @@ extension DayModel {
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             if cacheCause == .recoveryHeld { (previousDay, nextDay) = (nil, nil) }
             partial = value.partial
+            recorded = value.value.points
             show(value.value.points, under: rules)
             phase = .ready
         } catch {
@@ -369,6 +376,7 @@ extension DayModel {
 
     private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?) {
         if let failure = error as? HubError, failure.holdsRecoveredHistory {
+            recorded = []
             show([], under: ClipRules(circles: clipCircles, purgedAreas: purgedAreas, revision: rulesRevision))
             cacheCause = .recoveryHeld
             fromCache = false

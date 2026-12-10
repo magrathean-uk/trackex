@@ -70,12 +70,12 @@ public final class MapModel {
     /// When a background refresh (upload or import) last ran; uploads within a minute of it are skipped.
     private var lastBackgroundRefreshAt: Date?
     /// Locally deleted days with the sequence of their latest deletion (`HistoryReading.dayDeletions`).
-    private var dayDeletions: [LocalDay: Int64] = [:]
+    var dayDeletions: [LocalDay: Int64] = [:]
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
     var purgedAreas: [PurgedArea] = []
 
-    private let history: any HistoryReading
+    let history: any HistoryReading
     private let zones: (any ZoneStoring)?
     let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -337,8 +337,12 @@ extension MapModel {
             changed = true
         }
         if let areas, areas != purgedAreas {
+            let learnt = areas.filter { !purgedAreas.contains($0) }
             purgedAreas = areas
             for level in loaded.keys { redraw(level) }
+            // The pending layer was read before these areas were known (APP-06): cut them out now, not at the
+            // next tile refresh, which may still be waiting on the hub.
+            tileRefresh.pending = Self.clipPending(tileRefresh.pending, to: learnt)
             changed = true
         }
         if changed {
@@ -367,8 +371,11 @@ extension MapModel {
         guard let routeTiles else { return }
         let refused = tilesRefused
         let previousRecovery = tileRefresh.recovery
+        let areasBefore = purgedAreas
         var next = await routeTiles.refresh()
         if tilesRefused != refused { next.tilesAllowed = false }
+        // An area learnt while the source was asked may postdate its pending read (APP-06).
+        next.pending = Self.clipPending(next.pending, to: purgedAreas.filter { !areasBefore.contains($0) })
         guard next != tileRefresh else { return }
         var samePending = next
         samePending.pending = tileRefresh.pending
@@ -385,15 +392,5 @@ extension MapModel {
             contentRevision += 1
             if let reason = next.recovery.hold { phase = .failed(reason.mapCaption) }
         }
-    }
-
-    /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
-    private func loadDayDeletions() async {
-        guard let read = try? await history.dayDeletions(), case let merged = dayDeletions.merging(read, uniquingKeysWith: max),
-              merged != dayDeletions else { return }
-        dayDeletions = merged
-        updateHistoryIsLarge()
-        drawGeneration += 1
-        contentRevision += 1
     }
 }

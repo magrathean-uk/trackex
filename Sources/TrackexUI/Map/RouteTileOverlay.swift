@@ -110,49 +110,6 @@ enum RouteTileGeometry {
     static let defaultSegmentsPerPath = 512
     static var maxSegmentsPerPath: Int { segmentsPerPath.load(ordering: .relaxed) }
 
-    /// As `path` (with `mapRect` already padded), split by stroke (speed band and visits, from the payload v2
-    /// speed bin and weight) when
-    /// `byBand`; band nil is no speed, drawn in the glow colour. At most `budget` segments are added, and
-    /// `budget` is reduced by those added. Every segment is its own two-point subpath, and each stroke's
-    /// segments come in paths of at most `maxSegmentsPerPath`, stroked one by one.
-    static func paths(
-        of tile: RouteTile, within mapRect: MKMapRect, origin: MKMapPoint, byBand: Bool, budget: inout Int
-    ) -> [RouteTileStroke: [CGMutablePath]] {
-        var paths: [RouteTileStroke: [CGMutablePath]] = [:]
-        var filled: [RouteTileStroke: Int] = [:]
-        let perPath = max(1, maxSegmentsPerPath)
-        let count = tile.segmentCount
-        guard count > 0, budget > 0 else { return paths }
-        let split = byBand && tile.hasDetail
-        let span = tileSpan(zoom: tile.key.z)
-        let perPixel = span / tilePixels
-        let tileX = Double(tile.key.x) * span
-        let tileY = Double(tile.key.y) * span
-        let minPx = ((mapRect.minX - tileX) / perPixel).rounded(.down)
-        let maxPx = ((mapRect.maxX - tileX) / perPixel).rounded(.up)
-        let minPy = ((mapRect.minY - tileY) / perPixel).rounded(.down)
-        let maxPy = ((mapRect.maxY - tileY) / perPixel).rounded(.up)
-        let offsetX = tileX - origin.x
-        let offsetY = tileY - origin.y
-        for index in 0..<count {
-            let s = tile.segment(index)
-            let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
-            if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
-            let stroke = split
-                ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), bucket: TrackexRoute.visitBucket(tile.weight(index)))
-                : RouteTileStroke(band: nil, bucket: 0)
-            let used = filled[stroke, default: 0]
-            if used % perPath == 0 { paths[stroke, default: []].append(CGMutablePath()) }
-            filled[stroke] = used + 1
-            guard let path = paths[stroke]?.last else { continue }
-            path.move(to: CGPoint(x: offsetX + x1 * perPixel, y: offsetY + y1 * perPixel))
-            path.addLine(to: CGPoint(x: offsetX + x2 * perPixel, y: offsetY + y2 * perPixel))
-            budget -= 1
-            if budget <= 0 { break }
-        }
-        return paths
-    }
-
     /// The speed band (`TrackexRoute.band(for:)`) of a payload v2 speed bin's speed, nil without a speed.
     static func band(ofBin bin: Int?) -> Int? {
         guard let bin, let speed = RouteTilePayload.speed(ofBin: bin) else { return nil }
@@ -189,8 +146,18 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private let tiles: any RouteTileProviding
     /// Keys with a partial-tile retry scheduled, so each is scheduled once.
     private let retrying = Mutex(Set<RouteTileKey>())
+    /// The sleeping partial-tile retries, cancelled with the loads when the map goes away (APP-10); nil once
+    /// stopped, when no retry is scheduled any more.
+    private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
     /// Debounced, cancellable loading (M3).
     let scheduler: RouteTileLoadScheduler
+    /// Called on the main actor after tiles arrived, empty ones included, so the map judges again whether any
+    /// route is in view ("Show My Routes", APP-12).
+    public var onTilesArrived: (@MainActor @Sendable () -> Void)? {
+        get { tilesArrived.withLock { $0 } }
+        set { tilesArrived.withLock { $0 = newValue } }
+    }
+    private let tilesArrived = Mutex<(@MainActor @Sendable () -> Void)?>(nil)
 
     public init(overlay: RouteTileOverlay, tiles: any RouteTileProviding) {
         self.tiles = tiles
@@ -198,10 +165,17 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         super.init(overlay: overlay)
     }
 
-    deinit { scheduler.stop() }
+    deinit { stopLoading() }
 
-    /// Cancels every tile load this renderer started (the map went away).
-    public func stopLoading() { scheduler.stop() }
+    /// Cancels every tile load and partial-tile retry this renderer started (the map went away).
+    public func stopLoading() {
+        scheduler.stop()
+        let sleeping = retries.withLock { retries in
+            defer { retries = nil }
+            return retries.map { Array($0.values) } ?? []
+        }
+        sleeping.forEach { $0.cancel() }
+    }
 
     public var revision: Int { content.withLock { $0.revision } }
 
@@ -353,6 +327,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         await MapPerf.measure(.tileLoad) {
             await tiles.load(keys) { [weak self] changed in
                 guard let renderer = self else { return }
+                if !changed.isEmpty, let arrived = renderer.onTilesArrived { Task { @MainActor in arrived() } }
                 let shown = renderer.lastZoomScale.withLock { $0 }
                 let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
                 let relevant = changed.filter { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }
@@ -374,12 +349,18 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let partial = fresh.filter { tiles.retryDate(for: [$0]) != nil }
         retrying.withLock { $0.formUnion(partial) }
         let delay = max(Self.minimumRetryDelay, due.timeIntervalSinceNow + 0.05)
-        Task.detached(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self else { return }
-            self.retrying.withLock { $0.subtract(partial) }
-            let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-            await MainActor.run { self.invalidate(area) }
+        let id = UUID()
+        retries.withLock { retries in
+            guard retries != nil else { return }
+            retries?[id] = Task.detached(priority: .utility) { [weak self] in
+                let slept: Void? = try? await Task.sleep(for: .seconds(delay))
+                guard let self else { return }
+                let live = self.retries.withLock { $0?.removeValue(forKey: id) != nil }
+                self.retrying.withLock { $0.subtract(partial) }
+                guard slept != nil, live else { return }
+                let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                await MainActor.run { self.invalidate(area) }
+            }
         }
     }
 }

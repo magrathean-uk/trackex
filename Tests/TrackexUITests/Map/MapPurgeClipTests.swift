@@ -53,4 +53,36 @@ struct MapPurgeClipTests {
         await model.reload()
         #expect(drawsInside(model, zone, on: before), "a reply read after the confirmation already reflects it")
     }
+
+    /// APP-06: unsent points read before a purge are drawn from the last tile refresh; once the purged area is
+    /// known and its zone removed, with no refresh run since (the hub refresh still waiting), the pending layer
+    /// loses the interior too, in tile mode and without it.
+    @Test("Pending points read before a purge lose the interior once its zone is removed")
+    func pendingTracksStayClippedAfterTheZoneIsRemoved() async {
+        let day = MapFixture.day("2026-05-01")
+        let pending = [DayTrack(date: day, lines: [MapFixture.line([(-1000, 0), (1000, 0)])])]
+        for tilesOn in [false, true] {
+            let levels = tilesOn ? bigHistory(days: 30, vertices: 1_000) : []
+            let history = MapStubHistory(levels: [3: levels])
+            let zones = MapStubZones(emissions: [[Zone(id: UUID(), name: "Home", circle: zone)], []])
+            let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: pending))
+            let model = MapModel(history: history, zones: zones, tiles: tiles)
+            await model.load()
+            #expect(model.drawsFromTiles == tilesOn)
+            await history.setPurgedAreas([PurgedArea(circle: zone, deletedAt: Date(), confirmedAt: nil)])
+            await model.followZones()
+
+            #expect(!model.clipCircles.contains(zone), "the zone is gone")
+            let drawn = model.locallyDrawnDays(today: nil).filter { $0.date == day }
+            var inner = zone
+            inner.radiusMetres *= 0.9
+            let inside = drawn.flatMap(\.lines).contains { line in
+                zip(line.coordinates, line.coordinates.dropFirst()).contains {
+                    CircleClip.crosses(from: $0, to: $1, circle: inner)
+                }
+            }
+            #expect(!inside, "tiles \(tilesOn): the purged interior stays hidden in the pending layer")
+            #expect(!drawn.isEmpty, "tiles \(tilesOn): the outside parts stay")
+        }
+    }
 }
