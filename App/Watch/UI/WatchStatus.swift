@@ -78,7 +78,8 @@ struct WatchStatus: Equatable {
         case .full: "Tracking"
         case .zoneSleep: "In a zone"
         case .dormant: "Armed"
-        case .needsReArm: "Re-arm"
+        // Not "Re-arm": the button under it says that.
+        case .needsReArm: "Paused"
         case .stopped: "Stopped"
         case .idle: "Not armed"
         }
@@ -137,8 +138,8 @@ struct WatchStatus: Equatable {
         }
     }
 
-    /// The complication's line: the state, or "re-arm" after a restart.
-    var complicationText: String { label }
+    /// The complication's line: the state, or "Re-arm" after a restart (the complication has no button to say it).
+    var complicationText: String { state == .needsReArm ? "Re-arm" : label }
 }
 
 /// The watch's notification permission as short strings for the diagnostics (`authorization`: "authorized",
