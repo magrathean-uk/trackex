@@ -106,5 +106,29 @@ final class PartialTiles: RouteTileProviding, Sendable {
         #expect(areas == nil)
         #expect(checks.withLock { $0 } == 1, "the comparison stops at the first check")
     }
+
+    /// APP-10: a cancellation that comes after every day is read stops the index sort, and one that comes after the
+    /// first two comparison loops stops the final pass over the previous lines.
+    @Test func theIndexSortAndTheFinalComparisonPassStopWhenCancelled() {
+        let days = (0..<200).map { index in
+            DayTrack(date: LocalDay("2026-06-10")!, lines: [MapFixture.line([(Double(200 - index), 0), (Double(200 - index), 50)])])
+        }
+        let checks = Mutex(0)
+        // One check per day and one after the entries: cancelled from the next one on, which only the sort makes.
+        let built = GlowOverlayContent.prepared(days: days, clipCircles: [], revision: 1) {
+            checks.withLock { $0 += 1; return $0 > days.count + 1 }
+        }
+        #expect(built == nil)
+        let full = GlowOverlayContent(days: days, clipCircles: [], revision: 1)
+        let previous = GlowOverlayContent(days: Array(days.dropLast()), clipCircles: [], revision: 0)
+        let strides = { (count: Int) in (count + GlowOverlayContent.cancellationStride - 1) / GlowOverlayContent.cancellationStride }
+        let before = strides(previous.entries.count) + strides(full.entries.count)
+        checks.withLock { $0 = 0 }
+        let areas = full.changedAreas(from: previous) {
+            checks.withLock { $0 += 1; return $0 > before }
+        }
+        #expect(areas == nil)
+        #expect(full.changedAreas(from: previous) != nil, "uncancelled, the comparison answers")
+    }
 }
 #endif

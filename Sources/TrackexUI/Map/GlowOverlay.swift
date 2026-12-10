@@ -36,15 +36,34 @@ public struct GlowOverlayContent: Sendable {
 
     public init(days: [DayTrack], clipCircles: [ZoneCircle], revision: Int) {
         // Never cancelled, so always built.
-        self.init(entries: Self.entries(of: days, cancelled: { false }) ?? [], clipCircles: clipCircles, revision: revision)
+        let built = Self.entries(of: days, cancelled: { false }) ?? []
+        self.init(
+            entries: built, order: Self.order(of: built, cancelled: { false }) ?? Array(built.indices),
+            clipCircles: clipCircles, revision: revision)
     }
 
-    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day.
+    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day and
+    /// every `cancellationStride` comparisons of the index sort.
     static func prepared(
         days: [DayTrack], clipCircles: [ZoneCircle], revision: Int, cancelled: () -> Bool
     ) -> GlowOverlayContent? {
-        guard let built = entries(of: days, cancelled: cancelled), !cancelled() else { return nil }
-        return GlowOverlayContent(entries: built, clipCircles: clipCircles, revision: revision)
+        guard let built = entries(of: days, cancelled: cancelled), !cancelled(),
+              let order = order(of: built, cancelled: cancelled)
+        else { return nil }
+        return GlowOverlayContent(entries: built, order: order, clipCircles: clipCircles, revision: revision)
+    }
+
+    private struct Cancelled: Error {}
+
+    /// Entry indices ordered by the left edge of their bounds, ties by index; nil once `cancelled` says so, checked
+    /// every `cancellationStride` comparisons (APP-10).
+    private static func order(of built: [Entry], cancelled: () -> Bool) -> [Int]? {
+        var comparisons = 0
+        return try? built.indices.sorted { a, b in
+            if comparisons % cancellationStride == 0, cancelled() { throw Cancelled() }
+            comparisons += 1
+            return built[a].bounds.minX != built[b].bounds.minX ? built[a].bounds.minX < built[b].bounds.minX : a < b
+        }
     }
 
     private static func entries(of days: [DayTrack], cancelled: () -> Bool) -> [Entry]? {
@@ -58,12 +77,8 @@ public struct GlowOverlayContent: Sendable {
         return built
     }
 
-    private init(entries built: [Entry], clipCircles: [ZoneCircle], revision: Int) {
+    private init(entries built: [Entry], order: [Int], clipCircles: [ZoneCircle], revision: Int) {
         entries = built
-        let order = built.indices.sorted {
-            built[$0].bounds.minX != built[$1].bounds.minX
-                ? built[$0].bounds.minX < built[$1].bounds.minX : $0 < $1
-        }
         indexByMinX = order
         sortedMinX = order.map { built[$0].bounds.minX }
         widest = built.map(\.bounds.width).max() ?? 0
@@ -101,7 +116,8 @@ public struct GlowOverlayContent: Sendable {
                 if areas.count > Self.maxChangedAreas { return nil }
             }
         }
-        for entry in previous.entries {
+        for (index, entry) in previous.entries.enumerated() {
+            if index % Self.cancellationStride == 0, cancelled() { return nil }
             let key = Fingerprint(entry)
             guard let count = counts[key], count > 0 else { continue }
             counts[key] = count - 1
