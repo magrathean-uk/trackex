@@ -96,4 +96,21 @@ extension MapModel {
         guard let set = loaded[coarsest], set.value.period == .all else { return }
         coarsestIsLarge = MapTileMode.isLarge(withoutLocalDeletions(drawn[coarsest] ?? [], readAt: set.deletionSequence))
     }
+
+    /// Pending tracks with `areas` cut out whatever their time (lines carry none, and pending points never
+    /// reached the hub, so a confirmation does not cover them); `pending` itself when `areas` is empty.
+    static func clipPending(_ pending: [DayTrack], to areas: [PurgedArea]) -> [DayTrack] {
+        guard !areas.isEmpty else { return pending }
+        return PurgedArea.clip(pending, fetchedAt: .distantPast, areas: areas)
+    }
+
+    /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
+    func loadDayDeletions() async {
+        guard let read = try? await history.dayDeletions(), case let merged = dayDeletions.merging(read, uniquingKeysWith: max),
+              merged != dayDeletions else { return }
+        dayDeletions = merged
+        updateHistoryIsLarge()
+        drawGeneration += 1
+        contentRevision += 1
+    }
 }

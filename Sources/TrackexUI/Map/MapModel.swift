@@ -70,12 +70,12 @@ public final class MapModel {
     /// When a background refresh (upload or import) last ran; uploads within a minute of it are skipped.
     private var lastBackgroundRefreshAt: Date?
     /// Locally deleted days with the sequence of their latest deletion (`HistoryReading.dayDeletions`).
-    private var dayDeletions: [LocalDay: Int64] = [:]
+    var dayDeletions: [LocalDay: Int64] = [:]
     private var zoneCircles: [ZoneCircle] = []
     private var historyCircles: [ZoneCircle] = []
     var purgedAreas: [PurgedArea] = []
 
-    private let history: any HistoryReading
+    let history: any HistoryReading
     private let zones: (any ZoneStoring)?
     let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -392,22 +392,5 @@ extension MapModel {
             contentRevision += 1
             if let reason = next.recovery.hold { phase = .failed(reason.mapCaption) }
         }
-    }
-
-    /// Pending tracks with `areas` cut out whatever their time (lines carry none, and pending points never
-    /// reached the hub, so a confirmation does not cover them); `pending` itself when `areas` is empty.
-    static func clipPending(_ pending: [DayTrack], to areas: [PurgedArea]) -> [DayTrack] {
-        guard !areas.isEmpty else { return pending }
-        return PurgedArea.clip(pending, fetchedAt: .distantPast, areas: areas)
-    }
-
-    /// Merged per day at the higher sequence (tombstones are permanent): a read answering late cannot restore a day.
-    private func loadDayDeletions() async {
-        guard let read = try? await history.dayDeletions(), case let merged = dayDeletions.merging(read, uniquingKeysWith: max),
-              merged != dayDeletions else { return }
-        dayDeletions = merged
-        updateHistoryIsLarge()
-        drawGeneration += 1
-        contentRevision += 1
     }
 }
