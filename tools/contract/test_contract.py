@@ -303,7 +303,7 @@ class DeleteAreaTests(unittest.TestCase):
     def test_late_fixes_across_a_purged_run_break(self):
         """Issue #270: the purge keeps no circle, only the time run it removed per install, so two
         late Watch fixes outside the circle but inside that run are never joined (the tombstones lie
-        outside the pair); another install's fixes at the same times still join."""
+        outside the pair); another install's fixes at the same times break too (one owner)."""
         circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
         watch = lambda ts, x: dict(self.fix(ts, 0, x, 0), source="watch")
         points = [watch("2026-06-14T10:00:00Z", -300), watch("2026-06-14T10:00:10Z", -20),
@@ -317,7 +317,22 @@ class DeleteAreaTests(unittest.TestCase):
         self.assertEqual(len(ref.segments(late, tombstones)), 1)
         self.assertEqual(len(ref.segments(late, tombstones, runs)), 2)
         other = [dict(p, device_id="other") for p in late]
-        self.assertEqual(len(ref.segments(other, tombstones, runs)), 1)
+        self.assertEqual(len(ref.segments(other, tombstones, runs)), 2)
+
+    def test_purged_runs_are_short_and_contiguous(self):
+        """A run ends at the first remaining point of its source (any install) and never joins two
+        removed points more than 600 s apart: removed fixes months apart are two one-point runs, and
+        a route between them stays whole."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        points = [self.fix("2026-03-01T10:00:00Z", 0, -300, 0), self.fix("2026-03-01T10:00:10Z", 0, 0, 0),
+                  dict(self.fix("2026-03-01T10:00:15Z", 0, 300, 0), device_id="e"),
+                  self.fix("2026-03-01T10:00:20Z", 0, 10, 0), self.fix("2026-03-01T10:10:21Z", 0, 0, 10),
+                  self.fix("2026-06-01T10:00:00Z", 0, 0, 0), self.fix("2026-06-01T10:00:10Z", 0, 300, 0)]
+        ms = lambda i: ref.epoch_ms(points[i])
+        self.assertEqual(ref.purged_runs(points, circle),
+                         [("d", ms(1), ms(1)), ("d", ms(3), ms(3)), ("d", ms(4), ms(4)), ("d", ms(5), ms(5))])
+        watch = [dict(self.fix(f"2026-04-15T12:00:{s:02d}Z", 0, 5000 + s, 0), source="watch") for s in (0, 10, 20)]
+        self.assertEqual(len(ref.segments(watch, (), ref.purged_runs(points, circle))), 1)
 
     def test_a_watch_privacy_gap_breaks_across_local_days(self):
         """HUB-08: the gap's first later Watch fix falls on the next local day (UTC offset), yet the
@@ -358,6 +373,15 @@ class SimplifyTests(unittest.TestCase):
             self.assertEqual(len(ref.simplify(gentle, level)), 2, f"level {level}")
         # Jitter under half the tolerance turns sharply but is dropped.
         self.assertEqual(len(ref.simplify([at(0, 0), at(5, 20), at(10, 0)], 3)), 2)
+
+    def test_the_curve_guard_weighs_every_qualifying_point(self):
+        """A gentle bulge 55 m off the chord turns 31 degrees; a sharp corner 40 m off it turns 69
+        degrees. Level 3 keeps the corner although the bulge is farther."""
+        def at(x, y):
+            lat, lon = ref.unproject(50.0, 10.0, x, y)
+            return {"lat": lat, "lon": lon, "keep": False}
+        seg = [at(0, 0), at(200, 55), at(380, 40), at(400, 0)]
+        self.assertIn(seg[2], ref.simplify(seg, 3))
 
     def test_coarse_levels_cap_their_chord_length(self):
         """M6 hop cap: a straight 3 km route sampled every 50 m keeps no chord over 1 km at level 1,

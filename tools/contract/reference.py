@@ -201,28 +201,35 @@ def delete_area(points, circle, deleted_keys=()):
 
 
 def purged_runs(points, circle):
-    """The (device_id, first ms, last ms) runs a delete-area of `circle` records (issue #270): per source
-    sequence and install, each run of removed points, ended by a remaining point of that install in that
-    source or by the end of the source. No coordinates are kept."""
+    """The (device_id, first ms, last ms) runs a delete-area of `circle` records (issue #270). A run is
+    contiguous within one source sequence: per install, a run of removed points ends at the first remaining
+    point of that source (any install), at the end of the source, or before a removed point more than
+    SEGMENT_GAP_S after its last one, so two removed fixes months apart are two one-point runs. No
+    coordinates are kept."""
     runs = set()
     for seq in source_sequences(points).values():
         open_runs = {}
         for p in seq:
             device, t = p.get("device_id", ""), epoch_ms(p)
             if point_circle_gap(p, circle) < 0:
-                first, _ = open_runs.get(device, (t, t))
+                first, last = open_runs.get(device, (t, t))
+                if t - last > SEGMENT_GAP_S * 1000:
+                    runs.add((device, first, last))
+                    first = t
                 open_runs[device] = (first, t)
-            elif device in open_runs:
-                runs.add((device, *open_runs.pop(device)))
+            else:
+                runs.update((d, first, last) for d, (first, last) in open_runs.items())
+                open_runs = {}
         runs.update((device, first, last) for device, (first, last) in open_runs.items())
     return sorted(runs)
 
 
 def purged_between(a, b, runs):
-    """Whether the edge a-b touches or spans a purged run of either end's install (closed intervals)."""
+    """Whether the edge a-b touches or spans a purged run of any install (closed intervals). The hub has one
+    owner whose phone and Watch travel together, so the time window is the private thing; runs are short, so
+    routes away from a purge are never split."""
     lo, hi = sorted((epoch_ms(a), epoch_ms(b)))
-    devices = {a.get("device_id", ""), b.get("device_id", "")}
-    return any(device in devices and first <= hi and last >= lo for device, first, last in runs)
+    return any(first <= hi and last >= lo for _, first, last in runs)
 
 
 def watch_gap_breaks(points, gaps):
@@ -335,7 +342,7 @@ def segments(day_points, deleted_keys=(), runs=()):
     (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
     a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
     `runs` holds the purged runs of earlier area deletions (`purged_runs`): two consecutive points
-    are split when their times touch or span a run of either one's install (issue #270), whenever
+    are split when their times touch or span a run of any install (issue #270), whenever
     they arrived. Watch privacy gaps arrive as break_before (`watch_gap_breaks`).
     A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
     is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
@@ -425,22 +432,28 @@ def turn_at(a, p, b):
 
 def _dp(seg, lo, hi, tol, keep_idx, max_hop=MAX_CHORD_M, max_turn=math.pi):
     """Douglas-Peucker over seg[lo..hi]; first index wins a tie; adds kept indices. Below the tolerance the
-    farthest point still splits when it is at least CURVE_GUARD_FLOOR of it off the chord and the path turns there
-    by more than max_turn (radians), and otherwise the middle point does when the chord is longer than
-    MAX_CHORD_M or max_hop."""
+    farthest of the points at least CURVE_GUARD_FLOOR of it off the chord where the path turns by more than
+    max_turn (radians) still splits (every such point qualifies, not only the farthest point), and otherwise the
+    middle point does when the chord is longer than MAX_CHORD_M or max_hop."""
     if hi - lo < 2:
         return
     xy = window_xy(seg, lo, hi)
     a, b = xy[lo], xy[hi]
     best, best_i = -1.0, None
+    corner, corner_i = -1.0, None
     for i in range(lo + 1, hi):
         d = point_segment_distance(xy[i], a, b)
         if d > best:
             best, best_i = d, i
-    if best <= tol and not (best > tol * CURVE_GUARD_FLOOR and turn_at(a, xy[best_i], b) > max_turn):
-        # A chord the tiles would not draw, or longer than the level's hop, splits at the stretch's middle point.
-        chord = haversine_m(seg[lo], seg[hi])
-        best_i = (lo + hi) // 2 if chord > MAX_CHORD_M or chord > max_hop else None
+        if d > corner and d > tol * CURVE_GUARD_FLOOR and turn_at(a, xy[i], b) > max_turn:
+            corner, corner_i = d, i
+    if best <= tol:
+        if corner_i is not None:
+            best_i = corner_i
+        else:
+            # A chord the tiles would not draw, or longer than the level's hop, splits at the stretch's middle point.
+            chord = haversine_m(seg[lo], seg[hi])
+            best_i = (lo + hi) // 2 if chord > MAX_CHORD_M or chord > max_hop else None
     if best_i is not None:
         keep_idx.add(best_i)
         _dp(seg, lo, best_i, tol, keep_idx, max_hop, max_turn)
