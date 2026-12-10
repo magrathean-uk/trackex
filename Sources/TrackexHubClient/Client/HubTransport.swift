@@ -23,6 +23,7 @@ struct HubTransportResponse: Sendable {
 struct HubTransport: Sendable {
     let tlsPin: String
     let requestTimeout: TimeInterval
+    var requests: HubRequests?
 
     /// Sends `request` only over a connection whose leaf certificate matches `tlsPin`.
     /// Throws `HubError.pinMismatch` (nothing was sent), `HubError.unreachable` or `CancellationError`; the
@@ -47,7 +48,11 @@ struct HubTransport: Sendable {
         let delegate = PinnedSessionDelegate(
             tlsPin: tlsPin, host: host, port: url.port ?? 443, onVerified: { reach?.markReached() })
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
+        defer {
+            requests?.remove(session)
+            session.invalidateAndCancel()
+        }
+        try requests?.add(session)
         var request = request
         request.timeoutInterval = requestTimeout
         request.httpShouldHandleCookies = false
@@ -82,6 +87,33 @@ struct HubTransport: Sendable {
     /// Lowercase hex SHA-256 of a certificate's DER bytes, the form of `tls_pin`.
     static func fingerprint(_ certificate: SecCertificate) -> String {
         SHA256.hash(data: SecCertificateCopyData(certificate) as Data).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// The URLSessions of one hub client, cancellable as a group when that client is retired.
+final class HubRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sessions: Set<URLSession> = []
+    private var stopped = false
+
+    func add(_ session: URLSession) throws {
+        try lock.withLock {
+            guard !stopped else { throw CancellationError() }
+            sessions.insert(session)
+        }
+    }
+
+    func remove(_ session: URLSession) {
+        _ = lock.withLock { sessions.remove(session) }
+    }
+
+    func stop() {
+        let active = lock.withLock {
+            stopped = true
+            defer { sessions = [] }
+            return sessions
+        }
+        for session in active { session.invalidateAndCancel() }
     }
 }
 

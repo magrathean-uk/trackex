@@ -108,6 +108,7 @@ public actor PhoneWatchReceiver {
     /// arrival order until `finishInbox`. A failure is recorded and the next delivery is handled.
     /// `zonesAsOf` is as for `launch`.
     public func run(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async {
+        guard !Task.isCancelled else { return }
         do {
             try await launch(zones: zones, zonesAsOf: zonesAsOf)
         } catch {
@@ -115,6 +116,7 @@ public actor PhoneWatchReceiver {
                                 "error": .string("\(error)")])
         }
         for await inbound in inbox {
+            guard !Task.isCancelled else { return }
             switch inbound {
             case .batch(let body):
                 do {

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Find the symptom, then follow the fix. For each hub command, the prefix depends on how you installed the hub: none for pipx, `sudo` for Debian, `docker compose exec hub` for Docker, and the path inside the app for the Mac app ([cli.md](../hub/cli.md#how-commands-find-the-config)). The examples show the bare command.
+For each hub command, the prefix depends on how you installed the hub: none for pipx, `sudo` for Debian, `docker compose exec hub` for Docker, and the path inside the app for the Mac app ([cli.md](../hub/cli.md#how-commands-find-the-config)). The examples show the bare command.
 
 If nothing here helps, ask for help ([SUPPORT.md](../../SUPPORT.md)) and say what you tried. Never attach coordinates, location history, hub databases or backups, pairing codes, certificate keys or screenshots of the map.
 
@@ -75,7 +75,7 @@ Pair Again, and **Unpair** on the same page, remove the pairing from the phone o
 
 ## The Map or Days is empty
 
-- **Your first recorded day will appear here.** Nothing is recorded or uploaded yet. Check **Settings** says **Recording**, and see [Nothing uploads](#nothing-uploads).
+- **No recorded days yet.** Nothing is recorded or uploaded yet. Check **Settings** says **Recording**, and see [Nothing uploads](#nothing-uploads).
 - **Showing saved history**, **Showing saved days**, **Offline: showing cached history**. The phone is showing its saved copy because it cannot reach the hub. Fix the connection.
 - **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)). Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)).
 - **Map history could not be loaded.** Choose **Try Again**.

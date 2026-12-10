@@ -72,6 +72,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     }
 
     struct State {
+        var stopped = false
         var memory: [RouteTileKey: Entry] = [:]
         var bytes = 0
         var tick: UInt64 = 0
@@ -297,6 +298,18 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     }
 
     /// Drops every tile in memory and on disk; loads already running write nothing back.
+    let diskWrites = NSLock()
+
+    /// Waits for any disk write to finish and prevents late downloads writing into a fresh store's cache.
+    public func stop() {
+        diskWrites.withLock {
+            state.withLock { state in
+                state.stopped = true
+                state.queue.removeAll()
+            }
+        }
+    }
+
     public func clear() {
         // Memory first, under the lock, so no draw finds a dropped tile while the files go.
         state.withLock { state in

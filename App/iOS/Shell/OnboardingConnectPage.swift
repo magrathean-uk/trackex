@@ -78,7 +78,6 @@ struct OnboardingConnectPage: View {
     private var scanPage: some View {
         OnboardingPage(
             symbol: "qrcode.viewfinder", title: "Connect to your hub",
-            message: "Point the camera at the invitation shown on your hub.",
             primary: scanPrimary, secondary: later) {
                 if pasting {
                     invitationField
@@ -87,10 +86,8 @@ struct OnboardingConnectPage: View {
                     }
                 } else {
                     finder
-                    if scanning {
-                        Text(scanIgnoredOther
-                            ? "That is not a Trackex invitation. Keep the camera on the QR code from your hub."
-                            : "Hold the QR code inside the frame.")
+                    if scanning, scanIgnoredOther {
+                        Text("That is not a Trackex invitation.")
                             .font(MagraType.footnote)
                             .foregroundStyle(MagraColor.text2)
                             .fixedSize(horizontal: false, vertical: true)
@@ -169,7 +166,7 @@ struct OnboardingConnectPage: View {
                         scanning = false
                     }
                 )
-                .accessibilityLabel("Camera, looking for the invitation QR code")
+                .accessibilityLabel("QR code scanner")
             } else {
                 Image(systemName: "qrcode.viewfinder")
                     .font(TrackexType.heroSymbol)
@@ -267,7 +264,7 @@ extension OnboardingConnectPage {
         let summary = InvitationSummary(invitation)
         return OnboardingPage(
             symbol: "link", title: "Confirm your hub",
-            message: "Compare the host and the start of its certificate fingerprint with your hub.",
+            message: "Check that the host and fingerprint match your hub.",
             primary: OnboardingAction("Pair with This Hub") { await pair(invitation) },
             secondary: later,
             back: .action {
@@ -340,7 +337,7 @@ extension OnboardingConnectPage {
     private var expiredPage: some View {
         OnboardingPage(
             symbol: "clock", title: "Invitation expired",
-            message: "Create a new invitation on your hub and scan its QR code.",
+            message: "Create a new one on your hub.",
             primary: OnboardingAction("Scan New Invitation") {
                 _ = inputTurn.next()
                 text = ""
@@ -354,8 +351,7 @@ extension OnboardingConnectPage {
         let summary = pairedSummary
         return OnboardingPage(
             symbol: "checkmark.circle.fill", title: "Already paired",
-            message: summary.map { "This iPhone is paired with \($0.host). Continue to check the connection." }
-                ?? "This iPhone is paired with your hub. Continue to check the connection.",
+            message: summary.map { "Paired with \($0.host)." },
             primary: OnboardingAction("Continue", perform: onContinue)) {
                 if let summary {
                     OnboardingFactGroup {

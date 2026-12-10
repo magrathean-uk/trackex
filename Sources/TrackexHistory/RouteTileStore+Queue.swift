@@ -70,6 +70,7 @@ extension RouteTileStore {
         _ keys: [RouteTileKey], probe: Bool, now: Date
     ) -> (excess: [RouteTileKey], queued: [RouteTileKey: UInt64]) {
         state.withLock { state in
+            guard !state.stopped else { return ([], [:]) }
             Self.markProbe(keys, probe: probe, &state)
             var queued: [RouteTileKey: UInt64] = [:]
             for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {

@@ -36,14 +36,16 @@ struct TrackingCard: View {
                     .accessibilityHidden(true)
                 MagraStatus(title, tone: tone)
             }
-            Text(explanation)
-                .font(MagraType.body)
-                .foregroundStyle(MagraColor.text2)
+            if let explanation {
+                Text(explanation)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.text2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(explanation)")
+        .accessibilityLabel(explanation.map { "\(title), \($0)" } ?? title)
         .accessibilityIdentifier(isStopped ? "settings.stopCause" : "settings.state")
     }
 
@@ -100,12 +102,12 @@ struct TrackingCard: View {
         }
     }
 
-    private var explanation: String {
+    private var explanation: String? {
         switch state {
-        case .recording: "Location tracking is on."
+        case .recording: nil
         case .sleeping: "Recording resumes when you leave."
         case .restoring: TrackingCardText.restoring
-        case .checking: "Reading the phone's tracking state."
+        case .checking: nil
         case let .stopped(cause): cause.message
         case .sample: DemoText.detail
         }
@@ -170,13 +172,14 @@ struct SettingsRow: View {
     var spoken: String?
     /// Opens outside the app (Safari), so the trailing mark is an outward arrow, not a push chevron.
     var external = false
+    var role: ButtonRole?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             HStack(spacing: MagraSpace.m) {
                 SettingsTile(symbol: symbol, tint: symbolTint)
-                SettingsRowText(title: title) { valueText }
+                SettingsRowText(title: title, titleTint: role == .destructive ? MagraColor.danger : nil) { valueText }
                 Group {
                     if external { Image(systemName: "arrow.up.right") } else { Image(magra: .chevronRight) }
                 }
@@ -245,6 +248,7 @@ struct SettingsReading: View {
 /// truncated or scaled to fit (DESIGN.md, "Settings").
 struct SettingsRowText<Value: View>: View {
     let title: String
+    var titleTint: Color?
     @ViewBuilder let value: Value
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -279,7 +283,7 @@ struct SettingsRowText<Value: View>: View {
     }
 
     private var titleText: Text {
-        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
+        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(titleTint ?? MagraColor.text)
     }
 }
 

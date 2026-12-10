@@ -195,7 +195,9 @@ enum LaunchLocation {
         guard prepared == nil else { return }
         let source = makeSource()
         let authorization = source.authorization()
-        let capture = captures(authorization: authorization, sampleData: defaults.bool(forKey: DemoMode.key))
+        // A reset holds recording until onboarding finishes, even when Location is still granted.
+        let held = ShellRouter.recordingHeld(defaults)
+        let capture = !held && captures(authorization: authorization, sampleData: defaults.bool(forKey: DemoMode.key))
             ? EarlyLocationCapture(source: source, sessions: authorization == .always) : nil
         prepared = (source, capture)
     }

@@ -9,7 +9,14 @@ import TrackexHubClient
 /// send G back to onboarding: `pairingLoss` says why, for a card or sheet over the cached map.
 @MainActor @Observable
 final class ShellRouter {
-    static let finishedKey = "shell.onboardingFinished"
+    nonisolated static let finishedKey = "shell.onboardingFinished"
+    nonisolated static let resetRecordingHoldKey = "shell.holdRecordingAfterReset"
+
+    nonisolated static func recordingHeld(_ defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: resetRecordingHoldKey) && !defaults.bool(forKey: finishedKey)
+    }
+
+    var recordingHeld: Bool { Self.recordingHeld(defaults) }
     /// The pin of the paired hub whose certificate no longer matched; cleared by a successful call.
     static let certificateChangedKey = "shell.certificateChangedPin"
     /// Set once the app has opened on the Map tab after first run. Build 13 finished first run without it, so an
@@ -102,6 +109,7 @@ final class ShellRouter {
 
     func finishOnboarding() {
         defaults.set(true, forKey: Self.finishedKey)
+        defaults.removeObject(forKey: Self.resetRecordingHoldKey)
         clearSavedOnboarding()
         landOnMap()
         onboardingFinished = true

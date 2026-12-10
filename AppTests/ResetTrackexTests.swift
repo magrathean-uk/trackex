@@ -1,0 +1,175 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexHubClient
+import TrackexStore
+import TrackexTracking
+import TrackexWatchSync
+@testable import Trackex
+
+@Suite @MainActor struct ResetTrackexTests {
+    private struct EndAssembly: Error {}
+
+    @Test func normalLaunchDoesNotErase() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = ResetMarker(url: directory.appendingPathComponent("reset.json"))
+        let history = directory.appendingPathComponent("history.sqlite")
+        do { _ = try PhoneStore(path: history.path) }
+        let assembled = Mutex(false)
+        let launcher = ShellLauncher(
+            openStore: { _ in
+                #expect(FileManager.default.fileExists(atPath: history.path))
+                return try PhoneStore(path: history.path)
+            },
+            assemble: { _ in
+                assembled.withLock { $0 = true }
+                throw EndAssembly()
+            },
+            marker: marker,
+            makeReset: { _, _, _ in
+                Issue.record("A launch with no marker created an eraser")
+                return ResetTrackex(marker: marker, request: WatchErase()) { _ in nil }
+            })
+
+        launcher.start(reason: .user)
+        await launcher.opening?.value
+
+        #expect(assembled.withLock { $0 })
+        #expect(launcher.reset == nil)
+        #expect(try marker.pending() == nil)
+    }
+
+    @Test(arguments: [false, true]) func launchResumesAMarkerBeforeOpeningHistory(damaged: Bool) async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = ResetMarker(url: directory.appendingPathComponent("reset.json"))
+        let history = directory.appendingPathComponent("history.sqlite")
+        do { _ = try PhoneStore(path: history.path) }
+        let original = WatchErase()
+        if damaged {
+            try Data("{".utf8).write(to: marker.url)
+        } else {
+            try marker.save(original)
+        }
+        let assembled = Mutex(false)
+        let launcher = ShellLauncher(
+            openStore: { _ in
+                #expect(!FileManager.default.fileExists(atPath: marker.url.path))
+                #expect(!FileManager.default.fileExists(atPath: history.path))
+                return try PhoneStore(path: history.path)
+            },
+            assemble: { _ in
+                assembled.withLock { $0 = true }
+                throw EndAssembly()
+            },
+            marker: marker,
+            makeReset: { model, marker, request in
+                #expect(model == nil)
+                #expect((request.id == original.id) == !damaged)
+                return ResetTrackex(marker: marker, request: request) { step in
+                    if step == .stopTracking {
+                        #expect(try marker.pending() == request, "the marker was rewritten before erasing")
+                    }
+                    if step == .eraseFiles { try FileManager.default.removeItem(at: history) }
+                    return step == .eraseWatch ? .noWatch : nil
+                }
+            })
+
+        launcher.start(reason: .user)
+        guard case .erasing = launcher.reset else {
+            Issue.record("The launch did not resume the reset")
+            return
+        }
+        launcher.build()
+        #expect(launcher.opening == nil)
+        #expect(await launcher.ready() == nil)
+        #expect(await LaunchMigrationTests.eventually { assembled.withLock { $0 } })
+        #expect(launcher.reset == nil)
+        #expect(try marker.pending() == nil)
+    }
+
+    @Test func anUnwritableMarkerStopsBeforeErasure() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let history = directory.appendingPathComponent("history.sqlite")
+        try Data([1]).write(to: history)
+        let marker = ResetMarker(url: history.appendingPathComponent("reset.json"))
+        let reset = ResetTrackex(marker: marker, request: WatchErase()) { step in
+            Issue.record("Ran \(step) without saving a marker")
+            if step == .eraseFiles { try FileManager.default.removeItem(at: history) }
+            return nil
+        }
+
+        #expect(await reset.run().failed == [.saveRequest])
+        #expect(try Data(contentsOf: history) == Data([1]))
+    }
+
+    @Test func aWatchRefusalKeepsTheCommandPendingAndAllowsTheResetToFinish() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = ResetMarker(url: directory.appendingPathComponent("reset.json"))
+        let journalFile = directory.appendingPathComponent("watch-erase.json")
+        let journal = WatchEraseJournal(url: journalFile)
+        let request = WatchErase()
+        let delivery = WatchEraseDelivery(queue: journal.queue) { command in
+            #expect(journal.pending() == command)
+            return nil
+        }
+        let reset = ResetTrackex(marker: marker, request: request) { step in
+            if step == .eraseWatch { return try await delivery.send(request) }
+            return nil
+        }
+
+        let result = await reset.run()
+        #expect(result.failed.isEmpty)
+        #expect(result.watch == .queued)
+        #expect(try marker.pending() == nil)
+
+        let reloaded = WatchEraseJournal(url: journalFile)
+        #expect(reloaded.pending() == request)
+        #expect(!reloaded.allowsTraffic(sentAt: Date()))
+        let receipt = WatchErase.Receipt(id: request.id)
+        try reloaded.acknowledge(receipt)
+        #expect(reloaded.completed(request))
+        #expect(reloaded.pending() == nil)
+        #expect(!reloaded.allowsTraffic(sentAt: receipt.erasedAt.addingTimeInterval(-1)))
+        #expect(!reloaded.allowsTraffic(sentAt: nil))
+        #expect(reloaded.allowsTraffic(sentAt: receipt.erasedAt.addingTimeInterval(1)))
+    }
+
+    @Test func restoredZonesCannotStartTheEngineBeforeOnboardingFinishes() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let suite = "reset-tests-\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: ShellRouter.resetRecordingHoldKey)
+        let router = ShellRouter(hub: HubClient(secureStore: InMemorySecureItemStore()), defaults: defaults)
+        let store = try PhoneStore.inMemory()
+        let location = EarlySource()
+        nonisolated(unsafe) let recordingDefaults = defaults
+        let engine = PhoneTrackingEngine(
+            source: location, sink: store.pointSink, zones: store.zoneStore, diagnostics: SilentLog(),
+            state: FileEngineStateStore(url: directory.appendingPathComponent("engine.json")),
+            zonesSettled: { !ShellRouter.recordingHeld(recordingDefaults) })
+        engine.start(launch: .location)
+        engine.recover(.foreground)
+        #expect(router.recordingHeld)
+        #expect(location.subscriptions == 0)
+
+        router.finishOnboarding()
+        engine.start(launch: .user)
+        #expect(!router.recordingHeld)
+        #expect(location.subscriptions == 1)
+        engine.stop()
+        await engine.finished()
+    }
+
+    @Test func confirmationNamesWaitingPointsAndExplainsZoneRestoration() {
+        #expect(ResetConfirmation.message(waitingPoints: 0).contains("Other devices running Trackex can write their zones back"))
+        #expect(!ResetConfirmation.message(waitingPoints: 0).contains("waiting to reach your hub"))
+        #expect(ResetConfirmation.message(waitingPoints: 1).contains("1 point is still waiting"))
+        #expect(ResetConfirmation.message(waitingPoints: 42).contains("42 points are still waiting"))
+    }
+}

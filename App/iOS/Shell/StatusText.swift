@@ -123,7 +123,7 @@ struct StatusHeadline: Equatable {
         if !trackingKnown { return StatusHeadline(checking, "Checking tracking", "Checking", .neutral, .unknown) }
         // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
         if history == nil { return StatusHeadline(checking, "Nothing waiting to upload", "Checking", .neutral, .unknown) }
-        return StatusHeadline("checkmark.circle.fill", "Nothing waiting to upload from this iPhone", "Up to date", .ok, .ok)
+        return StatusHeadline("checkmark.circle.fill", "Up to date", "Up to date", .ok, .ok)
     }
 
     /// The short word while a saved copy shows: offline, catching up, or a pairing to redo.
@@ -163,7 +163,6 @@ enum SyncText {
 
     /// The headline while the watch holds points this phone has not saved, and the Upload details note.
     static let watchWaiting = "Points waiting from the watch"
-    static let watchWaitingNote = "The watch has points this iPhone has not saved yet."
 
     /// Shown under the headline when tracking cannot start because Location was never answered.
     static let notSetUp = "Location is not set up"
@@ -215,8 +214,7 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "The hub did not accept some of what this phone sent. It stays on this phone. Send Again tries the points once more. "
-                + "Deletions the hub did not accept are not sent again."
+            return "The hub refused some uploads. They stay on this phone. Refused deletions are not sent again."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil
@@ -252,7 +250,7 @@ enum SyncText {
         guard let reasons = status?.quarantineReasons, !reasons.isEmpty else { return nil }
         return reasons.map { reason in
             switch reason {
-            case "input_recovery_unproved": "Waiting for proof that the Hub can accept this upload"
+            case "input_recovery_unproved": "Waiting for the hub to prove it can accept this upload"
             case "history_recovery_changed": "Hub history changed before the request could be verified"
             default: reason
             }
@@ -269,10 +267,6 @@ enum SyncText {
     static func sendAgainLabel(_ status: OutboxStatus?) -> String {
         guard let status, status.quarantinedPoints > 0 else { return "Send the unsent uploads again" }
         return "Send \(points(status.quarantinedPoints)) again"
-    }
-
-    static func deletionsNote(_ status: OutboxStatus?) -> String? {
-        (status?.pendingDeletions ?? 0) > 0 ? "A deletion shows as pending until the hub confirms it." : nil
     }
 
     static func mapNote(history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
@@ -324,9 +318,9 @@ enum SettingsText {
         guard case let .paired(credential)? = pairing else { return nil }
         let until = credential.expiresAt.formatted(date: .abbreviated, time: .omitted)
         if credential.atMaxLifetime {
-            return "This pairing has reached its longest life and ends on \(until). Pair again before then."
+            return "Ends on \(until). Pair again before then."
         }
-        return "Stays paired while you use it; renews by itself. Current term ends \(until)."
+        return "Renews while in use. Current term ends \(until)."
     }
 
     /// The hub address with break opportunities after its separators only, so it never wraps inside a number.

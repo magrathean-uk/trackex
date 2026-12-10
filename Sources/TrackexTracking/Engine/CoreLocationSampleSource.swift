@@ -65,6 +65,14 @@ public struct CoreLocationSampleSource: LocationSampleSource {
         relay.setUnheardHandler(handler)
     }
 
+    @MainActor
+    public func stop() async {
+        setAuthorizationChangeHandler(nil)
+        setUnheardEventHandler(nil)
+        monitor.stop()
+        await zoneExits.stop()
+    }
+
     static func authorization(of manager: CLLocationManager) -> LocationAuthorization {
         switch manager.authorizationStatus {
         case .notDetermined: return .notDetermined
@@ -329,6 +337,7 @@ final class CountingContinuation: Sendable {
 /// first use; creating it removes the conditions left by a process that ended during a zone sleep.
 actor CLMonitorBackend: ZoneMonitorBackend {
     private var monitor: CLMonitor?
+    private var reader: Task<Void, Never>?
 
     func open() async -> AsyncStream<ZoneConditionEvent> {
         let monitor = await CLMonitor(MonitorNames.zoneExit)
@@ -344,6 +353,7 @@ actor CLMonitorBackend: ZoneMonitorBackend {
                 } catch {}
                 continuation.finish()
             }
+            self.reader = reader
             continuation.onTermination = { _ in reader.cancel() }
         }
     }
@@ -356,6 +366,16 @@ actor CLMonitorBackend: ZoneMonitorBackend {
 
     func remove(_ identifier: String) async {
         await monitor?.remove(identifier)
+    }
+
+    func close() async {
+        reader?.cancel()
+        await reader?.value
+        reader = nil
+        if let monitor {
+            for id in await monitor.identifiers { await monitor.remove(id) }
+        }
+        monitor = nil
     }
 
     private static func state(_ state: CLMonitor.Event.State) -> ZoneConditionState {

@@ -21,4 +21,8 @@ public struct KeychainZoneVault: ZoneSnapshotVault {
     public func save(_ snapshot: ZoneSnapshot) throws {
         try items.save(snapshot.encoded(), account: Self.account)
     }
+
+    public func delete() throws {
+        try items.delete(account: Self.account)
+    }
 }

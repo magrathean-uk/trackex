@@ -59,7 +59,7 @@ struct ImportRunsSection: View {
                 Button("Undo Import") { pendingUndo = run }
                     .buttonStyle(MagraSecondaryButtonStyle())
                     .disabled(model.undoBlocked)
-                    .accessibilityHint("Asks first, then removes the points this import added.")
+                    .accessibilityHint("Removes the points this import added.")
             }
         }
         .padding(.vertical, MagraSpace.m)

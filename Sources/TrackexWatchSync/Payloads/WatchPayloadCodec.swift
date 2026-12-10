@@ -59,6 +59,22 @@ public enum WatchPayloadCodec {
         return data
     }
 
+    /// The Watch can stamp envelopes with its own clock and include a point count on a context.
+    public static func body(ofWatchTraffic dictionary: [String: Any]) throws -> Data {
+        var bodyEnvelope = dictionary
+        bodyEnvelope.removeValue(forKey: WatchErase.sentAtKey)
+        bodyEnvelope.removeValue(forKey: WatchContext.waitingPointsKey)
+        return try body(of: bodyEnvelope)
+    }
+
+    public static func watchReport(_ dictionary: [String: Any]) throws -> WatchContext {
+        var context = try decodeWatchContext(body(ofWatchTraffic: dictionary))
+        if let count = dictionary[WatchContext.waitingPointsKey] as? Int, count >= 0 {
+            context.waitingPoints = count
+        }
+        return context
+    }
+
     // MARK: Private
 
     private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {

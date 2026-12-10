@@ -12,7 +12,7 @@ extension AppModel {
     /// reply, is retried soon. Called at launch, at activation, after a background-session wake and after a
     /// flush that changed something, so a process that stays alive retries too.
     func rotateBearerIfDue() async {
-        guard rotation == nil, !changingPairing, case let .paired(credential)? = router.pairing,
+        guard !resetting, rotation == nil, !changingPairing, case let .paired(credential)? = router.pairing,
               BearerRotation(defaults: .standard).isDue(now: Date()) else { return }
         let task = Task { await rotateBearer(pin: credential.tlsPin) }
         rotation = task
@@ -21,6 +21,7 @@ extension AppModel {
     }
 
     private func rotateBearer(pin: String) async {
+        guard !resetting else { return }
         let schedule = BearerRotation(defaults: .standard)
         schedule.noteAttempt(at: Date())
         schedule.noteUnconfirmed()

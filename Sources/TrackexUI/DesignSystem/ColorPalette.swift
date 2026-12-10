@@ -34,7 +34,7 @@ public extension Color {
     static let statusPending = Color("StatusPending", bundle: .module)
     /// Tracking stopped, quarantined points, re-arm needed, destructive actions.
     static let statusError = Color("StatusError", bundle: .module)
-    /// "Nothing waiting to upload from this iPhone" and Health background import on; nowhere else.
+    /// "Up to date" and Health background import on; nowhere else.
     static let statusOK = Color("StatusOK", bundle: .module)
 
     // Speed bands, walk to fast (`TrackexRoute.speedStops`, `SpeedBand`).

@@ -92,18 +92,11 @@ struct OnboardingHealthPage: View {
     private var places: some View {
         OnboardingPage(
             symbol: "circle.dashed", title: "Places to leave out",
-            message: "Choose places such as home or work before you import. Points inside those zones are left out.",
+            message: "Nothing inside a zone, such as home or work, is recorded or imported.",
             primary: OnboardingAction(ZoneRestoreText.choosePlaces) { reviewingZones = true },
             secondary: OnboardingAction(ZoneRestoreText.startWithoutZones) {
                 model.chooseWithoutZones(startWithoutZones: true)
             }) {
-                OnboardingFactGroup {
-                    OnboardingFactRow(
-                        symbol: "circle.dashed", title: "Excluded zones",
-                        detail: "Restore your saved zones or add one on the map.")
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("zones.restoring")
                 OnboardingTextButton(ZoneRestoreText.noZonesToRestore, identifier: "zones.restoring.none") {
                     model.chooseWithoutZones(startWithoutZones: false)
                 }
@@ -114,8 +107,7 @@ struct OnboardingHealthPage: View {
     /// alone never settles (N22 fix 3), so Done is offered once at least one zone exists.
     private var zoneReview: some View {
         OnboardingPage(
-            symbol: "circle.dashed", title: "Your excluded places",
-            message: "Review the zones to use for this import.",
+            symbol: "circle.dashed", title: "Zones",
             primary: zoneList.isEmpty
                 ? OnboardingAction(ZoneRestoreText.addZone, identifier: "zones.restoring.add") { showZones = true }
                 : OnboardingAction(ZoneRestoreText.doneAddingZones, identifier: "zones.restoring.done") {
@@ -129,7 +121,7 @@ struct OnboardingHealthPage: View {
                     if zoneList.isEmpty {
                         OnboardingFactRow(
                             symbol: "circle.dashed", title: ZoneRestoreText.noZonesYet,
-                            detail: ZoneRestoreText.noZonesYetDetail, tone: .pending)
+                            detail: nil, tone: .pending)
                     } else {
                         ForEach(zoneList) { zone in
                             OnboardingFactRow(
@@ -149,19 +141,10 @@ struct OnboardingHealthPage: View {
         let running = importer.healthRunning
         return OnboardingPage(
             symbol: "heart.fill", title: "Import from Health",
-            message: "Add workout routes you already have in Apple Health to your map.",
             primary: OnboardingAction(primaryTitle(running: running, asked: importer.healthAsked)) {
                 if importer.healthRunning { await onContinue() } else { await allow(importer) }
             },
             secondary: OnboardingAction("Skip for Now", perform: onContinue)) {
-                OnboardingFactGroup {
-                    OnboardingFactRow(
-                        symbol: "heart.fill", title: "Workout routes",
-                        detail: "Choose which Health data Trackex can read.")
-                    OnboardingFactRow(
-                        symbol: "circle.dashed", title: "Excluded places stay hidden",
-                        detail: "Zone exclusions also apply to imported routes.")
-                }
                 HealthOfferContent(model: importer, compact: true)
                 if let startNote {
                     Text(startNote).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
@@ -190,7 +173,7 @@ struct OnboardingHealthPage: View {
         if started {
             await onContinue()
         } else if importer.healthNote == nil, importer.errors.isEmpty {
-            startNote = "Health did not start. Try again, or skip for now."
+            startNote = "The Health import did not start."
         }
     }
 }

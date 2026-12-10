@@ -86,7 +86,7 @@ import UniformTypeIdentifiers
         let services = info["NSBonjourServices"] as? [String] ?? []
         let purpose = try #require(info["NSLocalNetworkUsageDescription"] as? String)
         if !services.isEmpty {
-            #expect(purpose.contains("looks for the hub on the network"))
+            #expect(purpose.contains("local network") && purpose.contains("looks for it"), "the string discloses the browse")
             #expect(!purpose.contains("does not look"))
         }
     }

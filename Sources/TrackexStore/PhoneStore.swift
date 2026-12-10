@@ -117,6 +117,9 @@ public final class PhoneStore: Sendable {
         try PhoneStore(writer: DatabaseQueue(), clock: clock, zoneFilter: ZoneFilter(), fault: nil)
     }
 
+    /// Closes the SQLite connection even if a view or an old service still holds the store.
+    public func close() throws { try writer.close() }
+
     init(
         writer: DatabaseQueue, clock: @escaping @Sendable () -> Date, zoneFilter: any ZoneFiltering,
         fault: (@Sendable (StoreStep) throws -> Void)?, migrationCommit: (@Sendable (Int) throws -> Void)? = nil

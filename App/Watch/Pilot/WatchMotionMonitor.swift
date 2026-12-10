@@ -40,4 +40,10 @@ final class WatchMotionMonitor {
     func clearMoving() {
         lastMovingAt = nil
     }
+
+    func stop() {
+        started = false
+        manager.stopActivityUpdates()
+        clearMoving()
+    }
 }

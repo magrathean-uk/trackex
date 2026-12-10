@@ -70,6 +70,11 @@ struct OnboardingFlowState: Sendable, Equatable {
             page = .loading
             return
         }
+        // A reset saves Welcome explicitly. iOS keeps its Location answer across the reset.
+        if saved?.page == .welcome, !facts.paired {
+            page = .welcome
+            return
+        }
         let start = max(saved?.page.rawValue ?? 1, Self.floor(facts).rawValue)
         page = Self.capped(OnboardingPageID(rawValue: start) ?? .welcome, facts: facts)
         if page == .health, !showsHealthPage { page = .loading }

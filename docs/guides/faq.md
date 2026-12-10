@@ -83,7 +83,7 @@ Apple Health workout routes and GPX files ([import-and-export.md](import-and-exp
 A day at a time as GPX 1.1. The hub's database is yours too: `trackex-hub backup` writes a standard SQLite file.
 
 **How do I delete a day, or everything?**
-[import-and-export.md](import-and-export.md#delete-a-day) and [delete everything](import-and-export.md#delete-everything).
+See [delete a day](import-and-export.md#delete-a-day), [reset the iPhone and Watch apps](import-and-export.md#reset-trackex) and [delete everything](import-and-export.md#delete-everything).
 
 **Does the sample data record or upload anything?**
 No ([sample-data.md](sample-data.md)).

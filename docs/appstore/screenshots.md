@@ -8,13 +8,13 @@ Order is the storefront order; the map comes first.
 
 | # | File stem | Screen | Caption (en-GB) |
 |---|---|---|---|
-| 1 | `appstore-01-map` | Map tab, all-time map in speed colours | Everywhere you have been / Every day on one map, coloured by speed |
-| 2 | `appstore-02-map-area` | The same map with downtown dragged to the middle, then two double taps (Willow Glen to Japantown) | Zoom into any area / Routes stay drawn from street to country |
-| 3 | `appstore-03-days` | Days tab, newest first | Every day, newest first / Distance and time for each day |
-| 4 | `appstore-04-day` | The second newest day (walk, run and bike) | One day's route / Where you went and how fast |
-| 5 | `appstore-05-day-details` | Day details: readings and speed chart | The day in numbers / Distance, time and a speed chart |
-| 6 | `appstore-06-settings` | Settings while sample data is on | No account / Your history goes to your own hub |
-| 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Try it with sample data / Look around before you set up a hub |
+| 1 | `appstore-01-map` | Map tab, all-time map in speed colours | All-time map / Coloured by speed |
+| 2 | `appstore-02-map-area` | The same map with downtown dragged to the middle, then two double taps (Willow Glen to Japantown) | Street to country / Routes stay drawn at every zoom |
+| 3 | `appstore-03-days` | Days tab, newest first | Days / Distance and time for each day |
+| 4 | `appstore-04-day` | The second newest day (walk, run and bike) | One day / Route and speed |
+| 5 | `appstore-05-day-details` | Day details: readings and speed chart | Day details / Distance, time and a speed chart |
+| 6 | `appstore-06-settings` | Settings while sample data is on | No account / History goes to your own hub |
+| 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Sample data / Try it without a hub |
 | W1 | `appstore-watch-01-status` | Watch status screen while tracking (debug-only launch flag `-trackex-design-watch-tracking`) | none (unframed) |
 
 Captions live in `tools/appstore/copy.json`; change them there.

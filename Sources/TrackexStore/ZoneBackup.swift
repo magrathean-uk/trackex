@@ -64,6 +64,7 @@ public final class ZoneBackup: @unchecked Sendable {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var settledHandlers: [@Sendable () -> Void] = []
     private var retry: Task<Void, Never>?
+    private var stopped = false
 
     /// - Parameter noZonesConfirmed: whether the owner chose "Start without zones", "No zones to restore" or
     ///   "Done adding zones" (persisted by the caller).
@@ -90,7 +91,7 @@ public final class ZoneBackup: @unchecked Sendable {
     public func waitUntilSettled() async {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let ready = lock.withLock {
-                if isSettled { return true }
+                if isSettled || stopped { return true }
                 waiters.append(continuation)
                 return false
             }
@@ -101,6 +102,7 @@ public final class ZoneBackup: @unchecked Sendable {
     /// Runs `handler` once when the zones become settled (at once when they already are).
     public func onSettled(_ handler: @escaping @Sendable () -> Void) {
         let now = lock.withLock {
+            if stopped { return false }
             if isSettled { return true }
             settledHandlers.append(handler)
             return false
@@ -119,11 +121,27 @@ public final class ZoneBackup: @unchecked Sendable {
 
     public func detach() { store.zoneEditHook.install(nil) }
 
+    /// Drains the current Keychain operation and prevents the retired backup from saving again.
+    public func stop() {
+        detach()
+        serially {
+            let released = lock.withLock {
+                stopped = true
+                retry?.cancel()
+                retry = nil
+                settledHandlers = []
+                defer { waiters = [] }
+                return waiters
+            }
+            released.forEach { $0.resume() }
+        }
+    }
+
     /// Read, merge, write the item, then apply locally in a short transaction. Safe to call at any time and from
     /// any thread; waits for an edit in progress and returns the new status.
     @discardableResult
     public func sync() -> Status {
-        serially { syncNow() }
+        serially { if !stopped { syncNow() } }
         return status
     }
 
@@ -131,6 +149,7 @@ public final class ZoneBackup: @unchecked Sendable {
     /// caller persisted it).
     public func noZonesChosen() {
         serially {
+            guard !stopped else { return }
             if let local = try? store.zoneStore.snapshot() { refresh(local, adopted: false) }
         }
     }
@@ -147,6 +166,7 @@ public final class ZoneBackup: @unchecked Sendable {
             }
         }
         lock.withLock {
+            guard !stopped else { task.cancel(); return }
             retry?.cancel()
             retry = task
         }
@@ -157,6 +177,7 @@ public final class ZoneBackup: @unchecked Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             queue.async {
                 do {
+                    guard !self.stopped else { throw CancellationError() }
                     try self.editNow(change)
                     continuation.resume()
                 } catch {

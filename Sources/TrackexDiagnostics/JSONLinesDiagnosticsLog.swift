@@ -29,9 +29,13 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
         let identity = identity
         let limits = DiagnosticsFileWriter.Limits(maxBytes: maxBytes, maxRotatedFiles: maxRotatedFiles)
         writer.enqueue { state in
+            guard !state.stopped else { return }
             state.append(DiagnosticsLine.encode(event, identity: identity), limits: limits)
         }
     }
+
+    /// Retires the writers for this directory before removing it. The next log opens a fresh writer.
+    public func stopWriting() { writer.stop() }
 
     /// Waits until every event recorded so far is on disk.
     public func flush() {
@@ -62,8 +66,9 @@ public final class JSONLinesDiagnosticsLog: DiagnosticsLog {
     public func exportFile(into exportDirectory: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let name = "trackex-diagnostics-\(identity.device.rawValue)-\(identity.buildNumber)-\(identity.commit).jsonl"
         let target = exportDirectory.appendingPathComponent(DiagnosticsLine.safeFileName(name))
-        try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
         return try writer.sync { state in
+            guard !state.stopped else { throw CancellationError() }
+            try FileManager.default.createDirectory(at: exportDirectory, withIntermediateDirectories: true)
             state.synchronize()
             var data = Data()
             for file in state.files(maxRotatedFiles: maxRotatedFiles) {
@@ -161,10 +166,21 @@ final class DiagnosticsFileWriter: @unchecked Sendable {
         try queue.sync { try work(&state) }
     }
 
+    func stop() {
+        Self.registry.withLock { writers in
+            let path = sync { state in
+                state.stop()
+                return state.directory.path
+            }
+            if writers[path] === self { writers[path] = nil }
+        }
+    }
+
     struct State {
         let directory: URL
         private var handle: FileHandle?
         private var size = 0
+        private(set) var stopped = false
 
         init(directory: URL) {
             self.directory = directory
@@ -199,6 +215,11 @@ final class DiagnosticsFileWriter: @unchecked Sendable {
 
         mutating func synchronize() {
             try? handle?.synchronize()
+        }
+
+        mutating func stop() {
+            stopped = true
+            close()
         }
 
         private mutating func openIfNeeded() -> FileHandle? {

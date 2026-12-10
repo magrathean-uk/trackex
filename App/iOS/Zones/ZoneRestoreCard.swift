@@ -50,9 +50,7 @@ struct ZoneRestoreCard: View {
 /// The words of the restoring state, shared by Home, onboarding, Import and Diagnostics.
 enum ZoneRestoreText {
     static let title = "Restoring zones"
-    static let detail = "trackex is waiting for your zones from iCloud Keychain, so nothing inside them is recorded. "
-        + "Tracking, watch zones and imports start when they arrive, when you are done adding zones, "
-        + "or when you start without them."
+    static let detail = "Waiting for your zones from iCloud Keychain. Tracking, watch zones and imports wait until then."
     static let addZones = "Add zones"
     static let doneAddingZones = "Done adding zones"
     static let startWithoutZones = "Start without zones"
@@ -63,7 +61,6 @@ enum ZoneRestoreText {
     static let addZone = "Add a zone"
     static let editZones = "Add or edit zones"
     static let noZonesYet = "No zones yet"
-    static let noZonesYetDetail = "Add one on the map, or go back to start without zones."
     static let unnamedZone = "Unnamed zone"
 
     /// A zone's radius for a review row: "150 m", "1.5 km" (at most two decimals, none when whole).

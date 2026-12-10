@@ -36,17 +36,19 @@ After you save a new zone, Trackex asks **Remove points inside this zone?** It s
 
 ## After a reinstall
 
-When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Restoring zones**, with a **Recording on hold** badge on the tab; nothing inside your zones is recorded until they are back, and the map says **Recording is on hold until your zones are set up. Settings has the details.** If they do not arrive, the card offers **Add zones**, **Done adding zones**, **Start without zones** and **No zones to restore**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
+When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Restoring zones**, with a **Recording on hold** badge on the tab; nothing inside your zones is recorded until they are back, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add zones**, **Done adding zones**, **Start without zones** and **No zones to restore**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
+
+To erase all zones and their iCloud Keychain copy along with other app data, use [Reset Trackex](import-and-export.md#reset-trackex).
 
 ## Permissions
 
 | Permission | Why | When it is asked | If you refuse |
 | --- | --- | --- | --- |
-| Location: While Using, then Always, with Precise Location | Recording where you go, in the background and with the phone locked. This is the app's purpose | First run, **Track your movement** | Settings shows **Stopped**, with the cause. **Fix** opens the iPhone's settings for Trackex |
+| Location: While Using, then Always, with Precise Location | Recording where you go, in the background and with the phone locked. This is the app's purpose | First run, **Location access** | Settings shows **Stopped**, with the cause. **Fix** opens the iPhone's settings for Trackex |
 | Camera | Scanning the pairing QR code. No image is kept | When you choose **Scan QR Code** | **Paste Invitation**, or **Choose Photo** of the code |
 | Local network | Reaching your hub on your home network | When you first pair | The phone cannot reach a hub on your LAN. Turn it on in iPhone Settings > Privacy & Security > Local Network > Trackex |
 | Health (optional) | Reading the routes of your workouts. It never writes to Health | When you choose **Allow Health and Import** | Nothing is imported from Health |
-| Notifications (optional) | A local reminder if recording stops. No notification service is used | First run, **Know if tracking stops** | You get no alert. Settings shows **Stop alerts** with the way to turn it on |
+| Notifications (optional) | A local reminder if recording stops. No notification service is used | First run, **Alert when tracking stops** | You get no alert. Settings shows **Stop alerts** with the way to turn it on |
 | Files you choose | Reading GPX files | When you choose **Choose GPX Files** | Nothing is imported |
 
 On the Apple Watch: location while the Watch records, motion to tell when you are moving, and notifications for the re-arm reminder.

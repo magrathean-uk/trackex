@@ -20,7 +20,10 @@ final class WatchTracker {
     /// Pending points that make the watch seal and send a batch without waiting for a flush.
     static let sealThreshold = 100
 
-    @ObservationIgnored let log: JSONLinesDiagnosticsLog
+    @ObservationIgnored var log: JSONLinesDiagnosticsLog
+    @ObservationIgnored var eraseTask: (UUID, Task<WatchErase.Receipt?, Never>)?
+    @ObservationIgnored var eraseCheckpoint = WatchEraseCheckpoint.load()
+    var erasing = false
     @ObservationIgnored let location = WatchLocation()
     @ObservationIgnored let motion = WatchMotionMonitor()
     @ObservationIgnored let link = WatchLink()
@@ -43,6 +46,7 @@ final class WatchTracker {
     /// the points already in the queue.
     @ObservationIgnored var chain: Task<Void, Never>?
     @ObservationIgnored var postingReArm = false
+    @ObservationIgnored var reArmNotice: Task<Void, Never>?
     @ObservationIgnored var pendingLogExports: Set<String> = []
     /// Throttles the context republish and the resends a phone context triggers (DEC-056).
     @ObservationIgnored var syncThrottle = WatchSyncThrottle()
@@ -111,8 +115,13 @@ final class WatchTracker {
     func start() {
         guard !started else { return }
         started = true
-        _ = openedQueue()
         wireCallbacks()
+        if let request = eraseCheckpoint?.pending {
+            link.activate()
+            Task { _ = await link.erase(request) }
+            return
+        }
+        _ = openedQueue()
         resume(reason: appIsActive ? "foreground" : "background")
         link.activate()
         startTicker()
@@ -168,7 +177,12 @@ final class WatchTracker {
     }
 
     func becameActive() {
+        if started, let request = eraseCheckpoint?.pending {
+            Task { _ = await link.erase(request) }
+            return
+        }
         start()
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         locationAccessChanged()
         refreshNotificationAccess()
         // A session the background launch could not start begins now that the app is in the foreground.
@@ -179,6 +193,7 @@ final class WatchTracker {
     /// The persistent queue; while it is not open, every call tries to open it again. Only the first failure
     /// of an outage is logged.
     func openedQueue() -> WatchBatchQueue? {
+        guard !erasing else { return nil }
         if let queue { return queue }
         do {
             let opened = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
@@ -207,6 +222,8 @@ final class WatchTracker {
             self?.record(.session, ["event": .string("location_error"), "error": .string(code)])
         }
         link.onContext = { [weak self] body, atLaunch in self?.receivedContext(body, atLaunch: atLaunch) }
+        link.onErase = { [weak self] request in await self?.erase(request) }
+        link.onEraseFinished = { [weak self] in self?.completeConnectivityTasksIfIdle() }
         link.onActivated = { [weak self] in self?.connectivityActivated() }
         link.onTransferFinished = { [weak self] seq, error in self?.transferFinished(seq: seq, error: error) }
         link.onPingDelivered = { [weak self] ping in self?.pingDelivered(ping) }
@@ -225,7 +242,7 @@ final class WatchTracker {
         }
     }
 
-    private func startTicker() {
+    func startTicker() {
         ticker?.cancel()
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -240,6 +257,7 @@ final class WatchTracker {
     /// a report counts), then the heartbeat is evaluated, the fix summary written when due, points a failed
     /// write left behind written again and the dead-man notification pushed forward.
     func tick(at now: Date = Date()) {
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         retryStateLoad()
         if isArmed, policy.countsActivity(reportedAt: motion.lastMovingAt, at: now) { dispatch(.moving, at: now) }
         dispatch(.tick, at: now)
@@ -250,6 +268,7 @@ final class WatchTracker {
     }
 
     func scheduleRefresh() {
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         let date = Date().addingTimeInterval(Self.refreshInterval)
         WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: date, userInfo: nil) { _ in }
     }
@@ -259,6 +278,7 @@ final class WatchTracker {
     /// The policy is changed on a copy and stored only when it changed, so a tick that changes nothing does not
     /// touch the observed snapshot.
     func dispatch(_ event: WatchTrackingPolicy.Event, at now: Date = Date(), reason: String = "policy") {
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         let before = snapshot.policy
         var updated = before
         let actions = updated.handle(event, at: now)
@@ -308,19 +328,23 @@ final class WatchTracker {
         if before != policy || !actions.isEmpty { save() }
     }
 
+}
+
+extension WatchTracker {
     /// Runs `work` after every earlier point or flush item.
     func enqueue(_ work: @escaping @MainActor (WatchTracker) async -> Void) {
+        guard !erasing else { return }
         let previous = chain
         chain = Task { [weak self] in
             await previous?.value
-            guard let self else { return }
+            guard let self, !self.erasing else { return }
             await work(self)
         }
     }
 
     func save() {
         // A state file that could not be read yet must not be written over with a fresh state.
-        guard !stateLoadPending else { return }
+        guard !erasing, !stateLoadPending else { return }
         do {
             try stateFile.save(snapshot)
         } catch {
@@ -329,6 +353,7 @@ final class WatchTracker {
     }
 
     func record(_ kind: DiagnosticsKind, _ fields: [String: DiagnosticsValue]) {
+        guard !erasing else { return }
         log.record(DiagnosticsEvent(kind: kind, fields: fields))
     }
 }

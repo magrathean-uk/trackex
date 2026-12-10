@@ -42,7 +42,7 @@ struct WatchPhoneStatus: Equatable {
     var stateWord: String {
         switch state {
         case .full: "Tracking"
-        case .zoneSleep: "In a zone, resting"
+        case .zoneSleep: "In a zone"
         case .dormant: "Armed"
         case .needsReArm: "Needs re-arming"
         case .stopped: "Stopped"
@@ -90,10 +90,9 @@ struct WatchPhoneStatus: Equatable {
     static let needsReArmLine = "The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm."
 
     /// What the watch app does, for the phone's Watch page (A5).
-    static let about = "Trackex on Apple Watch records your route when you leave this iPhone behind and hands the "
-        + "points over when they are back together."
+    static let about = "The watch records when you leave this iPhone behind."
 
-    static let noContact = "Not heard from the watch yet. \(about) Open Trackex on the watch once to connect it."
+    static let noContact = "Not heard from the watch yet. Open Trackex on the watch once to connect it."
 
     static let unheardLine = "Not heard from the watch lately. It may not be tracking."
 

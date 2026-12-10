@@ -138,6 +138,14 @@ final class ImportModel {
         fileTask?.cancel()
     }
 
+    func stop() async {
+        _ = previews.cancelHealth()
+        cancelFilePreview()
+        fileTask?.cancel()
+        await fileTask?.value
+        UIApplication.shared.isIdleTimerDisabled = false
+    }
+
     /// Onboarding: asks once, then previews the Health import.
     func allowHealthAndImport() async {
         guard !refusedForSample(), !healthBlocked, await zonesReady() else { return }
@@ -185,7 +193,7 @@ final class ImportModel {
         let busy = healthRunning || fileRunning
         guard let plan = previews.takeHealth(blocked: busy) else {
             if busy, previews.health != nil {
-                healthNote = "Another import is in progress. Tap Import again when it has finished."
+                healthNote = "Another import is in progress."
             }
             return
         }
@@ -205,6 +213,7 @@ final class ImportModel {
 
     /// Sample data (item 12G): every import entry refuses, before anything is read or written.
     private func refusedForSample() -> Bool {
+        if runtime.stopped { return true }
         guard runtime.sampleOn else { return false }
         errors = [Self.sampleError]
         return true
@@ -233,6 +242,7 @@ final class ImportModel {
             confirmation.confirm()
             Task { await coordinator.registerBackgroundDelivery() }
         }
+        guard !runtime.stopped else { return }
         switch outcome {
         case let .imported(r) where r.cancelled:
             // A run that started reports through `apply`; this one was stopped before reading anything.
@@ -330,19 +340,6 @@ extension ImportModel {
         }
     }
 
-    /// What the run's stop means for the files: which went in, and which were not started.
-    private static func stopNote(_ result: GPXQueueResult, file: String) -> String? {
-        let n = result.notStarted
-        let rest = n == 0 ? "" : " \(n) later file\(n == 1 ? " was" : "s were") not started."
-        let done = result.imported.isEmpty ? "" : " Imported in full: \(result.imported.joined(separator: ", "))."
-        switch result.stop {
-        case .cancelled?: return n == 0 ? nil : "Cancelled:\(rest)\(done)"
-        case .failed?: return "\(file) could not be imported.\(rest)\(done)"
-        case .stale?: return "Zones or deletions changed since the preview. Check the new counts and import again.\(done)"
-        default: return nil
-        }
-    }
-
     /// Shows `stale` again, previewed under the zones and deletions in force now, for a second Import.
     private func previewAgain(_ stale: [GPXImportPlan], previewer: any ImportPreviewing) {
         previews.refreshFiles(
@@ -385,7 +382,7 @@ extension ImportModel {
                         + "Importing the file again adds the rest."
                 } else if s.rulesChanged {
                     line.cancelledNote = "Stopped: \(s.tracksImported) of \(s.tracks) tracks were imported first, "
-                        + "before the zones or deletions changed. The rest is shown again below."
+                        + "before the zones or deletions changed."
                 }
                 report.insert(line, at: 0)
             }

@@ -3,6 +3,16 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
+@Suite struct StoreClosingTests {
+    @Test func aRetiredReaderCannotReadTheHistory() async throws {
+        let store = try PhoneStore.inMemory()
+        let zones = store.zoneStore
+        try store.close()
+        try store.close()
+        await #expect(throws: (any Error).self) { try await zones.zones() }
+    }
+}
+
 @Suite struct ZoneStoreTests {
     @Test func saveReplacesByIDAndRemoveDeletes() async throws {
         let zones = try PhoneStore.inMemory().zoneStore

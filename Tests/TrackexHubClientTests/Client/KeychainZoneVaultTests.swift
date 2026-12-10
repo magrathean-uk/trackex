@@ -32,4 +32,28 @@ import TrackexCore
         try items.save(Data("not json".utf8), account: KeychainZoneVault.account)
         #expect(throws: ZoneSnapshotError.unreadable) { try vault.load() }
     }
+
+    @Test func resetRemovesTheItemAndLeavesNoSnapshotToRestore() throws {
+        let items = InMemorySecureItemStore()
+        let zone = Zone(id: UUID(), name: "Z", circle: ZoneCircle(
+            centre: Coordinate(latitude: 10, longitude: -30), radiusMetres: 100))
+        let saved = ZoneSnapshot(records: [ZoneRecord(zone: zone, version: 3, modifiedMs: 1)])
+        try KeychainZoneVault(items: items).save(saved)
+        let vault = KeychainZoneVault(items: DeletionOnlyItems(items: items))
+        #expect(try vault.load()?.zones == [zone])
+
+        try vault.delete()
+        try vault.delete()
+
+        #expect(try items.load(account: KeychainZoneVault.account) == nil)
+        #expect(try vault.load() == nil)
+    }
+}
+
+private struct DeletionOnlyItems: SecureItemStore {
+    let items: InMemorySecureItemStore
+
+    func save(_ data: Data, account: String) throws { Issue.record("Reset wrote a replacement Keychain item") }
+    func load(account: String) throws -> Data? { try items.load(account: account) }
+    func delete(account: String) throws { try items.delete(account: account) }
 }

@@ -280,9 +280,7 @@ public final class DayModel {
                 await history.invalidate(after: .day(day))
                 deletion = .confirmed
             case .quarantined:
-                deletion = .failed(
-                    "The hub refused to delete this day, so it is still on the hub. "
-                        + "The refused request is counted in Upload details in Status.")
+                deletion = .failed("The hub refused to delete this day, so it is still on the hub.")
             }
         }
     }

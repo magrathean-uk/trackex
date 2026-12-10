@@ -31,6 +31,11 @@ protocol ZoneMonitorBackend: Sendable {
     /// Adds a circular condition, assumed satisfied.
     func add(_ circle: ZoneCircle, identifier: String) async
     func remove(_ identifier: String) async
+    func close() async
+}
+
+extension ZoneMonitorBackend {
+    func close() async {}
 }
 
 /// The zone monitor's waits (N22). One backend and one event reader for the life of the process; each
@@ -77,6 +82,8 @@ actor ZoneExitMonitor {
     private let onTentativeExit: @Sendable () -> Void
     private var tentativeExits = 0
     private var opening: Task<Void, Never>?
+    private var reader: Task<Void, Never>?
+    private var stopped = false
     private var waits: [Int: Wait] = [:]
     private var owners: [String: Int] = [:]
     /// The identifiers each wait has added and not yet handed to its removal.
@@ -112,6 +119,17 @@ actor ZoneExitMonitor {
         await open()
     }
 
+    func stop() async {
+        stopped = true
+        for token in waits.keys { retire(token) }
+        await settled()
+        await opening?.value
+        reader?.cancel()
+        await reader?.value
+        reader = nil
+        await backend.close()
+    }
+
     /// Adds one condition per zone, assumed satisfied, and returns once every one reports unsatisfied.
     /// Its conditions are removed when it returns or throws.
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
@@ -123,7 +141,7 @@ actor ZoneExitMonitor {
         await open()
         // The await boundary: nothing is registered or retired for a wait cancelled meanwhile, or for one a
         // newer wait already replaced.
-        guard !Task.isCancelled, !waits.keys.contains(where: { $0 > token }) else { throw CancellationError() }
+        guard !stopped, !Task.isCancelled, !waits.keys.contains(where: { $0 > token }) else { throw CancellationError() }
         for older in waits.keys where older < token { retire(older) }
         let ids = zones.indices.map { "sleep\(token)-zone\($0)" }
         waits[token] = Wait(states: Dictionary(uniqueKeysWithValues: ids.map { ($0, .satisfied) }))
@@ -223,7 +241,7 @@ actor ZoneExitMonitor {
             let dwell = dwell
             wait.pending = (number, Task {
                 do { try await dwell() } catch { return }
-                await self.confirm(token, number: number)
+                self.confirm(token, number: number)
             })
             onTentativeExit()
         }
@@ -259,6 +277,7 @@ actor ZoneExitMonitor {
     }
 
     private func open() async {
+        guard !stopped else { return }
         if let opening {
             await opening.value
             return
@@ -266,7 +285,7 @@ actor ZoneExitMonitor {
         let backend = backend
         let task = Task {
             let events = await backend.open()
-            Task { await self.read(events) }
+            reader = Task { await self.read(events) }
         }
         opening = task
         await task.value

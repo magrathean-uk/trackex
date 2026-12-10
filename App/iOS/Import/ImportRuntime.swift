@@ -56,6 +56,7 @@ struct HealthAccess: @unchecked Sendable {
 final class ImportRuntime {
     private static var instance: ImportRuntime?
 
+    private let source: HealthKitRouteSource
     let coordinator: HealthImportCoordinator
     /// The importer the coordinator runs, for the screen's preview before a manual import.
     let importer: HealthRouteImporter
@@ -82,7 +83,29 @@ final class ImportRuntime {
     let sampleData: SampleDataSwitch?
     var sampleOn: Bool { sampleData?.isOn == true }
     /// The one screen model; the screen shows it whenever it is opened.
-    private(set) lazy var model = ImportModel(runtime: self)
+    private var importModel: ImportModel?
+    var model: ImportModel {
+        if let importModel { return importModel }
+        let model = ImportModel(runtime: self)
+        importModel = model
+        return model
+    }
+    private(set) var stopped = false
+
+    /// Runs before wiping defaults, including on a resumed reset where no import runtime was built.
+    static func stop() async throws {
+        guard let instance else {
+            try await HealthKitRouteSource().stopBackgroundDelivery()
+            return
+        }
+        instance.stopped = true
+        async let files: Void? = instance.importModel?.stop()
+        await instance.coordinator.stop()
+        _ = await files
+        instance.importModel = nil
+        defer { Self.instance = nil }
+        try await instance.source.stopBackgroundDelivery()
+    }
 
     static func shared(for environment: AppEnvironment, defaults: UserDefaults = .standard) -> ImportRuntime {
         if let instance { return instance }
@@ -107,7 +130,7 @@ final class ImportRuntime {
         let undoGate = Self.undoGate(for: environment, defaults: defaults)
         let sampleData = Self.sampleData(in: environment)
         let created = ImportRuntime(
-            coordinator: HealthImportCoordinator(
+            source: source, coordinator: HealthImportCoordinator(
                 source: source, importer: importer, diagnostics: environment.diagnostics,
                 // Shut while sample data is on: launch, background delivery and confirmed runs defer without
                 // moving the anchor, so nothing reaches the store until it is left.
@@ -156,13 +179,15 @@ final class ImportRuntime {
     }
 
     private init(
-        coordinator: HealthImportCoordinator, importer: HealthRouteImporter, previewer: (any ImportPreviewing)?,
+        source: HealthKitRouteSource, coordinator: HealthImportCoordinator, importer: HealthRouteImporter,
+        previewer: (any ImportPreviewing)?,
         recorder: (any ImportRecording)?, zoneGate: ZoneImportGate, undoGate: ImportUndoGate, environment: AppEnvironment,
         access: HealthAccess,
         sink: any PointSink, defaults: UserDefaults, requestUpload: @escaping @Sendable () -> Void,
         sampleData: SampleDataSwitch?
     ) {
         self.sampleData = sampleData
+        self.source = source
         self.zoneGate = zoneGate
         self.undoGate = undoGate
         self.environment = environment

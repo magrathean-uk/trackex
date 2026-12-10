@@ -152,6 +152,15 @@ import Testing
         #expect(flow(at: .connect, facts: located).page == .connect)
     }
 
+    @Test func resetStartsAtWelcomeEvenWhenLocationStillHasAnAnswer() {
+        let located = OnboardingFacts(locationAnswered: true)
+        var state = flow(at: .welcome, facts: located)
+        #expect(state.page == .welcome)
+        state.advance()
+        #expect(state.page == .tracking)
+        #expect(OnboardingFlowState(saved: state.saved, facts: located).page == .privacy)
+    }
+
     @Test func resumeCapsTheSavedPageAtTheCeilingTheFactsAllow() {
         // The pairing went away: back to Connect.
         #expect(flow(at: .health, facts: fresh).page == .connect)

@@ -24,7 +24,7 @@ While sample data is on:
 - Nothing is uploaded. There is no hub.
 - Health import, GPX import and GPX export are off: the import page says **Imports are off while sample data is shown. Connect your own hub first.** A sample file can never be exported and imported later as real history.
 - Zones, deletions and every other change to your history are refused.
-- Settings shows only a **Hub** section, with **Connect your own hub**, and **About**.
+- Settings shows **Hub**, with **Connect your own hub**, **About** and **Reset**. See [Reset Trackex](import-and-export.md#reset-trackex).
 
 Sample data is saved as a setting. If you close the app and open it again, the sample is still there under the same rules. Nothing of it is stored as history, so leaving it leaves nothing behind.
 

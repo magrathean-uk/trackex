@@ -9,6 +9,7 @@ public struct ReceivedWatchContext: Sendable, Hashable, Codable {
     public var lastSeq: Int
     /// The watch's floor (schema 2); nil for a schema 1 context and for a value saved by an older build.
     public var ackedSeq: Int?
+    public var waitingPoints: Int?
     /// The phone's clock when the context arrived. The watch sends a context only when its state or counts
     /// change, so this is the last report, not the last time the phone heard from the watch.
     public var receivedAt: Date
@@ -22,12 +23,13 @@ public struct ReceivedWatchContext: Sendable, Hashable, Codable {
 
     public init(
         installID: UUID, state: WatchState, lastSeq: Int, ackedSeq: Int? = nil, receivedAt: Date,
-        lastWatchInboundAt: Date? = nil
+        lastWatchInboundAt: Date? = nil, waitingPoints: Int? = nil
     ) {
         self.installID = installID
         self.state = state
         self.lastSeq = lastSeq
         self.ackedSeq = ackedSeq
+        self.waitingPoints = waitingPoints
         self.receivedAt = receivedAt
         self.lastWatchInboundAt = lastWatchInboundAt
     }
@@ -38,7 +40,7 @@ public struct ReceivedWatchContext: Sendable, Hashable, Codable {
     public init(_ context: WatchContext, receivedAt: Date, reportedAt: Date?) {
         self.init(
             installID: context.installID, state: context.state, lastSeq: context.lastSeq, ackedSeq: context.ackedSeq,
-            receivedAt: receivedAt, lastWatchInboundAt: reportedAt ?? Self.unheard)
+            receivedAt: receivedAt, lastWatchInboundAt: reportedAt ?? Self.unheard, waitingPoints: context.waitingPoints)
     }
 
     /// When the phone last had dated word from the watch, nil when it has none. A value saved by build 13 has
@@ -50,7 +52,7 @@ public struct ReceivedWatchContext: Sendable, Hashable, Codable {
 
     /// The context as the watch sent it.
     public var context: WatchContext {
-        WatchContext(installID: installID, state: state, lastSeq: lastSeq, ackedSeq: ackedSeq)
+        WatchContext(installID: installID, state: state, lastSeq: lastSeq, ackedSeq: ackedSeq, waitingPoints: waitingPoints)
     }
 }
 
@@ -100,7 +102,7 @@ public struct ReceivedWatchContextStore: @unchecked Sendable {
     /// When the watch sent `dictionary`, as far as it says: nil for anything but a presence ping or a batch.
     static func sentAt(of dictionary: [String: Any]) -> Date? {
         if let ping = PresencePing(userInfo: dictionary) { return ping.sentAt }
-        guard let body = try? WatchPayloadCodec.body(of: dictionary),
+        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: dictionary),
               let batch = try? WatchPayloadCodec.decodeBatch(body) else { return nil }
         return batch.points.map(\.timestamp).max()
     }

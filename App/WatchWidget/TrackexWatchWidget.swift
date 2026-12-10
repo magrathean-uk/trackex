@@ -30,7 +30,7 @@ struct TrackexWatchWidget: Widget {
             TrackexComplicationView(state: entry.state)
         }
         .configurationDisplayName("Trackex")
-        .description("Shows the tracking state and opens the app.")
+        .description("Shows the tracking state.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryRectangular, .accessoryInline])
     }
 }

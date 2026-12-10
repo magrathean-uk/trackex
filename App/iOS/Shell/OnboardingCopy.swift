@@ -22,55 +22,47 @@ enum OnboardingCopy {
     /// Page 1.
     enum Welcome {
         static let title = "Welcome to Trackex"
-        static let message = "See where you have been, from the streets you walk to the roads you travel."
+        static let message: String? = nil
         static let primary = "Get Started"
         static let trySample = "Try with Sample Data"
         static let sampleRefused = "Sample data is only for a new phone. This one is paired or already holds history."
         static let sampleRefusedWatch = "Your Apple Watch is set to record. Stop tracking on the watch, then try again."
-        static let facts = [
-            OnboardingFactCopy("map", "A map of your routes"),
-            OnboardingFactCopy("speedometer", "Distance and speed by day"),
-            OnboardingFactCopy("server.rack", "History on your own hub")
-        ]
+        static let facts = [OnboardingFactCopy("server.rack", "History on your own hub")]
     }
 
     /// Page 2, and its state after a Location answer short of Always with Precise Location.
     enum Tracking {
-        static let title = "Track your movement"
-        static let message = "Trackex records your location and speed as you move, even with your iPhone locked."
+        static let title = "Location access"
+        static let message: String? = nil
         static let primary = "Allow Location"
         static let secondary = "Continue Anyway"
         static let openSettings = "Open Settings"
         static let facts = [
             OnboardingFactCopy(
                 "location", "Background location", "Choose While Using first, then Always. Keep Precise Location on."),
-            OnboardingFactCopy("applewatch", "Apple Watch", "Your watch can record when you leave your phone behind."),
-            OnboardingFactCopy("heart.fill", "Apple Health", "You can import routes from past workouts later.")
+            OnboardingFactCopy("applewatch", "Apple Watch", "Records when your iPhone is left behind.")
         ]
         /// The state after the answer: what is missing is named in the message under this title.
         static let blockedTitle = "Allow background tracking"
-        static let blockedNote = "You can explore your map with your current settings."
     }
 
     /// Page 3.
     enum Privacy {
-        static let title = "Your history is yours"
-        static let message = "Your iPhone sends route history to a hub that you run. Only you choose where it lives."
+        static let title = "Privacy"
+        static let message = "Your iPhone sends route history to a hub you run."
         static let primary = "Continue"
         static let facts = [
-            OnboardingFactCopy(
-                "server.rack", "Your own storage", "Trackex has no account to create and collects no analytics."),
-            OnboardingFactCopy("circle.dashed", "Places to leave out", "Exclude places such as home before importing."),
-            OnboardingFactCopy("lock", "Zone backup", "Your zone circles can sync through iCloud Keychain.")
+            OnboardingFactCopy("person.crop.circle.badge.xmark", "No account or analytics"),
+            OnboardingFactCopy("circle.dashed", "Zones", "Points inside a zone, such as home, are left out."),
+            OnboardingFactCopy("lock", "Zone backup", "Zones can sync through iCloud Keychain.")
         ]
     }
 
     /// Every string above, for the checks on dashes.
     static var allText: [String] {
         let pages: [[String]] = [
-            [Welcome.title, Welcome.message, Welcome.primary, Welcome.trySample],
-            [Tracking.title, Tracking.message, Tracking.primary, Tracking.secondary, Tracking.openSettings,
-             Tracking.blockedTitle, Tracking.blockedNote],
+            [Welcome.title, Welcome.primary, Welcome.trySample],
+            [Tracking.title, Tracking.primary, Tracking.secondary, Tracking.openSettings, Tracking.blockedTitle],
             [Privacy.title, Privacy.message, Privacy.primary]
         ]
         let facts = Welcome.facts + Tracking.facts + Privacy.facts

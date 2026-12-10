@@ -34,17 +34,17 @@ trackex-hub setup
 Install Trackex from the App Store and open it. The first run has a short series of pages. Pages 2 to 7 have a **Back** button.
 
 1. **Welcome to Trackex.** Choose **Get Started**.
-2. **Track your movement.** Choose **Allow Location**. iPhone asks in two steps: choose While Using first, then Always. Keep Precise Location on. Trackex needs Always to record with the phone locked ([zones-and-privacy.md](zones-and-privacy.md#permissions)). If you answer less than that, the page says what is missing and offers **Open Settings** or **Continue Anyway**.
-3. **Your history is yours.** Read it and choose **Continue**.
-4. **Set up your hub on a computer.** You have done this in step 1. Choose **My Invitation Is Ready**. If the hub is not installed yet, **Send setup link** sends the setup guide to your computer by AirDrop, Messages or Mail, and **Set Up Later** skips ahead (the Map then shows a **Pair** card until you pair).
-5. **Connect to your hub.** Point the camera at the QR code on the computer: choose **Scan QR Code**. If the camera cannot be used, **Paste Invitation**, **Paste from Clipboard** and **Choose Photo** (a screenshot of the code) do the same job. iPhone asks to allow the camera, and then to allow Trackex to find devices on your local network. Choose **Allow** both times.
+2. **Location access.** Choose **Allow Location**. iPhone asks in two steps: choose While Using first, then Always. Keep Precise Location on. Trackex needs Always to record with the phone locked ([zones-and-privacy.md](zones-and-privacy.md#permissions)). If you answer less than that, the page says what is missing and offers **Open Settings** or **Continue Anyway**.
+3. **Privacy.** Choose **Continue**.
+4. **Set up your hub on a computer.** You have done this in step 1. Choose **My Invitation Is Ready**. If the hub is not installed yet, **Send setup link** sends the setup guide to your computer, and **Set Up Later** skips ahead (the Map then shows a **Pair** card until you pair).
+5. **Connect to your hub.** Choose **Scan QR Code** and scan the code on the computer. If the camera cannot be used, **Paste Invitation**, **Paste from Clipboard** and **Choose Photo** (a screenshot of the code) do the same job. iPhone asks to allow the camera, and then to allow Trackex to find devices on your local network. Choose **Allow** both times.
 6. **Confirm your hub.** Trackex shows the host and the start of the certificate fingerprint. Compare them with your hub (`trackex-hub status` prints `hub_url` and `tls_pin`), then choose **Pair with This Hub**.
 7. **Connection test.** Trackex reads from the hub. When it passes, choose **Continue**.
 8. **Places to leave out, and Health.** If Trackex is waiting for zones from an earlier install, it first asks about places to leave out: **Choose places**, **Start without zones** or **No zones to restore** ([zones-and-privacy.md](zones-and-privacy.md)). Then **Import from Health** offers to add past workout routes: **Allow Health and Import**, or **Skip for Now**. You can do it later from Settings ([import-and-export.md](import-and-export.md)).
 9. **Preparing your map.** Trackex reads your history. **Continue in the Background** moves on without waiting.
-10. **Know if tracking stops.** Asked only if you have not answered before. **Allow Notifications** lets Trackex tell you if recording stops. **Not Now** skips it.
+10. **Alert when tracking stops.** Asked only if you have not answered before. **Allow Notifications** lets Trackex tell you if recording stops. **Not Now** skips it.
 
-The app now shows the Map tab. Nothing is drawn yet: your first recorded day appears there.
+The app now shows the Map tab. Nothing is drawn yet: it says **No recorded days yet.**
 
 If a step fails, see [troubleshooting.md](troubleshooting.md).
 
@@ -52,7 +52,7 @@ If a step fails, see [troubleshooting.md](troubleshooting.md).
 
 1. Leave Trackex alone. It records in the background, with the phone locked.
 2. Take a short walk.
-3. Open **Settings**. The card at the top says **Recording** and **Location tracking is on.**
+3. Open **Settings**. The card at the top says **Recording**.
 
 ## 4. Check that points arrived
 

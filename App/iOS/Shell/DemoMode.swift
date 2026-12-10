@@ -166,6 +166,6 @@ enum SampleReaderZones {
 enum DemoText {
     static let chip = "Sample data"
     static let title = "Sample data"
-    static let detail = "Explore fictional routes. Recording and uploads are off."
+    static let detail = "Fictional routes. Recording and uploads are off."
     static let connect = "Connect your own hub"
 }

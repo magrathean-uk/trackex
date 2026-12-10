@@ -4,7 +4,7 @@ import TrackexCore
 // Background uploads: settling completions, the in-process rescue of a stale task and its check.
 extension StoreOutbox {
     func attachUploader() async {
-        guard let uploader, !attached else { return }
+        guard let uploader, !attached, !stopped else { return }
         attached = true
         await uploader.attach { [weak self] operation, outcome in
             await self?.finishBackgroundUpload(operation, outcome)
@@ -16,6 +16,7 @@ extension StoreOutbox {
     /// for a batch no longer in flight (already settled, or a duplicate upload after a relaunch)
     /// changes nothing.
     func finishBackgroundUpload(_ operation: Int64, _ outcome: BackgroundUploadOutcome) async {
+        guard !stopped else { return }
         let previous = settlements[operation]
         let settlement = Task { [previous] in
             await previous?.value
@@ -30,6 +31,7 @@ extension StoreOutbox {
         // A completion can come before the first pass; the marks are settled before it hands anything off again.
         await settledHandoffs()
         if let running { await running.value }
+        guard !stopped else { return }
         do {
             guard try await apply(outcome, to: operation) else { return }
         } catch is OutboxAbort {

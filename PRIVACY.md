@@ -25,6 +25,10 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 - **Notifications** are local reminders made on the device. No notification service is used.
 - **Diagnostics.** The app keeps diagnostic logs on your devices, including location details for fixes kept by the Watch. Test installs let you view and share these logs. The app does not upload them automatically.
 
+## Reset Trackex
+
+Choose **Reset Trackex** in the iPhone app's Settings to erase its local history, unsent uploads, caches, imports, diagnostics, settings, hub pairing and the iCloud Keychain copy of your zones. Other devices running Trackex can write their zones back to iCloud Keychain. The iPhone returns to Welcome and holds recording until setup is complete. It also stops tracking and erases its data on your Apple Watch. If the Watch cannot complete the erase, Trackex keeps the request and retries when it connects. Hub history, your original Health data and files you saved elsewhere stay where they are. The iPhone keeps a short reset log of step names, outcomes and error codes, with no personal data, until the next reset.
+
 ## Your hub
 
 The hub runs on a computer you control. It keeps your points in a SQLite database on that computer and does not send them anywhere. You decide where it runs, who can reach it, how it is backed up and when the data is deleted. Deleting a day or an area in the app deletes it on the hub. Uninstalling the hub and deleting its data directory removes everything it held.
@@ -41,4 +45,4 @@ Trackex is not directed at children.
 
 We will update this notice if the app's behaviour changes, and the date below will change with it. Questions: <contact+trackex@magrathean.uk>. The [Magrathean privacy policy](https://magrathean.uk/privacy/) covers everything else, including your rights and how to contact us.
 
-Last updated: 25 November 2026.
+Last updated: 10 December 2026.

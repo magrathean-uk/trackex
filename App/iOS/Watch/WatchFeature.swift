@@ -42,6 +42,18 @@ enum WatchFeature: FeatureEntry {
 
     @MainActor static func settingsChanged() { runtime?.context.settingsChanged() }
 
+    /// Detached at the start of reset so a queued batch cannot repopulate the store or its defaults.
+    @MainActor static func detachForErase() -> WatchRuntime? {
+        let previous = runtime
+        runtime = nil
+        phoneFix = nil
+        previous?.link.retire()
+        previous?.context.stop()
+        previous?.run.cancel()
+        previous?.receiver.finishInbox()
+        return previous
+    }
+
     @MainActor static func requestLogs() async throws {
         guard let runtime else { throw PilotLogRequests.Failure.unavailable }
         _ = try await runtime.link.requestLogs()
@@ -162,8 +174,9 @@ struct WatchRuntime {
         _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
     ) -> WatchRuntime {
         let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
+        let backup = ZoneRestore.backup
         let context = ContextPublisher(
-            zoneStore: environment.zones, settings: settings, restored: { await ZoneRestore.settled() },
+            zoneStore: environment.zones, settings: settings, restored: { await backup?.waitUntilSettled() },
             send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
@@ -177,7 +190,8 @@ struct WatchRuntime {
         // A context sent before activation fails; once activated, the launch context goes out again.
         link.setOnActivated {
             Task {
-                await ZoneRestore.settled()
+                await backup?.waitUntilSettled()
+                guard backup?.settled == true else { return }
                 let asOf = await publisher.zonesGeneration
                 let stored = try? await zones.zones().map(\.circle)
                 _ = try? await receiver.launch(zones: stored, zonesAsOf: asOf)
@@ -187,7 +201,8 @@ struct WatchRuntime {
         // The launch context (stored zones and acked_seq) goes out before any batch is handled, so no
         // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
         let run = Task {
-            await ZoneRestore.settled()
+            await backup?.waitUntilSettled()
+            guard !Task.isCancelled else { return }
             let asOf = await publisher.zonesGeneration
             let stored = try? await zones.zones().map(\.circle)
             await receiver.run(zones: stored, zonesAsOf: asOf)

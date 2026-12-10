@@ -7,6 +7,26 @@ import TrackexStore
 
 private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
 
+@Suite struct HubCredentialEraseTests {
+    @Test func eraseRemovesBothPairingAndRecoveryAccounts() throws {
+        let items = InMemorySecureItemStore()
+        let store = HubCredentialStore(secureStore: items)
+        let credential = HubDeviceCredential(
+            hubURL: try #require(URL(string: "https://hub.example.test:8443")), tlsPin: String(repeating: "a", count: 64),
+            deviceID: UUID(), bearer: "fixture-bearer", expiresAt: Date().addingTimeInterval(3600))
+        try store.save(credential)
+        try store.markHistoryHeld(ifStill: credential)
+        #expect(try items.load(account: HubCredentialStore.account) != nil)
+        #expect(try items.load(account: "history.recovery.v1") != nil)
+
+        try store.erase()
+
+        #expect(try items.load(account: HubCredentialStore.account) == nil)
+        #expect(try items.load(account: "history.recovery.v1") == nil)
+        #expect(!store.managedHistoryKnown())
+    }
+}
+
 @Suite struct HubClientRecoveryTests {
     @Test func recoveryStatusUsesThePinnedBearerAndAllThreeHeaders() async throws {
         let (client, stub) = try await paired { _ in

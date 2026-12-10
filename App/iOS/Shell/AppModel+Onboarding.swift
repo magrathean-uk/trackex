@@ -41,7 +41,9 @@ extension AppModel {
     /// Ends first run on the Map tab (page 9). "Continue Anyway" on Tracking promised a reminder: the Location
     /// check is skipped until onboarding is finished, so it runs now instead of at the next foreground.
     func finishOnboarding() {
+        let wasHeld = router.recordingHeld
         router.finishOnboarding()
+        if wasHeld { startTrackingIfAllowed() }
         checkLocationAccess()
     }
 

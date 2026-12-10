@@ -1,8 +1,21 @@
 import Foundation
 import TrackexImport
 
-/// The notes shown after a confirmed Health run.
+/// The notes shown after a confirmed import.
 extension ImportModel {
+    /// What the run's stop means for the files: which went in, and which were not started.
+    static func stopNote(_ result: GPXQueueResult, file: String) -> String? {
+        let n = result.notStarted
+        let rest = n == 0 ? "" : " \(n) later file\(n == 1 ? " was" : "s were") not started."
+        let done = result.imported.isEmpty ? "" : " Imported in full: \(result.imported.joined(separator: ", "))."
+        switch result.stop {
+        case .cancelled?: return n == 0 ? nil : "Cancelled:\(rest)\(done)"
+        case .failed?: return "\(file) could not be imported.\(rest)\(done)"
+        case .stale?: return "Zones or deletions changed since the preview. Check the new counts and import again.\(done)"
+        default: return nil
+        }
+    }
+
     /// What to say once the run ended; nil when the report line says it all.
     static func healthNote(after r: HealthImportReport) -> String? {
         if r.rulesChanged {
@@ -10,7 +23,7 @@ extension ImportModel {
                 + "Preview again to check the new counts."
         }
         if r.routesAlreadyImported > 0 { return alreadyImportedNote(r) }
-        return r.routesSeen == 0 ? "Background import is on. New workout routes are added as Health records them." : nil
+        return r.routesSeen == 0 ? "Background import is on." : nil
     }
 
     /// Previewed routes a background import took first: skipped here, and said so.

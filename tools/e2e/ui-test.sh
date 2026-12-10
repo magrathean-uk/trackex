@@ -67,11 +67,18 @@ GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 SHOTS="${TRACKEX_UI_SHOTS:-}"
 only_testing=(-only-testing:TrackexAppUITests)
+expect_day_deleted=1
 # TRACKEX_UI_ONLY narrows the run to named tests, comma-separated (e.g. TrackexAppUITests/testStatesAndFocus).
 if [ -n "${TRACKEX_UI_ONLY:-}" ]; then
   only_testing=()
+  expect_day_deleted=0
   IFS=, read -r -a only_names <<<"$TRACKEX_UI_ONLY"
-  for name in "${only_names[@]}"; do only_testing+=("-only-testing:TrackexAppUITests/$name"); done
+  for name in "${only_names[@]}"; do
+    only_testing+=("-only-testing:TrackexAppUITests/$name")
+    case "$name" in
+      TrackexAppUITests|TrackexAppUITests/testMapDaysSettingsAndDeletion) expect_day_deleted=1 ;;
+    esac
+  done
 fi
 [ "${TRACKEX_UI_APP_TESTS:-0}" = 1 ] && only_testing+=(-only-testing:TrackexTests)
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || { echo "error: TRACKEX_UI_TIMEOUT must be whole seconds" >&2; exit 2; }
@@ -453,14 +460,17 @@ fi
 grep -E "Test Case .* (passed|failed)" "$test_log" | tail -n 5
 [ "$shots_ok" = 1 ] || fail "could not export the screenshots to $SHOTS (TRACKEX_UI_SHOTS)"
 
-# 9. The hub confirms the deleted day.
-TOKEN="$(cat "$work/token")" HUB_URL="$(printf '%s' "$app_invite" | python3 -c 'import json,sys;print(json.load(sys.stdin)["hub_url"])')" python3 -I - <<'PY' || fail "hub still holds the deleted day"
+# 9. The hub confirms the selected tests' data changes. A reset-only run keeps all six days.
+TOKEN="$(cat "$work/token")" HUB_URL="$(printf '%s' "$app_invite" | python3 -c 'import json,sys;print(json.load(sys.stdin)["hub_url"])')" EXPECT_DAY_DELETED="$expect_day_deleted" python3 -I - <<'PY' || fail "unexpected days on hub after UI tests"
 import json, os, ssl, urllib.request
 ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
 req = urllib.request.Request(os.environ["HUB_URL"] + "/v1/days?from=2024-01-01&to=2025-12-31",
                              headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
 days = [d["date"] for d in json.loads(urllib.request.urlopen(req, context=ctx, timeout=20).read())["days"]]
-assert "2025-06-16" not in days and len(days) == 5, days
-print("ui-test: hub holds", len(days), "days; 2025-06-16 is gone")
+expected = ["2024-03-10", "2025-05-04", "2025-05-20", "2025-06-02", "2025-06-15"]
+if os.environ["EXPECT_DAY_DELETED"] == "0":
+    expected.append("2025-06-16")
+assert days == expected, days
+print("ui-test: hub holds", len(days), "expected days")
 PY
 ok=1

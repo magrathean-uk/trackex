@@ -35,6 +35,8 @@ struct SettingsRoot: View {
     /// Bumped by the shell when badged Settings is chosen from another tab: scroll to the tracking card.
     let headerRequest: Int
     @State private var showPairing = false
+    @State private var confirmsReset = false
+    @State private var resetWaitingPoints = 0
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var watchBatchesWaiting: Int?
@@ -63,6 +65,7 @@ struct SettingsRoot: View {
                         if DiagnosticsAccess.isAvailable { advanced }
                     }
                     about
+                    reset
                 }
                 .magraTabPage()
             }
@@ -74,6 +77,12 @@ struct SettingsRoot: View {
         .navigationBarTitleDisplayMode(.large)
         .navigationDestination(for: SettingsPage.self) { page in destination(page) }
         .pairingSheet(isPresented: $showPairing, model: model)
+        .alert("Reset Trackex?", isPresented: $confirmsReset) {
+            Button("Reset Trackex", role: .destructive) { ShellLauncher.shared.resetTrackex() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(ResetConfirmation.message(waitingPoints: resetWaitingPoints))
+        }
         .task {
             refresh()
             await model.refreshNotificationAnswer()
@@ -236,6 +245,18 @@ struct SettingsRoot: View {
             }
                 .accessibilityHint("Opens the source code repository in Safari")
                 .accessibilityIdentifier("settings.sourceCode")
+        }
+    }
+
+    private var reset: some View {
+        SettingsSection("Reset") {
+            SettingsRow(symbol: "trash", title: "Reset Trackex", value: nil, symbolTint: MagraColor.danger, role: .destructive) {
+                Task {
+                    resetWaitingPoints = await ResetConfirmation.waitingPoints(model: model)
+                    confirmsReset = true
+                }
+            }
+            .accessibilityIdentifier("settings.reset")
         }
     }
 

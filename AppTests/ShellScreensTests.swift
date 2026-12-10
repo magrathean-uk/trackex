@@ -20,7 +20,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 
     @Test func onlyAnEmptyQueueWithAHubAnswerIsGreen() {
         let quiet = OutboxStatus()
-        #expect(StatusHeadline(quiet, history: hubFresh).title == "Nothing waiting to upload from this iPhone")
+        #expect(StatusHeadline(quiet, history: hubFresh).title == "Up to date")
         #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
         let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
@@ -32,8 +32,8 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was not sent")
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
-        #expect(note.contains("Send Again"))
-        #expect(note.hasSuffix("Deletions the hub did not accept are not sent again."))
+        #expect(note.contains("stay on this phone") && !note.contains("Send Again"), "the button names itself")
+        #expect(note.hasSuffix("Refused deletions are not sent again."))
     }
 
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
