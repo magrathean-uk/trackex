@@ -43,9 +43,8 @@ Not included: a Watch that uploads by itself, and any cloud or relay run by us.
 ```mermaid
 flowchart LR
     W["Apple Watch<br>records when the iPhone is away"] -- "points" --> P["iPhone app<br>records, keeps an outbox, draws the map"]
-    P -- "HTTPS, pinned certificate" --> H["Trackex hub<br>on your own computer"]
+    P -- "HTTPS, pinned certificate" --> H["Trackex hub and its<br>SQLite database,<br>on your own computer"]
     H -- "map and days" --> P
-    H --- D[("SQLite<br>database")]
 ```
 
 - **iPhone**: records in the background, even when locked. Points wait in an outbox on the phone until the hub confirms it has them.
