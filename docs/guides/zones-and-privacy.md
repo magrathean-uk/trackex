@@ -48,7 +48,7 @@ To erase all zones and their iCloud Keychain copy along with other app data, use
 | Camera | Scanning the pairing QR code. No image is kept | When you choose **Scan QR Code** | **Paste Invitation**, or **Choose Photo** of the code |
 | Local network | Reaching your hub on your home network | When you first pair | The phone cannot reach a hub on your LAN. Turn it on in iPhone Settings > Privacy & Security > Local Network > Trackex |
 | Health (optional) | Reading the routes of your workouts. It never writes to Health | When you choose **Allow Health and Import** | Nothing is imported from Health |
-| Notifications (optional) | A local reminder if recording stops. No notification service is used | First run, **Stop alerts** | You get no alert. Settings shows **Stop alerts** with the way to turn it on |
+| Notifications (optional) | A local reminder if recording stops. No notification service is used | First run, **Alert when tracking stops** | You get no alert. Settings shows **Stop alerts** with the way to turn it on |
 | Files you choose | Reading GPX files | When you choose **Choose GPX Files** | Nothing is imported |
 
 On the Apple Watch: location while the Watch records, motion to tell when you are moving, and notifications for the re-arm reminder.

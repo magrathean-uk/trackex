@@ -42,7 +42,7 @@ Install Trackex from the App Store and open it. The first run has a short series
 7. **Connection test.** Trackex reads from the hub. When it passes, choose **Continue**.
 8. **Places to leave out, and Health.** If Trackex is waiting for zones from an earlier install, it first asks about places to leave out: **Choose places**, **Start without zones** or **No zones to restore** ([zones-and-privacy.md](zones-and-privacy.md)). Then **Import from Health** offers to add past workout routes: **Allow Health and Import**, or **Skip for Now**. You can do it later from Settings ([import-and-export.md](import-and-export.md)).
 9. **Preparing your map.** Trackex reads your history. **Continue in the Background** moves on without waiting.
-10. **Stop alerts.** Asked only if you have not answered before. **Allow Notifications** lets Trackex tell you if recording stops. **Not Now** skips it.
+10. **Alert when tracking stops.** Asked only if you have not answered before. **Allow Notifications** lets Trackex tell you if recording stops. **Not Now** skips it.
 
 The app now shows the Map tab. Nothing is drawn yet: it says **No recorded days yet.**
 

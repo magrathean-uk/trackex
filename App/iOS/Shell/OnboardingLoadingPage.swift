@@ -43,7 +43,7 @@ struct OnboardingLoadingPage: View {
 
     private var handOffPage: some View {
         OnboardingPage(
-            symbol: "bell.fill", title: "Stop alerts",
+            symbol: "bell.fill", title: "Alert when tracking stops",
             primary: OnboardingAction("Allow Notifications") {
                 await model.requestNotifications()
                 onFinish()
