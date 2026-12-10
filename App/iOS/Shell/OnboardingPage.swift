@@ -86,12 +86,16 @@ struct OnboardingPage<Hero: View, Content: View>: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MagraSpace.l) {
+                // Hero, title and message are centred on every page; grouped content keeps its leading edge.
                 hero
+                    .frame(maxWidth: .infinity)
                     .padding(.bottom, MagraSpace.xs)
                 Text(title)
                     .font(MagraType.sheetTitle)
                     .foregroundStyle(MagraColor.text)
+                    .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityFocused($headingFocused)
                     .accessibilityIdentifier("onboarding.title")
@@ -99,7 +103,9 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                     Text(message)
                         .font(MagraType.insight)
                         .foregroundStyle(MagraColor.text2)
+                        .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity)
                 }
                 content
             }

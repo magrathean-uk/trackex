@@ -50,7 +50,7 @@ extension TrackexAppUITests {
     /// Takes each first-run page shown ("Step N of 8" on `onboarding.progress`) with the pinned actions
     /// (`onboarding.primary`, `onboarding.secondary`) until the tab bar shows or two minutes pass: Tracking is
     /// passed with "Continue Anyway", so Location is never asked; Connect pastes the invitation into
-    /// `onboarding.invitation`; page 7 settles the zones (none to restore) and skips Health; page 8 allows the
+    /// `onboarding.invitation`; page 7 starts without zones and skips Health; page 8 allows the
     /// stop alert. With `shots`, Welcome and Connect are attached. Returns whether it typed and the pages seen.
     func walkOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) -> (typed: Bool, seen: Set<Int>) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -97,26 +97,31 @@ extension TrackexAppUITests {
         case 5 where !typed:
             typed = pasteInvitation(app, invite: invite, shots: shots)
         case 7:
-            // A fresh install waits for its zones (DEC-062); the fixture has none to restore. Then "Skip for now":
-            // no Health import in the UI test.
-            let noZones = app.buttons["zones.restoring.none"]
-            if noZones.exists {
-                noZones.tap()
-            } else if secondary.exists {
-                secondary.tap()
-            }
+            // A fresh install waits for its zones (DEC-062): "Start without zones", then "Skip for Now" on Health,
+            // so no Health import in the UI test. Each is the page's secondary action.
+            XCTAssertFalse(app.buttons["zones.restoring.none"].exists, "start without zones is offered once")
+            if secondary.exists { secondary.tap() }
         default:
             if primary.exists, primary.isEnabled { primary.tap() }
         }
     }
 
-    /// Connect: types the invitation into `onboarding.invitation`, revealing it with `onboarding.connect.paste`
-    /// first where the page hides it behind the scanner. True once typed.
+    /// Connect: types the invitation into `onboarding.invitation`, revealing it first with Paste Invitation: the
+    /// pinned primary where the simulator has no scanner, else the `onboarding.connect.paste` link. The page
+    /// offers it once, never both. True once typed.
     private func pasteInvitation(_ app: XCUIApplication, invite: String, shots: Bool) -> Bool {
         let field = app.descendants(matching: .any)["onboarding.invitation"].firstMatch
         guard field.exists else {
-            let paste = app.buttons["onboarding.connect.paste"]
-            if paste.exists { paste.tap() }
+            let link = app.buttons["onboarding.connect.paste"]
+            let primary = app.buttons["onboarding.primary"]
+            let pastes = app.buttons.matching(NSPredicate(format: "label == %@", "Paste Invitation"))
+            XCTAssertLessThanOrEqual(pastes.count, 1, "Paste Invitation is offered once")
+            XCTAssertFalse(app.otherElements["onboarding.connect.finder"].exists, "no scanner card at rest")
+            if link.exists {
+                link.tap()
+            } else if primary.exists, primary.label == "Paste Invitation" {
+                primary.tap()
+            }
             return false
         }
         if shots { designShot(app, "design-pairing") }

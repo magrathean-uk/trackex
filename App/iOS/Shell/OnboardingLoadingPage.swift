@@ -103,7 +103,6 @@ struct OnboardingLoadingPage: View {
                 if let fraction = runner.readiness.activeStage?.fraction {
                     MagraMeter(share: fraction, tint: .accentColor, label: runner.readiness.activeStage?.title ?? "Progress")
                         .accessibilityIdentifier("onboarding.loading.progress")
-                        .accessibilityIdentifier("onboarding.loading.progress")
                 }
             }
         }

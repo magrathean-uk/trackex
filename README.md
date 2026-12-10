@@ -72,7 +72,7 @@ Away from home, the phone reaches the hub through a VPN into your home network. 
 
 2. **Install the app and allow location.** Install Trackex from the App Store and open it. Tap **Get Started**, then **Allow Location**. Allow While Using, then **Always** when iOS asks, with Precise Location on, so Trackex can record with the phone locked. Tap **Continue** on the next page.
 
-3. **Pair with your hub.** On **Set up your hub on a computer**, tap **My Invitation Is Ready**, then **Scan QR Code** and point the camera at the code on the computer. Check that the host and certificate fingerprint match your hub and tap **Pair with This Hub**. The app tests the connection, offers an optional Health import and opens the map. Then go about your day: the Map and Days tabs fill as you move. Details: [Pair your phone](docs/hub/pairing.md).
+3. **Pair with your hub.** On **Set up hub**, tap **My Invitation Is Ready**, then **Scan QR Code** and point the camera at the code on the computer. Check that the host and certificate fingerprint match your hub and tap **Pair with This Hub**. The app tests the connection, offers an optional Health import and opens the map. Then go about your day: the Map and Days tabs fill as you move. Details: [Pair your phone](docs/hub/pairing.md).
 
 If it does not work, see [Troubleshooting](docs/guides/troubleshooting.md). The full walk-through is [Getting started](docs/guides/getting-started.md).
 

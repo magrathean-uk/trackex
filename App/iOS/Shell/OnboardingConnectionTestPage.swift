@@ -36,15 +36,14 @@ struct OnboardingConnectionTestPage: View {
         }
     }
 
-    private var host: String { test.hubHost ?? "your hub" }
-
     private var symbol: String { test.failure?.symbol ?? "checkmark.circle.fill" }
 
     private var title: String { test.failure?.title ?? "Connection test" }
 
-    private var message: String {
+    /// A failure's message; otherwise only the hub's host, since the rows already say what was checked.
+    private var message: String? {
         if let failure = test.failure { return failure.message(hubIsLocal: test.hubIsLocal) }
-        return test.phase == .passed ? "Your iPhone can read history from \(host)." : "Checking your connection to \(host)."
+        return test.hubHost
     }
 
     private var primary: OnboardingAction? {
