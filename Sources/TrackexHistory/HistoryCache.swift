@@ -162,15 +162,20 @@ struct TrackLineRecord: Codable, Sendable, Hashable {
     var source: PointSource
     var meanSpeed: Double?
     var visits: Int
+    /// Circles a scrub cut the line at (APP-06); absent in what the hub sent and in older caches.
+    var cutAt: [ZoneCircle]?
 
     init(_ l: TrackLine) {
         coordinates = l.coordinates
         source = l.source
         meanSpeed = l.meanSpeed
         visits = l.visits
+        cutAt = l.cutAt.isEmpty ? nil : l.cutAt
     }
 
-    var value: TrackLine { TrackLine(coordinates: coordinates, source: source, meanSpeed: meanSpeed, visits: visits) }
+    var value: TrackLine {
+        TrackLine(coordinates: coordinates, source: source, meanSpeed: meanSpeed, visits: visits, cutAt: cutAt ?? [])
+    }
 }
 
 struct DayTrackRecord: Codable, Sendable, Hashable {

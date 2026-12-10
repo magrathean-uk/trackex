@@ -105,5 +105,45 @@ final class ArrivingTiles: RouteTileProviding, Sendable {
     }
     func refresh() async -> RouteTileRefresh { .none }
     func trimMemory() {}
+
+    @MainActor private func driver(for tiles: [RouteTile]) async -> (MapModel, MapOverlayDriver) {
+        let stub = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []), tiles: tiles)
+        let model = MapModel(
+            history: MapStubHistory(levels: [MapSimplification.coarsest: bigHistory(days: 30, vertices: 1_000)]),
+            zones: nil, tiles: stub)
+        await model.load()
+        let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
+        driver.refresh(model, wantsBounds: false)
+        return (model, driver)
+    }
+
+    /// APP-12: a diagonal whose bounding box overlaps the view but whose line misses it draws nothing there.
+    @MainActor @Test func aDiagonalMissingTheViewCountsAsNothingDrawn() async throws {
+        let key = try #require(RouteTileKey(z: 12, x: 2048, y: 1360))
+        let pixels = Int16(RouteTileGeometry.tilePixels)
+        let tile = RouteTile(key: key, segments: RouteTileSegment.bytes([
+            RouteTileSegment(x1: 2, y1: pixels / 2, x2: pixels - 2, y2: pixels - 2)]))
+        let area = RouteTileGeometry.mapRect(key)
+        let (model, driver) = await driver(for: [tile])
+        let view = MKMapRect(x: area.minX + area.width * 0.75, y: area.minY + area.height * 0.5,
+                             width: area.width * 0.25, height: area.height * 0.1)
+        let zoomScale = MKZoomScale(RouteTileGeometry.tilePixels / area.width)
+        #expect(driver.routesDrawn(in: view, zoomScale: zoomScale, model: model) == false)
+    }
+
+    /// APP-12: a tile not in memory whose cached parent stands in for it counts with what the stand-in draws.
+    @MainActor @Test func aStandInParentCounts() async throws {
+        let key = try #require(RouteTileKey(z: 12, x: 2048, y: 1360))
+        let parent = try #require(key.ancestor(levels: 1))
+        let pixels = Int16(RouteTileGeometry.tilePixels)
+        // In the parent's top-left quadrant, which is `key`'s area, in its left half.
+        let tile = RouteTile(key: parent, segments: RouteTileSegment.bytes([
+            RouteTileSegment(x1: 2, y1: pixels / 4, x2: pixels / 16, y2: pixels / 4)]))
+        let area = RouteTileGeometry.mapRect(key)
+        let (model, driver) = await driver(for: [tile])
+        let left = MKMapRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
+        let zoomScale = MKZoomScale(RouteTileGeometry.tilePixels / area.width)
+        #expect(driver.routesDrawn(in: left, zoomScale: zoomScale, model: model) == true)
+    }
 }
 #endif

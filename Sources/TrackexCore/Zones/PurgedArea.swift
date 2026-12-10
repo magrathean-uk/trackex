@@ -55,44 +55,63 @@ public struct PurgedArea: Sendable, Hashable {
                 .map(\.circle)
             guard !circles.isEmpty else { return day }
             var clipped = day
-            clipped.lines = day.lines.flatMap { line in
-                CircleClip.outside(line.coordinates, circles: circles).map { coordinates in
-                    var piece = line
-                    piece.coordinates = coordinates
-                    return piece
-                }
-            }
+            clipped.lines = day.lines.flatMap { $0.clipped(outside: circles) }
             return clipped.lines.isEmpty ? nil : clipped
         }
     }
 
-    /// Points in time order with every covered one dropped. The next kept point of a source after a dropped one
+    /// Points in time order with every covered one dropped, each kept point next to a cut flagged (`cutBefore`,
+    /// `cutAfter`) so a route end made by the deletion is not taken for a real one. The next kept point of a source after a dropped one
     /// starts a new segment, as does one whose edge from its predecessor passes inside an area while both are older
     /// than its deletion, so no line is drawn through a purged interior. Idempotent.
     public static func scrub(_ points: [Point], areas: [PurgedArea]) -> [Point] {
         guard !areas.isEmpty else { return points }
         var droppedBefore = Set<PointSource>()
-        var previous: [PointSource: Point] = [:]
-        return points.compactMap { point in
+        var previous: [PointSource: Int] = [:]
+        var kept: [Point] = []
+        for point in points {
             if areas.contains(where: { $0.covers(point) }) {
                 droppedBefore.insert(point.source)
-                return nil
+                if let index = previous[point.source] { kept[index].cutAfter = true }
+                continue
             }
-            var kept = point
-            if droppedBefore.remove(point.source) != nil { kept.breakBefore = true }
-            if let before = previous[point.source], areas.contains(where: { area in
+            var next = point
+            if droppedBefore.remove(point.source) != nil {
+                next.breakBefore = true
+                next.cutBefore = true
+            }
+            if let index = previous[point.source], case let before = kept[index], areas.contains(where: { area in
                 before.timestamp < area.deletedAt && point.timestamp < area.deletedAt
                     && CircleClip.crosses(from: before.coordinate, to: point.coordinate, circle: area.circle)
             }) {
-                kept.breakBefore = true
+                next.breakBefore = true
+                next.cutBefore = true
+                kept[index].cutAfter = true
             }
-            previous[point.source] = kept
-            return kept
+            previous[point.source] = kept.count
+            kept.append(next)
         }
+        return kept
     }
 
     /// The circles that clip `point`: `zones`, plus every area recorded after it.
     public static func circles(for point: Point, zones: [ZoneCircle], areas: [PurgedArea]) -> [ZoneCircle] {
         zones + areas.filter { point.timestamp < $0.deletedAt }.map(\.circle)
+    }
+}
+
+extension TrackLine {
+    /// The parts of this line outside every circle (`CircleClip.outside`); a line the circles cut carries them in
+    /// `cutAt`, so the renderer ends it flat at the rim and lights nothing inside (APP-06).
+    public func clipped(outside circles: [ZoneCircle]) -> [TrackLine] {
+        guard !circles.isEmpty else { return [self] }
+        let pieces = CircleClip.outside(coordinates, circles: circles)
+        if pieces == [coordinates] { return [self] }
+        return pieces.map { piece in
+            var line = self
+            line.coordinates = piece
+            line.cutAt += circles.filter { !line.cutAt.contains($0) }
+            return line
+        }
     }
 }

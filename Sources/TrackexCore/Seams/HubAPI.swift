@@ -120,12 +120,18 @@ public struct TrackLine: Sendable, Hashable {
     public var source: PointSource
     public var meanSpeed: Double?
     public var visits: Int
+    /// Circles a clip cut this line at (a deleted area learnt after the read, or applied to it): the renderer
+    /// ends it flat and keeps its stroke and halo out of them, so no pixel is lit inside (APP-06). Never on the wire.
+    public var cutAt: [ZoneCircle]
 
-    public init(coordinates: [Coordinate], source: PointSource, meanSpeed: Double?, visits: Int) {
+    public init(
+        coordinates: [Coordinate], source: PointSource, meanSpeed: Double?, visits: Int, cutAt: [ZoneCircle] = []
+    ) {
         self.coordinates = coordinates
         self.source = source
         self.meanSpeed = meanSpeed
         self.visits = visits
+        self.cutAt = cutAt
     }
 }
 

@@ -120,7 +120,8 @@ struct MapRoot: View {
             notice(NetworkPath.shared.isOffline ? "Offline. Check your connection and try again." : "Map history could not be loaded.",
                    identifier: "map.historyUnavailable", retry: true)
         case .ready where model.isStale:
-            notice(model.staleCause?.mapCaption ?? "Showing saved history", identifier: "map.historySaved")
+            notice(model.staleNotice.caption, identifier: model.staleNotice.retry ? "map.historyUnavailable" : "map.historySaved",
+                   retry: model.staleNotice.retry)
         case .ready where model.routesHeldForTiles:
             // M1: above the local budget the history is drawn from tiles only; while they are held back (a
             // deletion the hub has not confirmed) the map says so instead of stroking every line itself.
@@ -162,6 +163,7 @@ struct MapRoot: View {
             if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
             return "History could not be loaded"
         case .ready:
+            if model.loadFailed { return "Map could not be loaded" }
             let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"

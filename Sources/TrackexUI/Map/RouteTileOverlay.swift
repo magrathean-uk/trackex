@@ -355,11 +355,18 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
             retries?[id] = Task.detached(priority: .utility) { [weak self] in
                 let slept: Void? = try? await Task.sleep(for: .seconds(delay))
                 guard let self else { return }
-                let live = self.retries.withLock { $0?.removeValue(forKey: id) != nil }
                 self.retrying.withLock { $0.subtract(partial) }
-                guard slept != nil, live else { return }
+                guard slept != nil else {
+                    self.retries.withLock { _ = $0?.removeValue(forKey: id) }
+                    return
+                }
                 let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-                await MainActor.run { self.invalidate(area) }
+                // The retry leaves the registry only on the main actor, where the map is torn down: a stop that
+                // came while it waited there has emptied the registry, so nothing is repainted after it (APP-10).
+                await MainActor.run {
+                    guard self.retries.withLock({ $0?.removeValue(forKey: id) != nil }), !Task.isCancelled else { return }
+                    self.invalidate(area)
+                }
             }
         }
     }

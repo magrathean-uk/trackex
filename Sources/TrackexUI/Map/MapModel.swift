@@ -26,6 +26,8 @@ public final class MapModel {
     public internal(set) var isStale = false
     /// Why the saved copy is showing; nil while the hub's answer is. Picks the caption.
     public internal(set) var staleCause: HistoryCacheCause?
+    /// Today's read failed under the tile hold with nothing saved on screen (APP-08); cleared by the next level shown.
+    public internal(set) var loadFailed = false
     /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
     public internal(set) var displayedFreshness: HistoryFreshness?
@@ -321,6 +323,7 @@ extension MapModel {
         let levelChanged = displayedLevel != level
         displayedLevel = level
         isStale = value.origin == .cache
+        loadFailed = false
         staleCause = isStale ? (value.cacheCause ?? .unreachable) : nil
         displayedFreshness = HistoryFreshness(origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause)
         phase = .ready

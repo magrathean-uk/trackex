@@ -10,12 +10,20 @@ public enum DayRoute {
     /// on the same speed band, one line per stretch with the stretch's mean speed, so the
     /// route changes colour along its way (DEC-017: mean speed per line, no per-coordinate speed).
     /// Neighbouring stretches share their boundary point, so the route stays continuous.
-    public static func lines(of points: [Point]) -> [TrackLine] {
+    ///
+    /// A stretch starting or ending at a point the scrub cut (`cutBefore`, `cutAfter`) carries the deleted areas that
+    /// apply to that point in `cutAt`, so the renderer ends it flat and keeps its halo out of them (APP-06).
+    public static func lines(of points: [Point], areas: [PurgedArea] = []) -> [TrackLine] {
         segments(of: points).flatMap { segment in
             stretches(of: segment).map { stretch in
-                TrackLine(
+                var cutAt: [ZoneCircle] = []
+                for end in [stretch[0].cutBefore ? stretch[0] : nil, stretch[stretch.count - 1].cutAfter ? stretch.last : nil]
+                    .compactMap({ $0 }) {
+                    cutAt += areas.filter { end.timestamp < $0.deletedAt && !cutAt.contains($0.circle) }.map(\.circle)
+                }
+                return TrackLine(
                     coordinates: stretch.map(\.coordinate), source: stretch[0].source,
-                    meanSpeed: meanSpeed(of: stretch), visits: 1)
+                    meanSpeed: meanSpeed(of: stretch), visits: 1, cutAt: cutAt)
             }
         }
     }

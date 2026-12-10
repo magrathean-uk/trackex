@@ -122,6 +122,7 @@ import TrackexStore
 
         var broken = later
         broken.breakBefore = true
+        broken.cutBefore = true  // the start the scrub made (APP-01)
         #expect(try await rig.history.day(deletionDay).value.points == [broken, outside], "no line from the removed point")
         #expect(try await rig.history.day(day10).value.points == walk(on: day10))
         #expect(try await rig.history.tracks(period: .day(day10), level: 1).value.days == [straightTrack(day10)])

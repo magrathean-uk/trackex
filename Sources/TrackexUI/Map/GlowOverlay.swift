@@ -35,12 +35,30 @@ public struct GlowOverlayContent: Sendable {
     public let revision: Int
 
     public init(days: [DayTrack], clipCircles: [ZoneCircle], revision: Int) {
-        let built = days.flatMap { track in
-            track.lines.compactMap { line -> Entry? in
-                guard line.coordinates.count >= 2 else { return nil }
-                return Entry(date: track.date, line: line, bounds: Self.bounds(of: line.coordinates))
+        // Never cancelled, so always built.
+        self.init(entries: Self.entries(of: days, cancelled: { false }) ?? [], clipCircles: clipCircles, revision: revision)
+    }
+
+    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day.
+    static func prepared(
+        days: [DayTrack], clipCircles: [ZoneCircle], revision: Int, cancelled: () -> Bool
+    ) -> GlowOverlayContent? {
+        guard let built = entries(of: days, cancelled: cancelled), !cancelled() else { return nil }
+        return GlowOverlayContent(entries: built, clipCircles: clipCircles, revision: revision)
+    }
+
+    private static func entries(of days: [DayTrack], cancelled: () -> Bool) -> [Entry]? {
+        var built: [Entry] = []
+        for track in days {
+            if cancelled() { return nil }
+            for line in track.lines where line.coordinates.count >= 2 {
+                built.append(Entry(date: track.date, line: line, bounds: bounds(of: line.coordinates)))
             }
         }
+        return built
+    }
+
+    private init(entries built: [Entry], clipCircles: [ZoneCircle], revision: Int) {
         entries = built
         let order = built.indices.sorted {
             built[$0].bounds.minX != built[$1].bounds.minX
@@ -57,17 +75,24 @@ public struct GlowOverlayContent: Sendable {
 
     /// The most changed lines repainted area by area; past it the whole overlay is repainted.
     static let maxChangedAreas = 64
+    /// Lines compared between two checks for cancellation.
+    static let cancellationStride = 64
 
     /// The bounds of the lines in `self` and not in `previous` and those gone since, matched by day, vertex
     /// count and end points (a growing pending line changes its count); nil when the clip circles differ or more
     /// than `maxChangedAreas` lines changed. A caller uses it only while nothing that reshapes old lines (a
     /// deletion, a deleted area, a level) changed (`MapModel.drawGeneration`).
-    func changedAreas(from previous: GlowOverlayContent) -> [MKMapRect]? {
+    /// Off the main actor, `cancelled` is checked every `cancellationStride` lines and ends it with nil (APP-10).
+    func changedAreas(from previous: GlowOverlayContent, cancelled: () -> Bool = { false }) -> [MKMapRect]? {
         guard clipCircles == previous.clipCircles else { return nil }
         var counts: [Fingerprint: Int] = [:]
-        for entry in previous.entries { counts[Fingerprint(entry), default: 0] += 1 }
+        for (index, entry) in previous.entries.enumerated() {
+            if index % Self.cancellationStride == 0, cancelled() { return nil }
+            counts[Fingerprint(entry), default: 0] += 1
+        }
         var areas: [MKMapRect] = []
-        for entry in entries {
+        for (index, entry) in entries.enumerated() {
+            if index % Self.cancellationStride == 0, cancelled() { return nil }
             let key = Fingerprint(entry)
             if let count = counts[key], count > 0 {
                 counts[key] = count - 1

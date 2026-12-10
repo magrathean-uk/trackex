@@ -58,6 +58,13 @@ extension MapModel {
         }
     }
 
+    /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
+    /// map could not be loaded, never that saved history is showing (APP-08).
+    public var staleNotice: (caption: String, retry: Bool) {
+        if loadFailed { return ("Map could not be loaded.", true) }
+        return (staleCause?.mapCaption ?? "Showing saved history", false)
+    }
+
     func handleFetchFailure(_ error: Error, period: TrackPeriod) {
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
@@ -70,6 +77,7 @@ extension MapModel {
         // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the
         // notice shows and the next foreground refresh retries (APP-08). Tiles held stay held.
         if drawsFromTiles || routesHeldForTiles {
+            loadFailed = true
             phase = .ready
             contentRevision += 1
         } else {

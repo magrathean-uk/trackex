@@ -75,9 +75,11 @@ public final class MapOverlayDriver {
             }
             let previous = content
             let work = Task.detached(priority: .userInitiated) { () -> Prepared? in
-                let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
-                guard !Task.isCancelled else { return nil }
-                let changedAreas = next.changedAreas(from: previous)
+                // Both loops check for cancellation as they go, so superseded work stops early (APP-10).
+                guard let next = GlowOverlayContent.prepared(
+                    days: days, clipCircles: clipCircles, revision: revision, cancelled: { Task.isCancelled })
+                else { return nil }
+                let changedAreas = next.changedAreas(from: previous) { Task.isCancelled }
                 guard !Task.isCancelled else { return nil }
                 return Prepared(content: next, changedAreas: changedAreas, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
             }

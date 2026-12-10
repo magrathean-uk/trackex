@@ -61,5 +61,50 @@ final class PartialTiles: RouteTileProviding, Sendable {
         driver.stop()
         #expect(second.isCancelled, "leaving the map cancels it")
     }
+
+    /// APP-10: a retry that has woken and is waiting for the main actor when the map goes away does not repaint it.
+    @MainActor
+    @Test func aRetryWaitingForTheMainActorAtTeardownDoesNotRepaint() async throws {
+        let tiles = PartialTiles()
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
+        let invalidated = Mutex<[MKMapRect?]>([])
+        renderer.show(enabled: true, clipCircles: [], revision: 1, generation: 1)
+        renderer.invalidationHook.withLock { $0 = { rect in invalidated.withLock { $0.append(rect) } } }
+        let key = try #require(RouteTileKey(z: 10, x: 512, y: 340))
+        let rect = RouteTileGeometry.mapRect(key)
+        let context = try #require(CGContext(
+            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
+        for _ in 0..<500 where tiles.retryAsks.withLock({ $0 }) <= 1 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(tiles.retryAsks.withLock { $0 } > 1, "the load scheduled a retry")
+        // Hold the main actor past the retry's sleep: the woken retry waits for it while the map goes away.
+        usleep(UInt32((RouteTileOverlayRenderer.minimumRetryDelay + 0.5) * 1_000_000))
+        renderer.stopLoading()
+        try await Task.sleep(for: .seconds(0.5))
+        #expect(invalidated.withLock { $0 }.isEmpty, "a retry left waiting at teardown does not repaint the map")
+    }
+
+    /// APP-10: building and comparing glow content stop inside their loops once the work is cancelled.
+    @Test func geometryBuildAndComparisonStopWhenCancelled() {
+        let days = (0..<200).map { index in
+            DayTrack(date: LocalDay("2026-06-10")!, lines: [MapFixture.line([(Double(index), 0), (Double(index), 50)])])
+        }
+        let checks = Mutex(0)
+        let built = GlowOverlayContent.prepared(days: days, clipCircles: [], revision: 1) {
+            checks.withLock { $0 += 1 }
+            return true
+        }
+        #expect(built == nil)
+        #expect(checks.withLock { $0 } == 1, "the build stops at the first check")
+        let full = GlowOverlayContent(days: days, clipCircles: [], revision: 1)
+        checks.withLock { $0 = 0 }
+        let areas = full.changedAreas(from: .empty) {
+            checks.withLock { $0 += 1 }
+            return true
+        }
+        #expect(areas == nil)
+        #expect(checks.withLock { $0 } == 1, "the comparison stops at the first check")
+    }
 }
 #endif
