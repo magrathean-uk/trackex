@@ -2,4 +2,10 @@ blank_issues_enabled: false
 contact_links:
   - name: Questions and help
     url: https://github.com/magrathean-uk/trackex/blob/main/SUPPORT.md
-    about: Setup help, common questions and how to reach the maintainer. Security problems go through SECURITY.md, never an issue.
+    about: Setup help, common questions and how to reach the maintainer.
+  - name: Security report
+    url: https://github.com/magrathean-uk/trackex/blob/main/SECURITY.md
+    about: Report vulnerabilities privately by email, never in an issue.
+  - name: Legal notice
+    url: mailto:contact@magrathean.uk?subject=LEGAL%20NOTICE
+    about: Send copyright, trade mark or other legal notices privately.

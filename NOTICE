@@ -1,7 +1,11 @@
 Trackex
-Copyright (C) 2026 Magrathean UK Ltd
+Copyright © 2026 MAGRATHEAN UK LTD
+Created by György Bolyki
 
-Trackex is licensed under AGPL-3.0-only (see LICENSE).
+Trackex is licensed under AGPL-3.0-only (see LICENSE). It is free software:
+you can redistribute and modify it under the terms of the GNU Affero General
+Public License, version 3 only, as published by the Free Software Foundation.
+It is distributed WITHOUT ANY WARRANTY; see the licence in LICENSE.
 
 Source code
 The complete corresponding source of the app and the hub is published in the
@@ -12,7 +16,8 @@ Code from other projects
 Code copied into this repository keeps a "Source: <donor>" header naming one
 of the donors below. tools/provenance/check.py fails on a Source header whose
 donor is not listed here. Files from an MPL-2.0 donor keep the MPL-2.0 header.
-Licence texts are in LICENSES/. docs/provenance.md has the history.
+Licence texts are in LICENSES/ and REUSE.toml maps them to files.
+docs/provenance.md has the history.
 
 Donor | Licence | Use
 teslatlas-service | AGPL-3.0-only | own code, copied (design system, hub client, map view, legal generator)
@@ -30,6 +35,17 @@ Data from other projects
 The sample data's routes (Sources/TrackexHistory/DemoRoutes.swift, made by
 tools/appstore/demo-routes.py) are derived from OpenStreetMap data,
 (C) OpenStreetMap contributors, available under the Open Database Licence
-(ODbL) 1.0: https://www.openstreetmap.org/copyright. They were routed by the
+(ODbL) 1.0: https://www.openstreetmap.org/copyright (text in
+LICENSES/ODbL-1.0.txt). They were routed by the
 public OSRM servers. In sample-data mode the app may route the same trips
 with Apple Maps instead; those lines stay in memory and are not stored.
+
+Release signing
+A release's SHA256SUMS is signed (SHA256SUMS.asc) with the OpenPGP key of
+György Bolyki for MAGRATHEAN UK LTD, fingerprint
+A43B 517A 25C5 9994 6546 39ED 9CB5 BEA1 F3D6 5EDD. The public key is
+RELEASE_SIGNING_KEY.asc; docs/releases/verification.md says how to check a
+release with it.
+
+Names
+The licence grants no right to use the names Trackex or Magrathean.

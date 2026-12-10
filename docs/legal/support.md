@@ -4,7 +4,7 @@ Source of the page published at <https://magrathean.uk/solutions/trackex/app/sup
 
 ## Get help
 
-Email <contact+trackex@magrathean.uk>. Include the app build (Settings > About > Build), the iPhone and Apple Watch models and software versions, and what happened.
+Email <contact+trackex@magrathean.uk>. Include the app version (Settings > About > Version), the iPhone and Apple Watch models and software versions, and what happened.
 
 Please never send coordinates, location history, hub databases, pairing QR codes, invitation codes, tokens or zone details. We never ask for them, and we do not need them to help.
 

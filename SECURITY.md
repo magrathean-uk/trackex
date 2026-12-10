@@ -4,17 +4,17 @@
 
 | Version | Supported |
 | --- | --- |
-| 1.0.x (app and hub) | yes |
+| App 1.x and hub 1.0.x | yes |
 | Older builds | no |
 
-Trackex is maintained by one person. Fixes go into the latest 1.0.x release; there are no backports.
+Trackex is maintained by one person. Fixes go into the latest release; there are no backports.
 
 ## Reporting a vulnerability
 
 Email <contact+trackex@magrathean.uk> with the subject `SECURITY: Trackex`. Do not open a public issue or pull request for a vulnerability.
 
 Include:
-- what is affected (iPhone app, Watch app, hub, a package, the pairing flow) and the version: Settings > About > Build in the app, `trackex-hub --version` for the hub;
+- what is affected (iPhone app, Watch app, hub, a package, the pairing flow) and the version: Settings > About > Version in the app, `trackex-hub --version` for the hub;
 - what an attacker needs (network position, a paired phone, a copy of the database) and what they gain;
 - steps to reproduce, using synthetic data;
 - whether you intend to publish, and when.
@@ -29,12 +29,23 @@ Reports are read by the maintainer, who replies when they can; there is no servi
 
 Testing your own hub and your own phone, in good faith, within this policy, and reporting what you find is welcome. Do not test hubs or devices that are not yours.
 
+## Release signing
+
+A release's `SHA256SUMS` is signed as `SHA256SUMS.asc` with the OpenPGP key of György Bolyki for MAGRATHEAN UK LTD:
+
+```text
+A43B 517A 25C5 9994 6546  39ED 9CB5 BEA1 F3D6 5EDD
+```
+
+The public key is [RELEASE_SIGNING_KEY.asc](RELEASE_SIGNING_KEY.asc). How to check a download with it: [Verifying a release](docs/releases/verification.md). A signature that does not verify, or a release signed with another key, is a security problem: report it as above.
+
 ## Scope
 
 In scope:
 - the iPhone and Watch apps;
 - the hub and its packages (PyPI wheels, Mac app, Debian packages, Docker kit);
 - pairing, the bearer and certificate-pin handling, and the hub API ([docs/api/hub-v1.md](docs/api/hub-v1.md)).
+- release integrity: the checksums, their signature and the release key.
 
 Out of scope:
 - a hub deliberately exposed to the internet, behind a reverse proxy, tunnel or forwarded port: the hub is documented as private-network only;

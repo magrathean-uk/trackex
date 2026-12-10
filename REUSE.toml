@@ -1,0 +1,41 @@
+# REUSE.toml: licence map for this repository (REUSE specification 3.3).
+# Trackex (the iPhone app, the Watch app and the hub) is AGPL-3.0-only.
+# The entries below name the exceptions; NOTICE explains each one.
+version = 1
+
+[[annotations]]
+path = ["**"]
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
+# Tile rasterisation adapted from tesatlas-compute (own code, Apache-2.0).
+[[annotations]]
+path = ["hub/src/geo/tiles.rs"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
+SPDX-License-Identifier = "Apache-2.0"
+
+# Sample-data route geometry derived from OpenStreetMap data.
+[[annotations]]
+path = ["Sources/TrackexHistory/DemoRoutes.swift"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 MAGRATHEAN UK LTD", "OpenStreetMap contributors"]
+SPDX-License-Identifier = "AGPL-3.0-only AND ODbL-1.0"
+
+# Licence texts and generated third-party notices quote other projects'
+# licence identifiers; the files themselves are part of Trackex.
+[[annotations]]
+path = [
+  "docs/legal/hub-third-party-notices.md",
+  "docs/legal/hub-third-party-sbom.json",
+  "Sources/TrackexUI/Resources/ThirdPartyNotices.md",
+  "Sources/TrackexUI/Resources/ThirdPartySBOM.json",
+  "scripts/generate-third-party-legal.py",
+  "scripts/tests/test_generate_third_party_legal.py",
+  "tools/provenance/check.py",
+  "tools/provenance/test_check.py",
+]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
+SPDX-License-Identifier = "AGPL-3.0-only"

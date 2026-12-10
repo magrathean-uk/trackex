@@ -38,6 +38,21 @@ Never commit coordinates, location logs, hub databases or backups, exported zone
 
 ## Licences
 
-- Trackex is AGPL-3.0-only. New code is under the same licence; by contributing you agree to that.
+- Trackex is AGPL-3.0-only. `REUSE.toml` records the licence and copyright of every file, and the few exceptions; check it with [`reuse lint`](https://reuse.software/) if you have the tool.
 - Code copied from another project starts with a `Source: <donor> (...)` line and the donor is listed in [NOTICE](NOTICE). `tools/provenance/check.py` checks donors named in those headers and checks the licence header for identified MPL-2.0 files. See [docs/provenance.md](docs/provenance.md).
 - A new Swift or Rust dependency needs an exact pin, must pass `scripts/audit-deps.sh` (licences allowed by `hub/deny.toml`) and, for a Swift package, a licence entry in `scripts/generate-third-party-legal.py`. Then run `scripts/generate-third-party-legal.py --write` and commit the regenerated files.
+
+## Contributor terms
+
+By opening a pull request, you agree to these terms for the material in it (your contribution):
+
+1. **Sign-off.** Sign off every commit under the [Developer Certificate of Origin 1.1](https://developercertificate.org/) (`git commit -s`), using your real name.
+2. **Licence.** You license your contribution under AGPL-3.0-only. You also give MAGRATHEAN UK LTD the right to license it on other terms.
+3. **Your rights.** You may go on using your own contribution for any purpose. You are credited as its author in the Git history.
+4. **Issues and comments.** Only pull requests are contributions. Magrathean claims no rights in issues, comments or discussions. If the maintainer wants to use code posted there, you will be asked to submit it as a pull request.
+5. **Disclosure.** In the pull request, name anything you did not write yourself, with its source and licence, and any employer or client restriction.
+6. **No obligation.** Magrathean need not accept or keep any contribution.
+
+## Releases
+
+Only the maintainer makes releases. A release's `SHA256SUMS` is signed with the release key in [RELEASE_SIGNING_KEY.asc](RELEASE_SIGNING_KEY.asc), and signed version tags use the same key; [Verifying a release](docs/releases/verification.md) has the details. Do not add CI, release automation or binary publication unless the maintainer asks.

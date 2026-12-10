@@ -2,7 +2,7 @@
 
 This page says what each hub release provides for checking what you downloaded, and how to check it. It also says plainly what a release does not provide.
 
-The iPhone and Watch apps come from the App Store. Apple signs and checks them; there is nothing for you to verify.
+The iPhone and Watch apps are coming to the App Store. Apple signs and checks apps it distributes; there is nothing for you to verify.
 
 ## What a hub release contains
 
@@ -18,17 +18,54 @@ Each hub release is one set of files. The packages carry the version in their na
 | `trackex-hub-image_<version>_<arch>.tar.gz` | A built Docker image for one architecture, for `docker load` |
 | `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `third-party-sbom.json` | The AGPL-3.0 licence, the source offer, every compiled-in library's licence, and a CycloneDX software bill of materials |
 | `RELEASE.txt` | The version, the git commit it was built from, the build time and whether the release is complete |
-| `SHA256SUMS` | The SHA-256 of every other file in the release |
+| `SHA256SUMS` | The SHA-256 of every other file in the release except its signature |
+| `SHA256SUMS.asc` | An OpenPGP signature of `SHA256SUMS` made with the release key |
 
 ## What each check proves
 
 | Provided | Proves | Does not prove |
 | --- | --- | --- |
-| `SHA256SUMS` | The file you have is the file in the release, byte for byte | Who made the release: `SHA256SUMS` is not signed, so anyone who could replace the files could replace it too |
+| `SHA256SUMS` | The file you have is the file in the release, byte for byte | Who made the release, on its own |
+| `SHA256SUMS.asc` | `SHA256SUMS`, and so every file it lists, comes from the holder of the release key | That the key holder built the files from the named commit |
 | Developer ID signature, notarisation and stapled ticket on the DMG and the Mac app | Apple has checked the Mac app and it is unchanged since it was signed | Anything about the other packages |
 | `RELEASE.txt` names the source commit | Which commit to read or build | That the binaries were built from it: nothing in the release proves that |
 
-Not provided: no GPG or other signature on `SHA256SUMS`, the `.deb` packages, the wheels or the Docker image, and no signed apt repository. If you need more assurance than a checksum, build the hub from the tagged source yourself ([Build from source](../reference/build-from-source.md)).
+Not provided: no separate signature on each `.deb` package, wheel or Docker image (the signed `SHA256SUMS` covers them), and no signed apt repository. If you need more assurance than that, build the hub from the tagged source yourself ([Build from source](../reference/build-from-source.md)).
+
+## Verifying a release
+
+Check the signature first, then the checksums. You need GnuPG (`gpg`).
+
+1. Download `RELEASE_SIGNING_KEY.asc` from the repository and import it:
+
+   ```sh
+   curl -fsSLO https://raw.githubusercontent.com/magrathean-uk/trackex/main/RELEASE_SIGNING_KEY.asc
+   gpg --import RELEASE_SIGNING_KEY.asc
+   ```
+
+2. Check that the key is the release key. The fingerprint must be exactly this:
+
+   ```sh
+   gpg --fingerprint contact@magrathean.uk
+   ```
+
+   ```text
+   A43B 517A 25C5 9994 6546  39ED 9CB5 BEA1 F3D6 5EDD
+   ```
+
+   The key belongs to György Bolyki, who publishes Trackex for MAGRATHEAN UK LTD. The same fingerprint is in [SECURITY.md](../../SECURITY.md) and [NOTICE](../../NOTICE).
+
+3. Put `SHA256SUMS` and `SHA256SUMS.asc` from the release in one folder and check the signature:
+
+   ```sh
+   gpg --verify SHA256SUMS.asc SHA256SUMS
+   ```
+
+   The output must say `Good signature from "György Bolyki`, with one of the key's addresses, and name the fingerprint above. GnuPG also warns that the key is not certified with a trusted signature unless you have signed it yourself; that warning is expected, and checking the fingerprint in step 2 is what it asks you to do. `BAD signature` means `SHA256SUMS` was changed: do not use the release.
+
+4. Check your files against the signed `SHA256SUMS`, as the next section describes.
+
+Version tags signed with the same key can be checked after importing it: `git tag -v <tag>`.
 
 ## Check the checksums
 
@@ -122,6 +159,6 @@ status: complete
 
 ## Report a problem
 
-A checksum that does not match after a fresh download, or a signature that macOS rejects, may be a security problem. Report it as [SECURITY.md](../../SECURITY.md) describes, not in a public issue.
+A checksum that does not match after a fresh download, a `BAD signature` from `gpg`, or a signature that macOS rejects, may be a security problem. Report it as [SECURITY.md](../../SECURITY.md) describes, not in a public issue.
 
 If an install fails for another reason, see [Troubleshooting](../guides/troubleshooting.md).

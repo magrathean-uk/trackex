@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "Please cite the specific Trackex release or commit you used."
+title: "Trackex"
+type: software
+authors:
+  - family-names: "Bolyki"
+    given-names: "György"
+    affiliation: "MAGRATHEAN UK LTD"
+    email: "contact@magrathean.uk"
+abstract: >-
+  Personal location and speed history: an iPhone app and an Apple Watch app
+  that record where you have been, and a self-hosted hub that keeps the
+  history on a computer you run.
+repository-code: "https://github.com/magrathean-uk/trackex"
+url: "https://magrathean.uk/solutions/trackex/"
+license: "AGPL-3.0-only"
+keywords:
+  - location history
+  - self-hosted
+  - privacy
+  - iOS
+  - watchOS
+  - Swift
+  - Rust

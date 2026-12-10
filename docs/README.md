@@ -89,6 +89,9 @@ New to Trackex? Read [Getting started](guides/getting-started.md) first. It take
 | [Agent context](../AGENTS.md) | Commands and rules for coding agents working in this repository |
 | [Licence](../LICENSE) | GNU Affero General Public License, version 3 only; other licence texts in [LICENSES/](../LICENSES/) |
 | [Notice](../NOTICE) | Copyright and how the source is offered |
+| [REUSE.toml](../REUSE.toml) | The licence and copyright of every file, checked with `reuse lint` |
+| [Release signing key](../RELEASE_SIGNING_KEY.asc) | The OpenPGP public key that signs each release's `SHA256SUMS` ([how to verify](releases/verification.md)) |
+| [Citation](../CITATION.cff) | How to cite Trackex |
 | [Provenance](provenance.md) | Code taken from other projects |
 | [Hub third-party notices](legal/hub-third-party-notices.md) | Every library compiled into the hub, with its licence; machine-readable in [legal/hub-third-party-sbom.json](legal/hub-third-party-sbom.json) |
 | [App Store URLs](legal/app-store-urls.md) | The marketing, privacy and support pages for the App Store record |

@@ -1,0 +1,37 @@
+name: Documentation problem
+description: A page that is wrong, missing something or unclear
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste or attach coordinates, location history, tokens or pairing codes.
+  - type: input
+    id: page
+    attributes:
+      label: Page
+      description: The path in this repository or the address on magrathean.uk.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release, tag or commit the page belongs to, if you know it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong
+      description: Quote only as much of the page as is needed to find the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What the app or hub actually does
+    validations:
+      required: true
+  - type: textarea
+    id: correction
+    attributes:
+      label: Suggested correction

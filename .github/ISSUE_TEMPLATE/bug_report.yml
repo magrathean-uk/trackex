@@ -22,7 +22,7 @@ body:
     id: version
     attributes:
       label: Version or build
-      description: App build from Settings > About > Build; hub version from `trackex-hub --version` and how you installed it (pipx, Mac app, Debian, Docker).
+      description: App version from Settings > About > Version; hub version from `trackex-hub --version` and how you installed it (pipx, Mac app, Debian, Docker).
     validations:
       required: true
   - type: input
