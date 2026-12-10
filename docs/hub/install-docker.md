@@ -34,7 +34,7 @@ IPv6 works too: use the host's unique local address in brackets, such as `[fd00:
    echo 'TRACKEX_PUBLISH_ADDRESS=192.168.1.20' > .env
    ```
 
-5. If you loaded the prebuilt image, start the hub with `docker compose up -d --no-build`. If you need Compose to build the image, use `docker compose up -d --build`. Check the service with `docker compose ps`.
+5. If you loaded the prebuilt image, start the hub with `docker compose up -d --no-build`. If you need Compose to build the image, use `docker compose up -d --build`. Check the service with `docker compose ps`: the `hub` service should say `running`. `docker compose exec hub trackex-hub status` prints one line of JSON with `"running":true`.
 
 6. Pair your phone ([pairing.md](pairing.md)):
 
@@ -66,3 +66,7 @@ docker compose restart hub
 ```
 
 Give the host a fixed LAN address (a DHCP reservation), because phones connect to the address they paired with. Allow the port from your LAN in the host's firewall if it has one, and never forward it on your router.
+
+## If it does not work
+
+The hub refuses to start and prints `set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address` when `.env` has no address, or says the address is not private or loopback when it is public or `0.0.0.0`. Fix `.env` and run `docker compose up -d` again. Other symptoms are in [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start); the commands are in [cli.md](cli.md).

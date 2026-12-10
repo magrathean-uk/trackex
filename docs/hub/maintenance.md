@@ -67,7 +67,9 @@ Use a separate verified database copy with no stale `-wal` or `-shm` from a diff
 
 #### Managed recovery
 
-**Managed recovery is experimental in 1.0.** It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a bearer replaced by rotation, a pairing or revocation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
+This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above are all it needs. The commands are listed in [cli.md](cli.md#recovery).
+
+**Managed recovery is experimental in 1.0** ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a bearer replaced by rotation, a pairing or revocation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
 
 The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories, each with its own role:
 
@@ -128,3 +130,7 @@ Pre-release builds of the managed recovery hub bound the history with a version 
 | Docker | `docker compose down` (the volume stays) | `docker compose down -v` deletes the volume with all your history; then `docker image rm trackex-hub:local trackex-hub:<version>` |
 
 Deleting the data cannot be undone. Take a backup first.
+
+## If it does not work
+
+See [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start). A hub that stops at start with a message naming `trackex-hub migrate` or `trackex-hub recovery reenrol-v1` is describing a managed-recovery step above.

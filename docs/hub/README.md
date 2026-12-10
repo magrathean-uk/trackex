@@ -2,6 +2,10 @@
 
 The hub is the small server your Trackex app sends its history to. It runs on a computer you own on your home network, keeps everything in one SQLite database and serves your map back to your phone over HTTPS with a certificate the phone pins when it pairs. Nothing else talks to it, and there is no Trackex cloud.
 
+A new hub accepts connections from devices on your LAN by default, and from no one else. You install it once, pair each phone with a QR code, and after that it needs no attention beyond a backup. This is hub version 1.0.2; the app and the hub share one version number.
+
+New to this? Start with [getting-started.md](../guides/getting-started.md), which takes you from nothing to a recorded day.
+
 ## Choose an install
 
 | You have | Install | Guide |
@@ -16,10 +20,12 @@ Then:
 - [Pair your phone](pairing.md) with a one-time QR code.
 - [Reach the hub away from home](away-from-home.md) with Tailscale or WireGuard.
 - [Upgrade, back up and uninstall](maintenance.md).
+- [Every command and flag](cli.md) and [every configuration key](configuration.md).
+- [Troubleshooting](../guides/troubleshooting.md) and [common questions](../guides/faq.md).
 
 ## Ground rules
 
-- The hub serves only private addresses: loopback, your LAN (10/8, 172.16/12, 192.168/16), 100.64/10 (Tailscale) and IPv6 unique local or link-local addresses. A connection from anywhere else is closed before the TLS handshake.
+- The hub serves only private addresses: loopback, your LAN (10/8, 172.16/12, 192.168/16), 100.64/10 (Tailscale) and IPv6 unique local or link-local addresses. A connection from anywhere else is closed before the TLS handshake. This is the default: every install writes a config with `lan = true` ([configuration.md](configuration.md#lan)).
 - Never forward a router port to it, and never put a proxy, tunnel or "share" service in front of it. Away from home, use a VPN into your network instead ([away-from-home.md](away-from-home.md)).
 - In Docker, publish the port only on the host's private address, never on all addresses.
 - Your history lives only on the hub. Back it up ([maintenance.md](maintenance.md)).
