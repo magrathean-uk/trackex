@@ -33,12 +33,12 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 
 | Notice | Meaning |
 | --- | --- |
-| **Your first recorded day will appear here.** | Nothing is recorded yet |
+| **No recorded days yet.** | Nothing is recorded yet |
 | **Showing saved history**, or a reason such as **Offline: showing cached history** | The map is drawn from the copy on the phone because the hub cannot be reached right now |
-| **Offline. Check your connection and try again.** or **Map history could not be loaded.**, with **Try Again** | The map could not be read |
+| **Offline.** or **Map history could not be loaded.**, with **Try Again** | The map could not be read |
 | **Hub history is held during recovery** | The hub is restoring or checking its history ([maintenance.md](../hub/maintenance.md#managed-recovery)); managed recovery is experimental in 1.0 |
 | **Your routes come back once the hub confirms the latest change.** | A large history is drawn from the hub's map tiles. While a deletion is waiting for the hub to confirm it, the map shows only today until the tiles return |
-| **Recording is on hold until your zones are set up. Settings has the details.** | Recording waits for your zones to be restored or set aside ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)). Settings carries the same hold as a **Recording on hold** badge |
+| **Recording is on hold until your zones are set up.** | Recording waits for your zones to be restored or set aside ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)). Settings carries the same hold as a **Recording on hold** badge |
 | A **Pair** card | The phone is not paired, or the pairing was lost. **Pair Again** appears when it was lost ([pairing](../hub/pairing.md)) |
 | **Sample data** | You are looking at the sample ([sample-data.md](sample-data.md)) |
 

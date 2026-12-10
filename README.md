@@ -4,7 +4,7 @@
 
 # Trackex
 
-**Every place you have been, on one map, kept on a server you run.**
+**Self-hosted location history for iPhone and Apple Watch.**
 
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-blue)](LICENSE)
 [![Platform: iOS 26.4 and watchOS 26.4](https://img.shields.io/badge/platform-iOS%2026.4%20%7C%20watchOS%2026.4-lightgrey)](#build-from-source)
@@ -25,9 +25,7 @@
 
 ## What it does
 
-Trackex records where you go and how fast you move, and draws all of it on one all-time map coloured by speed.
-
-- **Map**: every day you have recorded on one map, coloured by speed. Zoom from a whole country down to one street.
+- **Map**: every recorded day on one map, coloured by speed.
 - **Days**: totals for the month and the year, your records, and a list of days. Open a day for its route, distance, time and a speed chart.
 - **Apple Watch**: leave the iPhone behind and the Watch keeps recording, then hands its points to the iPhone.
 - **Zones**: mark places such as home and work. Points inside a zone are removed on the device before anything is uploaded.

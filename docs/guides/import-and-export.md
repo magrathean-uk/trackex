@@ -22,7 +22,7 @@ Trackex reads the routes of your workouts from Health, only to read. It never wr
    | Skipped (unusable or inaccurate) | Points too poor to use |
 
 4. Choose **Import**, or **Cancel** (nothing is imported). While it runs, you can use the app. If Trackex is closed, it carries on from where it stopped next time. **Cancel Import** stops it after the current route and keeps what is already imported.
-5. Later, **Import Health Routes Now** checks again. With **Turn On**, new workout routes are then added automatically in the background as Health records them.
+5. Later, **Import Health Routes Now** checks again. With **Turn On**, new workout routes are then added automatically in the background.
 
 If no routes appear, check iPhone Settings > Health > Data Access & Devices > Trackex.
 
