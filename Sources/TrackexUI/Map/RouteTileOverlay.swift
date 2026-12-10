@@ -189,6 +189,9 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private let tiles: any RouteTileProviding
     /// Keys with a partial-tile retry scheduled, so each is scheduled once.
     private let retrying = Mutex(Set<RouteTileKey>())
+    /// The sleeping partial-tile retries, cancelled with the loads when the map goes away (APP-10); nil once
+    /// stopped, when no retry is scheduled any more.
+    private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
     /// Debounced, cancellable loading (M3).
     let scheduler: RouteTileLoadScheduler
 
@@ -198,10 +201,17 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         super.init(overlay: overlay)
     }
 
-    deinit { scheduler.stop() }
+    deinit { stopLoading() }
 
-    /// Cancels every tile load this renderer started (the map went away).
-    public func stopLoading() { scheduler.stop() }
+    /// Cancels every tile load and partial-tile retry this renderer started (the map went away).
+    public func stopLoading() {
+        scheduler.stop()
+        let sleeping = retries.withLock { retries in
+            defer { retries = nil }
+            return retries.map { Array($0.values) } ?? []
+        }
+        sleeping.forEach { $0.cancel() }
+    }
 
     public var revision: Int { content.withLock { $0.revision } }
 
@@ -374,12 +384,18 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let partial = fresh.filter { tiles.retryDate(for: [$0]) != nil }
         retrying.withLock { $0.formUnion(partial) }
         let delay = max(Self.minimumRetryDelay, due.timeIntervalSinceNow + 0.05)
-        Task.detached(priority: .utility) { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self else { return }
-            self.retrying.withLock { $0.subtract(partial) }
-            let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-            await MainActor.run { self.invalidate(area) }
+        let id = UUID()
+        retries.withLock { retries in
+            guard retries != nil else { return }
+            retries?[id] = Task.detached(priority: .utility) { [weak self] in
+                let slept: Void? = try? await Task.sleep(for: .seconds(delay))
+                guard let self else { return }
+                let live = self.retries.withLock { $0?.removeValue(forKey: id) != nil }
+                self.retrying.withLock { $0.subtract(partial) }
+                guard slept != nil, live else { return }
+                let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                await MainActor.run { self.invalidate(area) }
+            }
         }
     }
 }
