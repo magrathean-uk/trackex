@@ -106,5 +106,19 @@ struct DayTripMarkPrivacyTests {
         #expect(model.tripMarks.contains { $0.kind == .start && $0.keepClear.isEmpty }, "no deleted area applies to it")
         #expect(try lit(model, -68, 33) == 0, "trip 1's cut end stays unmarked")
     }
+
+    /// APP-01: the Day read comes back already scrubbed, so the raw crossing is gone; a deleted detour left both
+    /// surviving ends west of the area. The scrub's cut flags carried from the read keep both ends unmarked.
+    @Test("No mark at either end a deleted detour left on the same side")
+    func detourEndsCarryNoMark() {
+        let raw = [point(0, -500, 0), point(10, -200, 0), point(20, 0, 0), point(30, -210, 0), point(40, -520, 0)]
+        let read = PurgedArea.scrub(raw, areas: [area])
+        let marks = DayTripMark.marks(of: read, recorded: read, areas: [area])
+        let atCut = marks.filter { mark in
+            [read[1], read[2]].contains { $0.coordinate == mark.coordinate }
+        }
+        #expect(atCut.isEmpty, "\(atCut)")
+        #expect(marks.count == 2, "the real start and end stay marked")
+    }
 }
 #endif

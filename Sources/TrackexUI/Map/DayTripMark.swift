@@ -45,8 +45,10 @@ public struct DayTripMark: Sendable, Hashable {
         var marks: [DayTripMark] = []
         for segment in DayRoute.segments(of: shown) where segment.count >= 2 {
             guard let first = segment.first, let last = segment.last else { continue }
-            if !cutBefore.contains(Key(first)) { marks.append(mark(.start, first)) }
-            if !cutAfter.contains(Key(last)) { marks.append(mark(.end, last)) }
+            // The read's scrub flags the ends it made (APP-01), which the recorded points no longer show once the
+            // read came back scrubbed: a deleted detour can leave both ends on the same side of the area.
+            if !first.cutBefore, !cutBefore.contains(Key(first)) { marks.append(mark(.start, first)) }
+            if !last.cutAfter, !cutAfter.contains(Key(last)) { marks.append(mark(.end, last)) }
         }
         return marks
     }
