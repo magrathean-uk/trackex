@@ -372,8 +372,9 @@ fn detail_page(
 
 /// Sets `break_before` on each point of a day detail page whose previous point of the same source
 /// on that day (on this page or an earlier one) has a tombstoned key of that source between them
-/// (DEC-060), so a client joining consecutive points never draws across an undone span. One
-/// lookup of the previous point and one of the tombstones per source on the page. The previous
+/// (DEC-060) or their times touch or span a purged run of any install (issue #270), so a client
+/// joining consecutive points never draws across an undone span or a purged area. One lookup of
+/// the previous point and one of the tombstones per source on the page, and one of the runs. The previous
 /// point is the one before in reply order (for one source: timestamp, then device), so a point
 /// sharing its timestamp with the last one of the page before is not split from it.
 fn mark_deleted_gaps(
@@ -398,14 +399,22 @@ fn mark_deleted_gaps(
             }
         }
     }
-    let gaps = DeletedGaps::in_ranges(conn, &ranges)?;
+    let mut gaps = DeletedGaps::in_ranges(conn, &ranges)?;
+    if let (Some(from), Some(to)) = (
+        ranges.iter().map(|r| r.1).min(),
+        ranges.iter().map(|r| r.2).max(),
+    ) {
+        gaps = gaps.with_purged(conn, from, to)?;
+    }
     let mut previous: Vec<(crate::store::points::Source, i64)> = ranges
         .iter()
         .map(|&(source, from, _)| (source, from))
         .collect();
     for p in points.iter_mut() {
         if let Some(prev) = previous.iter_mut().find(|r| r.0 == p.source) {
-            if prev.1 < p.ts_ms && gaps.between(p.source, prev.1, p.ts_ms) {
+            if prev.1 < p.ts_ms
+                && (gaps.between(p.source, prev.1, p.ts_ms) || gaps.purged_within(prev.1, p.ts_ms))
+            {
                 p.break_before = true;
             }
             prev.1 = p.ts_ms;
@@ -731,6 +740,57 @@ fn decode(s: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Day-detail point replies carry the purged-run breaks (issue #270) in the same break field
+    /// as the tombstone rule: two Watch fixes of a day whose times span a run removed from the
+    /// phone are not joined by a client either.
+    #[test]
+    fn history_day_points_break_across_a_purged_run() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        let dir = std::env::temp_dir().join(format!("trackex-day-purged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let conn = store.conn();
+        let t0 = 1_781_420_400_000_i64;
+        let p = |ts_ms: i64, lon: f64| NewPoint {
+            device_id: "w".into(),
+            ts_ms,
+            utc_offset_min: 60,
+            lat: 50.0,
+            lon,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 5.0,
+            course: -1.0,
+            source: Source::Watch,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: None,
+        };
+        for (ts, lon) in [(t0, 10.0), (t0 + 10_000, 10.001), (t0 + 20_000, 10.002)] {
+            insert_point(conn, &p(ts, lon)).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('d', ?1, ?1)",
+            [t0 + 15_000],
+        )
+        .unwrap();
+        let day = crate::store::points::day_key(t0, 60);
+        let mut points = geometry::day_points_page(conn, &day, 0, 10).unwrap();
+        mark_deleted_gaps(conn, &day, &mut points).unwrap();
+        let breaks: Vec<bool> = points.iter().map(|p| p.break_before).collect();
+        assert_eq!(breaks, [false, false, true]);
+        // A later page starting at the third fix still breaks it from the page before.
+        let mut page = geometry::day_points_page(conn, &day, 2, 10).unwrap();
+        mark_deleted_gaps(conn, &day, &mut page).unwrap();
+        assert!(page[0].break_before);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Round 2 verify (medium): the visit index is read in one snapshot of the read connection.
     /// A deletion committed while that read is under way is not in it, so the page counted a

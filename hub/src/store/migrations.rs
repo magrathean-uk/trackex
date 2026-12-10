@@ -23,6 +23,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0015_purged_runs.sql"),
     include_str!("../../migrations/0016_coarse_level_guards.sql"),
     include_str!("../../migrations/0017_purged_run_history.sql"),
+    include_str!("../../migrations/0018_purged_run_split.sql"),
 ];
 
 /// The schema version this build writes and reads.
@@ -51,7 +52,22 @@ pub struct Step {
 /// [`DigestRule::Transform`] here, or a managed `migrate` refuses it and rolls back.
 pub fn digest_rule(version: u32) -> DigestRule {
     debug_assert!((1..=LATEST).contains(&version));
-    DigestRule::Unchanged
+    match version {
+        18 => DigestRule::Transform(digest_after_purged_run_split),
+        _ => DigestRule::Unchanged,
+    }
+}
+
+/// Migration 18 splits purged runs an integrate build wrote too wide (issue #270), a rewrite of
+/// digested rows. Its expected digest is that of its own result: the split is a pure function of
+/// the stored runs, tombstones and points, so it is computed under a savepoint and rolled back.
+fn digest_after_purged_run_split(conn: &Connection) -> rusqlite::Result<String> {
+    conn.execute_batch("SAVEPOINT purged_run_split")?;
+    let digest = conn
+        .execute_batch(MIGRATIONS[17])
+        .and_then(|()| crate::recovery::logical_digest(conn));
+    conn.execute_batch("ROLLBACK TO purged_run_split; RELEASE purged_run_split")?;
+    digest
 }
 
 /// Every migration with its digest rule, in order: step `n` (0-based) moves `user_version` from

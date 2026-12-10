@@ -16,9 +16,9 @@ pub const MAX_STRETCH_POINTS: usize = 256;
 /// otherwise flatten. Level 0 and level 3 keep [`MAX_CHORD_M`].
 pub const MAX_HOP_M: [f64; 4] = [MAX_CHORD_M, 1_000.0, 2_000.0, MAX_CHORD_M];
 
-/// Sharpest turn, degrees, a level drops at the point of greatest distance from a chord (M6): the
-/// coarse levels keep a sharper corner although it lies within their tolerance, so they never cut
-/// across a junction or a hairpin. Level 0 guards nothing (its tolerance is 2 m).
+/// Sharpest turn, degrees, a level drops at a point off a chord (M6): the coarse levels keep the
+/// farthest sharper corner although it lies within their tolerance, so they never cut across a
+/// junction or a hairpin. Level 0 guards nothing (its tolerance is 2 m).
 pub const MAX_DROPPED_TURN_DEG: [f64; 4] = [180.0, 60.0, 60.0, 60.0];
 
 /// The curve guard only looks at a point at least this fraction of the tolerance off its chord,
@@ -118,6 +118,10 @@ fn simplify_guarded(
         let (a, b) = (xy[0], xy[xy.len() - 1]);
         let mut best = -1.0;
         let mut best_k = None;
+        // The farthest point the curve guard keeps: every point at least the floor off the chord
+        // that turns sharper than the level allows qualifies, not only the farthest point.
+        let mut corner = -1.0;
+        let mut corner_k = None;
         for (k, &p) in xy.iter().enumerate().take(xy.len() - 1).skip(1) {
             checks += 1;
             let d = point_segment_distance(p, a, b);
@@ -125,18 +129,20 @@ fn simplify_guarded(
                 best = d;
                 best_k = Some(lo + k);
             }
+            if d > corner
+                && d > tolerance_m * CURVE_GUARD_FLOOR
+                && turn_at(a, p, b) > guards.max_turn_rad
+            {
+                corner = d;
+                corner_k = Some(lo + k);
+            }
         }
         let (first, last) = (&points[window[0]], &points[window[window.len() - 1]]);
         let chord = haversine_m(first.lat, first.lon, last.lat, last.lon);
         let split = match best_k {
             Some(k) if best > tolerance_m => Some(k),
             // A sharp corner within the tolerance stays (the coarse levels' curve guard).
-            Some(k)
-                if best > tolerance_m * CURVE_GUARD_FLOOR
-                    && turn_at(a, xy[k - lo], b) > guards.max_turn_rad =>
-            {
-                Some(k)
-            }
+            _ if corner_k.is_some() => corner_k,
             // A chord the tiles would not draw, or longer than the level's hop, splits at the
             // stretch's middle point, so a continuous route never turns into one.
             _ if chord > MAX_CHORD_M || chord > guards.max_hop_m => Some((lo + hi) / 2),
@@ -394,6 +400,26 @@ mod tests {
                 "level {level}"
             );
         }
+    }
+
+    /// M6: the curve guard weighs every dropped point that qualifies, not only the farthest: at
+    /// level 3 (60 m) a gentle bulge 55 m off the chord turns 31 degrees, while a sharp corner
+    /// 40 m off it turns 69 degrees. The corner stays although the bulge is farther.
+    #[test]
+    fn history_simplify_curve_guard_keeps_a_closer_sharp_corner() {
+        let mut pts = vec![
+            at(0.0, 0.0, false),
+            at(200.0, 55.0, false),
+            at(380.0, 40.0, false),
+            at(400.0, 0.0, false),
+        ];
+        for (k, p) in pts.iter_mut().enumerate() {
+            p.ts_ms = k as i64 * 30_000;
+        }
+        let corner = [pts[2].lon, pts[2].lat];
+        let line = lines_at(&pts, 3);
+        assert!(line.contains(&corner), "level 3 cut the corner: {line:?}");
+        assert!(within(&pts, &line, TOLERANCES_M[3]));
     }
 
     /// M6: a coarse level's hops stay short: a straight 12 km drive, a fix every 100 m, keeps a
