@@ -145,5 +145,27 @@ final class ArrivingTiles: RouteTileProviding, Sendable {
         let zoomScale = MKZoomScale(RouteTileGeometry.tilePixels / area.width)
         #expect(driver.routesDrawn(in: left, zoomScale: zoomScale, model: model) == true)
     }
+
+    /// APP-12: a local route whose bounding box overlaps the view but whose line misses it draws nothing there.
+    @MainActor @Test func aLocalDiagonalMissingTheViewCountsAsNothingDrawn() async throws {
+        let line = MapFixture.line([(-1000, -1000), (1000, 1000)])
+        let model = MapModel(
+            history: MapStubHistory(levels: [MapSimplification.coarsest: [DayTrack(date: MapFixture.day("2026-05-01"), lines: [line])]]),
+            zones: nil)
+        await model.load()
+        let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
+        driver.refresh(model, wantsBounds: false)
+        func point(_ east: Double, _ north: Double) -> MKMapPoint {
+            let c = MapFixture.coordinate(east, north)
+            return MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude, longitude: c.longitude))
+        }
+        let corner = point(600, -900), far = point(900, -600)
+        let view = MKMapRect(x: corner.x, y: far.y, width: far.x - corner.x, height: corner.y - far.y)
+        let nw = point(-50, 50), se = point(50, -50)
+        let crossing = MKMapRect(x: nw.x, y: nw.y, width: se.x - nw.x, height: se.y - nw.y)
+        #expect(!driver.currentContent.tracks(intersecting: view).isEmpty, "the line's box does overlap the view")
+        #expect(driver.routesDrawn(in: view, zoomScale: 1, model: model) == false)
+        #expect(driver.routesDrawn(in: crossing, zoomScale: 1, model: model) == true)
+    }
 }
 #endif

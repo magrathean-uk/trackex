@@ -24,6 +24,17 @@ public enum ZoneStart {
         ZoneGeometry.distance(from: view.centre, to: centre) <= max(view.distanceMetres * 0.02, 10)
     }
 
+    /// Whether a camera stop at `stopAt`, `distanceMetres` above it, readies Add Zone Here while the fallback start
+    /// `target` is pending: the settle on `target`, or MapKit following a real fix (`userLocation`) that arrived
+    /// while the shell's start was unknown and settling there instead (APP-11).
+    public static func isReady(
+        stopAt centre: Coordinate, distanceMetres: Double, target: ZoneStartView, userLocation: Coordinate?
+    ) -> Bool {
+        if hasSettled(on: target, centre: centre) { return true }
+        guard let userLocation else { return false }
+        return hasSettled(on: ZoneStartView(centre: userLocation, distanceMetres: distanceMetres), centre: centre)
+    }
+
     /// A street-level view, as when there is a fix.
     public static let streetDistance: Double = 1000
     /// The farthest the Zones camera may pull back (`ZoneEditorView.maximumCameraDistance`).

@@ -59,9 +59,13 @@ extension MapModel {
     }
 
     /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
-    /// map could not be loaded, never that saved history is showing (APP-08).
+    /// map could not be loaded, never that saved history is showing; over cached tiles or pending routes it says
+    /// the map may be out of date (APP-08).
     public var staleNotice: (caption: String, retry: Bool) {
-        if loadFailed { return ("Map could not be loaded.", true) }
+        if loadFailed {
+            let shown = !visiblePending.isEmpty || (drawsFromTiles && tileRefresh.hasCache)
+            return (shown ? "Map may be out of date." : "Map could not be loaded.", true)
+        }
         return (staleCause?.mapCaption ?? "Showing saved history", false)
     }
 

@@ -33,7 +33,9 @@ extension MapOverlayDriver {
     /// `rect` (outside it, or under a zone; APP-12) and no line reaches it, nil when that is not known (a tile not
     /// loaded yet, or too many tiles to look at).
     public func routesDrawn(in rect: MKMapRect, zoomScale: MKZoomScale, model: MapModel) -> Bool? {
-        if !currentContent.tracks(intersecting: rect).isEmpty { return true }
+        // A line counts by its segments meeting `rect`, not by its bounding box (APP-12).
+        let lines = currentContent.tracks(intersecting: rect).flatMap(\.lines)
+        if lines.contains(where: { Self.reaches($0, rect) }) { return true }
         guard model.drawsFromTiles, let tiles = model.routeTiles else { return false }
         let keys = RouteTileGeometry.keys(in: rect, zoom: RouteTileGeometry.dataZoom(for: zoomScale))
         guard !keys.isEmpty else { return nil }
@@ -74,6 +76,17 @@ extension MapOverlayDriver {
             }
         }
         return drawn
+    }
+
+    /// Whether a segment of `line` meets `rect` (a lone point counts when it lies in it).
+    static func reaches(_ line: TrackLine, _ rect: MKMapRect) -> Bool {
+        let points = line.coordinates.map {
+            let p = MKMapPoint(CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude))
+            return CGPoint(x: p.x, y: p.y)
+        }
+        guard let first = points.first else { return false }
+        if points.count == 1 { return rect.contains(MKMapPoint(x: Double(first.x), y: Double(first.y))) }
+        return zip(points, points.dropFirst()).contains { clip($0, $1, to: rect) != nil }
     }
 
     /// The part of the segment from `a` to `b` inside `rect` (Liang-Barsky), or nil when it misses.

@@ -42,4 +42,15 @@ import TrackexCore
         #expect(!ZoneStart.hasSettled(on: view, centre: Coordinate(latitude: 51.6, longitude: -0.1)))
         #expect(ZoneStart.hasSettled(on: view, centre: Coordinate(latitude: 51.500_01, longitude: -0.1)))
     }
+
+    /// APP-11: when MapKit settles on a real user location while the shell's start is still unknown, that stop
+    /// readies Add Zone Here too; a stop anywhere else (the old view) still does not.
+    @Test func aSettleOnTheRealUserLocationIsReadyToo() {
+        let target = ZoneStartView(centre: Coordinate(latitude: 51.5, longitude: -0.1), distanceMetres: 1000)
+        let user = Coordinate(latitude: 48.85, longitude: 2.35)
+        #expect(ZoneStart.isReady(stopAt: user, distanceMetres: 1000, target: target, userLocation: user))
+        #expect(ZoneStart.isReady(stopAt: target.centre, distanceMetres: 1000, target: target, userLocation: user))
+        #expect(!ZoneStart.isReady(stopAt: Coordinate(latitude: 0, longitude: 0), distanceMetres: 1000, target: target, userLocation: user))
+        #expect(!ZoneStart.isReady(stopAt: user, distanceMetres: 1000, target: target, userLocation: nil))
+    }
 }

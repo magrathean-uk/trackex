@@ -12,7 +12,8 @@ public enum DayRoute {
     /// Neighbouring stretches share their boundary point, so the route stays continuous.
     ///
     /// A stretch starting or ending at a point the scrub cut (`cutBefore`, `cutAfter`) carries the deleted areas that
-    /// apply to that point in `cutAt`, so the renderer ends it flat and keeps its halo out of them (APP-06).
+    /// apply to that point in `cutAt`, so the renderer ends it flat and keeps its halo out of them (APP-06); any
+    /// stretch also carries the older areas it comes near (`TrackLine.masked(by:)`).
     public static func lines(of points: [Point], areas: [PurgedArea] = []) -> [TrackLine] {
         segments(of: points).flatMap { segment in
             stretches(of: segment).map { stretch in
@@ -21,9 +22,11 @@ public enum DayRoute {
                     .compactMap({ $0 }) {
                     cutAt += areas.filter { end.timestamp < $0.deletedAt && !cutAt.contains($0.circle) }.map(\.circle)
                 }
+                // A stretch older than an area it comes near keeps out of it too, cut there or not (APP-06).
                 return TrackLine(
                     coordinates: stretch.map(\.coordinate), source: stretch[0].source,
-                    meanSpeed: meanSpeed(of: stretch), visits: 1, cutAt: cutAt)
+                    meanSpeed: meanSpeed(of: stretch), visits: 1, cutAt: cutAt
+                ).masked(by: areas.filter { stretch[0].timestamp < $0.deletedAt }.map(\.circle))
             }
         }
     }

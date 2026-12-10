@@ -43,4 +43,27 @@ struct MapTileHoldTests {
         #expect(!model.staleNotice.retry)
         #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
     }
+
+    /// APP-08: when today's read fails while cached tiles or pending routes are on screen, the notice says the map
+    /// may be out of date, not that it could not be loaded, and still offers Try Again.
+    @Test(arguments: [false, true])
+    func aFailedTodayReadOverWhatIsShownSaysTheMapMayBeOutOfDate(cachedTiles: Bool) async {
+        let today = MapTileMode.today()!
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let pending = cachedTiles ? [] : [DayTrack(date: today, lines: [MapFixture.line([(0, 0), (500, 500)])])]
+        let answer = RouteTileRefresh(
+            tilesAllowed: cachedTiles, pending: pending, hasCache: cachedTiles, summary: RouteTileSummary(
+                revision: "r1", days: history.map(\.date), vertices: 1_000_000,
+                bounds: .init(west: -0.5, south: 50.5, east: 0.5, north: 51.5), points: 0))
+        let spy = MapStubHistory(levels: [3: history])
+        await spy.setFailing(true)
+        let model = MapModel(history: spy, zones: nil, tiles: StubTiles(answer))
+
+        await model.load()
+
+        #expect(model.loadFailed)
+        #expect(cachedTiles ? model.drawsFromTiles : !model.visiblePending.isEmpty)
+        #expect(model.staleNotice.caption == "Map may be out of date.")
+        #expect(model.staleNotice.retry)
+    }
 }

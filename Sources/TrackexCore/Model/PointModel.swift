@@ -39,7 +39,13 @@ extension Point: Codable {
         case timestamp, utcOffsetMin = "utc_offset_min", lat, lon, altitude
         case horizontalAccuracy = "horizontal_accuracy", speed, course, source, event
         case synthetic, breakBefore = "break_before", keep
+        case cutBefore = "cut_before", cutAfter = "cut_after"
     }
+
+    /// Set to true in an encoder's or decoder's `userInfo` for the phone's history cache form: the wire form plus
+    /// the scrub's cut flags (`cutBefore`, `cutAfter`), written only when set, so an offline reload keeps them
+    /// (APP-01). A cache written without them reads as no flags; the wire form never carries them.
+    public static let cacheFormKey = CodingUserInfoKey(rawValue: "trackex.point.cacheForm")!
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -68,6 +74,10 @@ extension Point: Codable {
             synthetic: try c.decode(Bool.self, forKey: .synthetic),
             breakBefore: try c.decode(Bool.self, forKey: .breakBefore),
             keep: try c.decode(Bool.self, forKey: .keep))
+        if decoder.userInfo[Self.cacheFormKey] as? Bool == true {
+            cutBefore = try c.decodeIfPresent(Bool.self, forKey: .cutBefore) ?? false
+            cutAfter = try c.decodeIfPresent(Bool.self, forKey: .cutAfter) ?? false
+        }
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -85,5 +95,9 @@ extension Point: Codable {
         try c.encode(synthetic, forKey: .synthetic)
         try c.encode(breakBefore, forKey: .breakBefore)
         try c.encode(keep, forKey: .keep)
+        if encoder.userInfo[Self.cacheFormKey] as? Bool == true {
+            if cutBefore { try c.encode(true, forKey: .cutBefore) }
+            if cutAfter { try c.encode(true, forKey: .cutAfter) }
+        }
     }
 }
