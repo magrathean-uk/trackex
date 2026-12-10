@@ -24,7 +24,10 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.staticTexts["AGPL-3.0-only"].exists, "the Trackex licence row names the licence")
         XCTAssertTrue(app.buttons["licences.components"].exists, "Licences lists the components")
         XCTAssertTrue(app.buttons["licences.notices"].exists, "Licences lists the notices")
-        XCTAssertEqual(app.scrollViews.firstMatch.descendants(matching: .image).count, 0, "the Licences list shows no pictures or icons")
+        // Each row ends in the navigation chevron; nothing else in the list is a picture or an icon.
+        let pictures = app.scrollViews.firstMatch.descendants(matching: .image)
+            .matching(NSPredicate(format: "identifier != %@", "chevron.forward"))
+        XCTAssertEqual(pictures.count, 0, "the Licences list shows no pictures or icons beside the row chevrons")
         designShot(app, "design-licences")
 
         app.buttons["licences.trackexLicence"].tap()

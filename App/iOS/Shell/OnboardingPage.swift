@@ -315,7 +315,8 @@ struct OnboardingFactRow<Accessory: View>: View {
     }
 
     var body: some View {
-        HStack(spacing: MagraSpace.m) {
+        // The symbol sits on the title's line, not halfway down a row whose detail wraps.
+        HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
             if let symbol {
                 Image(systemName: symbol)
                     .font(MagraType.label)
