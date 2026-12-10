@@ -43,8 +43,7 @@ struct OnboardingLoadingPage: View {
 
     private var handOffPage: some View {
         OnboardingPage(
-            symbol: "bell.fill", title: "Know if tracking stops",
-            message: "Allow a notification if Trackex stops recording and needs your attention.",
+            symbol: "bell.fill", title: "Stop alerts",
             primary: OnboardingAction("Allow Notifications") {
                 await model.requestNotifications()
                 onFinish()
@@ -114,18 +113,16 @@ struct OnboardingLoadingPage: View {
         OnboardingAction("Continue in the Background") { await continueToMap() }
     }
 
-    private var message: String {
+    private var message: String? {
         switch runner.phase {
         case let .failed(id, _):
             id == .health
-                ? "Your saved routes are available. Try again now or finish importing later."
-                : "Some of this did not finish. Try again now, or continue and Trackex keeps going in the background."
+                ? "Your saved routes are available."
+                : "Some steps did not finish. They carry on in the background."
         case .longWait:
-            "This is taking a while. History can finish in the background, so you can carry on now."
+            "History can finish loading in the background."
         case .working, .ready:
-            runner.readiness.includesHealth
-                ? "You can keep using Trackex while the rest of your history arrives."
-                : "Reading history from your hub."
+            nil
         }
     }
 }

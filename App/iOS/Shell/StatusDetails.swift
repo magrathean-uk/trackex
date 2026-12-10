@@ -16,10 +16,8 @@ struct StatusUploadDetail: View {
             VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
                 StatusGroup(notes: [
                     model.hubUnreachable ? SyncText.hubUnreachable : nil,
-                    (watchBatchesWaiting ?? 0) > 0 ? SyncText.watchWaitingNote : nil,
                     SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
-                    SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 },
-                    SyncText.deletionsNote(status)
+                    SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 }
                 ]) {
                     StatusValueRow(title: "Queue", value: SyncText.queue(status))
                     StatusDivider()
@@ -124,14 +122,13 @@ struct StatusHubDetail: View {
         .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
             Button("Pair Again", role: .destructive) { Task { await pairAgain() } }
         } message: {
-            Text("This removes the pairing from this iPhone only. Your history on the hub is not touched. "
-                + "You need a new invitation from the hub.")
+            Text("Your history on the hub is kept. You will need a new invitation.")
         }
         .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
             Button("Unpair", role: .destructive) { Task { pairingError = await model.forgetPairing() } }
         } message: {
-            Text("This iPhone stops sending to your hub and keeps new points until you pair again. "
-                + "Your history on the hub is not touched. Pairing again needs a new invitation from the hub.")
+            Text("New points stay on this iPhone until you pair again. Your history on the hub is kept. "
+                + "Pairing again needs a new invitation.")
         }
         .pairingSheet(isPresented: $showPairing, model: model)
         .task { await model.router.refresh() }

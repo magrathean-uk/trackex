@@ -66,7 +66,7 @@ struct DaysContent: View {
             if !days.isSaved {
                 DaysMessage(
                     identifier: "days.empty", symbol: "calendar", title: "No days yet",
-                    detail: pendingPoints > 0 ? "Your first points are waiting to upload." : "Recorded days will appear here.",
+                    detail: pendingPoints > 0 ? "Your first points are waiting to upload." : nil,
                     retry: nil)
             }
         } else {

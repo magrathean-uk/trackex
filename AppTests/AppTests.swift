@@ -225,7 +225,8 @@ private let paired = PairingState.paired(credential)
     @Test func theBuildFailedScreenDoesNotAssumeALockedPhone() {
         let text = [LaunchGateText.title, LaunchGateText.detail, LaunchGateText.retry].joined(separator: " ")
         #expect(!text.localizedCaseInsensitiveContains("unlock"))
-        #expect(LaunchGateText.detail.contains(LaunchGateText.retry))
+        // The button names itself; the line carries only what to do when retrying keeps failing.
+        #expect(LaunchGateText.detail.contains("storage") && !LaunchGateText.detail.contains(LaunchGateText.retry))
     }
 }
 

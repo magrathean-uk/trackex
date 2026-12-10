@@ -18,9 +18,9 @@ enum ResetConfirmation {
     }
 
     static func message(waitingPoints: Int) -> String {
-        let summary = "This erases history, zones and their iCloud Keychain copy, hub pairing and settings on this iPhone. "
-            + "Other devices running Trackex can write their zones back. "
-            + "It also erases Trackex data on your Apple Watch. Data on your hub is kept."
+        let summary = "Erases history, zones and their iCloud Keychain copy, hub pairing and settings on this iPhone, "
+            + "and Trackex data on your Apple Watch. Other devices running Trackex can write their zones back. "
+            + "Data on your hub is kept."
         guard waitingPoints > 0 else { return summary }
         let warning = waitingPoints == 1
             ? "1 point is still waiting to reach your hub and will be erased."

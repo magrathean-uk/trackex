@@ -54,7 +54,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         let quiet = OutboxStatus()
         let held = StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: 2)
         #expect(held.title == "Points waiting from the watch" && held.short == "Waiting" && held.tone == .pending)
-        #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: 0).title == "Nothing waiting to upload from this iPhone")
+        #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: 0).title == "Up to date")
         #expect(StatusHeadline(quiet, history: hubFresh, watchBatchesWaiting: nil).tone == .ok, "no watch, or unknown")
         // The phone's own waiting, held-back and saved-history states keep their wording.
         #expect(StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh, watchBatchesWaiting: 2).title == "4 points waiting")
@@ -84,7 +84,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
             #expect(headline.short == short, "\(headline.title)")
             #expect(headline.short.count <= 11, "\(headline.short) fits beside its title")
         }
-        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Nothing waiting to upload from this iPhone")
+        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Up to date")
     }
 
     @Test func theUploadReadings() {

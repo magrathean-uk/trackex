@@ -97,10 +97,7 @@ struct ComponentsScreen: View {
     @ViewBuilder private func list(_ components: [ThirdPartySoftwareComponent]) -> some View {
         if components.isEmpty {
             MagraCard {
-                VStack(alignment: .leading, spacing: MagraSpace.stack) {
-                    Text("No matching components").font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
-                    Text("Try another name or clear the search.").font(MagraType.caption).foregroundStyle(MagraColor.text2)
-                }
+                Text("No matching components").font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("licences.noMatch")

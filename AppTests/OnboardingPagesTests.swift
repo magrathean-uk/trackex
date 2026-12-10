@@ -29,10 +29,11 @@ import UIKit
             == .blocked("Precise location is off. In Settings, turn Precise Location on."))
     }
 
-    @Test func theThreePagesHaveThreeFactsEach() {
-        #expect(OnboardingCopy.Welcome.facts.count == 3)
-        #expect(OnboardingCopy.Tracking.facts.count == 3)
+    @Test func theThreePagesKeepOnlyTheirFacts() {
+        #expect(OnboardingCopy.Welcome.facts.map(\.title) == ["History on your own hub"])
+        #expect(OnboardingCopy.Tracking.facts.map(\.title) == ["Background location", "Apple Watch"])
         #expect(OnboardingCopy.Privacy.facts.count == 3)
+        #expect(OnboardingCopy.Welcome.message == nil && OnboardingCopy.Tracking.message == nil)
         // The rows of one group are told apart by title.
         for facts in [OnboardingCopy.Welcome.facts, OnboardingCopy.Tracking.facts, OnboardingCopy.Privacy.facts] {
             #expect(Set(facts.map(\.id)).count == facts.count)

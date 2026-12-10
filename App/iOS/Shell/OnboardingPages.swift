@@ -76,12 +76,10 @@ struct TrackingPage: View {
             secondary: OnboardingAction(OnboardingCopy.Tracking.secondary, perform: onContinue)) {
                 if blockedMessage == nil {
                     OnboardingFactGroup {
-                    ForEach(OnboardingCopy.Tracking.facts) { fact in
-                        OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
+                        ForEach(OnboardingCopy.Tracking.facts) { fact in
+                            OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
+                        }
                     }
-                }
-                } else {
-                    OnboardingNoteCard(text: OnboardingCopy.Tracking.blockedNote)
                 }
             }
             .onChange(of: scenePhase) { _, phase in
@@ -181,7 +179,7 @@ enum LocationNote {
 
 // MARK: Pieces
 
-/// A plain raised card with one line of text (the Tracking page's reassurance after a partial answer).
+/// A plain raised card with one line of text (Welcome's sample-data refusal).
 private struct OnboardingNoteCard: View {
     let text: String
 

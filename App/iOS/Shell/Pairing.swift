@@ -160,7 +160,7 @@ struct PairingView: View {
                         .foregroundStyle(MagraColor.warning)
                         .multilineTextAlignment(.center)
                 }
-                Text("Create an invitation on your hub, then scan its QR code with the camera or paste the line it prints.")
+                Text("Create an invitation on your hub.")
                     .font(MagraType.insight)
                     .foregroundStyle(MagraColor.text2)
                     .multilineTextAlignment(.center)
@@ -248,18 +248,18 @@ struct PairingView: View {
         }
     }
 
-    /// Under the camera: what to point at, and after another kind of code, that it was ignored.
-    private var scanHint: some View {
-        Text(scanIgnoredOther
-            ? "That is not a Trackex invitation. Point the camera at the invitation's QR code on your hub."
-            : "Point the camera at the invitation's QR code on your hub.")
-            .font(MagraType.body)
-            .foregroundStyle(MagraColor.text)
-            .multilineTextAlignment(.center)
-            .padding(MagraSpace.cardPadding)
-            .frame(maxWidth: .infinity)
-            .background(MagraColor.ground.opacity(0.85))
-            .accessibilityIdentifier("pairing.scanHint")
+    /// Under the camera, after another kind of code: that it was ignored.
+    @ViewBuilder private var scanHint: some View {
+        if scanIgnoredOther {
+            Text("That is not a Trackex invitation.")
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.text)
+                .multilineTextAlignment(.center)
+                .padding(MagraSpace.cardPadding)
+                .frame(maxWidth: .infinity)
+                .background(MagraColor.ground.opacity(0.85))
+                .accessibilityIdentifier("pairing.scanHint")
+        }
     }
 
     /// The camera where the device has a scanner, otherwise a picture of the QR code.
@@ -269,7 +269,7 @@ struct PairingView: View {
                 Label("Scan QR Code", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity)
             }
             .buttonStyle(MagraSecondaryButtonStyle())
-            .accessibilityLabel("Scan the QR code with the camera")
+            .accessibilityLabel("Scan QR code")
             .accessibilityIdentifier("pairing.scan")
         } else {
             PhotosPicker(selection: $photo, matching: .images) {

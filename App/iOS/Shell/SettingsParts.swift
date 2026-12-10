@@ -36,14 +36,16 @@ struct TrackingCard: View {
                     .accessibilityHidden(true)
                 MagraStatus(title, tone: tone)
             }
-            Text(explanation)
-                .font(MagraType.body)
-                .foregroundStyle(MagraColor.text2)
+            if let explanation {
+                Text(explanation)
+                    .font(MagraType.body)
+                    .foregroundStyle(MagraColor.text2)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), \(explanation)")
+        .accessibilityLabel(explanation.map { "\(title), \($0)" } ?? title)
         .accessibilityIdentifier(isStopped ? "settings.stopCause" : "settings.state")
     }
 
@@ -100,12 +102,12 @@ struct TrackingCard: View {
         }
     }
 
-    private var explanation: String {
+    private var explanation: String? {
         switch state {
-        case .recording: "Location tracking is on."
+        case .recording: nil
         case .sleeping: "Recording resumes when you leave."
         case .restoring: TrackingCardText.restoring
-        case .checking: "Reading the phone's tracking state."
+        case .checking: nil
         case let .stopped(cause): cause.message
         case .sample: DemoText.detail
         }

@@ -63,7 +63,7 @@ struct HealthOfferContent: View {
     }
 
     static let unavailableText = "Health is not available on this device."
-    static let explanation = "Trackex can add the routes of your Health workouts to your history. It only reads them."
+    static let explanation = "Trackex only reads your workout routes from Health."
 
     /// "120 of 640 workouts, 48,200 points": a Health import's progress line.
     static func runningCaption(done: Int, total: Int, points: Int) -> String {

@@ -21,20 +21,15 @@ enum HubSetupCopy {
     static let steps = [
         Step(
             symbol: "1.circle", title: "Install Trackex Hub",
-            detail: "In Terminal on the computer, run pipx install trackex-hub. The setup guide also has a Mac app "
-                + "and a Docker image."),
+            detail: "Run pipx install trackex-hub in Terminal. The setup guide also has a Mac app and a Docker image."),
         Step(
             symbol: "2.circle", title: "Start it",
-            detail: "Run trackex-hub setup. It starts the hub and shows a pairing QR code."),
-        Step(
-            symbol: "3.circle", title: "Scan the code",
-            detail: "Keep the code on the computer's screen and tap My invitation is ready.")
+            detail: "Run trackex-hub setup. It shows a pairing QR code.")
     ]
 
     /// The setup guide on the web, sent to the computer from the share sheet.
     static let setupLink = URL(string: "https://magrathean.uk/solutions/trackex/hub")!
     static let sendLink = "Send setup link"
-    static let sendLinkNote = "Open the guide on your computer: send it with AirDrop, Messages or Mail."
     static let shareSubject = "Set up Trackex Hub"
 
     static let primary = "My Invitation Is Ready"
@@ -42,7 +37,7 @@ enum HubSetupCopy {
 
     /// Every string above, for the checks on dashes and on what the page asks of the phone.
     static var allText: [String] {
-        [title, message, sendLink, sendLinkNote, shareSubject, primary, secondary]
+        [title, message, sendLink, shareSubject, primary, secondary]
             + steps.flatMap { [$0.title, $0.detail] }
     }
 }
@@ -76,19 +71,13 @@ struct OnboardingHubSetupPage: View {
 /// "Send setup link": the share sheet with the web guide, for AirDrop, Messages or Mail to the computer.
 private struct SendSetupLinkButton: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.xs) {
-            ShareLink(item: HubSetupCopy.setupLink, subject: Text(HubSetupCopy.shareSubject)) {
-                Label(HubSetupCopy.sendLink, systemImage: "square.and.arrow.up")
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(MagraSecondaryButtonStyle())
-            .accessibilityIdentifier("onboarding.hubsetup.sendLink")
-            Text(HubSetupCopy.sendLinkNote)
-                .font(MagraType.footnote)
-                .foregroundStyle(MagraColor.text2)
+        ShareLink(item: HubSetupCopy.setupLink, subject: Text(HubSetupCopy.shareSubject)) {
+            Label(HubSetupCopy.sendLink, systemImage: "square.and.arrow.up")
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity)
         }
+        .buttonStyle(MagraSecondaryButtonStyle())
+        .accessibilityIdentifier("onboarding.hubsetup.sendLink")
     }
 }

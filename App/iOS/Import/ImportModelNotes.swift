@@ -23,7 +23,7 @@ extension ImportModel {
                 + "Preview again to check the new counts."
         }
         if r.routesAlreadyImported > 0 { return alreadyImportedNote(r) }
-        return r.routesSeen == 0 ? "Background import is on. New workout routes are added as Health records them." : nil
+        return r.routesSeen == 0 ? "Background import is on." : nil
     }
 
     /// Previewed routes a background import took first: skipped here, and said so.

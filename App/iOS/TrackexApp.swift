@@ -88,10 +88,10 @@ private struct LaunchGate: View {
 /// not unlocked since a restart, a full disk or a damaged store.
 enum LaunchGateText {
     static let title = "trackex could not open its data"
-    static let detail = "Tap Try Again. If it keeps failing, free some storage or restart your iPhone, then open trackex again."
+    static let detail = "If it keeps failing, free some storage or restart your iPhone."
     static let retry = "Try Again"
     static let updatingTitle = "Updating your history"
-    static let updatingDetail = "This happens once after an update and can take a little while. Recording carries on."
+    static let updatingDetail = "Runs once after an update. Recording carries on."
 }
 
 /// The concrete services built once per process: the `AppEnvironment` the feature entries receive plus

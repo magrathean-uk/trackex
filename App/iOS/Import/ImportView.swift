@@ -89,7 +89,7 @@ struct ImportView: View {
             MagraSection("Health import preview") {
                 if plan.routeIDs.isEmpty {
                     MagraCard {
-                        Text("No workout routes yet. Turn on background import to add new ones as Health records them.")
+                        Text("No workout routes yet.")
                             .font(MagraType.body)
                             .foregroundStyle(MagraColor.text)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -135,7 +135,7 @@ struct ImportView: View {
                 runningRow(
                     "Importing Health routes", fraction: healthFraction, cancelling: model.healthCancelling,
                     copy: (
-                        note: "You can use the app meanwhile. If Trackex is closed, it carries on from where it stopped next time.",
+                        note: "If Trackex is closed, it carries on next time.",
                         cancelHint: "Stops the Health import after the current route. What is already imported is kept."
                     )
                 ) { model.cancelHealth() }
@@ -218,8 +218,7 @@ struct ImportView: View {
     }
 
     @ViewBuilder private var zoneGateChoices: some View {
-        Text("Your zones are not restored yet, so an import now could add points from inside them. Add your "
-            + "zones first, or start without them.")
+        Text("Your zones are not restored yet, so an import now could add points from inside them.")
             .font(MagraType.body)
             .foregroundStyle(MagraColor.text)
         NavigationLink {
@@ -328,8 +327,7 @@ extension ImportView {
         MagraSection("Files") {
             MagraCard {
                 VStack(alignment: .leading, spacing: MagraSpace.m) {
-                    Text("Trackex can add GPX tracks from Files. You see what a file adds before it is imported; "
-                        + "importing it twice adds nothing.")
+                    Text("Importing the same file twice adds nothing.")
                         .font(MagraType.body)
                         .foregroundStyle(MagraColor.text)
                         .fixedSize(horizontal: false, vertical: true)

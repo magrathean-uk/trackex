@@ -55,7 +55,7 @@ struct MapRoot: View {
                     }
                     if shellStatus.recordingHeld {
                         // U-F6: recording waits for the zones; Settings carries the badge and the way to settle them.
-                        notice("Recording is on hold until your zones are set up. Settings has the details.",
+                        notice("Recording is on hold until your zones are set up.",
                                identifier: "map.recordingHeld")
                     }
                 }
@@ -117,7 +117,7 @@ struct MapRoot: View {
         case .failed(let message) where model.recoveryHold != nil:
             notice(model.recoveryHold?.mapCaption ?? message, identifier: "map.historyHeld", retry: true)
         case .failed:
-            notice(NetworkPath.shared.isOffline ? "Offline. Check your connection and try again." : "Map history could not be loaded.",
+            notice(NetworkPath.shared.isOffline ? "Offline." : "Map history could not be loaded.",
                    identifier: "map.historyUnavailable", retry: true)
         case .ready where model.isStale:
             notice(model.staleNotice.caption, identifier: model.staleNotice.retry ? "map.historyUnavailable" : "map.historySaved",
@@ -127,7 +127,7 @@ struct MapRoot: View {
             // deletion the hub has not confirmed) the map says so instead of stroking every line itself.
             notice("Your routes come back once the hub confirms the latest change.", identifier: "map.routesHeld")
         case .ready where model.recordedDayCount == 0:
-            notice("Your first recorded day will appear here.", identifier: "map.historyEmpty")
+            notice("No recorded days yet.", identifier: "map.historyEmpty")
         case .ready:
             EmptyView()
         }
@@ -278,7 +278,7 @@ struct ShowMyRoutesButton: View {
         .buttonStyle(.plain)
         // The map is always dark, so the control floating on it is too.
         .environment(\.colorScheme, .dark)
-        .accessibilityHint("Shows all of your routes on the map")
+        .accessibilityHint("Shows all routes")
         .accessibilityIdentifier("map.showRoutes")
     }
 }

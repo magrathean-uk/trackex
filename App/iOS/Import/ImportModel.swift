@@ -193,7 +193,7 @@ final class ImportModel {
         let busy = healthRunning || fileRunning
         guard let plan = previews.takeHealth(blocked: busy) else {
             if busy, previews.health != nil {
-                healthNote = "Another import is in progress. Tap Import again when it has finished."
+                healthNote = "Another import is in progress."
             }
             return
         }
@@ -382,7 +382,7 @@ extension ImportModel {
                         + "Importing the file again adds the rest."
                 } else if s.rulesChanged {
                     line.cancelledNote = "Stopped: \(s.tracksImported) of \(s.tracks) tracks were imported first, "
-                        + "before the zones or deletions changed. The rest is shown again below."
+                        + "before the zones or deletions changed."
                 }
                 report.insert(line, at: 0)
             }
