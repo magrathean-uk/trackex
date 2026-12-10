@@ -188,6 +188,17 @@ def declared_reasons(manifest):
             for entry in manifest.get("NSPrivacyAccessedAPITypes", [])}
 
 
+# App Store Connect checks the container app's Info.plist for every purpose string an embedded
+# target needs (ITMS-90683 named NSMotionUsageDescription, used only by the Watch app).
+_ios_info = load_plist(os.path.join(root, targets.get("Trackex", {}).get("plist") or "missing")) or {}
+for _name, _t in sorted(targets.items()):
+    if _name == "Trackex" or not _t.get("plist"):
+        continue
+    for _key in (load_plist(os.path.join(root, _t["plist"])) or {}):
+        if _key.endswith("UsageDescription") and _key not in _ios_info:
+            fail(f"{_t['plist']}: {_key} is not also in the iPhone app's Info.plist (ITMS-90683)")
+
+
 manifests = {}
 for name, t in sorted(targets.items()):
     code = code_of(t)

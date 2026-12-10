@@ -14,6 +14,7 @@
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key><string>Trackex records your location in the background and sends it to your own hub.</string>
 	<key>NSHealthShareUsageDescription</key><string>Trackex reads your workout routes from Health to add them to your history, and never writes to Health.</string>
 	<key>NSHealthUpdateUsageDescription</key><string>Trackex does not write to Health. It only reads workout routes.</string>
+	<key>NSMotionUsageDescription</key><string>Trackex uses motion data on your Apple Watch to tell when you are moving.</string>
 	<key>NSLocalNetworkUsageDescription</key><string>Trackex connects to your own hub on your local network, and looks for it there to tell you when Local Network access is off.</string>
 	<key>NSBonjourServices</key>
 	<array><string>_trackex-probe._tcp</string></array>
