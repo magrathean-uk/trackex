@@ -176,6 +176,8 @@ Prints the hub's state as one line of JSON. It takes no lock and changes nothing
 
 `"running":false` means nothing answers on the port: start the hub ([troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub)).
 
+On a managed hub (a `[recovery]` section in the config) `status` does not open the database, so `schema_version` and `devices_active` are `null`. The container healthcheck relies on this.
+
 ## devices
 
 ```sh
@@ -191,6 +193,8 @@ device_id	name	paired	expires	status
 
 `expires` moves forward each time the phone uses the hub (30 days after last use, never past 180 days after pairing). A phone that keeps syncing renews itself. A revoked device shows `revoked <time>`.
 
+On a managed hub (a `[recovery]` section in the config), `trackex-hub devices` only reads: beside a serving hub it takes no lock, and with the hub stopped it takes the database lock.
+
 ## revoke
 
 ```sh
@@ -204,6 +208,8 @@ revoked 3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b
 ```
 
 Revoking a device that is already revoked says `<id> was already revoked at <time>`. An id that does not exist fails with `unknown device`.
+
+On a managed hub, `trackex-hub revoke <device-id>` first proves the database against the configured recovery authority and checks the independent credential record, and revokes nothing if either fails. While the hub is serving, it waits up to 10 seconds for the hub's witness lock, so the revocation lands between two requests and the next request rechecks its bearer. If the credential record cannot be raised after the revocation, the command exits non-zero: the device is revoked, and the hub raises the record when it next admits a request (until then a volume rollback could revive the device). Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)).
 
 ## migrate
 
@@ -251,7 +257,7 @@ Deletes the directory that holds the config and the database, including snapshot
 trackex-hub --config <path> recovery <command>
 ```
 
-Offline commands for a hub with a `[recovery]` section. Stop the hub first: they refuse a running hub. They are explained, with the order to run them in, in [maintenance.md](maintenance.md#managed-recovery); `trackex-hub recovery help` prints the list.
+Offline commands for a hub with a `[recovery]` section. Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). Stop the hub first: they refuse a running hub. They are explained, with the order to run them in, in [maintenance.md](maintenance.md#managed-recovery); `trackex-hub recovery help` prints the list.
 
 | Command | Purpose |
 | --- | --- |
@@ -266,7 +272,7 @@ Offline commands for a hub with a `[recovery]` section. Stop the hub first: they
 | `reenrol-v1` | Re-enrol a history proved under the retired version 1 digest |
 | `status` | Print the settled generation and revision |
 
-On a managed hub only `serve`, `invite`, `migrate` and `recovery` run. `status`, `devices`, `revoke` and `backup` refuse with `recovery-managed history is available only through verified serving operations`.
+Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). On a managed hub only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and `recovery` run; `status` and `devices` only read, and `revoke` works as described [above](#revoke). Other commands, such as `backup`, refuse with `recovery-managed history is available only through verified serving operations`.
 
 ## If it does not work
 

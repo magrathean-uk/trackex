@@ -36,9 +36,9 @@ One state word, a glyph, two caption lines and one button.
 | **Re-arm** | The Watch restarted and is not tracking | **Re-arm** |
 | **Location off**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
 
-The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **No word from phone** (the Watch is not recording, and the phone may be in the next room). It can also say **Notifications off**.
+The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). It can also say **Notifications off**.
 
-The second line is the handover: **312 waiting · last 10:42**, **All handed over · 10:42** or **Never handed over**.
+The second line is the handover: **312 waiting · last 10:42**, **312 waiting · none handed over**, **All handed over · 10:42** or **Recent points not saved yet**. It stays out of the way until there is something to say, so a Watch that has recorded nothing shows no handover line.
 
 ## After the Watch restarts
 
@@ -68,7 +68,7 @@ Add the Trackex complication to your watch face to see the state at a glance and
 | **Last heard from watch** | When the phone last heard from it |
 | **Sent, not yet saved** | How many batches the Watch has sent that the phone has not saved. Recent points may still be on the Watch |
 
-A line in amber says **No word from the watch for N hours. It may not be tracking.** if a Watch that was recording has been silent for a long time. **Settings** also shows the Watch's state in the **Tracking** group.
+The page ends with a note saying what the Watch does and why its icon shows on the watch face while armed. Before the Watch has ever reported, the page says **Not heard from the watch yet** and to open Trackex on the Watch once. A line in amber says **Not heard from the watch for N hours. It may not be tracking.** if a Watch that was recording has been silent for a long time. **Settings** also shows the Watch's state in the **Tracking** group.
 
 ## If it does not work
 

@@ -8,7 +8,7 @@ You do not need the API to use Trackex: the app is the only client. It is docume
 
 - **Transport.** HTTPS only, TLS 1.3, on the port in the hub's configuration (8443 unless you chose another). The certificate is self-signed; clients pin the SHA-256 of the certificate, which `trackex-hub invite` prints as `tls_pin`.
 - **Authentication.** Every `/v1/` route except `POST /v1/pair` needs `Authorization: Bearer <token>`. The token comes from pairing.
-- **Bodies.** UTF-8 JSON, at most 4 MiB. Errors use one envelope: `{"error":{"code":"...","message":"..."}}`.
+- **Bodies.** UTF-8 JSON, at most 4 MiB, and the whole body must arrive within 15 seconds or the request fails with 408 `request_timeout` (the app retries it). Errors use one envelope: `{"error":{"code":"...","message":"..."}}`.
 - **Time.** Replies use UTC timestamps with `Z`. Days are local calendar dates (`YYYY-MM-DD`) computed from each point's own time zone offset.
 - **Uploads.** Points are sent as GeoJSON batches with Trackex extensions, at most 1000 points per batch.
 
@@ -32,7 +32,7 @@ You do not need the API to use Trackex: the app is the only client. It is docume
 | `GET /v1/tiles/summary` | yes | Which map tiles hold routes | Interface 4 |
 | `GET /v1/tiles/{z}/{x}/{y}` | yes | One binary route tile of the all-time map | Interface 4 |
 
-A hub with managed recovery configured (the `[recovery]` section) also serves `GET /v1/history/status`, `GET /v1/history/deletions/{operation_id}` and `GET /v1/history/inputs/{operation_id}`, and adds recovery headers to history replies. They are specified in [restore-recovery.md](../api/restore-recovery.md).
+A hub with managed recovery configured (the `[recovery]` section, experimental in 1.0, [issue 272](https://github.com/magrathean-uk/trackex/issues/272)) also serves `GET /v1/history/status`, `GET /v1/history/deletions/{operation_id}` and `GET /v1/history/inputs/{operation_id}`, and adds recovery headers to history replies. They are specified in [restore-recovery.md](../api/restore-recovery.md).
 
 The phone and Watch exchange their own payloads over the Watch connection; they are in the contract as interface 7. The Swift interfaces between the app's modules are in [swift-seams.md](../api/swift-seams.md).
 
@@ -78,7 +78,7 @@ Run these on the hub computer.
    9f2c00000000000000000000000000000000000000000000000000000000f0d1  -
    ```
 
-If the value matches `tls_pin`, the hub on that address is the one your phone pins. A hub with managed recovery refuses `trackex-hub status`; there, take the pin from `trackex-hub invite`, which prints it as `tls_pin`. On Linux use `sha256sum` in place of `shasum -a 256`. The address `192.0.2.10` above stands for your hub's own address.
+If the value matches `tls_pin`, the hub on that address is the one your phone pins. On a hub with managed recovery, `trackex-hub status` prints the same `tls_pin` (it does not open the database); `trackex-hub invite` prints it too. On Linux use `sha256sum` in place of `shasum -a 256`. The address `192.0.2.10` above stands for your hub's own address.
 
 If the commands fail, see [Troubleshooting](../guides/troubleshooting.md).
 

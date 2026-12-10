@@ -1,6 +1,6 @@
 # The iPhone app
 
-Trackex has three tabs: **Map**, **Days** and **Settings**. The app is dark only. Distances and speeds are in kilometres or miles, following your iPhone's region.
+Trackex has three tabs: **Map**, **Days** and **Settings**. The app follows your iPhone's light or dark appearance; the map itself is always dark. Distances and speeds are in kilometres or miles, following your iPhone's region.
 
 To follow along without a hub, use the sample data: fictional trips in San Jose ([sample-data.md](sample-data.md)).
 
@@ -10,7 +10,9 @@ The Map tab is your whole history on one map, edge to edge. There is no filter a
 
 - Pan and zoom as in any map. Zoom out to see the places you have been over the years, and zoom in to one street. The hub builds the map tiles, so a large history stays quick.
 - **Tap a route** to open that day ([Day](#day)). Go back and the map reads the history again, so a day you deleted is gone.
-- **Brighter routes have more visits.** A road you travel every day glows more than one you drove once.
+- **Brighter routes have more visits.** A road you travel every day glows more than one you drove once. Where routes overlap, each keeps its own speed colour: the faster stretch is not painted over by a slower one.
+- Lines are thinner when you zoom out, so town and road names stay readable, and thicken as you zoom in.
+- **Show My Routes** appears at the bottom right when no route is in view. Tap it to frame your whole history again. It never shows your own position.
 
 ### The speed key
 
@@ -34,7 +36,9 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 | **Your first recorded day will appear here.** | Nothing is recorded yet |
 | **Showing saved history**, or a reason such as **Offline: showing cached history** | The map is drawn from the copy on the phone because the hub cannot be reached right now |
 | **Offline. Check your connection and try again.** or **Map history could not be loaded.**, with **Try Again** | The map could not be read |
-| **Hub history is held during recovery** | The hub is restoring or checking its history ([maintenance.md](../hub/maintenance.md#managed-recovery)) |
+| **Hub history is held during recovery** | The hub is restoring or checking its history ([maintenance.md](../hub/maintenance.md#managed-recovery)); managed recovery is experimental in 1.0 |
+| **Your routes come back once the hub confirms the latest change.** | A large history is drawn from the hub's map tiles. While a deletion is waiting for the hub to confirm it, the map shows only today until the tiles return |
+| **Recording is on hold until your zones are set up. Settings has the details.** | Recording waits for your zones to be restored or set aside ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)). Settings carries the same hold as a **Recording on hold** badge |
 | A **Pair** card | The phone is not paired, or the pairing was lost. **Pair Again** appears when it was lost ([pairing](../hub/pairing.md)) |
 | **Sample data** | You are looking at the sample ([sample-data.md](sample-data.md)) |
 
@@ -48,7 +52,7 @@ If the hub cannot be reached, Days shows **Showing saved days** with the reason 
 
 ## Day
 
-Tap a day on the Map or in Days to open it. The route fills the screen. Buttons step to the **Previous day** and **Next day**, and a back button returns to where you came from. The readings are:
+Tap a day on the Map or in Days to open it. The route fills the screen. Buttons step to the **Previous day** and **Next day**, and the iPhone's own Back button at the top returns to where you came from. Each trip on the day has a ring where it started and a square where it ended. A mark that would sit inside a zone or an area you deleted is left out, so a trip from home shows only its end. The readings are:
 
 | Reading | Meaning |
 | --- | --- |
@@ -70,6 +74,8 @@ Choose **Done** to close the sheet.
 
 Everything else is in Settings, on one scrolling page.
 
+A red badge on the Settings tab shows when tracking has stopped; **Recording on hold** is the badge when recording waits for your zones.
+
 **The card at the top** says what tracking is doing:
 
 | It says | Meaning |
@@ -78,7 +84,7 @@ Everything else is in Settings, on one scrolling page.
 | **Sleeping in a zone** | You are inside a zone. Recording resumes when you leave |
 | **Restoring zones** | Nothing inside your zones is recorded until they are back |
 | **Checking tracking** | The app is reading the phone's tracking state |
-| **Stopped** | Tracking has stopped. The line under it says why, for example **Location is set to While Using**, **Location is off**, **Precise location is off**, **Location is not set up** or **Recording is paused**. **Fix** opens the iPhone's settings for Trackex, or re-arms tracking after a pause |
+| **Stopped** | Tracking has stopped. The line under it says why, for example **Location is set to While Using**, **Location is off**, **Precise location is off**, **Location is not set up** or **Recording is paused**. **Fix** opens the iPhone's settings for Trackex, asks for Location when it was never asked (**Location is not set up**), or re-arms tracking after a pause |
 | **Sample data** | Recording and uploads are off |
 
 **Tracking**
@@ -89,9 +95,8 @@ Everything else is in Settings, on one scrolling page.
 
 **Sync and hub**
 
-- **Waiting**: points still on the phone. **Held back**: points the hub refused. **Deletions**: deletions the hub has not confirmed. **Last upload**: when.
-- **Hub**: the hub's **Address**, the **Pairing** state and how long it lasts, **Test Connection**, and **Pair Again**. Pair Again asks first and removes the pairing from this iPhone only; your history on the hub is not touched, and you need a new invitation.
-- **Upload details**: **Queue**, **Last upload**, **History** and **Pending deletions**. If the hub refused something, a **Held back** group offers **Send Again**.
+- **Hub**: shows **Paired**, or why it is not. Open it for the hub's **Address** (with a copy button), the **Pairing** state and when the current term ends (a pairing renews itself while you use it), **Test Connection**, and **Pair Again**. Pair Again asks first and removes the pairing from this iPhone only; your history on the hub is not touched, and you need a new invitation. **Unpair** (in red) does the same without starting a new pairing, after asking.
+- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **Queue**, **Last upload**, **History** and **Pending deletions**. If the hub refused something, a **Not sent** group lists **Points not sent**, **Operations not sent** and the hub's reason, and offers **Send Again**.
 - A line saying **Cannot reach your hub. Check your VPN.** appears when points are waiting and the hub has been unreachable for ten minutes ([away-from-home.md](../hub/away-from-home.md)).
 
 **Data**
@@ -104,7 +109,7 @@ Everything else is in Settings, on one scrolling page.
 
 **About**
 
-- **Build**, **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
+- **Version** (for example `1.0.2 (20)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
 
 ## If it does not work
 

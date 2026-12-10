@@ -29,7 +29,7 @@ If no routes appear, check iPhone Settings > Health > Data Access & Devices > Tr
 ## Import GPX files
 
 1. Open **Settings > Import GPX**.
-2. Under **Files**, choose **Choose GPX files** and pick one or more `.gpx` files.
+2. Under **Files**, choose **Choose GPX Files** and pick one or more `.gpx` files. A file can be up to 25 MB, and the files you preview together up to 50 MB. A bigger file is refused with a message to split it, and a file that would take the set past 50 MB is left out; choose fewer files at a time.
 3. Trackex shows **Preview: <file name>** with **Tracks** and the same lines as above. Nothing is imported until you confirm.
 4. Choose **Import**.
 
@@ -51,7 +51,7 @@ The file is GPX 1.1. It leaves out points inside your zones and in areas you hav
 1. Open the day, then **Day details**, then **Delete This Day**. Or open **Settings > Delete a day** and choose the day.
 2. Confirm **Delete this day?** (**Delete**). Every point of the day is removed from this phone and from the hub.
 
-The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Sync and hub > Deletions** counts it. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** counts the refused request.
+The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Upload details** counts it under **Pending deletions**. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** shows it under **Not sent**.
 
 ## Delete an area
 

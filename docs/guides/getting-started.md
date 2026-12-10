@@ -40,7 +40,7 @@ Install Trackex from the App Store and open it. The first run has a short series
 5. **Connect to your hub.** Point the camera at the QR code on the computer: choose **Scan QR Code**. If the camera cannot be used, **Paste Invitation**, **Paste from Clipboard** and **Choose Photo** (a screenshot of the code) do the same job. iPhone asks to allow the camera, and then to allow Trackex to find devices on your local network. Choose **Allow** both times.
 6. **Confirm your hub.** Trackex shows the host and the start of the certificate fingerprint. Compare them with your hub (`trackex-hub status` prints `hub_url` and `tls_pin`), then choose **Pair with This Hub**.
 7. **Connection test.** Trackex reads from the hub. When it passes, choose **Continue**.
-8. **Places to leave out, and Health.** If Trackex is waiting for zones from an earlier install, it first asks about places to leave out: **Choose places**, **Start without zones** or **No zones to restore** ([zones-and-privacy.md](zones-and-privacy.md)). Then **Import from Health** offers to add past workout routes: **Allow Health and import**, or **Skip for Now**. You can do it later from Settings ([import-and-export.md](import-and-export.md)).
+8. **Places to leave out, and Health.** If Trackex is waiting for zones from an earlier install, it first asks about places to leave out: **Choose places**, **Start without zones** or **No zones to restore** ([zones-and-privacy.md](zones-and-privacy.md)). Then **Import from Health** offers to add past workout routes: **Allow Health and Import**, or **Skip for Now**. You can do it later from Settings ([import-and-export.md](import-and-export.md)).
 9. **Preparing your map.** Trackex reads your history. **Continue in the Background** moves on without waiting.
 10. **Know if tracking stops.** Asked only if you have not answered before. **Allow Notifications** lets Trackex tell you if recording stops. **Not Now** skips it.
 
@@ -56,7 +56,7 @@ If a step fails, see [troubleshooting.md](troubleshooting.md).
 
 ## 4. Check that points arrived
 
-1. In **Settings**, under **Sync and hub**, **Waiting** counts points still on the phone and **Last upload** says when the hub last took some. Points stay on the phone until the hub confirms them. Uploads happen in the background, so allow a little time.
+1. In **Settings**, the **Upload details** row says **12 waiting** while points are still on the phone and **Up to date** when nothing is; open it for **Last upload**, when the hub last took some. Points stay on the phone until the hub confirms them. Uploads happen in the background, so allow a little time.
 2. On the computer, `trackex-hub status` prints one line of JSON. `"devices_active":1` shows the phone is paired.
 3. Open the **Days** tab. Today appears with its distance, duration and top speed. Tap it to see the route ([iphone-app.md](iphone-app.md#days)).
 4. Open the **Map** tab. Your route is drawn, coloured by speed.

@@ -30,8 +30,8 @@ The terminal draws a QR code, then prints one line. Keep both until the phone ha
 ## 2. Scan it in Trackex
 
 1. Trackex shows **Pair with your hub** until it is paired.
-2. Choose **Scan** and point the camera at the QR code, or **Paste** the invitation line. **Picture** reads the QR code from a screenshot or photo instead.
-3. Trackex pairs and starts uploading.
+2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. **Pair** stays greyed out until the invitation field has something in it.
+3. Choose **Pair**. Trackex pairs and starts uploading.
 4. When iPhone asks whether Trackex may find devices on your local network, choose **Allow**. Without it the phone cannot reach a hub on your LAN.
 
 The Mac's **Pair a Phone** window closes by itself once the phone has paired.
@@ -56,7 +56,7 @@ Use the same `sudo` or `docker compose exec hub` prefix as above. On a Mac, run 
 
 Both work while the hub runs. On a hub with recovery set up, `revoke` waits for the request in flight (up to 10 seconds), and requests that arrive during the revocation itself get a brief "history unavailable" answer that the phone retries; if the hub stays busy, run it again.
 
-Recovery (managed history) is experimental in 1.0. On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
+Recovery (managed history) is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
 
 Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
 

@@ -63,21 +63,21 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 | **Pairing expired**, **Expired or removed on the hub** | The phone's key expired (30 days without use, or 180 days after pairing), or you revoked it with `trackex-hub revoke` | Make an invitation and use **Pair Again** (Settings > Hub, or the Map's **Pair Again** card) |
 | **Hub certificate changed**, **The hub's certificate changed** | The hub has a new certificate, for example after you deleted its data folder without a backup | Pair again. Your history on the hub is untouched; if you restored a backup, restore the `*.pem` files with it and this does not happen ([maintenance.md](../hub/maintenance.md#back-up)) |
 
-Pair Again removes the pairing from the phone only. Your history on the hub stays.
+Pair Again, and **Unpair** on the same page, remove the pairing from the phone only. Your history on the hub stays.
 
 ## Nothing uploads
 
-1. Open **Settings > Sync and hub**. **Waiting** counts points on the phone, and **Last upload** says when the hub last took some.
-2. If **Waiting** is above zero and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Held back** is above zero, the hub refused some points. Open **Upload details**; it shows the hub's reason. **Send Again** tries once more. If it keeps failing, check that the hub and the app are the same release.
-4. If **Deletions** is above zero, they are waiting for the hub and are applied in order.
+1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **Queue** counts what is on the phone and **Last upload** says when the hub last took some.
+2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
+3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points not sent** and **Operations not sent** with the hub's reason. **Send Again** tries once more. If it keeps failing, check that the hub and the app are the same release.
+4. If **Pending deletions** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 
 ## The Map or Days is empty
 
 - **Your first recorded day will appear here.** Nothing is recorded or uploaded yet. Check **Settings** says **Recording**, and see [Nothing uploads](#nothing-uploads).
 - **Showing saved history**, **Showing saved days**, **Offline: showing cached history**. The phone is showing its saved copy because it cannot reach the hub. Fix the connection.
-- **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)).
+- **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)). Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)).
 - **Map history could not be loaded.** Choose **Try Again**.
 - A **Pair** card: the phone is not paired.
 - Your own zones are cut out of the map, so a day spent only in zones draws nothing.
@@ -105,7 +105,7 @@ Background recording uses battery: continued use of GPS running in the backgroun
 | **Not armed** | Choose **Turn On Tracking** |
 | **Allow location in Settings**, **Choose Always for background tracking**, **Turn on Precise Location** | Fix the location setting on the Watch |
 | **Notifications off** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
-| iPhone: **No word from the watch for N hours. It may not be tracking.** | Open Trackex on the Watch. A Watch that is armed and still is quiet on purpose |
+| iPhone: **Not heard from the watch for N hours. It may not be tracking.** | Open Trackex on the Watch. A Watch that is armed and still is quiet on purpose |
 | iPhone: **Sent, not yet saved** is above zero | The Watch sent points the phone has not saved. Open the iPhone app |
 | The Trackex icon at the top of the watch face | The system shows it while the armed Watch holds its location session. **Stop** ends it |
 | The Watch did not record a walk | It records only when the phone is absent. See how takeover works ([apple-watch.md](apple-watch.md#what-it-does)) |
@@ -127,7 +127,8 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | **Imports are off while sample data is shown** | Leave sample data first |
 | A GPX file imports nothing | It may be a duplicate (importing twice adds nothing), inside your zones, or in an area you deleted |
 | **No GPX file could be made for this day** | Nothing could be exported for it (for example, every point is inside a zone). Try another day |
-| A deleted day is still on the hub | **Deletions** shows it waiting. The hub applies deletions in order when it is reachable. If the hub refused, the day says so |
+| A GPX file is refused as too big, or left out of a set | A file can be up to 25 MB and the files you preview together up to 50 MB. Split the file, or choose fewer files at a time |
+| A deleted day is still on the hub | **Pending deletions** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable. If the hub refused, the day says so |
 
 ## The hub will not start
 
@@ -160,6 +161,7 @@ Then run `trackex-hub setup` again (pipx): it checks the service and starts it i
 ## Hub questions
 
 - **I changed the hub's address.** Phones keep the address they paired with. Give the computer a fixed address, or set `advertise_host` and pair again.
+- **A slow connection keeps failing to upload.** The hub gives each request 15 seconds to deliver its whole body, then answers 408 `request_timeout`. The app retries, in smaller batches if need be. A very weak link (a congested VPN) is the usual cause.
 - **I upgraded the hub and the phone says the pairing is fine but history is slow.** The first start after an upgrade may migrate the database. Give it a minute. Before a schema change the hub saves a copy in `pre-upgrade/` ([maintenance.md](../hub/maintenance.md#upgrade)).
 - **I want a phone off the hub.** `trackex-hub devices`, then `trackex-hub revoke <device-id>`.
 - **Backups.** [maintenance.md](../hub/maintenance.md#back-up).

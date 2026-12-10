@@ -57,7 +57,7 @@ New to Trackex? Read [Getting started](guides/getting-started.md) first. It take
 | [Source layout](architecture/source-layout.md) | Where things are in the repository |
 | [HTTP API](reference/http-api.md) | Overview of the hub API |
 | [Hub API v1 and device payloads](api/hub-v1.md) | The full contract, with JSON Schemas in [api/schemas/](api/schemas/) |
-| [Hub restore recovery contract](api/restore-recovery.md) | How the hub and the phone recover history after a restore |
+| [Hub restore recovery contract](api/restore-recovery.md) | How the hub and the phone recover history after a restore (experimental in 1.0) |
 | [Swift seams](api/swift-seams.md) | Interfaces between the Swift packages |
 | [Design](design/DESIGN.md) | The design system, with mockups in [design/mockups/](design/mockups/) |
 | [Glossary](../GLOSSARY.md) | The words used in the code and these docs |

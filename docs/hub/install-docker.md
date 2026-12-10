@@ -10,7 +10,7 @@ You need Docker Engine with the compose plugin (`docker compose version`), or Do
 
 This matters because, with Docker's normal bridge networking, every connection reaches the hub from Docker's internal gateway address, so the hub cannot tell a phone on your Wi-Fi from a stranger on the internet. Publishing only on a private address is what keeps it off the internet. The hub refuses to start if the address is missing, public or a wildcard (`0.0.0.0`). Never publish it as `-p 8443:8443` or on all addresses.
 
-IPv6 works too: use the host's unique local address in brackets, such as `[fd00::20]`. `127.0.0.1` or `[::1]` are accepted for a local test.
+IPv6 works too: use the host's unique local address in brackets, such as `[fd00::20]`. `127.0.0.1` or `[::1]` are accepted for a local test: Compose then publishes the port on the host's loopback only, and the hub inside the container listens on all of the container's interfaces so the published port reaches it.
 
 ## Install
 

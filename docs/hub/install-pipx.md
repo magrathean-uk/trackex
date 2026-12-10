@@ -88,7 +88,7 @@ trackex-hub setup
 1. Finds this computer's private (LAN) address and writes the hub's config, advertising that address on port 8443. The hub listens on that address only and accepts connections only from private addresses.
 2. Installs the hub as a service for your user and starts it: a LaunchAgent on macOS, a systemd user service on Linux. It starts again after a restart or a crash.
 3. Waits until the hub answers.
-4. Prints a QR code. In Trackex on the phone choose **Pair with your hub** > **Scan** within 15 minutes. Continue with [pairing.md](pairing.md).
+4. Prints a QR code. In Trackex on the phone choose **Pair with your hub** > **Scan QR Code** within 15 minutes. Continue with [pairing.md](pairing.md).
 
 The output ends like this (the QR code is drawn above the JSON line, and the values differ on your machine):
 

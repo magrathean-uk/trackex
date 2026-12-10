@@ -37,6 +37,7 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Every uploaded point: time, coordinates, altitude, accuracy, speed, direction, source and an install identifier | Until you delete it |
 | Day routes, day summaries and map tiles built from the points | Rebuilt whenever a day changes; they hold nothing the points do not |
 | Deleted keys: install identifier, time and source of each deleted point, no coordinates | Kept, so the same point uploaded again is dropped |
+| Deleted areas: install identifier and the first and last time of each run of points an area deletion removed, no coordinates | Kept, so a late fix from the same stretch is never joined by a line across the cleared area. Area deletions made before 1.0.2 left no such record |
 | Watch gaps: install identifier and time of each fix the Watch dropped inside a zone, no position | Kept, so the route is never drawn across the zone |
 | Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
 | Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
@@ -45,6 +46,8 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |
 | Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them |
 | With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
+
+Deleted points are overwritten, not just unlinked: the hub zeroes the freed space in the database file and its write-ahead log, and rewrites a database an older hub wrote once, so a deleted point's coordinates cannot be read out of the file. Backups and snapshots you made before the deletion still hold the points.
 
 The database is not encrypted at rest. See the [security model](security-model.md).
 

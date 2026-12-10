@@ -14,10 +14,10 @@ A zone is a circle on the map that Trackex never records: your home, your work, 
 ## Add a zone
 
 1. Open **Settings > Zones**. The map shows a cross at its centre.
-2. Move the map until the cross is over the place. The button says **Move the map to the place first** until you have; then it says **Add zone here**.
-3. Choose **Add zone here**. A circle appears, named **Zone 1**, **Zone 2** and so on, with a radius of 150 m.
-4. Change the **Name** if you like. Drag the **Radius** slider: 10 m up to 5 km, in steps of 10 m. Make the circle a little bigger than the place, so the edge of your garden is not recorded either.
-5. Choose **Save**. Choose **Cancel** to throw the zone away.
+2. Move the map until the cross is over the place. The map opens at your last known position, or your last recorded point, or your region. Until you have moved it, a note above **Add Zone Here** says **Move the map to the place first**, and the button waits.
+3. Choose **Add Zone Here**. A circle appears, named **Zone 1**, **Zone 2** and so on, with a radius of 150 m.
+4. Change the **Name** if you like. Drag the **Radius** slider: 25 m up to 5 km, in steps of 5 m. A zone made in an earlier version keeps its own radius. Make the circle a little bigger than the place, so the edge of your garden is not recorded either.
+5. Choose **Save**. Choose **Cancel** to throw the zone away. **Delete Zone** appears apart, below them, for a zone you have already saved.
 
 You can have up to 100 zones. A zone cannot be centred beyond 84 degrees of latitude, near where the map ends.
 
@@ -32,22 +32,22 @@ After you save a new zone, Trackex asks **Remove points inside this zone?** It s
 
 1. Open **Settings > Zones**. The list says **No zones**, **1 zone** or **N zones**.
 2. Tap a zone to change its name or radius, then **Save**.
-3. To delete: tap the zone and choose **Delete**, or swipe it and choose **Delete**. Confirm **Delete Zone**. Points you chose to keep inside it will show on the map again. The zone is removed from the Keychain copy as well.
+3. To delete: tap the zone and choose **Delete Zone**, or swipe it and choose **Delete**. Confirm **Delete Zone**. Points you chose to keep inside it will show on the map again. The zone is removed from the Keychain copy as well.
 
 ## After a reinstall
 
-When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Restoring zones**: nothing inside your zones is recorded until they are back. If they do not arrive, the card offers **Add zones**, **Done adding zones**, **Start without zones** and **No zones to restore**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
+When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Restoring zones**, with a **Recording on hold** badge on the tab; nothing inside your zones is recorded until they are back, and the map says **Recording is on hold until your zones are set up. Settings has the details.** If they do not arrive, the card offers **Add zones**, **Done adding zones**, **Start without zones** and **No zones to restore**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
 
 ## Permissions
 
 | Permission | Why | When it is asked | If you refuse |
 | --- | --- | --- | --- |
 | Location: While Using, then Always, with Precise Location | Recording where you go, in the background and with the phone locked. This is the app's purpose | First run, **Track your movement** | Settings shows **Stopped**, with the cause. **Fix** opens the iPhone's settings for Trackex |
-| Camera | Scanning the pairing QR code. No image is kept | When you choose **Scan** | Paste the invitation, or choose a photo of the code |
+| Camera | Scanning the pairing QR code. No image is kept | When you choose **Scan QR Code** | **Paste Invitation**, or **Choose Photo** of the code |
 | Local network | Reaching your hub on your home network | When you first pair | The phone cannot reach a hub on your LAN. Turn it on in iPhone Settings > Privacy & Security > Local Network > Trackex |
-| Health (optional) | Reading the routes of your workouts. It never writes to Health | When you choose **Allow Health and import** | Nothing is imported from Health |
+| Health (optional) | Reading the routes of your workouts. It never writes to Health | When you choose **Allow Health and Import** | Nothing is imported from Health |
 | Notifications (optional) | A local reminder if recording stops. No notification service is used | First run, **Know if tracking stops** | You get no alert. Settings shows **Stop alerts** with the way to turn it on |
-| Files you choose | Reading GPX files | When you choose **Choose GPX files** | Nothing is imported |
+| Files you choose | Reading GPX files | When you choose **Choose GPX Files** | Nothing is imported |
 
 On the Apple Watch: location while the Watch records, motion to tell when you are moving, and notifications for the re-arm reminder.
 
