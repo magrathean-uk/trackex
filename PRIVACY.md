@@ -12,7 +12,8 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 - **Health workout routes**, only if you allow it, to add the routes of your workouts to your history. Trackex reads workouts and their routes and never writes to Health.
 - **Files you choose** to import (GPX). Nothing else on the device is read.
 - **The camera**, only while you scan the pairing QR code shown by your hub. No image is kept.
-- **On the Apple Watch**, location while the watch is recording because the phone was left behind. The watch passes its points to your iPhone, which sends them on.
+- **On the Apple Watch**, location. While tracking is armed, the watch keeps a low-accuracy background location session open so that it can notice when the phone has been left behind and record in its place; watchOS shows the Trackex icon at the top of the watch face while that session runs, and Stop on the watch ends it. The watch passes the points it records to your iPhone, which sends them on.
+- **On the Apple Watch**, motion data, read on the watch to tell whether you are moving. It stays on the watch and is not stored or uploaded.
 
 ## Where it goes
 
