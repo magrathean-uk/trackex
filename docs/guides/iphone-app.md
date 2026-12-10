@@ -109,7 +109,7 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 
 **About**
 
-- **Version** (for example `1.0.2 (1)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
+- **Version** (for example `1.0 (1)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
 
 **Reset**
 

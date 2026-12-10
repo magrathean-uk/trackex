@@ -15,7 +15,7 @@
 #     and required-reason API categories and reasons exactly matching what the target's code calls.
 #   - Entitlements: nothing Debug-only (get-task-allow, development push or iCloud environments), HealthKit only
 #     with its purpose string.
-#   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer.
+#   - Version: MARKETING_VERSION is x.y or x.y.z and at least 1.0; CURRENT_PROJECT_VERSION is an integer.
 #   - docs/appstore: the privacy answer and the metadata field lengths and URLs (docs/legal/app-store-urls.md).
 # Exit 1 on any failure, listing each.
 set -euo pipefail
@@ -126,9 +126,9 @@ def code_of(target):
 version_cfg = read(os.path.join(root, "Config/Version.xcconfig"))
 mv = re.search(r"(?m)^MARKETING_VERSION = (\S+)$", version_cfg)
 pv = re.search(r"(?m)^CURRENT_PROJECT_VERSION = (\S+)$", version_cfg)
-if not mv or not re.fullmatch(r"\d+\.\d+\.\d+", mv.group(1)):
-    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y.z")
-elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0, 0):
+if not mv or not re.fullmatch(r"\d+\.\d+(\.\d+)?", mv.group(1)):
+    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y or x.y.z")
+elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0):
     fail(f"Config/Version.xcconfig: MARKETING_VERSION {mv.group(1)} is below 1.0.0")
 if not pv or not pv.group(1).isdigit():
     fail("Config/Version.xcconfig: CURRENT_PROJECT_VERSION must be an integer")

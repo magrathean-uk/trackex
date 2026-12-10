@@ -40,7 +40,7 @@ Trackex tells you why. Match the message:
 | **The camera is restricted** or **The camera could not start** | Use **Paste Invitation**, or **Choose Photo** with a screenshot of the QR code |
 | **A newer pairing replaced this one.** | You paired twice. Use the newest |
 | **Couldn't save the pairing.** | Try again. If you restart Trackex, make a new invitation |
-| **The hub answered unexpectedly.** | Try again; check `trackex-hub --version` is 1.0.2 or later and matches the app ([versioning](../releases/versioning.md)) |
+| **The hub answered unexpectedly.** | Try again; check `trackex-hub --version` is 1.0.2 or later ([versioning](../releases/versioning.md)) |
 
 The terminal says the QR code is too narrow: widen the window, or run `trackex-hub invite` without `--qr` and paste the line.
 

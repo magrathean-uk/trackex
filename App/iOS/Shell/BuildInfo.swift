@@ -10,7 +10,7 @@ enum BuildInfo {
         return BuildIdentity(device: .phone, buildNumber: number, commit: commit)
     }
 
-    /// "1.0.2 (20)": `CFBundleShortVersionString` and `CFBundleVersion`; "unknown" for a part that is absent.
+    /// "1.0 (20)": `CFBundleShortVersionString` and `CFBundleVersion`; "unknown" for a part that is absent.
     static func versionText(info: [String: Any]) -> String {
         func read(_ key: String) -> String {
             (info[key] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "unknown"

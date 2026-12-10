@@ -1,11 +1,11 @@
 # Trackex 1.0.2 release notes
 
-Trackex 1.0.2 is the version released on the App Store and published in the public repository. These notes cover every change since 1.0.0, including those tagged 1.0.1. The iPhone app, the Watch app and the hub are all version 1.0.2. The full list of what 1.0.0 introduced is in [CHANGELOG.md](../../CHANGELOG.md).
+Trackex 1.0.2 is the hub release published in the public repository and on PyPI. These notes cover every change since 1.0.0, including those tagged 1.0.1. The iPhone and Watch apps in this source are coming to the App Store as version 1.0, which includes every app change below. The full list of what 1.0.0 introduced is in [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Upgrading
 
 - **Hub.** Upgrade the hub as [Maintenance](../hub/maintenance.md) describes for your install. On its first start the new hub migrates the database from schema 10 (1.0.0) to schema 17 (1.0.1 was schema 12). Back up first: with `backup_before_upgrade = true` the hub takes a snapshot itself; otherwise run `trackex-hub backup --out <dir>` before upgrading. An older hub cannot open the migrated database.
-- **App.** Update from the App Store. Your history, zones and pairing stay. You do not need to pair again: the hub keeps its certificate, so the pin is unchanged.
+- **App.** The App Store app will be version 1.0 and works with a 1.0.2 hub. If you run a build of your own from earlier source, install the new build over it: your history, zones and pairing stay, and you do not need to pair again, because the hub keeps its certificate and the pin is unchanged.
 - **Order.** Either order works. Upgrade both to get every change below.
 - Check what you downloaded with [Verifying a release](verification.md).
 

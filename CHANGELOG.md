@@ -1,8 +1,12 @@
 # Changelog
 
-All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The app and the hub share one version number.
+All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The versions below are hub and source releases. The iPhone and Watch apps go to the App Store as version 1.0, which contains every app change listed here.
 
 ## [Unreleased]
+
+### Changed
+
+- The iPhone app, the Watch app and its complication are version 1.0 for their first App Store release. The hub stays 1.0.2.
 
 ### Added
 
