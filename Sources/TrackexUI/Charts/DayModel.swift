@@ -30,6 +30,8 @@ public final class DayModel {
     public private(set) var points: [Point] = []
     public private(set) var stats = DayStats(points: [])
     public private(set) var lines: [TrackLine] = []
+    /// Where the day's trips start and end, for the Day map (A8, APP-01).
+    public private(set) var tripMarks: [DayTripMark] = []
     public private(set) var chart: TrackexSeriesCanvas.Model?
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
@@ -61,6 +63,9 @@ public final class DayModel {
         }
     }
 
+    /// The day's points as read, before any deleted area was applied: what tells a real trip end from one a
+    /// purge made (APP-01).
+    @ObservationIgnored private var recorded: [Point] = []
     private let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
@@ -94,6 +99,7 @@ public final class DayModel {
         figures.pointCount = points.count
         stats = figures
         lines = DayRoute.lines(of: shown)
+        tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
         chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
     }
 
@@ -359,6 +365,7 @@ extension DayModel {
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             if cacheCause == .recoveryHeld { (previousDay, nextDay) = (nil, nil) }
             partial = value.partial
+            recorded = value.value.points
             show(value.value.points, under: rules)
             phase = .ready
         } catch {
@@ -369,6 +376,7 @@ extension DayModel {
 
     private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?) {
         if let failure = error as? HubError, failure.holdsRecoveredHistory {
+            recorded = []
             show([], under: ClipRules(circles: clipCircles, purgedAreas: purgedAreas, revision: rulesRevision))
             cacheCause = .recoveryHeld
             fromCache = false
@@ -380,5 +388,56 @@ extension DayModel {
         } else if !refreshing || phase != .ready {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         }
+    }
+}
+
+/// A8: one start or end mark of a trip on the Day map, with the circles it must keep clear of besides the zones.
+public struct DayTripMark: Sendable, Hashable {
+    public enum Kind: Sendable, Hashable { case start, end }
+    public var kind: Kind
+    public var coordinate: Coordinate
+    public var keepClear: [ZoneCircle]
+
+    public init(kind: Kind, coordinate: Coordinate, keepClear: [ZoneCircle] = []) {
+        self.kind = kind
+        self.coordinate = coordinate
+        self.keepClear = keepClear
+    }
+
+    /// The marks of the route segments of `shown` (the points drawn, as `DayRoute.lines` cuts them): a start at a
+    /// segment's first point and an end at its last, only where recording really started or ended. An end made by
+    /// a deleted area (the next recorded point of its source purged, or the edge to it crossing the area) has no
+    /// mark, and each mark keeps clear of every deleted area that applies to its point (recorded before it).
+    static func marks(of shown: [Point], recorded: [Point], areas: [PurgedArea]) -> [DayTripMark] {
+        struct Key: Hashable {
+            var source: PointSource
+            var time: Int64
+            init(_ point: Point) { (source, time) = (point.source, point.timestamp.epochMilliseconds) }
+        }
+        var cutBefore = Set<Key>(), cutAfter = Set<Key>()
+        if !areas.isEmpty {
+            for run in Dictionary(grouping: recorded, by: \.source).values {
+                let sorted = run.sorted { $0.timestamp < $1.timestamp }
+                for (a, b) in zip(sorted, sorted.dropFirst()) where areas.contains(where: { area in
+                    area.covers(a) || area.covers(b) || (b.timestamp < area.deletedAt
+                        && CircleClip.crosses(from: a.coordinate, to: b.coordinate, circle: area.circle))
+                }) {
+                    cutAfter.insert(Key(a))
+                    cutBefore.insert(Key(b))
+                }
+            }
+        }
+        func mark(_ kind: Kind, _ point: Point) -> DayTripMark {
+            DayTripMark(
+                kind: kind, coordinate: point.coordinate,
+                keepClear: areas.filter { point.timestamp < $0.deletedAt }.map(\.circle))
+        }
+        var marks: [DayTripMark] = []
+        for segment in DayRoute.segments(of: shown) where segment.count >= 2 {
+            guard let first = segment.first, let last = segment.last else { continue }
+            if !cutBefore.contains(Key(first)) { marks.append(mark(.start, first)) }
+            if !cutAfter.contains(Key(last)) { marks.append(mark(.end, last)) }
+        }
+        return marks
     }
 }

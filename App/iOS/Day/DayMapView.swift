@@ -12,6 +12,8 @@ struct DayMapView: UIViewRepresentable {
     let day: LocalDay
     let lines: [TrackLine]
     let clipCircles: [ZoneCircle]
+    /// Where the day's trips start and end (`DayModel.tripMarks`).
+    let marks: [DayTripMark]
     /// Space the floating chrome covers; the route is fitted inside the rest.
     let chromeInsets: UIEdgeInsets
     /// The settled height of Day details from the screen's bottom edge; nil while it is closed.
@@ -43,7 +45,8 @@ struct DayMapView: UIViewRepresentable {
         mapView.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: sheetHeight ?? chromeInsets.bottom, right: 0)
         context.coordinator.animated = animated
         context.coordinator.show(
-            DayOverlayContent(day: day, lines: lines.filter { $0.coordinates.count >= 2 }, clipCircles: clipCircles),
+            DayOverlayContent(
+                day: day, lines: lines.filter { $0.coordinates.count >= 2 }, clipCircles: clipCircles, marks: marks),
             insets: chromeInsets, sheetHeight: sheetHeight, on: mapView)
     }
 
