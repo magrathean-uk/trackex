@@ -309,7 +309,12 @@ struct ZoneEditorView: View {
             if centre != mapCentre { mapCentre = centre }
             let camera = context.camera.centerCoordinate
             let settled = Coordinate(latitude: camera.latitude, longitude: camera.longitude)
-            if let target = fallbackTarget, ZoneStart.hasSettled(on: target, centre: settled) {
+            // MapKit may settle on a real fix instead while the shell's start is still unknown (APP-11).
+            let fix = CLLocationManager().location.map {
+                Coordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+            }
+            if let target = fallbackTarget, ZoneStart.isReady(
+                stopAt: settled, distanceMetres: context.camera.distance, target: target, userLocation: fix) {
                 fallbackTarget = nil
                 fallbackResolved = true
             }
