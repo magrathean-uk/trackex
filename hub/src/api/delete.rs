@@ -539,6 +539,39 @@ fn apply_tx(
         rebuild_day(tx, day)?;
         tiles::retake_bounds(tx, day)?;
     }
+    // A new purged run breaks edges of every install and source whose end times touch or span it
+    // (issue #270), on whatever local day they lie, so each such day loses its built lines,
+    // summary and tiles. Such an edge has both ends within SEGMENT_GAP_MS of the run.
+    let mut run_days = BTreeSet::new();
+    if !effects.purged_runs.is_empty() {
+        let sources: Vec<String> = tx
+            .prepare("SELECT DISTINCT source FROM points")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut stmt = tx.prepare_cached(
+            "SELECT DISTINCT day FROM points WHERE source = ?1 AND ts_ms >= ?2 AND ts_ms <= ?3",
+        )?;
+        for run in &effects.purged_runs {
+            let (from, to) = (
+                run.from_ms.saturating_sub(SEGMENT_GAP_MS),
+                run.to_ms.saturating_add(SEGMENT_GAP_MS),
+            );
+            for source in &sources {
+                for day in stmt.query_map(params![source, from, to], |r| r.get::<_, String>(0))? {
+                    let day = day?;
+                    if !plan.days.contains(&day) {
+                        run_days.insert(day);
+                    }
+                }
+            }
+        }
+    }
+    for day in &run_days {
+        geometry::clear_day(tx, day)?;
+        rebuild_day(tx, day)?;
+        geometry::bump_generation(tx, day)?;
+    }
+    plan.days.extend(run_days);
     // A day none of whose rows changed can still hold remaining points of a source on both sides
     // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
     // and summary are rebuilt too.
