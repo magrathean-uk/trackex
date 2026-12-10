@@ -64,7 +64,7 @@ public struct GlowRenderCore: GlowRendering {
                 strokes.append(Stroke(
                     path: path, colour: TrackexRoute.colour(of: band),
                     alpha: TrackexRoute.coreAlpha(base: style.baseAlpha, visits: line.visits),
-                    rank: TrackexRoute.drawRank(band: band), order: strokes.count))
+                    rank: TrackexRoute.drawRank(band: band), order: strokes.count, cutAt: line.cutAt))
             }
         }
         guard !strokes.isEmpty else { return }
@@ -72,14 +72,14 @@ public struct GlowRenderCore: GlowRendering {
         if haloWidth > 0 {
             Self.haloLayer(in: context) {
                 for item in strokes {
-                    stroke(item.path, width: haloWidth, colour: item.colour,
-                           alpha: TrackexRoute.haloLayerAlpha(core: item.alpha), in: context)
+                    stroke(item, width: haloWidth, colour: item.colour,
+                           alpha: TrackexRoute.haloLayerAlpha(core: item.alpha), projection: projection, in: context)
                 }
             }
         }
         context.setBlendMode(.normal)
         for item in strokes {
-            stroke(item.path, width: style.lineWidth, colour: item.colour, alpha: item.alpha, in: context)
+            stroke(item, width: style.lineWidth, colour: item.colour, alpha: item.alpha, projection: projection, in: context)
         }
     }
 
@@ -90,6 +90,8 @@ public struct GlowRenderCore: GlowRendering {
         var alpha: CGFloat
         var rank: Int
         var order: Int
+        /// Circles a clip cut the line at: it ends flat there and its stroke and halo stay out of them (APP-06).
+        var cutAt: [ZoneCircle] = []
 
         static func drawsBefore(_ a: Stroke, _ b: Stroke) -> Bool {
             if a.rank != b.rank { return a.rank < b.rank }
@@ -137,6 +139,22 @@ public struct GlowRenderCore: GlowRendering {
                 context.clip(using: .evenOdd)
             }
         }
+    }
+
+    /// A line cut by a clip (APP-06) is stroked with a butt cap and with its cut circles taken out of the clip, so
+    /// neither its end nor its halo lights a pixel inside a deleted area the live clip circles no longer hold.
+    private func stroke(
+        _ item: Stroke, width: CGFloat, colour: CGColor, alpha: CGFloat, projection: some GlowProjection,
+        in context: CGContext
+    ) {
+        guard !item.cutAt.isEmpty else {
+            return stroke(item.path, width: width, colour: colour, alpha: alpha, in: context)
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        Self.clipOut(item.cutAt, projection: projection, in: context)
+        context.setLineCap(.butt)
+        stroke(item.path, width: width, colour: colour, alpha: alpha, in: context)
     }
 
     private func stroke(_ path: CGPath, width: CGFloat, colour: CGColor, alpha: CGFloat, in context: CGContext) {

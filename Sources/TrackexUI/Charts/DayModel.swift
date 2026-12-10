@@ -98,7 +98,7 @@ public final class DayModel {
         var figures = DayStats(points: shown)
         figures.pointCount = points.count
         stats = figures
-        lines = DayRoute.lines(of: shown)
+        lines = DayRoute.lines(of: shown, areas: rules.purgedAreas)
         tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
         chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
     }

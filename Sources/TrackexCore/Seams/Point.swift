@@ -60,6 +60,12 @@ public struct Point: Sendable, Hashable {
     public var importRun: String?
     /// Stored upload ownership, or the original device ID when replaying a submitted body.
     public var uploadDeviceID: String?
+    /// Set by a read's scrub, never on the wire: a deleted area or day removed what was recorded just before this
+    /// point (or the edge to it crossed a deleted area), so a line starting here starts at a cut, not a real start.
+    public var cutBefore: Bool = false
+    /// Set by a read's scrub, never on the wire: a deleted area or day removed what was recorded just after this
+    /// point of its source, so a line ending here ends at a cut, not a real end.
+    public var cutAfter: Bool = false
 
     public init(
         timestamp: Date,
