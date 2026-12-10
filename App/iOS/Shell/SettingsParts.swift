@@ -66,7 +66,7 @@ struct TrackingCard: View {
         switch state {
         case .recording: "location.fill"
         case .sleeping: "moon.fill"
-        case .restoring: "circle.dashed"
+        case .restoring: "pause.circle"
         case .checking: "clock"
         case .stopped: "location.slash.fill"
         case .sample: "map"
@@ -95,7 +95,7 @@ struct TrackingCard: View {
         switch state {
         case .recording: "Recording"
         case .sleeping: "Sleeping in a zone"
-        case .restoring: "Restoring zones"
+        case .restoring: TrackingCardText.restoring
         case .checking: "Checking tracking"
         case .stopped: "Stopped"
         case .sample: DemoText.title
@@ -106,7 +106,8 @@ struct TrackingCard: View {
         switch state {
         case .recording: nil
         case .sleeping: "Recording resumes when you leave."
-        case .restoring: TrackingCardText.restoring
+        // The zone restore card under the Zones row explains the wait; the title alone says recording is held.
+        case .restoring: nil
         case .checking: nil
         case let .stopped(cause): cause.message
         case .sample: DemoText.detail
@@ -116,8 +117,9 @@ struct TrackingCard: View {
 
 /// Words of the tracking card that a test pins.
 enum TrackingCardText {
-    /// A fresh install records nothing until its zones are settled (DEC-062), also after "Set Up Later".
-    static let restoring = "Recording is on hold until your zones are restored, or you start without them."
+    /// A fresh install records nothing until its zones are settled (DEC-062), also after "Set Up Later". The card's
+    /// title; the zone restore card says why and offers the choices.
+    static let restoring = "Recording on hold"
 }
 
 /// A Settings group: a section header over one card of hairline-separated rows.
@@ -131,10 +133,17 @@ struct SettingsSection<Content: View>: View {
     }
 
     var body: some View {
-        MagraSection(title) {
-            MagraCard(padding: 0) {
-                VStack(spacing: 0) { content }
-            }
+        if title.isEmpty {
+            // No header where it would only repeat the screen's title.
+            card
+        } else {
+            MagraSection(title) { card }
+        }
+    }
+
+    private var card: some View {
+        MagraCard(padding: 0) {
+            VStack(spacing: 0) { content }
         }
     }
 }

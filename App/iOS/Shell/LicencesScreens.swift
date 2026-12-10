@@ -23,15 +23,15 @@ struct LicencesScreen: View {
                 intro
                 SettingsSection("Licence documents") {
                     LicencesRow(
-                        title: "Trackex licence", subtitle: "Full licence text",
+                        title: "Trackex licence",
                         page: .trackexLicence, identifier: "licences.trackexLicence")
                     SettingsDivider()
                     LicencesRow(
-                        title: "Open-source components", subtitle: "Packages included in the app",
+                        title: "Open-source components",
                         page: .components, identifier: "licences.components")
                     SettingsDivider()
                     LicencesRow(
-                        title: "Notices and attribution", subtitle: "Credits and retained notices",
+                        title: "Notices and attribution",
                         page: .notices, identifier: "licences.notices")
                 }
             }
@@ -83,13 +83,12 @@ struct LicencesScreen: View {
 /// A Licences destination row: title over subtitle, chevron; the whole row pushes its page.
 private struct LicencesRow: View {
     let title: String
-    let subtitle: String
     let page: LicencesPage
     let identifier: String
 
     var body: some View {
         NavigationLink(value: SettingsPage.licence(page)) {
-            MagraRow(title, subtitle: subtitle, showsChevron: true)
+            MagraRow(title, showsChevron: true)
                 .padding(.horizontal, MagraSpace.cardPadding)
         }
         .buttonStyle(MagraPlainButtonStyle())

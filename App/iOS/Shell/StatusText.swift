@@ -317,9 +317,8 @@ enum SettingsText {
     static func pairingNote(_ pairing: PairingState?) -> String? {
         guard case let .paired(credential)? = pairing else { return nil }
         let until = credential.expiresAt.formatted(date: .abbreviated, time: .omitted)
-        if credential.atMaxLifetime {
-            return "Ends on \(until). Pair again before then."
-        }
+        // At its longest life the Pairing row already says "Pair again before <date>"; no note repeats it.
+        if credential.atMaxLifetime { return nil }
         return "Renews while in use. Current term ends \(until)."
     }
 

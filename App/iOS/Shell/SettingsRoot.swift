@@ -172,7 +172,8 @@ struct SettingsRoot: View {
     }
 
     private var zonesValue: String {
-        if !model.zonesSettled { return ZoneRestoreText.title }
+        // "Restoring", not the restore card's own title right under this row.
+        if !model.zonesSettled { return "Restoring" }
         guard let zoneCount else { return "Unavailable" }
         return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
@@ -194,7 +195,7 @@ struct SettingsRoot: View {
             }
             .accessibilityIdentifier("settings.export")
             SettingsDivider()
-            SettingsRow(symbol: "trash", title: "Delete a day", value: nil) { path.append(.chooseDay(.delete)) }
+            SettingsRow(symbol: "calendar.badge.minus", title: "Delete a day", value: nil) { path.append(.chooseDay(.delete)) }
                 .accessibilityIdentifier("settings.delete")
         }
     }
@@ -328,10 +329,12 @@ extension SettingsRoot {
                     .accessibilityIdentifier("sync.pair")
             }
             SettingsDivider()
+            // A lost pairing is said once, on the Hub row with its Pair button; Upload details does not repeat it.
+            let pairingLost = leading.cause == .pairingLost
             SettingsRow(
                 symbol: "arrow.triangle.2.circlepath", title: "Upload details",
-                value: SyncText.uploadRowValue(status, headline: leading),
-                valueSymbol: leading.cause == .ok ? nil : leading.symbol,
+                value: pairingLost ? nil : SyncText.uploadRowValue(status, headline: leading),
+                valueSymbol: leading.cause == .ok || pairingLost ? nil : leading.symbol,
                 valueTint: leading.tone == .ok ? nil : leading.tone.magraColor, spoken: leading.title
             ) { path.append(.upload) }
             .accessibilityIdentifier("settings.upload")

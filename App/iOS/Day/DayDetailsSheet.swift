@@ -122,7 +122,7 @@ struct DayDetailsSheet: View {
     }
 
     private var unitLabel: some View {
-        Text(verbatim: "Speed, " + DayFormat.speedUnit(locale: locale))
+        Text(verbatim: DayFormat.speedUnit(locale: locale))
     }
 
     private func readout(_ chart: TrackexSeriesCanvas.Model) -> some View {

@@ -17,12 +17,6 @@ extension ImportModel {
         await refreshZoneGate()
     }
 
-    /// The gate's "No zones to restore": kept, so the gate stays open from now on.
-    func noZonesToRestore() async {
-        runtime.zoneGate.confirmNoZones()
-        await refreshZoneGate()
-    }
-
     /// False, with the gate state refreshed, while the zones are not settled; every preview and import checks it.
     func zonesReady() async -> Bool {
         await refreshZoneGate()
