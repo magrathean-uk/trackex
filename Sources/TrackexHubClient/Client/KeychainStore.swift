@@ -75,7 +75,19 @@ public struct KeychainStore: SecureItemStore {
     }
 
     public func delete(account: String) throws {
-        let status = SecItemDelete(lookup(account) as CFDictionary)
+        try Self.checkDelete(SecItemDelete(deleteQuery(account) as CFDictionary))
+    }
+
+    /// Matches the item whatever its synchronisable flag, so an erase also removes a copy saved before the
+    /// flag changed or restored from iCloud Keychain.
+    func deleteQuery(_ account: String) -> [String: Any] {
+        var query = lookup(account)
+        query[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        return query
+    }
+
+    /// A missing item is already deleted.
+    static func checkDelete(_ status: OSStatus) throws {
         guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainStoreError.status(status) }
     }
 }

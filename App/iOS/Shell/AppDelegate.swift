@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 final class ShellLauncher {
     enum ResetState {
         case erasing
-        case failed([ResetTrackex.Step])
+        case failed([ResetTrackex.Failure])
     }
 
     /// Where the store open stands. Changed only on the main actor.
@@ -168,7 +168,9 @@ final class ShellLauncher {
         openStore: @escaping @Sendable (_ migrating: () -> Void) throws -> PhoneStore,
         assemble: @escaping @MainActor (PhoneStore) throws -> AppModel,
         marker: ResetMarker = .live,
-        makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = ResetTrackex.live
+        makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = {
+            ResetTrackex.live(model: $0, marker: $1, request: $2)
+        }
     ) {
         self.openStore = openStore
         self.assemble = assemble
@@ -244,7 +246,7 @@ final class ShellLauncher {
             guard let request = try marker.pending() else { return false }
             beginReset(makeReset(nil, marker, request))
         } catch {
-            reset = .failed([.saveRequest])
+            reset = .failed([ResetTrackex.Failure(step: .saveRequest, code: ResetLog.code(error))])
         }
         return true
     }
@@ -261,7 +263,7 @@ final class ShellLauncher {
         Task {
             defer { endResetTime() }
             let result = await eraser.run()
-            guard result.failed.isEmpty else { reset = .failed(result.failed); return }
+            guard result.failures.isEmpty else { reset = .failed(result.failures); return }
             self.eraser = nil
             watchEraseQueued = result.watch == .queued && WatchEraseJournal.shared.pending() != nil
             reason = .user

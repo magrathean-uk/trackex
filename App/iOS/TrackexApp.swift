@@ -41,12 +41,8 @@ private struct LaunchGate: View {
     var body: some View {
         if case .erasing = launcher.reset {
             gate { ProgressView("Resetting Trackex…").accessibilityIdentifier("reset.progress") }
-        } else if case .failed(let steps) = launcher.reset {
-            gate {
-                MagraErrorState("Trackex could not finish the reset", message: steps.map(\.rawValue).joined(separator: "\n")) {
-                    launcher.retryReset()
-                }
-            }
+        } else if case .failed(let failures) = launcher.reset {
+            gate { ResetFailureView(failures: failures) { launcher.retryReset() } }
         } else if let model = launcher.model {
             RootView(model: model)
                 .id(model.environment.installID)

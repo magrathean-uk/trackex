@@ -78,7 +78,7 @@ Each GPX file or Health run that stored points is listed under "Recent imports" 
 
 ### Delete everything
 
-1. Tap **Reset Trackex** at the bottom of iPhone Settings. It erases the apps' data, the hub pairing and the iCloud Keychain copy of your zones, then returns to Welcome. If the Watch is out of reach, Trackex keeps the erase request until it can deliver it. The request and its receipt contain no recorded history. See [Reset Trackex](../guides/import-and-export.md#reset-trackex).
+1. Tap **Reset Trackex** at the bottom of iPhone Settings. It erases the apps' data, the hub pairing and the iCloud Keychain copy of your zones, then returns to Welcome. If the Watch is out of reach, Trackex keeps the erase request until it can deliver it. The request and its receipt contain no recorded history. A short reset log (step names, outcomes and error codes, no personal data) stays on the iPhone until the next reset so a failed step can be diagnosed; if a step fails, the failure screen names it with its error code. See [Reset Trackex](../guides/import-and-export.md#reset-trackex).
 2. On the hub computer, remove the hub with its data. The "Delete everything" column in [Maintenance](../hub/maintenance.md#uninstall) lists the commands for each type of install. For pipx, run the following commands.
 
    ```sh

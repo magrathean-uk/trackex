@@ -6,7 +6,7 @@ All notable changes to Trackex are listed here, in the [Keep a Changelog](https:
 
 ### Added
 
-- **Reset Trackex** in iPhone Settings erases the iPhone and Apple Watch apps' data, including the iCloud Keychain copy of zones, and returns to Welcome. Hub history is kept.
+- **Reset Trackex** in iPhone Settings erases the iPhone and Apple Watch apps' data, including the iCloud Keychain copy of zones, and returns to Welcome. Hub history is kept. A failed step is shown with its error code and recorded in a short reset log.
 
 ## [1.0.2] - 2026-12-10
 
