@@ -17,12 +17,13 @@ import UIKit
 /// zones"). Saving a zone alone never settles. Uploads never wait.
 enum ZoneRestore {
     private static let installed = Mutex<ZoneBackup?>(nil)
+    @MainActor private static var foregroundObserver: (any NSObjectProtocol)?
     /// While not settled or not saved, the Keychain is read again this often (and on every foreground).
     static let retrySeconds: TimeInterval = 180
 
     /// Restores the zones now and keeps the snapshot current from then on; once per process.
-    static func start(store: PhoneStore, defaults: UserDefaults) -> ZoneBackup {
-        if let existing = installed.withLock({ $0 }) { return existing }
+    @MainActor static func start(store: PhoneStore, defaults: UserDefaults) -> ZoneBackup {
+        if let existing = backup { return existing }
         // UserDefaults is thread-safe; it is only read here.
         nonisolated(unsafe) let kept = defaults
         let backup = ZoneBackup(
@@ -31,8 +32,7 @@ enum ZoneRestore {
         backup.attach()
         backup.sync()
         backup.startRetrying(every: retrySeconds)
-        // Lives for the process, like the backup.
-        _ = NotificationCenter.default.addObserver(
+        foregroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil
         ) { _ in
             Task.detached { backup.sync() }
@@ -42,6 +42,16 @@ enum ZoneRestore {
     }
 
     static var backup: ZoneBackup? { installed.withLock { $0 } }
+
+    @MainActor static func stop() {
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
+        foregroundObserver = nil
+        let previous = installed.withLock { value in
+            defer { value = nil }
+            return value
+        }
+        previous?.stop()
+    }
 
     /// Returns once the zones are settled. Every caller runs after `AppServices.make`, which installs the backup.
     static func settled() async { await backup?.waitUntilSettled() }

@@ -39,8 +39,24 @@ private struct LaunchGate: View {
     let launcher: ShellLauncher
 
     var body: some View {
-        if let model = launcher.model {
+        if case .erasing = launcher.reset {
+            gate { ProgressView("Resetting Trackex…").accessibilityIdentifier("reset.progress") }
+        } else if case .failed(let steps) = launcher.reset {
+            gate {
+                MagraErrorState("Trackex could not finish the reset", message: steps.map(\.rawValue).joined(separator: "\n")) {
+                    launcher.retryReset()
+                }
+            }
+        } else if let model = launcher.model {
             RootView(model: model)
+                .id(model.environment.installID)
+                .alert("Trackex reset", isPresented: Binding(
+                    get: { launcher.watchEraseQueued }, set: { if !$0 { launcher.dismissWatchEraseNotice() } }
+                )) {
+                    Button("OK", role: .cancel) { launcher.dismissWatchEraseNotice() }
+                } message: {
+                    Text("Your Apple Watch will be erased the next time it connects to Trackex on this iPhone.")
+                }
         } else if launcher.updatingHistory {
             gate {
                 VStack(spacing: MagraSpace.m) {
@@ -85,6 +101,11 @@ enum LaunchGateText {
 @MainActor
 struct AppServices {
     let environment: AppEnvironment
+    let store: PhoneStore
+    let location: CoreLocationSampleSource
+    let regionMonitor: CoreLocationWatchdogRegionMonitor
+    let history: HistoryStore
+    let routeTiles: RouteTileStore
     let log: JSONLinesDiagnosticsLog
     let outbox: StoreOutbox
     let hub: HubClient
@@ -278,27 +299,36 @@ struct AppServices {
             sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
             diagnostics: log, state: engineState(in: root, defaults: defaults), pauseRegion: regionMonitor,
             zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
+        followTracking(engine, with: tracking, watchdog: watchdog, lastFix: lastFix)
+        regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
+        // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
+        let routeTiles = RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())
+        let environment = switched(by: sampleData, AppEnvironment(
+            build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
+            outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
+            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: managedSink,
+            routeTiles: routeTiles))
+        return AppServices(
+            environment: environment, store: store, location: location, regionMonitor: regionMonitor,
+            history: history, routeTiles: routeTiles, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
+            zoneBackup: zoneBackup, supportDirectory: root, lastPhonePoint: {
+                if let point = await tracking.lastFix { return point }
+                return await location.lastKnownPoint()
+            }, hasLiveFix: { await tracking.lastFix != nil },
+            demo: .shell(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
+    }
+
+    private static func followTracking(
+        _ engine: PhoneTrackingEngine, with tracking: WatchdogTrackingState, watchdog: PhoneWatchdog,
+        lastFix: @escaping @Sendable (Coordinate) async -> Void
+    ) {
+        tracking.engine = engine
         engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
         // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
         // when it pauses, sleeps in a zone or is stopped.
         engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
         // Every usable fix pushes it, stored or not (an open stay stores nothing within its radius).
         engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
-        regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
-        tracking.engine = engine
-        // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
-        let environment = switched(by: sampleData, AppEnvironment(
-            build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
-            outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
-            watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: managedSink,
-            routeTiles: RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())))
-        return AppServices(
-            environment: environment, log: log, outbox: outbox, hub: hub, watchdog: watchdog, engine: engine,
-            zoneBackup: zoneBackup, supportDirectory: root, lastPhonePoint: {
-                if let point = await tracking.lastFix { return point }
-                return await location.lastKnownPoint()
-            }, hasLiveFix: { await tracking.lastFix != nil },
-            demo: .shell(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
     }
 }
 

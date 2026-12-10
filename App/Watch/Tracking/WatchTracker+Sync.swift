@@ -17,6 +17,7 @@ extension WatchTracker {
     /// fresh heartbeat also marks where the phone is (`notePhoneHeard`).
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         let now = Date()
         let context: PhoneContext
         do {
@@ -26,6 +27,7 @@ extension WatchTracker {
             completeConnectivityTasksIfIdle()
             return
         }
+        if let request = eraseCheckpoint?.request, context.heartbeatAt < request.requestedAt { return }
         configure(from: context)
         let before = snapshot.policy
         var updated = before
@@ -160,6 +162,7 @@ extension WatchTracker {
             state = policy.state
             context = await queue.context(state: state)
         }
+        guard !erasing, queue === self.queue else { return }
         // Only a context WatchConnectivity accepted counts as published; a refused one goes again next time.
         syncThrottle.publish(context, afterPhoneContext: reply != nil, phoneAck: reply?.ack, now: Date()) { link.publish($0) }
     }
@@ -172,6 +175,7 @@ extension WatchTracker {
     }
 
     func connectivityActivated() {
+        guard started, !erasing, eraseCheckpoint?.isPending != true else { return }
         sendHeldPing()
         sendPendingLogs()
         enqueue { tracker in
@@ -184,6 +188,7 @@ extension WatchTracker {
     /// Both the hidden watch control and the phone's queued request use this export path.
     func exportLogs(requestID: String = UUID().uuidString) {
         start()
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         pendingLogExports.insert(requestID)
         sendPendingLogs()
     }
@@ -228,7 +233,7 @@ extension WatchTracker {
     }
 
     func completeConnectivityTasksIfIdle() {
-        guard link.isActivated, !link.hasContentPending else { return }
+        guard eraseTask == nil, link.isActivated, !link.hasContentPending else { return }
         completeConnectivityTasks()
     }
 

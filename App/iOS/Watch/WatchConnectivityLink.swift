@@ -23,9 +23,11 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     private let watchLogDirectory: URL
     private let watchContexts: ReceivedWatchContextStore
+    private let eraseJournal = WatchEraseJournal.shared
     private let lock = NSLock()
     private var receiver: PhoneWatchReceiver?
     private var early: [WatchInbound] = []
+    private var retired = false
     private let logRequests = PilotLogRequests()
     private var pendingLogRequests: [String] = []
     /// The latest context asked for before activation; it goes out when activation completes.
@@ -74,7 +76,11 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         guard WCSession.isSupported() else { return }
         let session = WCSession.default
         session.delegate = self
-        session.activate()
+        if session.activationState == .activated {
+            self.session(session, activationDidCompleteWith: .activated, error: nil)
+        } else {
+            session.activate()
+        }
     }
 
     func setOnActivated(_ handler: @escaping @Sendable () -> Void) {
@@ -108,7 +114,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         let still = await stillProvider?() ?? false
         let answer = PresenceAnswer(pingID: ping.id, fix: fix, validAt: still ? Date() : fix?.timestamp)
         try lock.withLock {
-            guard WCSession.isSupported(), WCSession.default.activationState == .activated else { throw NotActivated() }
+            guard !retired, eraseJournal.pending() == nil,
+                  WCSession.isSupported(), WCSession.default.activationState == .activated else { throw NotActivated() }
             WCSession.default.transferUserInfo(answer.userInfo)
         }
         return answer
@@ -119,7 +126,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func send(_ context: PhoneContext) throws {
         let body = try WatchPayloadCodec.encode(context)
         try lock.withLock {
-            guard WCSession.isSupported(), WCSession.default.activationState == .activated else {
+            guard !retired else { throw NotActivated() }
+            guard eraseJournal.pending() == nil, WCSession.isSupported(), WCSession.default.activationState == .activated else {
                 heldContext = context
                 return
             }
@@ -142,7 +150,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         try await logRequests.request { id in
             guard WCSession.isSupported() else { throw PilotLogRequests.Failure.unavailable }
             let session = WCSession.default
-            self.lock.withLock {
+            try self.lock.withLock {
+                guard !self.retired, self.eraseJournal.pending() == nil else { throw PilotLogRequests.Failure.unavailable }
                 if session.activationState == .activated {
                     session.transferUserInfo([PilotLogMessage.requestKey: id])
                 } else {
@@ -186,6 +195,11 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         guard state == .activated else { return }
         let handler = lock.withLock {
+            if eraseJournal.pending() != nil {
+                publishPendingErase(session)
+                return nil as (@Sendable () -> Void)?
+            }
+            guard !retired else { return nil }
             for id in pendingLogRequests { session.transferUserInfo([PilotLogMessage.requestKey: id]) }
             pendingLogRequests = []
             if let held = heldContext, let body = try? WatchPayloadCodec.encode(held) {
@@ -204,44 +218,56 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private func replayReceivedContext(_ session: WCSession) {
         guard let body = try? WatchPayloadCodec.body(of: session.receivedApplicationContext),
               (try? WatchPayloadCodec.decodeWatchContext(body))?.ackedSeq != nil else { return }
-        hand(.storedWatchContext(body))
+        hand(.storedWatchContext(body), info: session.receivedApplicationContext)
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
     func sessionDidDeactivate(_ session: WCSession) { session.activate() }
 
+    func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable, session.activationState == .activated else { return }
+        lock.withLock { publishPendingErase(session) }
+    }
+
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let receipt = WatchErase.Receipt(userInfo: userInfo) {
+            try? acceptReceipt(receipt, session: session)
+            return
+        }
         // Batches and pings keep coming while the watch's context is unchanged: they are what says it is alive,
         // dated by the watch's own send time, so a long-queued ping or a duplicate batch does not count as now.
-        watchContexts.noteInbound(userInfo)
         if let ping = PresencePing(userInfo: userInfo) {
-            hand(.presencePing(ping))
+            hand(.presencePing(ping), info: userInfo, heard: true)
             return
         }
         guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return }
-        hand(.batch(body))
+        hand(.batch(body), info: userInfo, heard: true)
     }
 
     /// A presence ping sent as a message: the watch woke this app for it. It takes the same path as a queued
     /// ping, and the answer goes back as a queued transfer.
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        watchContexts.noteInbound(message)
         guard let ping = PresencePing(userInfo: message) else { return }
-        hand(.presencePing(ping))
+        hand(.presencePing(ping), info: message, heard: true)
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
-        // A context carries no send time, and one queued before the watch powered off arrives as if new: it is of
-        // unknown age, so it updates the state without counting as word from the watch.
-        if let context = try? WatchPayloadCodec.decodeWatchContext(body) {
-            watchContexts.save(ReceivedWatchContext(context, receivedAt: Date(), reportedAt: nil))
+        if let receipt = WatchErase.Receipt(userInfo: applicationContext) {
+            try? acceptReceipt(receipt, session: session)
+            return
         }
-        hand(.watchContext(body))
+        guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
+        hand(.watchContext(body), info: applicationContext)
     }
 
-    private func hand(_ inbound: WatchInbound) {
-        let target = lock.withLock {
+    private func hand(_ inbound: WatchInbound, info: [String: Any], heard: Bool = false) {
+        let target: PhoneWatchReceiver? = lock.withLock {
+            guard !retired, eraseJournal.allowsTraffic(sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
+            if heard { watchContexts.noteInbound(info) }
+            // An ordinary context updates the state without counting as a fresh contact.
+            if case .watchContext(let body) = inbound, let context = try? WatchPayloadCodec.decodeWatchContext(body) {
+                watchContexts.save(ReceivedWatchContext(context, receivedAt: Date(), reportedAt: nil))
+            }
             if receiver == nil { early.append(inbound) }
             return receiver
         }
@@ -249,6 +275,13 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     }
 
     func session(_ session: WCSession, didReceive file: WCSessionFile) {
+        lock.withLock {
+            guard !retired, eraseJournal.allowsTraffic(sentAt: file.metadata?[WatchErase.sentAtKey] as? Date) else { return }
+            saveLog(file)
+        }
+    }
+
+    private func saveLog(_ file: WCSessionFile) {
         let manager = FileManager.default
         let id = file.metadata?[PilotLogMessage.requestKey] as? String
         // A unique name for each export, even when the build and commit have not changed.
@@ -264,5 +297,85 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
             result = .failure(error)
         }
         if let id { Task { await logRequests.complete(id: id, result: result) } }
+    }
+}
+
+// Reset transport
+extension WatchConnectivityLink {
+    /// Stops the old runtime before its defaults and store are removed. The reset command can still go out.
+    func retire() {
+        lock.withLock {
+            retired = true
+            receiver = nil
+            early = []
+            phoneFix = nil
+            phoneStill = nil
+            onActivated = nil
+            heldContext = nil
+            pendingLogRequests = []
+            guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+            let session = WCSession.default
+            for transfer in session.outstandingUserInfoTransfers where WatchErase(userInfo: transfer.userInfo) == nil {
+                transfer.cancel()
+            }
+        }
+    }
+
+    func eraseWatch(_ request: WatchErase) async throws -> WatchEraseDelivery.Outcome {
+        guard WCSession.isSupported() else { return .noWatch }
+        let session = WCSession.default
+        if session.activationState == .activated, !session.isPaired, eraseJournal.pending() == nil { return .noWatch }
+        let delivery = WatchEraseDelivery(queue: eraseJournal.queue) { request in
+            if self.eraseJournal.completed(request) { return .erased }
+            self.activate()
+            let activeSession = WCSession.default
+            guard activeSession.activationState == .activated, activeSession.isReachable else { return nil }
+            return try await self.requestImmediateErase(request, session: activeSession)
+        }
+        return try await delivery.send(request)
+    }
+
+    private func requestImmediateErase(_ request: WatchErase, session: WCSession) async throws -> WatchEraseDelivery.Outcome? {
+        let (replies, reply) = AsyncStream.makeStream(of: WatchErase.Receipt?.self)
+        let deadline = Task {
+            try? await Task.sleep(for: .seconds(2))
+            reply.finish()
+        }
+        defer { deadline.cancel(); reply.finish() }
+        session.sendMessage(request.userInfo) { @Sendable info in
+            reply.yield(WatchErase.Receipt(userInfo: info))
+            reply.finish()
+        } errorHandler: { @Sendable _ in reply.finish() }
+        var iterator = replies.makeAsyncIterator()
+        guard let event = await iterator.next() else { return eraseJournal.completed(request) ? .erased : nil }
+        guard let receipt = event, receipt.id == request.id else { throw WatchEraseDelivery.Failure.watchCouldNotErase }
+        try acceptReceipt(receipt, session: session)
+        return .erased
+    }
+
+    /// Persisted on the phone until the watch confirms erasure. WC's queued transfer and latest context
+    /// both carry the request, so delivery doesn't depend on the two apps being open together.
+    private func publishPendingErase(_ session: WCSession) {
+        guard let request = eraseJournal.pending(), session.isPaired else { return }
+        for transfer in session.outstandingUserInfoTransfers where WatchErase(userInfo: transfer.userInfo)?.id != request.id {
+            transfer.cancel()
+        }
+        if !session.outstandingUserInfoTransfers.contains(where: { WatchErase(userInfo: $0.userInfo)?.id == request.id }) {
+            session.transferUserInfo(request.userInfo)
+        }
+        try? session.updateApplicationContext(request.userInfo)
+    }
+
+    private func acceptReceipt(_ receipt: WatchErase.Receipt, session: WCSession) throws {
+        try lock.withLock {
+            guard eraseJournal.pending()?.id == receipt.id else { return }
+            try eraseJournal.acknowledge(receipt)
+            if let heldContext, !retired {
+                try? update(heldContext, body: WatchPayloadCodec.encode(heldContext))
+                self.heldContext = nil
+            } else {
+                try? session.updateApplicationContext([:])
+            }
+        }
     }
 }

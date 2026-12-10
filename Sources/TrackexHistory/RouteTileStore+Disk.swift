@@ -31,6 +31,13 @@ extension RouteTileStore {
 
     /// Writes a final tile (one with an ETag), then trims the folder when it is past `diskLimit`.
     func writeDisk(_ key: RouteTileKey, payload: Data, etag: String, epoch: Int) {
+        diskWrites.withLock {
+            guard !state.withLock({ $0.stopped }) else { return }
+            writeActiveTile(key, payload: payload, etag: etag, epoch: epoch)
+        }
+    }
+
+    private func writeActiveTile(_ key: RouteTileKey, payload: Data, etag: String, epoch: Int) {
         guard state.withLock({ $0.epoch == epoch && $0.recoveryVerified && $0.recovery.position == nil }) else { return }
         let tag = Data(etag.utf8.prefix(Int(UInt16.max)))
         var data = Data([UInt8(tag.count & 0xFF), UInt8(tag.count >> 8)])

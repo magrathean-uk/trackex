@@ -25,6 +25,7 @@ public actor HistoryStore: HistoryReading {
     private let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
     private var readOrder = HistoryCacheReadOrder()
+    private var stopped = false
 
     /// Why the most recent read was served from the cache; nil when it came from the hub. `HistoryValue`
     /// carries only the origin, so a caller that holds the store reads the cause here after a read.
@@ -148,9 +149,11 @@ public actor HistoryStore: HistoryReading {
         Self.areas(try await store.historyTombstones())
     }
 
+    public func stop() { stopped = true }
     /// Clears the `ETag` of every cached query the deletion can have changed, so the next read
     /// refetches each of its pages; until then the cached items, scrubbed, remain the offline fallback.
     public func invalidate(after target: DeletionTarget) async {
+        guard !stopped else { return }
         for key in cache.keys() where key.isAffected(by: target) {
             switch key {
             case .days: cache.forgetTags(key, as: DaySummaryRecord.self)
@@ -240,6 +243,7 @@ public actor HistoryStore: HistoryReading {
         lastCacheCause = cause
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
+        guard !stopped else { throw CancellationError() }
         // A partial reply is never saved: the saved complete reply stays the offline copy.
         entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: !incomplete) {
             scrubAll(TombstoneScrub(tombstones: tombstones), $0)

@@ -172,6 +172,13 @@ extension RouteTileStore {
 
     /// Keeps a fresh summary in memory and, when it came with an `ETag`, on disk with the deletion fingerprint.
     private func keepSummary(_ summary: RouteTileSummary, body: Data, tag: String?) {
+        diskWrites.withLock {
+            guard !state.withLock({ $0.stopped }) else { return }
+            keepActiveSummary(summary, body: body, tag: tag)
+        }
+    }
+
+    private func keepActiveSummary(_ summary: RouteTileSummary, body: Data, tag: String?) {
         state.withLock { state in
             state.summary.stored = (summary, tag)
             state.summary.didRead = true

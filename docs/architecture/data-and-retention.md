@@ -8,12 +8,12 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 
 | Data | Where | How long |
 | --- | --- | --- |
-| Recorded points (phone and Watch), imported points | The app's local database, under iOS data protection | Until you delete the day, the area or the import, or delete the app |
+| Recorded points (phone and Watch), imported points | The app's local database, under iOS data protection | Until you delete the day, the area or the import, reset Trackex or delete the app |
 | The outbox (points and deletions not yet confirmed by the hub) | The same database | Until the hub confirms each batch or deletion |
 | History read back from the hub (days, routes, tiles) | A cache in the app's storage | Replaced as the hub's history changes; removed with the app |
 | Deletion records (which day, area or import you deleted) | The same database | Kept, so that a late upload or a cached reply never brings deleted points back |
-| The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked or the phone pairs again |
-| Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app |
+| The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked, removed by Reset Trackex or replaced through pairing |
+| Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app or reset Trackex |
 | Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
 
 Points inside a zone are dropped as they are recorded, so they are never stored.
@@ -55,7 +55,7 @@ The hub's log has one line per `/v1/` request: the method, the route, the status
 
 ## Deleting data
 
-Every deletion is applied on the iPhone at once, queued in the outbox, and applied on the hub in order with the uploads ahead of it. If the hub cannot be reached, the deletion waits and is sent later; the deleted points stay hidden in the app meanwhile.
+Day and area deletions and import undos apply on the iPhone at once. The outbox sends them to the hub in order with the uploads ahead of them. If the hub cannot be reached, the deletion waits and the deleted points stay hidden in the app.
 
 ### Delete one day
 
@@ -78,17 +78,15 @@ Each GPX file or Health run that stored points is listed under "Recent imports" 
 
 ### Delete everything
 
-1. On the hub computer, remove the hub with its data. The command depends on how you installed it; the "Delete everything" column in [Maintenance](../hub/maintenance.md#uninstall) lists each one. For a pipx install:
+1. Tap **Reset Trackex** at the bottom of iPhone Settings. It erases the apps' data, the hub pairing and the iCloud Keychain copy of your zones, then returns to Welcome. If the Watch is out of reach, Trackex keeps the erase request until it can deliver it. The request and its receipt contain no recorded history. See [Reset Trackex](../guides/import-and-export.md#reset-trackex).
+2. On the hub computer, remove the hub with its data. The "Delete everything" column in [Maintenance](../hub/maintenance.md#uninstall) lists the commands for each type of install. For pipx, run the following commands.
 
    ```sh
    trackex-hub setup --uninstall --delete-data
    pipx uninstall trackex-hub
    ```
 
-2. Delete any backups and snapshots you made with `trackex-hub backup`.
-3. Delete the Trackex app from the iPhone, and from the Apple Watch if it is still listed there.
-
-Deleting the app removes its database and cache. The Keychain copy of your zones is kept outside the app on purpose, so zones come back after a reinstall.
+3. Delete any backups and snapshots you made with `trackex-hub backup`.
 
 Deleting the hub's data cannot be undone. Take a backup first if you might want the history later.
 

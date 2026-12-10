@@ -79,6 +79,7 @@ public actor StoreOutbox: Outbox {
     /// acknowledged once, then the task cancelled.
     static let staleUploadAge: TimeInterval = 30
     var attached = false
+    var stopped = false
     /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
     /// and background completion waits for it before handing anything off.
     var handoffSettlement: Task<Void, Never>?
@@ -150,6 +151,7 @@ public actor StoreOutbox: Outbox {
     }
 
     public func flush(trigger: OutboxFlushTrigger) async {
+        guard !stopped else { return }
         guard !paused() else {
             diagnostics.record("flush_paused", fields: ["trigger": .string(String(describing: trigger))])
             return
@@ -161,6 +163,7 @@ public actor StoreOutbox: Outbox {
             "backoff_remaining": .double(max(0, retryAt?.timeIntervalSince(now()) ?? 0))
         ])
         await attachUploader()
+        guard !stopped else { return }
         if trigger.clearsBackoff { clearBackoff() }
         if let running {
             rerun = true
@@ -327,6 +330,7 @@ public actor StoreOutbox: Outbox {
     }
 
     func failed() {
+        guard !stopped else { return }
         failures += 1
         let delay = backoff.delay(afterFailures: failures)
         var fields = diagnostics.failure()

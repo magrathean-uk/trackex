@@ -85,6 +85,16 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         try await store.enableBackgroundDelivery(for: routeType, frequency: .immediate)
     }
 
+    public func stopBackgroundDelivery() async throws {
+        lock.withLock {
+            if let observerQuery { store.stop(observerQuery) }
+            self.observerQuery = nil
+            routes = [:]
+        }
+        guard HKHealthStore.isHealthDataAvailable() else { return }
+        try await store.disableBackgroundDelivery(for: routeType)
+    }
+
     private static func map(_ error: Error) -> HealthImportError {
         if let hk = error as? HKError, hk.code == .errorDatabaseInaccessible { return .storeInaccessible }
         return .readFailed(String(describing: error))

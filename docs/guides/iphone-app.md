@@ -111,6 +111,10 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 
 - **Version** (for example `1.0.2 (1)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
 
+**Reset**
+
+- **Reset Trackex** asks before erasing the iPhone and Watch apps' data and returning to Welcome. Your hub keeps its history. See [Reset Trackex](import-and-export.md#reset-trackex).
+
 ## If it does not work
 
 See [troubleshooting.md](troubleshooting.md): the Map stays empty, nothing uploads, **Stopped** will not clear, or the hub says the pairing expired.

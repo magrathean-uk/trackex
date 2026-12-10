@@ -16,6 +16,7 @@ extension WatchTracker {
     /// after a restart; already armed, a success haptic shows the press counted and nothing changes.
     func onePress() {
         start()
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         switch policy.state {
         case .needsReArm: reArmTapped(via: "press")
         case .dormant, .full, .zoneSleep: WKInterfaceDevice.current().play(.success)
@@ -42,6 +43,7 @@ extension WatchTracker {
     /// The re-arm notification's tap, or a press while `needs-re-arm` is set: tracking is armed again.
     func reArmTapped(via: String = "notification") {
         start()
+        guard !erasing, eraseCheckpoint?.isPending != true else { return }
         motion.start()
         record(.rearm, ["event": .string("tapped"), "via": .string(via)])
         dispatch(.reArmTapped, reason: "rearm")
@@ -71,8 +73,8 @@ extension WatchTracker {
     func postOwedReArmNotification() {
         guard snapshot.reArm.owesNotification, policy.state == .needsReArm, !postingReArm else { return }
         postingReArm = true
-        Task {
-            defer { postingReArm = false }
+        reArmNotice = Task {
+            defer { postingReArm = false; reArmNotice = nil }
             var fields: [String: DiagnosticsValue] = ["event": .string("notification_posted")]
             // Posting succeeds with alerts off, so the setting is logged beside the result.
             let access = await notifications.accessNow()

@@ -14,6 +14,7 @@ extension WatchTracker {
     /// position. The observed snapshot changes only on a zone transition, or once when the fix marks where the
     /// phone is, not on every fix.
     func received(_ fix: WatchFix) {
+        guard !erasing, location.demand != .none else { return }
         let now = Date()
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand

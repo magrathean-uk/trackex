@@ -46,6 +46,7 @@ final class AppModel {
     /// The bearer refresh in flight; pairing and removing the pairing wait for it.
     @ObservationIgnored var rotation: Task<Void, Never>?
     @ObservationIgnored var changingPairing = false
+    @ObservationIgnored private(set) var resetting = false
     /// True from `launch` until its first flush starts; session events arriving then wait for that flush.
     @ObservationIgnored private var firstFlushPending = false
     @ObservationIgnored private var pendingSessionEvents: [SessionEvents] = []
@@ -131,7 +132,7 @@ final class AppModel {
 
     /// Starts recording after onboarding's Location step; does nothing before Location was answered.
     func startTrackingIfAllowed() {
-        guard permissions.locationAnswer() != .notAsked else { return }
+        guard !resetting, permissions.locationAnswer() != .notAsked else { return }
         services.engine.start(launch: .user)
     }
 
@@ -184,7 +185,7 @@ final class AppModel {
     /// Location access changed (`authorization`), or the app woke for anything else (nil: read it now);
     /// `trigger` names the wake in the log. One alert per episode; skipped until onboarding is finished.
     func checkLocationAccess(_ authorization: LocationAuthorization? = nil, trigger: String = "onboarding") {
-        guard router.onboardingFinished else { return }
+        guard !resetting, router.onboardingFinished else { return }
         let watchdog = services.watchdog
         let current = authorization ?? environment.location.authorization()
         Task { await watchdog.checkLocationAccess(current, trigger: trigger) }
@@ -192,7 +193,7 @@ final class AppModel {
 
     /// `checkLocationAccess`, returning once the check has finished (a wake that must not end first).
     func checkLocationAccessNow(trigger: String) async {
-        guard router.onboardingFinished else { return }
+        guard !resetting, router.onboardingFinished else { return }
         await services.watchdog.checkLocationAccess(environment.location.authorization(), trigger: trigger)
     }
 
@@ -275,9 +276,11 @@ final class AppModel {
     }
 
     private func didPair() async {
+        guard !resetting else { return }
         BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
         await router.refresh()
+        guard !resetting else { return }
         Task { await resumeUploads() }
         ImportFeature.hubPaired(environment)
     }
@@ -342,8 +345,23 @@ final class AppModel {
 }
 
 extension AppModel {
+    func stopTrackingForReset() {
+        resetting = true
+        disarmExitInBackground()
+        statusTask?.cancel()
+        reachCheck?.cancel()
+        rotation?.cancel()
+        if let unlockObserver { NotificationCenter.default.removeObserver(unlockObserver) }
+        unlockObserver = nil
+        for events in pendingSessionEvents { events.completion() }
+        pendingSessionEvents = []
+        firstFlushPending = false
+        services.engine.stop()
+        services.regionMonitor.stop()
+    }
+
     private func resumeUploads() async {
-        if case .paired = await services.hub.pairingState() {
+        if !resetting, case .paired = await services.hub.pairingState(), !resetting {
             _ = try? await services.hub.historyStatus()
         }
         await services.outbox.flush(trigger: .relaunch)

@@ -57,15 +57,17 @@ The phone removes the day at once and queues the deletion for the hub, which app
 
 Save a zone over the place and choose **Remove** when Trackex asks **Remove points inside this zone?** ([zones-and-privacy.md](zones-and-privacy.md#points-you-have-already-recorded)). That deletes every point inside the circle, from the phone and the hub. You can delete the zone afterwards if you do not want to keep hiding that place.
 
+## Reset Trackex
+
+Open **Settings**, scroll to the bottom, tap **Reset Trackex** and confirm. Trackex stops recording, removes its history, unsent points, caches, diagnostics and settings from the iPhone, and removes the hub pairing and the iCloud Keychain copy of your zones. The app returns to Welcome. Trackex also stops and erases its data on your Apple Watch. If the Watch is out of reach, the app tells you that the erase will happen when it next connects.
+
+Your hub keeps its history. Your original Health data and GPX files saved elsewhere stay where they are.
+
 ## Delete everything
 
-There is no single button for it, because your history lives on the hub, not with us. To erase it all:
-
-1. **On the hub.** Delete the hub's data. It deletes your history and the certificate your phones pin; take a backup first if you want one ([maintenance.md](../hub/maintenance.md#uninstall)). For pipx: `trackex-hub setup --uninstall --delete-data`.
-2. **On the phone.** Delete your zones in **Settings > Zones** first, if you want them gone from the iCloud Keychain copy, then delete the Trackex app. That removes the points the app stored on the iPhone.
+1. **On the iPhone and Watch.** Use [Reset Trackex](#reset-trackex).
+2. **On the hub.** Delete the hub's data directory to remove its history and certificate. For pipx, run `trackex-hub setup --uninstall --delete-data`. See [uninstall](../hub/maintenance.md#uninstall).
 3. **Backups.** Copies you made with `trackex-hub backup` hold your history. Delete them too.
-
-Health data is not changed by any of this.
 
 ## If it does not work
 

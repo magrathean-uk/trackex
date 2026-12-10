@@ -19,6 +19,9 @@ final class WatchLink: NSObject, WCSessionDelegate {
     var onPingMessageFailed: ((PresencePing, String) -> Void)?
     /// The phone answered a presence ping.
     var onPresenceAnswer: ((PresenceAnswer) -> Void)?
+    var onErase: ((WatchErase) async -> WatchErase.Receipt?)?
+    var onEraseFinished: (() -> Void)?
+    private var erasing = false
 
     private var session: WCSession? { WCSession.isSupported() ? WCSession.default : nil }
 
@@ -39,11 +42,11 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     /// Queues each batch; returns the sequences handed to WatchConnectivity.
     func send(_ batches: [WatchBatch]) -> [Int] {
-        guard let session, session.activationState == .activated else { return [] }
+        guard !erasing, let session, session.activationState == .activated else { return [] }
         var sent: [Int] = []
         for batch in batches {
             guard let body = try? WatchPayloadCodec.encode(batch) else { continue }
-            session.transferUserInfo(WatchPayloadCodec.envelope(body))
+            session.transferUserInfo(stamp(WatchPayloadCodec.envelope(body)))
             sent.append(batch.seq)
         }
         return sent
@@ -54,28 +57,28 @@ final class WatchLink: NSObject, WCSessionDelegate {
     /// phone app in the background (a failure is reported to `onPingMessageFailed`); otherwise it is queued,
     /// which iOS hands to the phone app only when the app next runs. Nil when the session is not activated.
     func sendPresencePing(_ ping: PresencePing) -> PresenceReach.Route? {
-        guard let session,
+        guard !erasing, let session,
               let route = PresenceReach.route(
                   activated: session.activationState == .activated, reachable: session.isReachable) else { return nil }
         cancelPresencePings()
         switch route {
         case .message:
             // Called on a WatchConnectivity queue, so the handler must not inherit the main actor.
-            session.sendMessage(ping.userInfo, replyHandler: nil) { @Sendable [weak self] error in
+            session.sendMessage(stamp(ping.userInfo), replyHandler: nil) { @Sendable [weak self] error in
                 let message = "\(error)"
                 Task { @MainActor in self?.onPingMessageFailed?(ping, message) }
             }
         case .transfer:
-            session.transferUserInfo(ping.userInfo)
+            session.transferUserInfo(stamp(ping.userInfo))
         }
         return route
     }
 
     /// Queues a presence ping whatever the phone's reachability: the fallback after a failed message.
     func queuePresencePing(_ ping: PresencePing) -> Bool {
-        guard let session, session.activationState == .activated else { return false }
+        guard !erasing, let session, session.activationState == .activated else { return false }
         cancelPresencePings()
-        session.transferUserInfo(ping.userInfo)
+        session.transferUserInfo(stamp(ping.userInfo))
         return true
     }
 
@@ -90,10 +93,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
     /// Whether WatchConnectivity accepted the context; false when the session is not activated or the update failed.
     @discardableResult
     func publish(_ context: WatchContext) -> Bool {
-        guard let session, session.activationState == .activated,
+        guard !erasing, let session, session.activationState == .activated,
               let body = try? WatchPayloadCodec.encode(context) else { return false }
         do {
-            try session.updateApplicationContext(WatchPayloadCodec.envelope(body))
+            try session.updateApplicationContext(stamp(WatchPayloadCodec.envelope(body)))
             return true
         } catch {
             return false
@@ -101,9 +104,34 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     func sendLog(_ url: URL, requestID: String) -> Bool {
-        guard let session, session.activationState == .activated else { return false }
-        session.transferFile(url, metadata: [PilotLogMessage.requestKey: requestID])
+        guard !erasing, let session, session.activationState == .activated else { return false }
+        session.transferFile(url, metadata: stamp([PilotLogMessage.requestKey: requestID]))
         return true
+    }
+
+    func stopTrafficForErase() {
+        erasing = true
+        guard let session, session.activationState == .activated else { return }
+        for transfer in session.outstandingUserInfoTransfers { transfer.cancel() }
+        for transfer in session.outstandingFileTransfers { transfer.cancel() }
+        try? session.updateApplicationContext([:])
+    }
+
+    func resumeTrafficAfterErase() { erasing = false }
+
+    private func stamp(_ info: [String: Any]) -> [String: Any] {
+        var info = info
+        info[WatchErase.sentAtKey] = Date()
+        return info
+    }
+
+    func erase(_ request: WatchErase) async -> WatchErase.Receipt? {
+        defer { onEraseFinished?() }
+        guard let receipt = await onErase?(request) else { return nil }
+        if let session, session.activationState == .activated {
+            session.transferUserInfo(receipt.userInfo)
+        }
+        return receipt
     }
 
     nonisolated static func seq(of userInfo: [String: Any]) -> Int? {
@@ -114,26 +142,44 @@ final class WatchLink: NSObject, WCSessionDelegate {
     nonisolated func session(
         _ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: (any Error)?
     ) {
-        var held: Data?
-        if activationState == .activated { held = try? WatchPayloadCodec.body(of: session.receivedApplicationContext) }
+        guard activationState == .activated else { return }
+        let request = WatchErase(userInfo: session.receivedApplicationContext)
+        let held = try? WatchPayloadCodec.body(of: session.receivedApplicationContext)
         Task { @MainActor in
-            if let held { self.onContext?(held, true) }
+            if let request { _ = await self.erase(request) }
+            if let held, !self.erasing { self.onContext?(held, true) }
             self.onActivated?()
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let request = WatchErase(userInfo: applicationContext) {
+            Task { @MainActor in _ = await self.erase(request) }
+            return
+        }
         guard let body = try? WatchPayloadCodec.body(of: applicationContext) else { return }
-        Task { @MainActor in self.onContext?(body, false) }
+        Task { @MainActor in if !self.erasing { self.onContext?(body, false) } }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
+        if let request = WatchErase(userInfo: userInfo) {
+            Task { @MainActor in _ = await self.erase(request) }
+            return
+        }
         if let answer = PresenceAnswer(userInfo: userInfo) {
             Task { @MainActor in self.onPresenceAnswer?(answer) }
             return
         }
         guard let id = PilotLogMessage.requestID(in: userInfo) else { return }
         Task { @MainActor in self.onLogRequest?(id) }
+    }
+
+    nonisolated func session(
+        _ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void
+    ) {
+        guard let request = WatchErase(userInfo: message) else { replyHandler([:]); return }
+        nonisolated(unsafe) let reply = replyHandler
+        Task { @MainActor in reply(await self.erase(request)?.userInfo ?? [:]) }
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {

@@ -9,6 +9,8 @@ import TrackexCore
 public actor HubClient: HubAPI {
     private let store: HubCredentialStore
     private let requestTimeout: TimeInterval
+    private let requests = HubRequests()
+    private var stopped = false
     /// The last record read or written, shown in the pairing state when the store cannot be read at
     /// the moment. Never used to send a request or to write the store.
     private var lastKnown: HubDeviceCredential??
@@ -43,6 +45,7 @@ public actor HubClient: HubAPI {
     /// Read from the store every time: the background uploader writes the same record (it flags a
     /// re-pair after a 401), so a copy kept here would go stale.
     private func credential() throws -> HubDeviceCredential? {
+        guard !stopped else { return nil }
         let loaded = try store.load()
         lastKnown = .some(loaded)
         return loaded
@@ -121,6 +124,21 @@ public actor HubClient: HubAPI {
     public func forgetPairing(source: String = "unspecified") throws {
         try persist(nil)
         record("pairing_forgotten", ["source": .string(source)])
+    }
+
+    /// Retires this client before the reset clears credentials or on-disk caches.
+    public func stopRequests() {
+        stopped = true
+        pairingGeneration &+= 1
+        unsaved = nil
+        lastKnown = nil
+        inputAdmission = nil
+        requests.stop()
+    }
+
+    public func erasePairing() throws {
+        stopRequests()
+        try store.erase()
     }
 
     // MARK: Interface 6
@@ -347,8 +365,12 @@ extension HubClient {
         -> HubTransportResponse {
         guard var urlRequest = request.urlRequest(base: hubURL) else { throw HubError.pinMismatch }
         if let bearer { urlRequest = bearer.authorising(urlRequest) }
-        return try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout)
+        try Task.checkCancellation()
+        guard !stopped else { throw CancellationError() }
+        let response = try await HubTransport(tlsPin: pin, requestTimeout: requestTimeout, requests: requests)
             .send(urlRequest, maxBodyBytes: request.maxBodyBytes)
+        guard !stopped else { throw CancellationError() }
+        return response
     }
 
     func decode<Value>(_ body: () throws -> Value) throws -> Value {
@@ -373,28 +395,4 @@ extension HubClient {
         guard written else { throw HubError.notPaired }
         return moved.publicCredential
     }
-
-    static func pairFailureFields(_ error: any Error) -> [String: DiagnosticsValue] {
-        switch error {
-        case let HubError.rejected(status, _, _): ["http_status": .int(status)]
-        case let HubError.server(status, _): ["http_status": .int(status)]
-        case HubError.pinMismatch: ["error_kind": .string("pin_mismatch")]
-        case HubError.malformedReply: ["error_kind": .string("malformed_reply")]
-        case is HubPairingSuperseded: ["error_kind": .string("superseded")]
-        case is HubPairingNotSaved: ["error_kind": .string("not_saved")]
-        case HubError.unauthorized: ["http_status": .int(401)]
-        default: ["error_kind": .string("transport")]
-        }
-    }
-}
-
-/// A pairing reply that arrived after a newer pairing was started on this device; it was not stored.
-public struct HubPairingSuperseded: Error, Equatable, Sendable {
-    public init() {}
-}
-
-/// The hub granted a pairing but this device could not store it. The invitation is spent on the hub; pairing
-/// again with the same invitation in this app session stores the held grant without redeeming it.
-public struct HubPairingNotSaved: Error, Equatable, Sendable {
-    public init() {}
 }

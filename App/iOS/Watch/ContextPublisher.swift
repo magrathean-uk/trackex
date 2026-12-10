@@ -39,6 +39,7 @@ final class ContextPublisher: @unchecked Sendable {
         let zoneTask = Task { [weak self] in
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
             await restored()
+            guard !Task.isCancelled else { return }
             // The first value from `updates()` is the stored set, so launch publishes it with the ack in one context.
             // As on the receiver's launch path, the zone generation is read before that snapshot: a zone update
             // published meanwhile (such as a deletion the receiver's launch read later) wins over it (issue 46).

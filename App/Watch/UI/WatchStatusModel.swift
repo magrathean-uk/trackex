@@ -124,9 +124,15 @@ final class WatchStatusModel {
     }
 
     func refresh() {
+        guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
         adoptShiftedBoot()
         noteHandover(unacknowledged: Set(tracker.unacknowledgedSeqs))
         ComplicationMirror.write(status: status, waiting: waitingPoints)
+    }
+
+    func clearHandover() {
+        knownUnacknowledged = nil
+        lastHandover = nil
     }
 
     /// The boot time moved by more than the tolerance while this process has been running: that is a clock

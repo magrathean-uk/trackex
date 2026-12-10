@@ -5,6 +5,21 @@ import TrackexStore
 /// The outbox's entries besides `flush`: the system's background-session wake and "Send again". Both do
 /// nothing while the outbox is paused (sample data).
 extension StoreOutbox {
+    /// Cancels this outbox's work and waits for operations already in progress to return.
+    public func stop() async {
+        guard !stopped else { return }
+        stopped = true
+        running?.cancel()
+        settlements.values.forEach { $0.cancel() }
+        handoffSettlement?.cancel()
+        clearBackoff()
+        staleCheck?.cancel()
+        await uploader?.stop()
+        await running?.value
+        await handoffSettlement?.value
+        for settlement in settlements.values { await settlement.value }
+    }
+
     /// The app's `handleEventsForBackgroundURLSession`: reconnects to the uploader's session, settles
     /// the batches whose uploads finished, calls `completionHandler` once the session delivered its
     /// events and flushes. False, without calling the handler, when `identifier` is not the
@@ -12,7 +27,7 @@ extension StoreOutbox {
     public func handleBackgroundSessionEvents(identifier: String, completionHandler: @escaping @Sendable () -> Void) async
         -> Bool {
         guard let uploader, uploader.identifier == identifier else { return false }
-        guard !paused() else {
+        guard !stopped, !paused() else {
             completionHandler()
             return true
         }
@@ -28,7 +43,7 @@ extension StoreOutbox {
     /// code. Returns how many batches moved.
     @discardableResult
     public func sendQuarantinedAgain() async throws -> Int {
-        guard !paused() else { return 0 }
+        guard !stopped, !paused() else { return 0 }
         let moved = try await store.requeueQuarantined()
         guard moved > 0 else { return 0 }
         signals.send()

@@ -170,13 +170,14 @@ struct SettingsRow: View {
     var spoken: String?
     /// Opens outside the app (Safari), so the trailing mark is an outward arrow, not a push chevron.
     var external = false
+    var role: ButtonRole?
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(role: role, action: action) {
             HStack(spacing: MagraSpace.m) {
                 SettingsTile(symbol: symbol, tint: symbolTint)
-                SettingsRowText(title: title) { valueText }
+                SettingsRowText(title: title, titleTint: role == .destructive ? MagraColor.danger : nil) { valueText }
                 Group {
                     if external { Image(systemName: "arrow.up.right") } else { Image(magra: .chevronRight) }
                 }
@@ -245,6 +246,7 @@ struct SettingsReading: View {
 /// truncated or scaled to fit (DESIGN.md, "Settings").
 struct SettingsRowText<Value: View>: View {
     let title: String
+    var titleTint: Color?
     @ViewBuilder let value: Value
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -279,7 +281,7 @@ struct SettingsRowText<Value: View>: View {
     }
 
     private var titleText: Text {
-        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
+        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(titleTint ?? MagraColor.text)
     }
 }
 

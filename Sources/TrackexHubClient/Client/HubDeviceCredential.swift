@@ -104,6 +104,17 @@ struct HubCredentialStore: Sendable {
         try Self.writes.withLock { try write(nil) }
     }
 
+    /// A full app reset also clears the recovery boundaries retained across ordinary unpairing.
+    func erase() throws {
+        try Self.writes.withLock {
+            var failure: (any Error)?
+            for account in [Self.account, Self.recoveryAccount] {
+                do { try secureStore.delete(account: account) } catch { failure = error }
+            }
+            if let failure { throw failure }
+        }
+    }
+
     /// Replaces the record with `change(current)` (nil removes it), but only while the stored record
     /// is still the pairing `expected` was read from: the same hub URL, pin, device and bearer. Returns
     /// false, writing nothing, when the pairing was removed or replaced meanwhile.

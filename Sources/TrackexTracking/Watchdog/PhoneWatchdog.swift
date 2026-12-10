@@ -82,6 +82,7 @@ public final class PhoneWatchdog: Watchdog {
     var recovery: Recovery?
     var timers = 0
     var timerTask: Task<Void, Never>?
+    var retired = false
     /// Changes whenever the stopped episode opens, closes or changes owner, so a queued alert never
     /// outlives its episode.
     var episodeToken = 0
@@ -159,7 +160,7 @@ public final class PhoneWatchdog: Watchdog {
     /// recovery and the stopped episode, then moves the leave circle.
     public func recordedPhoneFix(_ point: Point) {
         // Watch batches, old retries and duplicates cannot re-arm an episode.
-        guard point.source == .phone else { return }
+        guard !retired, point.source == .phone else { return }
         let previous = [recentPoint(), lastPoint?.timestamp].compactMap { $0 }.max()
         guard previous.map({ point.timestamp > $0 }) ?? true else { return }
         lastPoint = point
@@ -205,6 +206,7 @@ public final class PhoneWatchdog: Watchdog {
     /// Called only by the region monitor, synchronously on the main actor, including after an iOS
     /// background relaunch.
     public func regionDidExit(_ event: WatchdogRegionExit) {
+        guard !retired else { return }
         let state = engineState()
         let now = clock()
         guard !state.stopped else {
@@ -276,6 +278,13 @@ public final class PhoneWatchdog: Watchdog {
             await self?.notificationsSettled(within: limit)
             await centre.remove(identifiers: [WatchdogIdentifiers.silentAlert, WatchdogIdentifiers.stoppedAlert])
         }
+    }
+
+    public func stopForReset() async {
+        retired = true
+        locationEpisode += 1
+        await trackingStopped().value
+        await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert, WatchdogIdentifiers.leaveCircle])
     }
 
     /// `notificationsSettled`, but returns after `limit` whatever is still waiting.

@@ -19,9 +19,12 @@ extension PhoneWatchdog {
     /// leaves its own episode closed, so a later wake with access still bad tries again; it never closes a
     /// newer episode.
     public func checkLocationAccess(_ authorization: LocationAuthorization, trigger: String) async {
+        guard !retired else { return }
         // Build 3 could leave either a pending location trigger or an already delivered alert.
         await centre.remove(identifiers: [WatchdogIdentifiers.leaveCircle])
+        guard !retired else { return }
         await reconcileExplicitStop()
+        guard !retired else { return }
         var fields: [String: DiagnosticsValue] = [
             "trigger": .string(trigger), "authorization": .string(TrackingPipeline.name(of: authorization))
         ]
@@ -71,7 +74,7 @@ extension PhoneWatchdog {
     /// Whether the Location alert of episode `generation` is still wanted: its episode is the current one
     /// and access is not fine now.
     func locationAlertWanted(_ generation: Int) -> Bool {
-        generation == locationEpisode && !accessFineNow()
+        !retired && generation == locationEpisode && !accessFineNow()
     }
 
     /// The current authorisation, read again now, allows tracking; false when it cannot be read.
@@ -83,6 +86,10 @@ extension PhoneWatchdog {
     /// closed the episode meanwhile; leaves an alert a newer, reopened episode owns alone; closes its own
     /// episode when it was not delivered.
     func settleLocationAlert(_ result: WatchdogScheduleResult, generation: Int, trigger: String) async {
+        guard !retired else {
+            await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
+            return
+        }
         if generation != locationEpisode {
             // A newer check reopened the episode: its alert (same identifier) stands, and so does its episode.
             guard !episode.isLocationEpisodeOpen() else { return }
