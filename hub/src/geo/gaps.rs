@@ -49,7 +49,12 @@ impl DeletedGaps {
     }
 
     /// These gaps with every purged run of any install that touches `from..=to` (UTC ms).
-    pub fn with_purged(mut self, conn: &Connection, from: i64, to: i64) -> Result<Self, StoreError> {
+    pub fn with_purged(
+        mut self,
+        conn: &Connection,
+        from: i64,
+        to: i64,
+    ) -> Result<Self, StoreError> {
         let mut stmt = conn.prepare_cached(
             "SELECT from_ms, to_ms FROM purged_run WHERE from_ms <= ?2 AND to_ms >= ?1
              ORDER BY from_ms, to_ms",

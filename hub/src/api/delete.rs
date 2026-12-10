@@ -1229,7 +1229,7 @@ mod tests {
             )
             .unwrap();
         }
-        conn.execute_batch(crate::store::migrations::MIGRATIONS.get(17).expect("migration 18"))
+        conn.execute_batch(crate::store::migrations::MIGRATIONS[17])
             .unwrap();
         let d = |device: &str, from, to| (device.to_owned(), from, to);
         assert_eq!(
@@ -1263,7 +1263,14 @@ mod tests {
         }
         let mid = T0 + 45 * DAY_MS;
         let route: Vec<NewPoint> = (0..5)
-            .map(|k| fix(Source::Watch, mid + k * 10_000, 0, at_m(5_000.0 + k as f64 * 30.0, 0.0)))
+            .map(|k| {
+                fix(
+                    Source::Watch,
+                    mid + k * 10_000,
+                    0,
+                    at_m(5_000.0 + k as f64 * 30.0, 0.0),
+                )
+            })
             .collect();
         for p in &route {
             insert_point(t.store.conn(), p).unwrap();
@@ -1325,8 +1332,8 @@ mod tests {
         assert_eq!(t.days(), ["2026-06-14", "2026-06-15"]);
         t.warm();
         let summed = |t: &TempStore| {
-            let rows = geometry::day_rows(t.store.conn(), "2026-06-14", "2026-06-14", None, 1)
-                .unwrap();
+            let rows =
+                geometry::day_rows(t.store.conn(), "2026-06-14", "2026-06-14", None, 1).unwrap();
             rows[0].summary.map(|s| s.distance_m)
         };
         let fresh = |t: &TempStore| {
