@@ -17,6 +17,8 @@ struct ZoneEditorView: View {
     /// The fallback start (last recorded point or region) has answered and moved the camera, so the map no
     /// longer shows the placeholder over 0 N 0 E.
     @State private var fallbackResolved = false
+    /// The fallback start the camera was sent to; readiness waits for the camera to settle on it (APP-11).
+    @State private var fallbackTarget: ZoneStartView?
     /// The panel's measured height, whole points, above the bottom safe area.
     @State var panelHeight: CGFloat = 0
     /// The screen as the container measured it. Nothing on this screen sizes the container, so neither the
@@ -69,7 +71,9 @@ struct ZoneEditorView: View {
         else { return }
         let centre = CLLocationCoordinate2D(latitude: view.centre.latitude, longitude: view.centre.longitude)
         position = .userLocation(fallback: .camera(MapCamera(centerCoordinate: centre, distance: view.distanceMetres)))
-        fallbackResolved = true
+        // Ready only once the camera has settled there (onMapCameraChange): until then the cross and the centre
+        // still show the old view (APP-11).
+        fallbackTarget = view
     }
 
     static func acceptsLateFallback(draftOpen: Bool, selected: Bool, movedByOwner: Bool) -> Bool {
@@ -303,6 +307,12 @@ struct ZoneEditorView: View {
             let centre = coordinate(at: crossPoint, proxy)
                 ?? Coordinate(latitude: context.region.center.latitude, longitude: context.region.center.longitude)
             if centre != mapCentre { mapCentre = centre }
+            let camera = context.camera.centerCoordinate
+            let settled = Coordinate(latitude: camera.latitude, longitude: camera.longitude)
+            if let target = fallbackTarget, ZoneStart.hasSettled(on: target, centre: settled) {
+                fallbackTarget = nil
+                fallbackResolved = true
+            }
         }
         .gesture(
             LongPressGesture(minimumDuration: 0.5)

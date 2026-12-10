@@ -34,4 +34,12 @@ import TrackexCore
     @Test func nothingKnownGivesNoStart() {
         #expect(ZoneStart.resolve(history: [], deviceRegion: nil) == nil)
     }
+
+    /// APP-11: Add Zone Here is ready only once the camera has stopped on the resolved start, not on the old cross.
+    @Test func readinessWaitsForTheCameraToSettleOnTheStart() {
+        let view = ZoneStartView(centre: Coordinate(latitude: 51.5, longitude: -0.1), distanceMetres: 1000)
+        #expect(!ZoneStart.hasSettled(on: view, centre: Coordinate(latitude: 0, longitude: 0)))
+        #expect(!ZoneStart.hasSettled(on: view, centre: Coordinate(latitude: 51.6, longitude: -0.1)))
+        #expect(ZoneStart.hasSettled(on: view, centre: Coordinate(latitude: 51.500_01, longitude: -0.1)))
+    }
 }

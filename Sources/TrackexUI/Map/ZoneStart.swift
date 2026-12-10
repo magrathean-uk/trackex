@@ -17,6 +17,13 @@ public struct ZoneStartView: Equatable, Sendable {
 /// the last recorded point in the history (any point of it is inside the box around the whole history, so the
 /// box itself would only be a wider view of the same data), then the device's region.
 public enum ZoneStart {
+    /// Whether a camera stop at `centre` is the settle on `view`, the resolved start (APP-11): Add Zone Here is ready
+    /// only then, so a tap never uses the cross or a cached centre from before the move. Within 2% of the view's
+    /// distance, at least 10 m.
+    public static func hasSettled(on view: ZoneStartView, centre: Coordinate) -> Bool {
+        ZoneGeometry.distance(from: view.centre, to: centre) <= max(view.distanceMetres * 0.02, 10)
+    }
+
     /// A street-level view, as when there is a fix.
     public static let streetDistance: Double = 1000
     /// The farthest the Zones camera may pull back (`ZoneEditorView.maximumCameraDistance`).
