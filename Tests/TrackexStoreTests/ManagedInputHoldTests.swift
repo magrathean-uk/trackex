@@ -40,8 +40,12 @@ import TrackexCore
         try await store.bindUnpositionedInput(
             batch.id, acceptance: HubInputAcceptance(position: position, recordedAtOrAfter: cutoff))
 
-        // The older, unheld row leaves the batch; the held row stays, and so does the bound current one.
+        // The older, unheld row leaves the batch; the bound current one stays. The held row moves to an operation
+        // of its own (APP-09) so the managed batch is not mixed, and it is still in a batch.
         let after = try await batchIDs(store)
-        #expect(after == [batch.id, nil, batch.id])
+        let own = try #require(after[0])
+        #expect(own != batch.id)
+        #expect(after == [own, nil, batch.id])
+        #expect(try await store.managedInputPosition(for: batch.id) == position)
     }
 }
