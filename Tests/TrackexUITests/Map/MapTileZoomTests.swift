@@ -312,4 +312,33 @@ struct MapTileZoomTests {
         #expect(model.drawsFromTiles)
         #expect(await spy.trackCalls.allSatisfy { $0.period != .all })
     }
+
+    /// APP-08: a large summary with tiles held back (an unconfirmed deletion) reads today alone; when that read
+    /// fails with nothing on screen the first load ends held and stale, not loading for good, and the next
+    /// foreground refresh retries with the tiles still held.
+    @Test func aFailedTodayReadUnderTheDeletionHoldEndsTheFirstLoadWithARetry() async {
+        let (history, today) = historyEndingToday()
+        let answer = RouteTileRefresh(
+            tilesAllowed: false, pending: [], summary: summary(vertices: 1_000_000, days: history.map(\.date)))
+        let spy = MapStubHistory(levels: [3: history])
+        await spy.setFailing(true)
+        let tiles = StubTiles(answer)
+        let model = MapModel(history: spy, zones: nil, tiles: tiles)
+
+        await model.load()
+
+        #expect(await spy.trackCalls.map(\.period) == [.day(today)])
+        #expect(model.routesHeldForTiles)
+        #expect(!model.drawsFromTiles)
+        #expect(model.phase == .ready)
+        #expect(model.isStale)
+
+        await spy.setFailing(false)
+        await model.reloadIfStale()
+        #expect(await spy.trackCalls.map(\.period) == [.day(today), .day(today)])
+        #expect(!model.drawsFromTiles)
+        #expect(model.phase == .ready)
+        #expect(!model.isStale)
+        #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
+    }
 }

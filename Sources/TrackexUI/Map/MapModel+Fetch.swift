@@ -67,9 +67,13 @@ extension MapModel {
         guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
         isStale = true
         staleCause = .unreachable
-        if drawsFromTiles {
+        // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the
+        // notice shows and the next foreground refresh retries (APP-08). Tiles held stay held.
+        if drawsFromTiles || routesHeldForTiles {
             phase = .ready
             contentRevision += 1
+        } else {
+            phase = .failed("History is unavailable. Check the connection to the hub.")
         }
     }
 
