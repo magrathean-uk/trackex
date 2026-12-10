@@ -34,8 +34,7 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
 
     private func makeContent() -> NSView {
         let intro = NSTextField(wrappingLabelWithString:
-            "On your iPhone, open Trackex, choose to pair with a hub and scan this code. "
-                + "The phone must be on the same network as this Mac.")
+            "Scan with Trackex on your iPhone. The phone must be on the same network as this Mac.")
         imageView.imageScaling = .scaleNone
         imageView.setAccessibilityLabel("Pairing QR code")
         imageView.widthAnchor.constraint(equalToConstant: Self.qrSide).isActive = true
@@ -102,7 +101,7 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
         guard let invitation else { return }
         let left = Int(invitation.expiresAt.timeIntervalSinceNow.rounded(.down))
         if left <= 0 {
-            expire("Code expired. Choose New Code for another.")
+            expire("Code expired.")
             return
         }
         countdownLabel.stringValue = String(format: "Single use. Expires in %d:%02d", left / 60, left % 60)
