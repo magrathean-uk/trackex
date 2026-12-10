@@ -1,6 +1,6 @@
 # Trackex design
 
-The App Store design builds on the three-tab layout accepted for build 13. First run ends on Map. Days holds recorded dates and Settings holds tracking, hub and data controls. Open the [first-run walkthrough](mockups/onboarding.html), [interactive tabs](mockups/tabs.html), [route colour study](mockups/speed-study.html) or [licences](mockups/licences.html).
+The App Store design builds on the three-tab layout accepted for build 13. First run ends on Map. Days holds recorded dates and Settings holds tracking, hub and data controls. Open the [first-run walkthrough](mockups/onboarding.html), [interactive tabs](mockups/tabs.html) or [route colour study](mockups/speed-study.html).
 
 Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSystem/` (colour sets in `Sources/TrackexUI/Resources/Colors.xcassets/`). Nothing outside that module names a colour or a font; `scripts/lint-design.sh` enforces it. The hex values below are the token values, written once here and once in the colour sets; the mockups read the same values from `docs/design/mockups/tokens.css`.
 
@@ -267,9 +267,9 @@ Upload details keeps Queue (operation and point counts), full Last upload, Histo
 
 #### Licences
 
-Use the Tesatlas document landing page, grouped icon rows, searchable component list and lazy text reader. The intro card shows Trackex, AGPL-3.0-only, the release copyright line and Source code. Below it are three disclosures in order: “Trackex licence”, “Open-source components” and “Notices and attribution”. Load bundled text off the main thread and show selectable paragraphs as they enter the scrolling view. Use system body text for prose and `MagraType.code` for identifiers.
+Mirror the Tesatlas legal pages: plain text rows in one group, no pictures, icons, badges, hero headers or cards, and no intro sentence. Licences lists, in order, “Trackex licence” (subtitle AGPL-3.0-only), “Open-source components” and “Notices and attribution”, each with a chevron. Trackex licence shows LICENSE as reflowed body paragraphs. Notices and attribution shows NOTICE, then the generated third-party notices, exactly as written in `MagraType.code`, separated by a hairline. Load bundled text off the main thread and show selectable blocks as they enter the scrolling view.
 
-The inventory contains app dependencies only, sorted by display name. Put “Find a component” above the All chip and one chip per licence family present. Combine case-insensitive search and the selected filter. Show package name, pinned version, SPDX and a chevron. Detail has version, SPDX, repository link and that package’s bundled licence with its own copyright. Back retains query, filter and scroll. Show “Loading components” during the read, “No matching components” on an empty filter result and “Inventory unavailable” with Try again on read failure. Keep Back available throughout. The release generator supplies the inventory and notices. In the [licence fixture](mockups/licences.html) the copyright line follows the brief’s proposed wording and the source link opens the checkout.
+The inventory contains app dependencies only, sorted by display name, one row each: package name, “Version x · SPDX” and a chevron. A package page has the version line, a Repository row that opens Safari and that package’s bundled licence as plain paragraphs, its own copyright included. Show the kit skeleton during a read and the failure in words with Try Again on a read failure. Keep Back available throughout. The release generator supplies the inventory and notices.
 
 ### Removed from the iPhone root
 
