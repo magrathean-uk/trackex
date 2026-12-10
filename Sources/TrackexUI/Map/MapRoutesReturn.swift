@@ -38,22 +38,21 @@ extension MapOverlayDriver {
         let keys = RouteTileGeometry.keys(in: rect, zoom: RouteTileGeometry.dataZoom(for: zoomScale))
         guard !keys.isEmpty else { return nil }
         let clipCircles = model.clipCircles
-        var known = true
-        for key in keys {
-            guard let tile = tiles.cachedTile(key) else {
-                known = false
-                continue
+        let cache: (RouteTileKey) -> RouteTile? = { tiles.cachedTile($0) }
+        // What the renderer draws, stand-in ancestors included, each only inside the tiles it stands in for.
+        for item in RouteTileHitTest.plan(keys, from: cache) where item.tile.segmentCount > 0 {
+            let areas = item.clips.map { $0.map { RouteTileGeometry.mapRect($0).intersection(rect) } } ?? [rect]
+            for area in areas where !area.isNull && !area.isEmpty {
+                if Self.drawsSegment(of: item.tile, in: area, clipCircles: clipCircles) { return true }
             }
-            if tile.segmentCount > 0, Self.drawsSegment(of: tile, in: rect, clipCircles: clipCircles) { return true }
         }
-        return known ? false : nil
+        return keys.allSatisfy { cache($0) != nil } ? false : nil
     }
 
     /// Whether a segment of `tile` reaching `rect` keeps a part outside every clip circle, as the renderer draws it.
     static func drawsSegment(of tile: RouteTile, in rect: MKMapRect, clipCircles: [ZoneCircle]) -> Bool {
         let path = RouteTileGeometry.path(of: tile, within: rect, padding: 0, origin: MKMapPoint(x: 0, y: 0))
         guard !path.isEmpty else { return false }
-        guard !clipCircles.isEmpty else { return true }
         var drawn = false
         var start: CGPoint?
         path.applyWithBlock { element in
@@ -63,10 +62,11 @@ extension MapOverlayDriver {
                 start = element.pointee.points[0]
             case .addLineToPoint:
                 let point = element.pointee.points[0]
-                if let from = start {
-                    let ends = [from, point].map { MKMapPoint(x: Double($0.x), y: Double($0.y)).coordinate }
+                // The part of the segment inside `rect`, not its bounding box (APP-12).
+                if let from = start, let (a, b) = Self.clip(from, point, to: rect) {
+                    let ends = [a, b].map { MKMapPoint(x: Double($0.x), y: Double($0.y)).coordinate }
                         .map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
-                    if !CircleClip.outside(ends, circles: clipCircles).isEmpty { drawn = true }
+                    if clipCircles.isEmpty || !CircleClip.outside(ends, circles: clipCircles).isEmpty { drawn = true }
                 }
                 start = point
             default:
@@ -74,6 +74,24 @@ extension MapOverlayDriver {
             }
         }
         return drawn
+    }
+
+    /// The part of the segment from `a` to `b` inside `rect` (Liang-Barsky), or nil when it misses.
+    static func clip(_ a: CGPoint, _ b: CGPoint, to rect: MKMapRect) -> (CGPoint, CGPoint)? {
+        let dx = Double(b.x - a.x), dy = Double(b.y - a.y)
+        var t0 = 0.0, t1 = 1.0
+        for (p, q) in [(-dx, Double(a.x) - rect.minX), (dx, rect.maxX - Double(a.x)),
+                       (-dy, Double(a.y) - rect.minY), (dy, rect.maxY - Double(a.y))] {
+            if p == 0 {
+                if q < 0 { return nil }
+                continue
+            }
+            let t = q / p
+            if p < 0 { t0 = max(t0, t) } else { t1 = min(t1, t) }
+            if t0 > t1 { return nil }
+        }
+        func at(_ t: Double) -> CGPoint { CGPoint(x: Double(a.x) + t * dx, y: Double(a.y) + t * dy) }
+        return (at(t0), at(t1))
     }
 }
 #endif
