@@ -78,6 +78,8 @@ public struct WatchBatch: Sendable, Hashable {
 
 /// Watch to phone application context (`watch-context.schema.json`).
 public struct WatchContext: Sendable, Hashable {
+    /// Optional WatchConnectivity metadata, carried outside the versioned context body.
+    public static let waitingPointsKey = "trackex.watchWaitingPoints"
     public var installID: UUID
     public var state: WatchState
     /// The highest sequence the watch has assigned; 0 before its first batch.
@@ -86,10 +88,13 @@ public struct WatchContext: Sendable, Hashable {
     /// watch, so it is never sent again; at most `lastSeq`. Nil for a schema 1 context, which has no floor.
     public var ackedSeq: Int?
 
-    public init(installID: UUID, state: WatchState, lastSeq: Int, ackedSeq: Int? = nil) {
+    public var waitingPoints: Int?
+
+    public init(installID: UUID, state: WatchState, lastSeq: Int, ackedSeq: Int? = nil, waitingPoints: Int? = nil) {
         self.installID = installID
         self.state = state
         self.lastSeq = lastSeq
         self.ackedSeq = ackedSeq
+        self.waitingPoints = waitingPoints
     }
 }

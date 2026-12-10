@@ -102,11 +102,11 @@ final class AppModel {
     /// the hub bearer.
     func launch(reason: LaunchReason) {
         FeatureHost.launchAll(environment)
-        if permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
+        if !router.recordingHeld, permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
         // A fresh install starts recording once its zones are settled (DEC-062).
         services.zoneBackup.onSettled { [weak self] in Task { @MainActor in self?.zonesDidSettle() } }
         let watchdog = services.watchdog, location = environment.location, outbox = services.outbox
-        Task { await watchdog.appDidLaunch(authorization: location.authorization()) }
+        if !router.recordingHeld { Task { await watchdog.appDidLaunch(authorization: location.authorization()) } }
         // Each unlock re-checks Location: an app that lost Always gets no location wake (R1-ALERTS).
         unlockObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
@@ -132,22 +132,8 @@ final class AppModel {
 
     /// Starts recording after onboarding's Location step; does nothing before Location was answered.
     func startTrackingIfAllowed() {
-        guard !resetting, permissions.locationAnswer() != .notAsked else { return }
+        guard !resetting, !router.recordingHeld, permissions.locationAnswer() != .notAsked else { return }
         services.engine.start(launch: .user)
-    }
-
-    /// Settings' Fix on "Location is not set up": shows the Location prompts, then starts recording if they
-    /// allowed it. A refusal leaves the cause as "Location is off", whose Fix opens the system settings.
-    func requestLocationAndStart() async {
-        _ = await permissions.requestLocation()
-        startTrackingIfAllowed()
-    }
-
-    /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
-    func reviveTracking(_ event: UnheardLocationEvent) {
-        checkLocationAccess(trigger: "location_event")
-        guard permissions.locationAnswer() != .notAsked else { return }
-        services.engine.recover(unheard: event)
     }
 
     /// The app came to the front: recovers a recording that ended or stayed silent (never after a stop),
@@ -155,7 +141,11 @@ final class AppModel {
     func sceneBecameActive() {
         exitInBackground.appDidBecomeActive()
         let engine = services.engine
-        if permissions.locationAnswer() == .notAsked { engine.recordWake(.foreground) } else { engine.recover(.foreground) }
+        if router.recordingHeld || permissions.locationAnswer() == .notAsked {
+            engine.recordWake(.foreground)
+        } else {
+            engine.recover(.foreground)
+        }
         checkLocationAccess(trigger: "foreground")
         Task { await resumeUploads() }
         Task {
@@ -345,6 +335,20 @@ final class AppModel {
 }
 
 extension AppModel {
+    /// Settings' Fix on "Location is not set up": shows the Location prompts, then starts recording if they
+    /// allowed it. A refusal leaves the cause as "Location is off", whose Fix opens the system settings.
+    func requestLocationAndStart() async {
+        _ = await permissions.requestLocation()
+        startTrackingIfAllowed()
+    }
+
+    /// A significant-change or visit event no subscription heard: the engine acts for the epoch it observed.
+    func reviveTracking(_ event: UnheardLocationEvent) {
+        checkLocationAccess(trigger: "location_event")
+        guard !resetting, !router.recordingHeld, permissions.locationAnswer() != .notAsked else { return }
+        services.engine.recover(unheard: event)
+    }
+
     func stopTrackingForReset() {
         resetting = true
         disarmExitInBackground()

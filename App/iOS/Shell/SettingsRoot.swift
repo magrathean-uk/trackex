@@ -36,6 +36,7 @@ struct SettingsRoot: View {
     let headerRequest: Int
     @State private var showPairing = false
     @State private var confirmsReset = false
+    @State private var resetWaitingPoints = 0
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var watchBatchesWaiting: Int?
@@ -80,8 +81,7 @@ struct SettingsRoot: View {
             Button("Reset Trackex", role: .destructive) { ShellLauncher.shared.resetTrackex() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This erases history, zones and their iCloud Keychain copy, hub pairing and settings on this iPhone. "
-                + "It also erases Trackex data on your Apple Watch. Data on your hub is kept.")
+            Text(ResetConfirmation.message(waitingPoints: resetWaitingPoints))
         }
         .task {
             refresh()
@@ -251,7 +251,10 @@ struct SettingsRoot: View {
     private var reset: some View {
         SettingsSection("Reset") {
             SettingsRow(symbol: "trash", title: "Reset Trackex", value: nil, symbolTint: MagraColor.danger, role: .destructive) {
-                confirmsReset = true
+                Task {
+                    resetWaitingPoints = await ResetConfirmation.waitingPoints(model: model)
+                    confirmsReset = true
+                }
             }
             .accessibilityIdentifier("settings.reset")
         }

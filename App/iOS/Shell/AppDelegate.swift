@@ -134,6 +134,9 @@ final class ShellLauncher {
     private(set) var reset: ResetState?
     private(set) var watchEraseQueued = false
     @ObservationIgnored private var eraser: ResetTrackex?
+    @ObservationIgnored private let marker: ResetMarker
+    @ObservationIgnored private let makeReset: @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex
+    @ObservationIgnored private var resetTime: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let openStore: @Sendable (_ migrating: () -> Void) throws -> PhoneStore
     @ObservationIgnored private let assemble: @MainActor (PhoneStore) throws -> AppModel
     @ObservationIgnored private var openings = 0
@@ -163,10 +166,14 @@ final class ShellLauncher {
     /// model over the opened store on the main actor. Tests pass their own.
     init(
         openStore: @escaping @Sendable (_ migrating: () -> Void) throws -> PhoneStore,
-        assemble: @escaping @MainActor (PhoneStore) throws -> AppModel
+        assemble: @escaping @MainActor (PhoneStore) throws -> AppModel,
+        marker: ResetMarker = .live,
+        makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = ResetTrackex.live
     ) {
         self.openStore = openStore
         self.assemble = assemble
+        self.marker = marker
+        self.makeReset = makeReset
     }
 
     /// `didFinishLaunching`: prepares the location source, starts the build and returns at once; when the store
@@ -222,7 +229,7 @@ final class ShellLauncher {
 
     func resetTrackex() {
         guard reset == nil, let model else { return }
-        beginReset(ResetTrackex.live(model: model))
+        beginReset(makeReset(model, marker, WatchErase()))
     }
 
     func retryReset() {
@@ -234,8 +241,8 @@ final class ShellLauncher {
 
     private func resumePendingReset() -> Bool {
         do {
-            guard let request = try ResetTrackex.pendingRequest() else { return false }
-            beginReset(ResetTrackex.live(model: nil, request: request))
+            guard let request = try marker.pending() else { return false }
+            beginReset(makeReset(nil, marker, request))
         } catch {
             reset = .failed([.saveRequest])
         }
@@ -248,18 +255,30 @@ final class ShellLauncher {
         state = .idle
         for waiter in waiters.values { waiter.resume(returning: nil) }
         waiters = [:]
-        let hold = UIApplication.shared.beginBackgroundTask(withName: "trackex.reset", expirationHandler: nil)
+        resetTime = UIApplication.shared.beginBackgroundTask(withName: "trackex.reset") { [weak self] in
+            MainActor.assumeIsolated { self?.endResetTime() }
+        }
         Task {
-            defer { if hold != .invalid { UIApplication.shared.endBackgroundTask(hold) } }
+            defer { endResetTime() }
             let result = await eraser.run()
             guard result.failed.isEmpty else { reset = .failed(result.failed); return }
             self.eraser = nil
-            watchEraseQueued = result.watch == .queued
+            watchEraseQueued = result.watch == .queued && WatchEraseJournal.shared.pending() != nil
             reason = .user
             launched = false
             reset = nil
             build()
         }
+    }
+
+    private func endResetTime() {
+        guard resetTime != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(resetTime)
+        resetTime = .invalid
+    }
+
+    func refreshWatchEraseNotice() {
+        if WatchEraseJournal.shared.pending() == nil { watchEraseQueued = false }
     }
 
     /// Starts opening the store off the main actor unless the model exists; returns at once. While an open runs
@@ -345,10 +364,10 @@ final class ShellLauncher {
         guard observers.isEmpty else { return }
         let centre = NotificationCenter.default
         for name in [UIApplication.protectedDataDidBecomeAvailableNotification, UIApplication.didBecomeActiveNotification] {
-            observers.append(centre.addObserver(forName: name, object: nil, queue: .main) { _ in
+            observers.append(centre.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    let launcher = ShellLauncher.shared
-                    if case .failed = launcher.reset, launcher.eraser == nil { launcher.retryReset() } else { launcher.build() }
+                    guard let self else { return }
+                    if case .failed = self.reset, self.eraser == nil { self.retryReset() } else { self.build() }
                 }
             })
         }

@@ -49,6 +49,24 @@ final class MemoryVault: ZoneSnapshotVault, @unchecked Sendable {
     }
 }
 
+@Suite struct ZoneBackupStopTests {
+    @Test func retiredBackupCannotSaveThroughAnEditOrSync() async throws {
+        let store = try PhoneStore.inMemory()
+        let vault = MemoryVault()
+        let backup = ZoneBackup(store: store, vault: vault)
+        backup.attach()
+        try await store.zoneStore.save(backupZone("Before reset"))
+        #expect(vault.writes == 1)
+
+        backup.stop()
+        try await store.zoneStore.save(backupZone("After stop", metresNorth: 500))
+        backup.sync()
+
+        #expect(try await store.zoneStore.zones().count == 2)
+        #expect(vault.writes == 1, "a retired backup cannot repopulate the vault")
+    }
+}
+
 /// What a publisher handed on, if anything.
 final class PublishedZones: @unchecked Sendable {
     private let lock = NSLock()

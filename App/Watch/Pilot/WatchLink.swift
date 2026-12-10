@@ -96,7 +96,9 @@ final class WatchLink: NSObject, WCSessionDelegate {
         guard !erasing, let session, session.activationState == .activated,
               let body = try? WatchPayloadCodec.encode(context) else { return false }
         do {
-            try session.updateApplicationContext(stamp(WatchPayloadCodec.envelope(body)))
+            var report = stamp(WatchPayloadCodec.envelope(body))
+            report[WatchContext.waitingPointsKey] = context.waitingPoints
+            try session.updateApplicationContext(report)
             return true
         } catch {
             return false
@@ -135,7 +137,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated static func seq(of userInfo: [String: Any]) -> Int? {
-        guard let body = try? WatchPayloadCodec.body(of: userInfo) else { return nil }
+        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: userInfo) else { return nil }
         return try? WatchPayloadCodec.decodeBatch(body).seq
     }
 

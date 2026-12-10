@@ -21,7 +21,7 @@ final class WatchTracker {
     static let sealThreshold = 100
 
     @ObservationIgnored var log: JSONLinesDiagnosticsLog
-    @ObservationIgnored var eraseTask: Task<WatchErase.Receipt?, Never>?
+    @ObservationIgnored var eraseTask: (UUID, Task<WatchErase.Receipt?, Never>)?
     @ObservationIgnored var eraseCheckpoint = WatchEraseCheckpoint.load()
     var erasing = false
     @ObservationIgnored let location = WatchLocation()
@@ -116,9 +116,9 @@ final class WatchTracker {
         guard !started else { return }
         started = true
         wireCallbacks()
-        if let checkpoint = eraseCheckpoint, checkpoint.receipt == nil {
+        if let request = eraseCheckpoint?.pending {
             link.activate()
-            Task { _ = await link.erase(checkpoint.request) }
+            Task { _ = await link.erase(request) }
             return
         }
         _ = openedQueue()
@@ -177,6 +177,10 @@ final class WatchTracker {
     }
 
     func becameActive() {
+        if started, let request = eraseCheckpoint?.pending {
+            Task { _ = await link.erase(request) }
+            return
+        }
         start()
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
         locationAccessChanged()

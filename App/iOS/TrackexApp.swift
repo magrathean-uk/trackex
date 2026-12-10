@@ -50,6 +50,10 @@ private struct LaunchGate: View {
         } else if let model = launcher.model {
             RootView(model: model)
                 .id(model.environment.installID)
+                .onReceive(NotificationCenter.default.publisher(for: WatchEraseJournal.didResolve)) { _ in
+                    launcher.refreshWatchEraseNotice()
+                }
+                .onAppear { launcher.refreshWatchEraseNotice() }
                 .alert("Trackex reset", isPresented: Binding(
                     get: { launcher.watchEraseQueued }, set: { if !$0 { launcher.dismissWatchEraseNotice() } }
                 )) {
@@ -294,11 +298,14 @@ struct AppServices {
             currentAuthorization: { location.authorization() }, log: log,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
+        // UserDefaults serialises reads while onboarding updates the flag on the main actor.
+        nonisolated(unsafe) let recordingDefaults = defaults
         let engine = PhoneTrackingEngine(
             source: EarlyCaptureLocationSource(base: location, capture: capture),
             sink: RecordingPointSink(base: sink, seen: { await tracking.noteFix($0) }), zones: zones,
             diagnostics: log, state: engineState(in: root, defaults: defaults), pauseRegion: regionMonitor,
-            zonesSettled: recordingGate(zonesSettled: { zoneBackup.settled }, sampleData: sampleData))
+            zonesSettled: recordingGate(
+                zonesSettled: { zoneBackup.settled && !ShellRouter.recordingHeld(recordingDefaults) }, sampleData: sampleData))
         followTracking(engine, with: tracking, watchdog: watchdog, lastFix: lastFix)
         regionMonitor.startPause { [weak engine] coordinate in engine?.pauseRegionDidExit(at: coordinate) }
         // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.

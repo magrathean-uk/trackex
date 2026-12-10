@@ -27,7 +27,7 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 
 ## Reset Trackex
 
-Choose **Reset Trackex** in the iPhone app's Settings to erase its local history, unsent uploads, caches, imports, diagnostics, settings, hub pairing and the iCloud Keychain copy of your zones. Trackex stops tracking and returns to Welcome. It also stops tracking and erases its data on your Apple Watch. If the Watch is out of reach, the erase waits until it connects to the iPhone app. Hub history, your original Health data and files you saved elsewhere stay where they are.
+Choose **Reset Trackex** in the iPhone app's Settings to erase its local history, unsent uploads, caches, imports, diagnostics, settings, hub pairing and the iCloud Keychain copy of your zones. Other devices running Trackex can write their zones back to iCloud Keychain. The iPhone returns to Welcome and holds recording until setup is complete. It also stops tracking and erases its data on your Apple Watch. If the Watch cannot complete the erase, Trackex keeps the request and retries when it connects. Hub history, your original Health data and files you saved elsewhere stay where they are.
 
 ## Your hub
 

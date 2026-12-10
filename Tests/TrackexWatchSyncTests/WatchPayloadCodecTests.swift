@@ -44,6 +44,19 @@ private enum Kind: String, CaseIterable {
 }
 
 @Suite struct WatchPayloadCodecTests {
+    @Test func stampedWatchReportsCarryAnOptionalCountWithoutChangingTheBody() throws {
+        let body = try WatchPayloadCodec.encode(WatchContext(installID: UUID(), state: .full, lastSeq: 6, ackedSeq: 4))
+        var report = WatchPayloadCodec.envelope(body)
+        report[WatchErase.sentAtKey] = Date()
+        #expect(try WatchPayloadCodec.watchReport(report).waitingPoints == nil)
+        report[WatchContext.waitingPointsKey] = 17
+        #expect(try WatchPayloadCodec.body(ofWatchTraffic: report) == body)
+        let context = try WatchPayloadCodec.watchReport(report)
+        #expect(context.waitingPoints == 17)
+        #expect(context.ackedSeq == 4)
+        #expect(try WatchPayloadCodec.encode(context) == body)
+    }
+
     @Test func fixturesExist() throws {
         #expect(try watchFixtures("valid").count == 19)
         #expect(try watchFixtures("invalid").count == 22)

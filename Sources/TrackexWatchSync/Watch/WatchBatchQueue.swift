@@ -346,8 +346,10 @@ public actor WatchBatchQueue {
     public var floor: Int { (snapshot.unacknowledged.first?.seq ?? snapshot.lastSeq + 1) - 1 }
 
     /// The watch's application context for a tracking state, schema 2 with its floor.
-    public func context(state: WatchState) -> WatchContext {
-        WatchContext(installID: snapshot.installID, state: state, lastSeq: snapshot.lastSeq, ackedSeq: floor)
+    public func context(state: WatchState, includeWaitingPoints: Bool = false) -> WatchContext {
+        WatchContext(
+            installID: snapshot.installID, state: state, lastSeq: snapshot.lastSeq, ackedSeq: floor,
+            waitingPoints: includeWaitingPoints ? unacknowledgedPointCount : nil)
     }
 
     private func batch(_ stored: Batch) -> WatchBatch {

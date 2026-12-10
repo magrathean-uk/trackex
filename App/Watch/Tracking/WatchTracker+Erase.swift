@@ -4,12 +4,7 @@ import TrackexWatchSync
 import UserNotifications
 import WidgetKit
 
-/// Receipt for the most recent command, so retries never wipe data recorded after that command finished.
-struct WatchEraseCheckpoint: Codable {
-    let request: WatchErase
-    var receipt: WatchErase.Receipt?
-    var isPending: Bool { receipt == nil }
-
+extension WatchEraseCheckpoint {
     private static var url: URL { PilotPaths.support.deletingLastPathComponent().appendingPathComponent("watch-erase.json") }
 
     static func load() -> Self? {
@@ -30,21 +25,22 @@ struct WatchEraseCheckpoint: Codable {
 
 extension WatchTracker {
     func erase(_ request: WatchErase) async -> WatchErase.Receipt? {
-        while let eraseTask {
-            let result = await eraseTask.value
-            if eraseCheckpoint?.request.id == request.id { return result }
+        while case let (id, task)? = eraseTask {
+            let result = await task.value
+            if id == request.id { return result }
         }
-        if let previous = eraseCheckpoint {
-            if request.id == previous.request.id, let receipt = previous.receipt { return receipt }
-            guard request.requestedAt >= previous.request.requestedAt else { return nil }
-        }
+        if case .reply(let receipt) = eraseCheckpoint?.decision(for: request) { return receipt }
         let task = Task { await performErase(request) }
-        eraseTask = task
+        eraseTask = (request.id, task)
         return await task.value
     }
 
     private func performErase(_ request: WatchErase) async -> WatchErase.Receipt? {
         defer { eraseTask = nil }
+        var checkpoint = WatchEraseCheckpoint(request: request, after: eraseCheckpoint)
+        // Keep the phone's request pending if the Watch cannot checkpoint it safely.
+        do { try checkpoint.save() } catch { return nil }
+        eraseCheckpoint = checkpoint
         erasing = true
         link.stopTrafficForErase()
         location.apply(.none)
@@ -55,10 +51,6 @@ extension WatchTracker {
         presenceTimer = nil
         deadManScheduled = nil
 
-        var checkpoint = WatchEraseCheckpoint(request: request)
-        eraseCheckpoint = checkpoint
-        // Keep going even if the checkpoint couldn't be written. The phone still has the pending request.
-        try? checkpoint.save()
         await chain?.value
         await recordingCheckUpdate?.value
         await reArmNotice?.value
@@ -77,8 +69,7 @@ extension WatchTracker {
         WidgetCenter.shared.reloadAllTimelines()
         do {
             try Self.removeWatchFiles()
-            let receipt = WatchErase.Receipt(id: request.id)
-            checkpoint.receipt = receipt
+            let receipt = checkpoint.complete()
             try checkpoint.save()
             eraseCheckpoint = checkpoint
             log = JSONLinesDiagnosticsLog(directory: TrackerPaths.diagnostics, identity: log.identity)

@@ -4,6 +4,8 @@ import TrackexWatchSync
 /// Only reset delivery metadata lives outside the data being erased. It survives killing the phone app
 /// mid-reset and keeps queued traffic from before the erase out of the new store.
 final class WatchEraseJournal: @unchecked Sendable {
+    static let didResolve = Notification.Name("trackex.watch.eraseResolved")
+
     private struct State: Codable {
         var request: WatchErase
         var receipt: WatchErase.Receipt?
@@ -19,7 +21,7 @@ final class WatchEraseJournal: @unchecked Sendable {
 
     func queue(_ request: WatchErase) throws {
         try lock.withLock {
-            if try read()?.request.id == request.id { return }
+            if (try? read()?.request.id) == request.id { return }
             try write(State(request: request))
         }
     }
@@ -40,6 +42,14 @@ final class WatchEraseJournal: @unchecked Sendable {
             guard var state = try read(), state.request.id == receipt.id, state.receipt == nil else { return }
             state.receipt = receipt
             try write(state)
+        }
+    }
+
+    /// A successful activation confirmed that there is no companion app to erase.
+    func discardPending() throws {
+        try lock.withLock {
+            guard let state = try read(), state.receipt == nil else { return }
+            try FileManager.default.removeItem(at: url)
         }
     }
 
