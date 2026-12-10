@@ -32,7 +32,7 @@ You do not need the API to use Trackex: the app is the only client. It is docume
 | `GET /v1/tiles/summary` | yes | Which map tiles hold routes | Interface 4 |
 | `GET /v1/tiles/{z}/{x}/{y}` | yes | One binary route tile of the all-time map | Interface 4 |
 
-A hub with managed recovery configured (the `[recovery]` section, experimental in 1.0, [issue 272](https://github.com/magrathean-uk/trackex/issues/272)) also serves `GET /v1/history/status`, `GET /v1/history/deletions/{operation_id}` and `GET /v1/history/inputs/{operation_id}`, and adds recovery headers to history replies. They are specified in [restore-recovery.md](../api/restore-recovery.md).
+A hub with managed recovery configured (the `[recovery]` section, experimental in 1.0) also serves `GET /v1/history/status`, `GET /v1/history/deletions/{operation_id}` and `GET /v1/history/inputs/{operation_id}`, and adds recovery headers to history replies. They are specified in [restore-recovery.md](../api/restore-recovery.md).
 
 The phone and Watch exchange their own payloads over the Watch connection; they are in the contract as interface 7. The Swift interfaces between the app's modules are in [swift-seams.md](../api/swift-seams.md).
 

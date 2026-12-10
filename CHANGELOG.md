@@ -28,7 +28,7 @@ Hub (`trackex-hub`)
 - After an area deletion the hub keeps the time ranges of the removed points (no coordinates), so a later fix is never joined by a line across the cleared area. Area deletions made before this update kept no such record; delete such an area again after updating.
 - A request body must arrive within 15 seconds, or the hub answers 408 `request_timeout`.
 - Docker: a loopback publish (`TRACKEX_PUBLISH_ADDRESS=127.0.0.1`) now works.
-- Managed recovery (experimental in 1.0, [issue 272](https://github.com/magrathean-uk/trackex/issues/272)): `status`, `devices` and `revoke` work on a managed hub, and `revoke` can run while the hub serves. A managed hub holds its history when its database has lost a revocation or pairing.
+- Managed recovery (experimental in 1.0): `status`, `devices` and `revoke` work on a managed hub, and `revoke` can run while the hub serves. A managed hub holds its history when its database has lost a revocation or pairing.
 - Database schema 17 (1.0.1 was 12).
 
 ### Changed

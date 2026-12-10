@@ -80,7 +80,7 @@ Before `serve` or `migrate` changes the schema of an existing database, save a c
 
 ### recovery
 
-Optional and experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). A `[recovery]` table turns on managed recovery, an offline procedure that lets a restored or rolled-back copy prove it is the right history. Most home installs do not use it. It has three keys, all required, all absolute paths that are different and not inside each other:
+Optional and experimental in 1.0. A `[recovery]` table turns on managed recovery, an offline procedure that lets a restored or rolled-back copy prove it is the right history. Most home installs do not use it. It has three keys, all required, all absolute paths that are different and not inside each other:
 
 ```toml
 [recovery]

@@ -69,7 +69,7 @@ Use a separate verified database copy with no stale `-wal` or `-shm` from a diff
 
 This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above are all it needs. The commands are listed in [cli.md](cli.md#recovery).
 
-**Managed recovery is experimental in 1.0** ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a bearer replaced by rotation, a pairing or revocation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
+**Managed recovery is experimental in 1.0**. It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a bearer replaced by rotation, a pairing or revocation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
 
 The [recovery contract](../api/restore-recovery.md) uses a private journal with an independently protected current authority. The `[recovery]` configuration names three private canonical directories, each with its own role:
 

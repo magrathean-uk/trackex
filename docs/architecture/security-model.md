@@ -76,7 +76,7 @@ revoked 0b7c2e4a-1111-4c2d-9e3f-000000000001
 
 From then on that phone gets `401 unauthorized` on every request. Points already on the lost phone stay on it.
 
-On a hub with managed recovery (a `[recovery]` section in its configuration), `backup` is refused; such a hub runs `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and the `recovery` commands. `status` and `devices` only read, and `revoke` first proves the database against the recovery authority ([Maintenance](../hub/maintenance.md#managed-recovery), [CLI](../hub/cli.md#revoke)). Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)).
+On a hub with managed recovery (a `[recovery]` section in its configuration), `backup` is refused; such a hub runs `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and the `recovery` commands. `status` and `devices` only read, and `revoke` first proves the database against the recovery authority ([Maintenance](../hub/maintenance.md#managed-recovery), [CLI](../hub/cli.md#revoke)). Managed recovery is experimental in 1.0.
 
 ## The network listener
 

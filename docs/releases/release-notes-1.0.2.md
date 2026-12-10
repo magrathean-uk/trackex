@@ -39,7 +39,7 @@ How the Watch takes over is in [Watch handover](../architecture/watch-handover.m
 ## Hub
 
 - TLS 1.3 only, preferring the hybrid post-quantum key exchange X25519MLKEM768 with X25519 as the fallback. Existing pins stay valid. Tools of your own that talk to the hub must support TLS 1.3.
-- Managed recovery (experimental in 1.0, [issue 272](https://github.com/magrathean-uk/trackex/issues/272)), an optional mode configured with a `[recovery]` section, for restoring a hub from backup without serving a wrong or rolled-back history. New commands under `trackex-hub recovery` (`enrol --fresh`, `enrol --existing <baseline>`, `snapshot`, `stage`, `activate`, `resume-activation`, `settle`, `abort-prepare`, `reenrol-v1`, `status`). See [Maintenance](../hub/maintenance.md#managed-recovery) and the [restore recovery contract](../api/restore-recovery.md). A hub without `[recovery]` works as before.
+- Managed recovery (experimental in 1.0), an optional mode configured with a `[recovery]` section, for restoring a hub from backup without serving a wrong or rolled-back history. New commands under `trackex-hub recovery` (`enrol --fresh`, `enrol --existing <baseline>`, `snapshot`, `stage`, `activate`, `resume-activation`, `settle`, `abort-prepare`, `reenrol-v1`, `status`). See [Maintenance](../hub/maintenance.md#managed-recovery) and the [restore recovery contract](../api/restore-recovery.md). A hub without `[recovery]` works as before.
 - New route `POST /v1/ingest/watch-gaps` for Watch gaps. With managed recovery, also `GET /v1/history/status` and receipt lookups for deletions and uploads. See [HTTP API](../reference/http-api.md).
 - `trackex-hub migrate` on a managed hub proves its history first and records the upgrade as one revision; pairings stay.
 - Deleted points are overwritten in the database file and its write-ahead log, and a database written by an older hub is rewritten once.
@@ -52,7 +52,7 @@ How the Watch takes over is in [Watch handover](../architecture/watch-handover.m
 
 ## Known limits
 
-- Managed recovery is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)): a rollback can still revive a replaced key or a pairing made at the moment of a crash. Keep ordinary backups too.
+- Managed recovery is experimental in 1.0: a rollback can still revive a replaced key or a pairing made at the moment of a crash. Keep ordinary backups too.
 - After the Watch restarts, open Trackex on the Watch once and tap **Re-arm**; it does not resume by itself.
 - While the Watch is armed, watchOS shows the Trackex icon at the top of the watch face. This is the background session that lets it take over; **Stop** on the Watch ends it.
 - The hub accepts connections from private addresses on your LAN by default. Do not expose it to the internet; use a VPN to reach it away from home ([Away from home](../hub/away-from-home.md)).
