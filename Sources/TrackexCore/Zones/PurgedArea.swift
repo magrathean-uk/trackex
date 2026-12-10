@@ -102,16 +102,49 @@ public struct PurgedArea: Sendable, Hashable {
 
 extension TrackLine {
     /// The parts of this line outside every circle (`CircleClip.outside`); a line the circles cut carries them in
-    /// `cutAt`, so the renderer ends it flat at the rim and lights nothing inside (APP-06).
+    /// `cutAt`, so the renderer ends it flat at the rim and lights nothing inside (APP-06). A line they leave whole
+    /// still carries those it comes near (`masked(by:)`): passing just outside a rim, or a piece an earlier clip
+    /// already ended there, its core, halo or cap would otherwise reach inside.
     public func clipped(outside circles: [ZoneCircle]) -> [TrackLine] {
         guard !circles.isEmpty else { return [self] }
         let pieces = CircleClip.outside(coordinates, circles: circles)
-        if pieces == [coordinates] { return [self] }
+        if pieces == [coordinates] { return [masked(by: circles)] }
         return pieces.map { piece in
             var line = self
             line.coordinates = piece
             line.cutAt += circles.filter { !line.cutAt.contains($0) }
             return line
         }
+    }
+
+    /// Circles a line farther than this many radii from the rim keeps out of `cutAt`. The drawn halo reaches a few
+    /// pixels past a line, so a line farther out lights a pixel inside only once the whole circle is under a pixel.
+    public static let maskReachRadii = 10.0
+
+    /// This line with every one of `circles` it comes within `maskReachRadii` of added to `cutAt`, so the renderer
+    /// keeps its core, halo and caps out of them (APP-06). The caller passes only circles of areas deleted after
+    /// the line was recorded.
+    public func masked(by circles: [ZoneCircle]) -> TrackLine {
+        let near = circles.filter { circle in !cutAt.contains(circle) && reaches(circle) }
+        guard !near.isEmpty else { return self }
+        var line = self
+        line.cutAt += near
+        return line
+    }
+
+    /// Whether the line's bounding box comes within `maskReachRadii` radii of the circle's rim.
+    private func reaches(_ circle: ZoneCircle) -> Bool {
+        guard let first = coordinates.first else { return false }
+        var south = first.latitude, north = first.latitude, west = first.longitude, east = first.longitude
+        for c in coordinates.dropFirst() {
+            south = min(south, c.latitude)
+            north = max(north, c.latitude)
+            west = min(west, c.longitude)
+            east = max(east, c.longitude)
+        }
+        let nearest = Coordinate(
+            latitude: min(max(circle.centre.latitude, south), north),
+            longitude: min(max(circle.centre.longitude, west), east))
+        return Geo.haversine(circle.centre, nearest) <= circle.radiusMetres * (1 + Self.maskReachRadii)
     }
 }
