@@ -28,9 +28,10 @@ extension RouteTileStore {
     /// Queues `keys` and downloads while slots are free. A `probe` asks for `probeKey` only to learn
     /// whether the hub serves tiles: unless a draw asks for the same key, its reply is not kept.
     ///
-    /// A cancelled caller (the map moved to another zoom, or went away; M3) claims nothing more: downloads it
-    /// already started run to the end in their own tasks (a cancelled request would count as a failure and back
-    /// the tile off), and the keys it queued that nothing asked for since are dropped from the queue.
+    /// A cancelled caller (the map moved to another zoom, or went away; M3) drops the keys it queued that nothing
+    /// asked for since; downloads it already started run to the end in their own tasks (a cancelled request would
+    /// count as a failure and back the tile off). It keeps draining what other draws queued as its slots free: a
+    /// newer draw that found every slot taken by it has returned and relies on it (APP-07).
     private func run(_ keys: [RouteTileKey], probe: Bool, onChange: @escaping @Sendable ([RouteTileKey]) -> Void) async {
         guard state.withLock({ $0.recoveryVerified && $0.recovery.isVerified }) else { return }
         let now = clock()
@@ -43,15 +44,18 @@ extension RouteTileStore {
         // `onChange` when its download ends, not when the whole group has.
         await withTaskGroup(of: (RouteTileKey, Bool).self) { group in
             var active = 0
+            var droppedOwn = false
             while true {
-                if !Task.isCancelled {
-                    let next = takeClaims(now: clock())
-                    if !next.dropped.isEmpty { onChange(next.dropped) }
-                    for claim in next.claims {
-                        // Its own task: a cancelled caller does not cancel a download already claimed.
-                        group.addTask { (claim.key, await Task { await self.loadOne(claim) }.value) }
-                        active += 1
-                    }
+                if !droppedOwn, Task.isCancelled {
+                    dropQueued(queued)
+                    droppedOwn = true
+                }
+                let next = takeClaims(now: clock())
+                if !next.dropped.isEmpty { onChange(next.dropped) }
+                for claim in next.claims {
+                    // Its own task: a cancelled caller does not cancel a download already claimed.
+                    group.addTask { (claim.key, await Task { await self.loadOne(claim) }.value) }
+                    active += 1
                 }
                 guard active > 0, let (key, changed) = await group.next() else { break }
                 active -= 1

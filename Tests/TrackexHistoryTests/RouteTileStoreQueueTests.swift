@@ -86,6 +86,29 @@ private func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
         #expect(keys.allSatisfy { tiles.cachedTile($0) != nil })
     }
 
+    @Test func aCancelledOwnerOfEverySlotStillDrainsANewDrawsQueue() async {
+        // APP-07: the old zoom's batch holds all four slots and is cancelled by a distant camera move; the new
+        // zoom's batch queues its keys, finds no free slot and returns. When the old downloads end, the new keys
+        // are still fetched and handed on to be drawn, without another draw.
+        let hub = HoldingTileHub()
+        let directory = TempDirectory()
+        let tiles = store(hub, directory)
+        let old = row(4)
+        let new = row(3, from: 500)
+        let drawnAgain = Mutex<[RouteTileKey]>([])
+        let stale = Task { await tiles.load(old) { changed in drawnAgain.withLock { $0 += changed } } }
+        await waitFor { await hub.open == 4 }
+        stale.cancel()
+        _ = await tiles.load(new)
+        #expect(await hub.open == 4, "the new batch found every slot taken")
+
+        await hub.releaseAll()
+        _ = await stale.value
+        await waitFor { new.allSatisfy { tiles.cachedTile($0) != nil } }
+        #expect(new.allSatisfy { tiles.cachedTile($0) != nil }, "the new zoom's keys were fetched")
+        #expect(Set(drawnAgain.withLock { $0 }).isSuperset(of: new), "and their areas drawn again")
+    }
+
     @Test func aQueuedKeyNoLongerAskedForIsDroppedAndItsAreaDrawnAgain() async {
         let hub = HoldingTileHub()
         let directory = TempDirectory()
