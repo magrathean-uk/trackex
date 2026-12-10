@@ -36,7 +36,7 @@ After you save a new zone, Trackex asks **Remove points inside this zone?** It s
 
 ## After a reinstall
 
-When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Restoring zones**, with a **Recording on hold** badge on the tab; nothing inside your zones is recorded until they are back, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add zones**, **Done adding zones**, **Start without zones** and **No zones to restore**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
+When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything inside them. Settings shows **Recording on hold** and a **Restoring zones** card, with a badge on the tab; nothing inside your zones is recorded until they are back, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add zones**, **Done adding zones** and **Start without zones**. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
 
 To erase all zones and their iCloud Keychain copy along with other app data, use [Reset Trackex](import-and-export.md#reset-trackex).
 
