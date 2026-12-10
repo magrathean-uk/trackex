@@ -13,45 +13,43 @@ Trackex
 ## Subtitle
 
 ```text
-Every place you've ever been
+Self-hosted location history
 ```
 
 ## Promotional text
 
 ```text
-Your whole location history on one map, from the streets you walk to the roads you drive, coloured by speed. Stored on a hub you run, not in our cloud.
+Your location history on one map, coloured by speed, stored on a hub you run.
 ```
 
 ## Description
 
 ```text
-Trackex turns everywhere you go into one map you can keep for life.
+An all-time map of where you have been, coloured by speed. Recording runs in the background, also with your iPhone locked.
 
-It records your location and speed in the background, even with your iPhone locked, and draws every walk, run, ride and drive on an all-time map coloured by how fast you were moving. Zoom out to see the places you have been over the years; zoom in to a single street.
-
-YOUR HISTORY, ON YOUR OWN HUB
-Trackex has no account and no cloud of ours. Your iPhone sends your route history to the Trackex hub, a small server you install on your own computer and pair by scanning a QR code. Your history lives where you choose, and we never see it.
+YOUR OWN HUB
+No account and no cloud of ours. Your iPhone sends route history to the Trackex hub, a small server you install on your own computer and pair by QR code.
 
 DAYS
-See each day's route, distance and speed. Delete a day or an area and it is deleted on your hub as well.
+Each day's route, distance and speed. Deleting a day or an area also deletes it on your hub.
 
 APPLE WATCH
-Leave your iPhone behind and the watch keeps recording, then hands its points to your iPhone.
+Records when you leave your iPhone behind, then hands its points to your iPhone.
 
 APPLE HEALTH
-Import the routes of your past workouts from Apple Health to fill in your history. Trackex only reads workout routes and never writes to Health.
+Imports the routes of past workouts. Trackex only reads workout routes and never writes to Health.
 
 GPX IMPORT
-Bring in routes from other apps and devices as GPX files.
+Routes from other apps and devices, as GPX files.
 
 ZONES
-Mark places such as home and work as zones. Points inside them are removed on your devices before anything is uploaded.
+Places such as home and work. Points inside them are removed on your devices before anything is uploaded.
 
-TRY IT FIRST
-No hub yet? Tap "Try with Sample Data" on the first screen to explore a fictional history before you set anything up.
+SAMPLE DATA
+"Try with Sample Data" on the first screen shows a fictional history without a hub.
 
 PRIVACY
-No accounts, no analytics, no advertising, no tracking. Location and Health data go only to the hub you run.
+No accounts, analytics or advertising. Location and Health data go only to the hub you run.
 
 Continued use of GPS running in the background can decrease battery life.
 ```
@@ -59,7 +57,7 @@ Continued use of GPS running in the background can decrease battery life.
 ## Keywords
 
 ```text
-location history,GPS,map,travel,route,speed,self-hosted,timeline,journey,places,tracker,trip,logger
+location history,GPS,map,travel,route,speed,self-hosted,diary,journey,places,tracker,trip,logger
 ```
 
 ## Support URL
