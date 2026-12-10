@@ -30,6 +30,9 @@ struct MapTileHoldTests {
         #expect(!model.drawsFromTiles)
         #expect(model.phase == .ready)
         #expect(model.isStale)
+        // Nothing saved is on screen: the notice says so and offers Try Again in the map, not "saved history".
+        #expect(model.staleNotice.caption == "Map could not be loaded.")
+        #expect(model.staleNotice.retry)
 
         await spy.setFailing(false)
         await model.reloadIfStale()
@@ -37,6 +40,7 @@ struct MapTileHoldTests {
         #expect(!model.drawsFromTiles)
         #expect(model.phase == .ready)
         #expect(!model.isStale)
+        #expect(!model.staleNotice.retry)
         #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
     }
 }

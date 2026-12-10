@@ -70,6 +70,7 @@ extension MapModel {
         // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the
         // notice shows and the next foreground refresh retries (APP-08). Tiles held stay held.
         if drawsFromTiles || routesHeldForTiles {
+            loadFailed = true
             phase = .ready
             contentRevision += 1
         } else {
