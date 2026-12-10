@@ -72,14 +72,14 @@ public struct GlowRenderCore: GlowRendering {
         if haloWidth > 0 {
             Self.haloLayer(in: context) {
                 for item in strokes {
-                    stroke(item, width: haloWidth, colour: item.colour,
-                           alpha: TrackexRoute.haloLayerAlpha(core: item.alpha), projection: projection, in: context)
+                    stroke(item, width: haloWidth, alpha: TrackexRoute.haloLayerAlpha(core: item.alpha),
+                           projection: projection, in: context)
                 }
             }
         }
         context.setBlendMode(.normal)
         for item in strokes {
-            stroke(item, width: style.lineWidth, colour: item.colour, alpha: item.alpha, projection: projection, in: context)
+            stroke(item, width: style.lineWidth, alpha: item.alpha, projection: projection, in: context)
         }
     }
 
@@ -144,17 +144,16 @@ public struct GlowRenderCore: GlowRendering {
     /// A line cut by a clip (APP-06) is stroked with a butt cap and with its cut circles taken out of the clip, so
     /// neither its end nor its halo lights a pixel inside a deleted area the live clip circles no longer hold.
     private func stroke(
-        _ item: Stroke, width: CGFloat, colour: CGColor, alpha: CGFloat, projection: some GlowProjection,
-        in context: CGContext
+        _ item: Stroke, width: CGFloat, alpha: CGFloat, projection: some GlowProjection, in context: CGContext
     ) {
         guard !item.cutAt.isEmpty else {
-            return stroke(item.path, width: width, colour: colour, alpha: alpha, in: context)
+            return stroke(item.path, width: width, colour: item.colour, alpha: alpha, in: context)
         }
         context.saveGState()
         defer { context.restoreGState() }
         Self.clipOut(item.cutAt, projection: projection, in: context)
         context.setLineCap(.butt)
-        stroke(item.path, width: width, colour: colour, alpha: alpha, in: context)
+        stroke(item.path, width: width, colour: item.colour, alpha: alpha, in: context)
     }
 
     private func stroke(_ path: CGPath, width: CGFloat, colour: CGColor, alpha: CGFloat, in context: CGContext) {

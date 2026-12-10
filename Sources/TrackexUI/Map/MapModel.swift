@@ -28,12 +28,6 @@ public final class MapModel {
     public internal(set) var staleCause: HistoryCacheCause?
     /// Today's read failed under the tile hold with nothing saved on screen (APP-08); cleared by the next level shown.
     public internal(set) var loadFailed = false
-    /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
-    /// map could not be loaded, never that saved history is showing (APP-08).
-    public var staleNotice: (caption: String, retry: Bool) {
-        if loadFailed { return ("Map could not be loaded.", true) }
-        return (staleCause?.mapCaption ?? "Showing saved history", false)
-    }
     /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
     public internal(set) var displayedFreshness: HistoryFreshness?

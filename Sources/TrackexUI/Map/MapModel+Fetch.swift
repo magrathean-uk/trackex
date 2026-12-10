@@ -58,6 +58,13 @@ extension MapModel {
         }
     }
 
+    /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
+    /// map could not be loaded, never that saved history is showing (APP-08).
+    public var staleNotice: (caption: String, retry: Bool) {
+        if loadFailed { return ("Map could not be loaded.", true) }
+        return (staleCause?.mapCaption ?? "Showing saved history", false)
+    }
+
     func handleFetchFailure(_ error: Error, period: TrackPeriod) {
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
