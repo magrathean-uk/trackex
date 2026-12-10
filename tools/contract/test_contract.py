@@ -303,7 +303,7 @@ class DeleteAreaTests(unittest.TestCase):
     def test_late_fixes_across_a_purged_run_break(self):
         """Issue #270: the purge keeps no circle, only the time run it removed per install, so two
         late Watch fixes outside the circle but inside that run are never joined (the tombstones lie
-        outside the pair); another install's fixes at the same times break too (one owner)."""
+        outside the pair); another install's fixes inside the run stay, since they hold no run boundary."""
         circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
         watch = lambda ts, x: dict(self.fix(ts, 0, x, 0), source="watch")
         points = [watch("2026-06-14T10:00:00Z", -300), watch("2026-06-14T10:00:10Z", -20),
@@ -317,7 +317,35 @@ class DeleteAreaTests(unittest.TestCase):
         self.assertEqual(len(ref.segments(late, tombstones)), 1)
         self.assertEqual(len(ref.segments(late, tombstones, runs)), 2)
         other = [dict(p, device_id="other") for p in late]
-        self.assertEqual(len(ref.segments(other, tombstones, runs)), 2)
+        self.assertEqual(len(ref.segments(other, tombstones, runs)), 1)
+
+    def test_a_long_purged_run_keeps_another_installs_route_inside_it(self):
+        """A phone logging for hours inside the circle leaves one hours-long run; a Watch-only route
+        of another install inside that window stays whole, since no edge reaches a run boundary."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        phone = [self.fix(f"2026-06-14T{10 + m // 60:02d}:{m % 60:02d}:00Z", 0, 0, 0) for m in range(0, 181, 5)]
+        runs = ref.purged_runs(phone, circle)
+        self.assertEqual(runs, [("d", ref.epoch_ms(phone[0]), ref.epoch_ms(phone[-1]))])
+        watch = [dict(self.fix(f"2026-06-14T11:00:{s:02d}Z", 0, 5000 + s, 0), source="watch", device_id="w")
+                 for s in range(0, 60, 10)]
+        self.assertEqual(len(ref.segments(watch, (), runs)), 1)
+
+    def test_another_installs_edge_breaks_only_across_a_run_boundary(self):
+        """An edge of another install breaks where it spans a short run, starts before it and ends
+        inside, or starts inside and ends after; one inside the run stays, while the run's own
+        install breaks there as before."""
+        run = [("d", ref.epoch_ms({"timestamp": "2026-06-14T10:00:10Z"}),
+                ref.epoch_ms({"timestamp": "2026-06-14T10:00:12Z"}))]
+        pair = lambda device, a, b: [dict(self.fix(f"2026-06-14T10:00:{a}Z", 0, -150, 0), source="watch",
+                                          device_id=device),
+                                     dict(self.fix(f"2026-06-14T10:00:{b}Z", 0, 150, 0), source="watch",
+                                          device_id=device)]
+        for case, edge, broken in [("spans", pair("w", "05", "15"), True),
+                                   ("ends-inside", pair("w", "05", "11"), True),
+                                   ("starts-inside", pair("w", "11", "15"), True),
+                                   ("inside", pair("w", "10.500", "11.500"), False),
+                                   ("own-install-inside", pair("d", "10.500", "11.500"), True)]:
+            self.assertEqual(len(ref.segments(edge, (), run)), 2 if broken else 1, case)
 
     def test_purged_runs_are_short_and_contiguous(self):
         """A run ends at the first remaining point of its source (any install) and never joins two

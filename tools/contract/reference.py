@@ -225,11 +225,15 @@ def purged_runs(points, circle):
 
 
 def purged_between(a, b, runs):
-    """Whether the edge a-b touches or spans a purged run of any install (closed intervals). The hub has one
-    owner whose phone and Watch travel together, so the time window is the private thing; runs are short, so
-    routes away from a purge are never split."""
+    """Whether a purged run breaks the edge a-b (closed intervals). The hub has one owner whose phone and Watch
+    travel together, so the time window is the private thing: an edge of the run's install breaks when it touches
+    or spans the run, and an edge of another install breaks when it holds a boundary of the run (it starts before
+    the run or ends after it). Another install's edge inside the run stays, so an hours-long run does not erase a
+    Watch route recorded elsewhere in that window."""
     lo, hi = sorted((epoch_ms(a), epoch_ms(b)))
-    return any(first <= hi and last >= lo for _, first, last in runs)
+    installs = (a.get("device_id", ""), b.get("device_id", ""))
+    return any(first <= hi and last >= lo and (device in installs or lo < first or hi > last)
+               for device, first, last in runs)
 
 
 def watch_gap_breaks(points, gaps):
@@ -342,8 +346,7 @@ def segments(day_points, deleted_keys=(), runs=()):
     (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
     a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
     `runs` holds the purged runs of earlier area deletions (`purged_runs`): two consecutive points
-    are split when their times touch or span a run of any install (issue #270), whenever
-    they arrived. Watch privacy gaps arrive as break_before (`watch_gap_breaks`).
+    are split when a run breaks their edge (`purged_between`, issue #270), whenever they arrived. Watch privacy gaps arrive as break_before (`watch_gap_breaks`).
     A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
     is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
     the place, which can lie hundreds of metres from the route)."""
