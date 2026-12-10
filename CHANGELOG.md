@@ -34,7 +34,7 @@ Hub (`trackex-hub`)
 ### Fixed
 
 - A point held back by a deletion no longer stops the other points in its batch from uploading.
-- Today's recorded points that were read before you deleted an area are clipped to it, so no line crosses the cleared area.
+- Points not yet uploaded are clipped to an area you deleted, even when they were read before the deletion, so no line crosses the cleared area.
 - A GPX file that is refused no longer uses up the 50 MB preview allowance.
 - The Days total keeps the miles unit when it is empty.
 - A late Watch fix clears every affected day on the hub, and a Watch gap is kept when the next point is on another day.
