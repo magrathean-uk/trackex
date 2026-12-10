@@ -15,11 +15,23 @@ A QR code is valid for 15 minutes, and an invitation without `--qr` (a single li
 
 If the terminal is too narrow for the QR code, `invite --qr` says so and writes nothing. Widen the window, or use `invite` without `--qr` and paste the line instead.
 
+Example, for a pipx hub:
+
+```sh
+trackex-hub invite --qr
+```
+
+The terminal draws a QR code, then prints one line. Keep both until the phone has paired:
+
+```text
+{"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}
+```
+
 ## 2. Scan it in Trackex
 
 1. Trackex shows **Pair with your hub** until it is paired.
-2. Choose **Scan** and point the camera at the QR code, or **Paste** the invitation line. **Picture** reads the QR code from a screenshot or photo instead.
-3. Trackex pairs and starts uploading.
+2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. **Pair** stays greyed out until the invitation field has something in it.
+3. Choose **Pair**. Trackex pairs and starts uploading.
 4. When iPhone asks whether Trackex may find devices on your local network, choose **Allow**. Without it the phone cannot reach a hub on your LAN.
 
 The Mac's **Pair a Phone** window closes by itself once the phone has paired.
@@ -31,15 +43,26 @@ trackex-hub devices              # list paired phones and watches
 trackex-hub revoke <device-id>   # stop one from uploading or reading
 ```
 
+`devices` prints one row per device:
+
+```text
+device_id	name	paired	expires	status
+3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b	Example iPhone	2026-01-01T09:00:00Z	2026-01-31T09:00:00Z	active
+```
+
+A phone that keeps using the hub renews its own key: it lasts 30 days from last use, and never more than 180 days from pairing.
+
 Use the same `sudo` or `docker compose exec hub` prefix as above. On a Mac, run the command inside the app ([install-mac.md](install-mac.md)).
 
 Both work while the hub runs. On a hub with recovery set up, `revoke` waits for the request in flight (up to 10 seconds), and requests that arrive during the revocation itself get a brief "history unavailable" answer that the phone retries; if the hub stays busy, run it again.
 
-Recovery (managed history) is experimental in 1.0. On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
+Recovery (managed history) is experimental in 1.0 ([issue 272](https://github.com/magrathean-uk/trackex/issues/272)). On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
 
 Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
 
 ## If pairing fails
+
+The app's messages and their fixes are in [troubleshooting.md](../guides/troubleshooting.md#pairing-fails). In short:
 
 - **Expired or already used**: make a new invitation.
 - **Cannot reach the hub**: the phone must be on the same network as the hub or connected through your VPN, and Local Network access must be on (iPhone Settings > Privacy & Security > Local Network > Trackex).

@@ -10,7 +10,7 @@ You need Docker Engine with the compose plugin (`docker compose version`), or Do
 
 This matters because, with Docker's normal bridge networking, every connection reaches the hub from Docker's internal gateway address, so the hub cannot tell a phone on your Wi-Fi from a stranger on the internet. Publishing only on a private address is what keeps it off the internet. The hub refuses to start if the address is missing, public or a wildcard (`0.0.0.0`). Never publish it as `-p 8443:8443` or on all addresses.
 
-IPv6 works too: use the host's unique local address in brackets, such as `[fd00::20]`. `127.0.0.1` or `[::1]` are accepted for a local test.
+IPv6 works too: use the host's unique local address in brackets, such as `[fd00::20]`. `127.0.0.1` or `[::1]` are accepted for a local test: Compose then publishes the port on the host's loopback only, and the hub inside the container listens on all of the container's interfaces so the published port reaches it.
 
 ## Install
 
@@ -34,7 +34,7 @@ IPv6 works too: use the host's unique local address in brackets, such as `[fd00:
    echo 'TRACKEX_PUBLISH_ADDRESS=192.168.1.20' > .env
    ```
 
-5. If you loaded the prebuilt image, start the hub with `docker compose up -d --no-build`. If you need Compose to build the image, use `docker compose up -d --build`. Check the service with `docker compose ps`.
+5. If you loaded the prebuilt image, start the hub with `docker compose up -d --no-build`. If you need Compose to build the image, use `docker compose up -d --build`. Check the service with `docker compose ps`: the `hub` service should say `running`. `docker compose exec hub trackex-hub status` prints one line of JSON with `"running":true`.
 
 6. Pair your phone ([pairing.md](pairing.md)):
 
@@ -66,3 +66,7 @@ docker compose restart hub
 ```
 
 Give the host a fixed LAN address (a DHCP reservation), because phones connect to the address they paired with. Allow the port from your LAN in the host's firewall if it has one, and never forward it on your router.
+
+## If it does not work
+
+The hub refuses to start and prints `set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address` when `.env` has no address, or says the address is not private or loopback when it is public or `0.0.0.0`. Fix `.env` and run `docker compose up -d` again. Other symptoms are in [troubleshooting.md](../guides/troubleshooting.md#the-hub-will-not-start); the commands are in [cli.md](cli.md).
