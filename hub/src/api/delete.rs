@@ -1114,15 +1114,17 @@ mod tests {
                 2
             );
             t.assert_clear(&c, &format!("{case}: after two late fixes"));
-            // The runs hold times only, and split any install's edge over the same times.
+            // The runs hold times only, and split another install's edge that spans one; an
+            // edge of another install inside a run stays.
             let other = |p: &NewPoint| NewPoint {
                 device_id: "other".into(),
                 ..p.clone()
             };
             let gaps = DeletedGaps::for_points(t.store.conn(), &late).unwrap();
             assert!(gaps.purged_between(&late[0], &late[1]), "{case}");
-            assert!(
+            assert_eq!(
                 gaps.purged_between(&other(&late[0]), &other(&late[1])),
+                case == "other-source",
                 "{case}"
             );
             let runs: Vec<(String, i64, i64)> = t
@@ -1135,6 +1137,81 @@ mod tests {
                 .map(Result::unwrap)
                 .collect();
             assert_eq!(runs, [("d".to_owned(), T0 + 10_000, T0 + 12_000)], "{case}");
+        }
+    }
+
+    /// A phone logging for hours inside the circle leaves one hours-long run; a Watch-only route
+    /// of another install recorded elsewhere inside that window stays whole, since none of its
+    /// edges reaches a boundary of the run.
+    #[test]
+    fn a_long_purged_run_keeps_another_installs_route_inside_it() {
+        let mut t = TempStore::new("purged-run-long");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for k in 0..=36 {
+            insert_point(
+                t.store.conn(),
+                &fix(Source::Phone, T0 + k * 300_000, 0, at_m(0.0, 0.0)),
+            )
+            .unwrap();
+        }
+        let watch: Vec<NewPoint> = (0..20)
+            .map(|k| NewPoint {
+                device_id: "w".into(),
+                ..fix(
+                    Source::Watch,
+                    T0 + 3_600_000 + k * 10_000,
+                    0,
+                    at_m(5_000.0 + k as f64 * 20.0, 0.0),
+                )
+            })
+            .collect();
+        for p in &watch {
+            insert_point(t.store.conn(), p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 37);
+        assert_eq!(purged_runs(&t), [("d".to_owned(), T0, T0 + 36 * 300_000)]);
+        let gaps = DeletedGaps::for_points(t.store.conn(), &watch).unwrap();
+        let shown: Vec<usize> = (0..watch.len()).collect();
+        assert_eq!(
+            crate::geo::segments::segments(&watch, &shown, &gaps).len(),
+            1
+        );
+    }
+
+    /// Another install's edge breaks only where it holds a boundary of a purged run: one that
+    /// spans a short run, starts before it and ends inside, or starts inside and ends after. One
+    /// that lies inside the run stays, while the run's own install breaks there as before.
+    #[test]
+    fn another_installs_edge_breaks_only_across_a_run_boundary() {
+        let mut t = TempStore::new("purged-run-boundary");
+        let c = circle_m(0.0, 0.0, 100.0);
+        for p in [
+            fix(Source::Phone, T0, 0, at_m(-300.0, 0.0)),
+            fix(Source::Phone, T0 + 10_000, 0, at_m(-20.0, 0.0)),
+            fix(Source::Phone, T0 + 12_000, 0, at_m(20.0, 0.0)),
+            fix(Source::Phone, T0 + 20_000, 0, at_m(300.0, 0.0)),
+        ] {
+            insert_point(t.store.conn(), &p).unwrap();
+        }
+        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
+        assert_eq!(
+            purged_runs(&t),
+            [("d".to_owned(), T0 + 10_000, T0 + 12_000)]
+        );
+        let at = |device: &str, ts: i64| NewPoint {
+            device_id: device.into(),
+            ..fix(Source::Watch, T0 + ts, 0, at_m(-150.0, 0.0))
+        };
+        for (case, device, from, to, broken) in [
+            ("spans", "w", 5_000, 15_000, true),
+            ("ends-inside", "w", 5_000, 11_000, true),
+            ("starts-inside", "w", 11_000, 15_000, true),
+            ("inside", "w", 10_500, 11_500, false),
+            ("own-install-inside", "d", 10_500, 11_500, true),
+        ] {
+            let edge = [at(device, from), at(device, to)];
+            let gaps = DeletedGaps::for_points(t.store.conn(), &edge).unwrap();
+            assert_eq!(gaps.purged_between(&edge[0], &edge[1]), broken, "{case}");
         }
     }
 

@@ -46,6 +46,9 @@ pub(super) fn model_previous_schema(database: &std::path::Path) {
         if kind == "trigger" && !expected.iter().any(|(_, n, _)| *n == name) {
             conn.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
         }
+        if kind == "index" && !expected.iter().any(|(_, n, _)| *n == name) {
+            conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
+        }
     }
     for (kind, name, _) in schema(&conn) {
         if kind == "table" && !expected.iter().any(|(_, n, _)| *n == name) {

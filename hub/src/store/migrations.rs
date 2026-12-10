@@ -24,6 +24,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0016_coarse_level_guards.sql"),
     include_str!("../../migrations/0017_purged_run_history.sql"),
     include_str!("../../migrations/0018_purged_run_split.sql"),
+    include_str!("../../migrations/0019_purged_run_by_from.sql"),
 ];
 
 /// The schema version this build writes and reads.

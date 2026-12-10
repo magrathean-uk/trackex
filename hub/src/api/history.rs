@@ -372,7 +372,7 @@ fn detail_page(
 
 /// Sets `break_before` on each point of a day detail page whose previous point of the same source
 /// on that day (on this page or an earlier one) has a tombstoned key of that source between them
-/// (DEC-060) or their times touch or span a purged run of any install (issue #270), so a client
+/// (DEC-060) or a purged run breaks their edge (issue #270, `DeletedGaps::purged_within`), so a client
 /// joining consecutive points never draws across an undone span or a purged area. One lookup of
 /// the previous point and one of the tombstones per source on the page, and one of the runs. The previous
 /// point is the one before in reply order (for one source: timestamp, then device), so a point
@@ -383,19 +383,25 @@ fn mark_deleted_gaps(
     points: &mut [NewPoint],
 ) -> Result<(), StoreError> {
     let mut ranges: Vec<(crate::store::points::Source, i64, i64)> = Vec::new();
+    let mut installs: Vec<String> = Vec::new();
     let mut before = conn.prepare_cached(
-        "SELECT max(ts_ms) FROM points WHERE day = ?1 AND source = ?2
-         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))",
+        "SELECT ts_ms, device_id FROM points WHERE day = ?1 AND source = ?2
+         AND (ts_ms < ?3 OR (ts_ms = ?3 AND device_id < ?4))
+         ORDER BY ts_ms DESC, device_id DESC LIMIT 1",
     )?;
     for p in points.iter() {
         match ranges.iter_mut().find(|r| r.0 == p.source) {
             Some(r) => r.2 = r.2.max(p.ts_ms),
             None => {
-                let prev: Option<i64> = before.query_row(
-                    rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
-                    |r| r.get(0),
-                )?;
-                ranges.push((p.source, prev.unwrap_or(p.ts_ms), p.ts_ms));
+                let prev: Option<(i64, String)> = before
+                    .query_row(
+                        rusqlite::params![date, p.source.as_str(), p.ts_ms, p.device_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?;
+                let (from, install) = prev.unwrap_or((p.ts_ms, p.device_id.clone()));
+                ranges.push((p.source, from, p.ts_ms));
+                installs.push(install);
             }
         }
     }
@@ -406,18 +412,21 @@ fn mark_deleted_gaps(
     ) {
         gaps = gaps.with_purged(conn, from, to)?;
     }
-    let mut previous: Vec<(crate::store::points::Source, i64)> = ranges
+    let mut previous: Vec<(crate::store::points::Source, i64, String)> = ranges
         .iter()
-        .map(|&(source, from, _)| (source, from))
+        .zip(installs)
+        .map(|(&(source, from, _), install)| (source, from, install))
         .collect();
     for p in points.iter_mut() {
         if let Some(prev) = previous.iter_mut().find(|r| r.0 == p.source) {
             if prev.1 < p.ts_ms
-                && (gaps.between(p.source, prev.1, p.ts_ms) || gaps.purged_within(prev.1, p.ts_ms))
+                && (gaps.between(p.source, prev.1, p.ts_ms)
+                    || gaps.purged_within([&prev.2, &p.device_id], prev.1, p.ts_ms))
             {
                 p.break_before = true;
             }
             prev.1 = p.ts_ms;
+            prev.2.clone_from(&p.device_id);
         }
     }
     Ok(())
