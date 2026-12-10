@@ -163,6 +163,7 @@ struct MapRoot: View {
             if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
             return "History could not be loaded"
         case .ready:
+            if model.loadFailed { return "Map could not be loaded" }
             let count = model.recordedDayCount
             if count == 0 { return "No recorded days" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
