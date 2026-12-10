@@ -111,6 +111,11 @@ public struct GlowMapView: UIViewRepresentable {
                 self.fitRoutesOnce(on: mapView)
                 self.updateRoutesInView(mapView)
             }
+            // A tile arriving may be the first word on what the view holds (APP-12).
+            driver.tileRenderer?.onTilesArrived = { [weak self, weak mapView] in
+                guard let self, let mapView else { return }
+                self.updateRoutesInView(mapView)
+            }
             MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             if driver.tileRenderer != nil { mapView.addOverlay(driver.tileOverlay, level: .aboveRoads) }
             mapView.addOverlay(driver.glowOverlay, level: .aboveRoads)

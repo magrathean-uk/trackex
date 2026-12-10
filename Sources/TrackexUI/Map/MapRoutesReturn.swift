@@ -29,22 +29,51 @@ extension MapOverlayDriver {
     }
 
     /// Whether any route is drawn in `rect` at `zoomScale`: true when a line the phone strokes or a segment of a
-    /// tile under it is there, false when every tile under it is in memory and empty and no line reaches it, nil
-    /// when that is not known (a tile not loaded yet, or too many tiles to look at).
+    /// tile under it is there, false when every tile under it is in memory and none of its segments is drawn in
+    /// `rect` (outside it, or under a zone; APP-12) and no line reaches it, nil when that is not known (a tile not
+    /// loaded yet, or too many tiles to look at).
     public func routesDrawn(in rect: MKMapRect, zoomScale: MKZoomScale, model: MapModel) -> Bool? {
         if !currentContent.tracks(intersecting: rect).isEmpty { return true }
         guard model.drawsFromTiles, let tiles = model.routeTiles else { return false }
         let keys = RouteTileGeometry.keys(in: rect, zoom: RouteTileGeometry.dataZoom(for: zoomScale))
         guard !keys.isEmpty else { return nil }
+        let clipCircles = model.clipCircles
         var known = true
         for key in keys {
             guard let tile = tiles.cachedTile(key) else {
                 known = false
                 continue
             }
-            if tile.segmentCount > 0 { return true }
+            if tile.segmentCount > 0, Self.drawsSegment(of: tile, in: rect, clipCircles: clipCircles) { return true }
         }
         return known ? false : nil
+    }
+
+    /// Whether a segment of `tile` reaching `rect` keeps a part outside every clip circle, as the renderer draws it.
+    static func drawsSegment(of tile: RouteTile, in rect: MKMapRect, clipCircles: [ZoneCircle]) -> Bool {
+        let path = RouteTileGeometry.path(of: tile, within: rect, padding: 0, origin: MKMapPoint(x: 0, y: 0))
+        guard !path.isEmpty else { return false }
+        guard !clipCircles.isEmpty else { return true }
+        var drawn = false
+        var start: CGPoint?
+        path.applyWithBlock { element in
+            guard !drawn else { return }
+            switch element.pointee.type {
+            case .moveToPoint:
+                start = element.pointee.points[0]
+            case .addLineToPoint:
+                let point = element.pointee.points[0]
+                if let from = start {
+                    let ends = [from, point].map { MKMapPoint(x: Double($0.x), y: Double($0.y)).coordinate }
+                        .map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
+                    if !CircleClip.outside(ends, circles: clipCircles).isEmpty { drawn = true }
+                }
+                start = point
+            default:
+                break
+            }
+        }
+        return drawn
     }
 }
 #endif

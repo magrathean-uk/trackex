@@ -194,6 +194,13 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
     /// Debounced, cancellable loading (M3).
     let scheduler: RouteTileLoadScheduler
+    /// Called on the main actor after tiles arrived, empty ones included, so the map judges again whether any
+    /// route is in view ("Show My Routes", APP-12).
+    public var onTilesArrived: (@MainActor @Sendable () -> Void)? {
+        get { tilesArrived.withLock { $0 } }
+        set { tilesArrived.withLock { $0 = newValue } }
+    }
+    private let tilesArrived = Mutex<(@MainActor @Sendable () -> Void)?>(nil)
 
     public init(overlay: RouteTileOverlay, tiles: any RouteTileProviding) {
         self.tiles = tiles
@@ -363,6 +370,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         await MapPerf.measure(.tileLoad) {
             await tiles.load(keys) { [weak self] changed in
                 guard let renderer = self else { return }
+                if !changed.isEmpty, let arrived = renderer.onTilesArrived { Task { @MainActor in arrived() } }
                 let shown = renderer.lastZoomScale.withLock { $0 }
                 let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
                 let relevant = changed.filter { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }

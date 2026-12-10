@@ -1,5 +1,6 @@
 #if os(iOS) || os(macOS)
 import MapKit
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -36,5 +37,73 @@ import TrackexCore
         model.showMyRoutes()
         #expect(model.framingRequest == 2)
     }
+
+    /// APP-12: a cached tile in view whose routes all lie outside the visible part of it draws nothing there.
+    @Test func aTileWhoseRoutesAreOffScreenCountsAsNothingDrawn() async throws {
+        let key = try #require(RouteTileKey(z: 12, x: 2048, y: 1360))
+        let pixels = Int16(RouteTileGeometry.tilePixels)
+        // One segment in the tile's left eighth; the view below is its right half.
+        let segment = RouteTileSegment(x1: 2, y1: pixels / 2, x2: pixels / 8, y2: pixels / 2)
+        let tile = RouteTile(key: key, segments: RouteTileSegment.bytes([segment]))
+        let area = RouteTileGeometry.mapRect(key)
+        let mid = MKMapPoint(x: area.minX + area.width * 0.065, y: area.midY).coordinate
+        let zone = ZoneCircle(centre: Coordinate(latitude: mid.latitude, longitude: mid.longitude), radiusMetres: 50_000)
+        func drawing(under circles: [ZoneCircle]) async -> (MapModel, MapOverlayDriver) {
+            let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []), tiles: [tile])
+            let model = MapModel(
+                history: MapStubHistory(
+                    levels: [MapSimplification.coarsest: bigHistory(days: 30, vertices: 1_000)], circles: circles),
+                zones: nil, tiles: tiles)
+            await model.load()
+            let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
+            driver.refresh(model, wantsBounds: false)
+            return (model, driver)
+        }
+        let (model, driver) = await drawing(under: [])
+        #expect(model.drawsFromTiles)
+        let right = MKMapRect(x: area.midX, y: area.minY, width: area.width / 2, height: area.height)
+        let zoomScale = MKZoomScale(RouteTileGeometry.tilePixels / area.width)
+        #expect(driver.routesDrawn(in: right, zoomScale: zoomScale, model: model) == false)
+        let left = MKMapRect(x: area.minX, y: area.minY, width: area.width / 2, height: area.height)
+        #expect(driver.routesDrawn(in: left, zoomScale: zoomScale, model: model) == true)
+        // Under a zone, the same segment is not drawn either.
+        let (zoned, zonedDriver) = await drawing(under: [zone])
+        #expect(zonedDriver.routesDrawn(in: left, zoomScale: zoomScale, model: zoned) == false)
+    }
+
+}
+
+@Suite struct MapRoutesReturnArrivalTests {
+    /// APP-12: a tile arriving tells the map to judge again whether any route is in view, even an empty one.
+    @Test func anArrivedTileAsksForTheRoutesInViewAgain() async throws {
+        let key = try #require(RouteTileKey(z: 10, x: 512, y: 340))
+        let tiles = ArrivingTiles()
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
+        renderer.show(enabled: true, clipCircles: [], revision: 1, generation: 1)
+        let asked = Mutex(0)
+        renderer.onTilesArrived = { asked.withLock { $0 += 1 } }
+        let rect = RouteTileGeometry.mapRect(key)
+        let context = try #require(CGContext(
+            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
+        await waitUntil { asked.withLock { $0 } > 0 }
+        #expect(asked.withLock { $0 } > 0)
+        renderer.stopLoading()
+    }
+}
+
+/// Every key asked for arrives empty.
+final class ArrivingTiles: RouteTileProviding, Sendable {
+    let arrived = Mutex(Set<RouteTileKey>())
+    func cachedTile(_ key: RouteTileKey) -> RouteTile? {
+        arrived.withLock { $0.contains(key) } ? RouteTile(key: key, segments: Data()) : nil
+    }
+    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
+        arrived.withLock { $0.formUnion(keys) }
+        return keys
+    }
+    func refresh() async -> RouteTileRefresh { .none }
+    func trimMemory() {}
 }
 #endif
