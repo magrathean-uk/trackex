@@ -243,6 +243,33 @@ private struct DeletingGPXPreviewer: ImportPreviewing {
         #expect(failures.messages.allSatisfy { $0.contains("together") })
     }
 
+    /// APP-13: a file the importer refuses (above the per-file limit, or not GPX) keeps no preview, so it does not
+    /// use up the combined allowance of the valid file chosen after it.
+    @Test func aRejectedFileDoesNotUseUpTheCombinedAllowance() async throws {
+        let dir = try TempDirectory()
+        func write(_ name: String, padding: Int, valid: Bool) throws -> URL {
+            let url = dir.url.appendingPathComponent(name)
+            var data = valid ? syntheticGPX([(march1, 4)]) : Data("not a gpx file".utf8)
+            data.append(Data(repeating: 0x20, count: padding))
+            try data.write(to: url)
+            return url
+        }
+        let oversized = try write("big.gpx", padding: GPXImporter.maximumFileBytes + 1_000_000, valid: true)
+        let malformed = try write("bad.gpx", padding: 24_000_000, valid: false)
+        let nearLimit = try write("ok.gpx", padding: GPXImporter.maximumFileBytes - 50_000, valid: true)
+        let store = try PhoneStore.inMemory()
+        let previews = ImportPreviews()
+        let failures = MessageBox()
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            previews.startFiles(
+                [oversized, malformed, nearLimit], sink: store.pointSink, previewer: store.pointSink,
+                failed: { failures.messages.append($0) }, finished: { _ in done.resume() })
+        }
+        #expect(previews.files.map(\.title) == ["ok.gpx"])
+        #expect(failures.messages.count == 2)
+        #expect(failures.messages.allSatisfy { !$0.contains("together") })
+    }
+
     @Test func aBusyConfirmationLeavesThePreviewInPlace() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()

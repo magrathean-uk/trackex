@@ -14,6 +14,9 @@ struct ZoneEditorView: View {
     @State var position: MapCameraPosition
     /// The point under the cross, as last converted after the camera stopped.
     @State private var mapCentre: Coordinate?
+    /// The fallback start (last recorded point or region) has answered and moved the camera, so the map no
+    /// longer shows the placeholder over 0 N 0 E.
+    @State private var fallbackResolved = false
     /// The panel's measured height, whole points, above the bottom safe area.
     @State var panelHeight: CGFloat = 0
     /// The screen as the container measured it. Nothing on this screen sizes the container, so neither the
@@ -59,9 +62,18 @@ struct ZoneEditorView: View {
     /// The camera still follows the user's location if it becomes known, and an owner who has already moved the
     /// map keeps their view.
     private func moveToFallbackStart() async {
-        guard start == nil, let fallbackStart, let view = await fallbackStart(), !position.positionedByUser else { return }
+        guard start == nil, let fallbackStart, let view = await fallbackStart() else { return }
+        // Discarded once the owner has moved the map or a zone is open: a late answer must not reframe an edit.
+        guard Self.acceptsLateFallback(
+            draftOpen: model.draft != nil, selected: model.selection != nil, movedByOwner: position.positionedByUser)
+        else { return }
         let centre = CLLocationCoordinate2D(latitude: view.centre.latitude, longitude: view.centre.longitude)
         position = .userLocation(fallback: .camera(MapCamera(centerCoordinate: centre, distance: view.distanceMetres)))
+        fallbackResolved = true
+    }
+
+    static func acceptsLateFallback(draftOpen: Bool, selected: Bool, movedByOwner: Bool) -> Bool {
+        !draftOpen && !selected && !movedByOwner
     }
 
     // Layout runs one way only (UI test run 7 hung on a loop): the container's frame sizes the panel's room,
@@ -159,14 +171,26 @@ struct ZoneEditorView: View {
 
     private static let metresPerDegreeLatitude = 111_320.0
 
-    /// "Add zone here" has a real place to use: the phone's last position, or a map the owner has moved.
-    /// Without either, the map shows an arbitrary default view and a zone there would be wrong.
+    /// "Add zone here" has a real place to use: the phone's last position, a fallback start that has answered, or a
+    /// map the owner has moved. Without any, the map shows the placeholder view and a zone there would be wrong.
     var canAddHere: Bool {
-        Self.canAddZoneHere(start: start, centre: mapCentre, movedByOwner: position.positionedByUser)
+        Self.canAddZoneHere(
+            start: start, centre: mapCentre, movedByOwner: position.positionedByUser, fallbackResolved: fallbackResolved)
     }
 
-    static func canAddZoneHere(start: Coordinate?, centre: Coordinate?, movedByOwner: Bool) -> Bool {
-        start != nil || (centre != nil && movedByOwner)
+    static func canAddZoneHere(
+        start: Coordinate?, centre: Coordinate?, movedByOwner: Bool, fallbackResolved: Bool = false
+    ) -> Bool {
+        start != nil || fallbackResolved || (centre != nil && movedByOwner)
+    }
+
+    /// Where the button opens a draft: nil until the map has a place (APP-11).
+    static func addZoneHereTarget(
+        start: Coordinate?, underCross: Coordinate?, centre: Coordinate?, movedByOwner: Bool, fallbackResolved: Bool
+    ) -> Coordinate? {
+        guard canAddZoneHere(start: start, centre: centre, movedByOwner: movedByOwner, fallbackResolved: fallbackResolved)
+        else { return nil }
+        return underCross ?? centre ?? start
     }
 
     private func coordinate(at point: CGPoint, _ proxy: MapProxy) -> Coordinate? {
@@ -174,7 +198,8 @@ struct ZoneEditorView: View {
     }
 
     /// The 36 pt "+ Add zone here" capsule in a 44 pt cell, 8 pt above the panel and the map's attribution,
-    /// while no zone is open; its position is clamped so it never goes behind the bar. It is always enabled.
+    /// while no zone is open; its position is clamped so it never goes behind the bar. It stays enabled and
+    /// discoverable, but does nothing until the map has a place (`canAddHere`).
     /// While the map has no place yet (no fix and not moved), a caption above it says to move the map first.
     @ViewBuilder
     private func addHereButton(_ proxy: MapProxy) -> some View {
@@ -194,7 +219,10 @@ struct ZoneEditorView: View {
                         .accessibilityIdentifier("zones.addHere.caption")
                 }
                 Button {
-                    guard let point = coordinate(at: crossPoint, proxy) ?? mapCentre ?? start else { return }
+                    guard let point = Self.addZoneHereTarget(
+                        start: start, underCross: coordinate(at: crossPoint, proxy), centre: mapCentre,
+                        movedByOwner: position.positionedByUser, fallbackResolved: fallbackResolved)
+                    else { return }
                     model.beginNew(at: point)
                 } label: {
                     HStack(spacing: MagraSpace.xs) {

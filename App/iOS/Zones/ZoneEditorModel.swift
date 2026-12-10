@@ -137,7 +137,9 @@ final class ZoneEditorModel {
         var zone = started
         isSaving = true
         defer { isSaving = false }
-        zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres)
+        // The 25 m floor is for new zones and explicit resizes (`setRadius` clamps); an existing zone saved
+        // earlier at 10 to 24 m keeps its radius through a rename, or its added ring would lose points (APP-05).
+        if isNewDraft { zone.circle.radiusMetres = Self.clamp(zone.circle.radiusMetres) }
         let name = zone.name.trimmingCharacters(in: .whitespacesAndNewlines)
         zone.name = name.isEmpty ? Self.defaultName(existing: zones.filter { $0.id != zone.id }) : name
         guard zone.circle.staysWithinMapLatitudes else {
