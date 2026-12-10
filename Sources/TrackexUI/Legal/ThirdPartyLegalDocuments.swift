@@ -1,5 +1,5 @@
 // Source: teslatlas-service (app/Tesatlas/Core/Legal/ThirdPartyLegalDocuments.swift), AGPL-3.0-only, adapted:
-// the Trackex licence and NOTICE join the notices and SBOM, the inventory carries licence texts and families.
+// the Trackex licence and NOTICE join the notices and SBOM, the inventory carries licence texts.
 import Foundation
 
 /// A legal text the Licences screens show. Everything is bundled and read offline: the Trackex licence and
@@ -89,13 +89,6 @@ public struct ThirdPartySoftwareComponent: Decodable, Identifiable, Hashable, Se
     public var licenceName: String {
         let names = (licenses ?? []).compactMap { $0.license?.id ?? $0.license?.name }
         return names.isEmpty ? "Licence in the bundled notices" : names.joined(separator: " OR ")
-    }
-
-    /// The SPDX identifiers in the expression, for the licence-family filter.
-    public var licenceFamilies: Set<String> {
-        let operators: Set<String> = ["AND", "OR", "WITH"]
-        let tokens = licenceName.split { $0 == " " || $0 == "(" || $0 == ")" || $0 == "/" }.map(String.init)
-        return Set(tokens.filter { !operators.contains($0.uppercased()) })
     }
 
     /// The package's own licence files, as bundled in the inventory; nil when it carries none.
@@ -233,32 +226,12 @@ public enum ThirdPartyLegalDocuments {
             })
         }
     }
-
-    /// The licence families present, for the filter chips, alphabetical.
-    public static func licenceFamilies(in components: [ThirdPartySoftwareComponent]) -> [String] {
-        Set(components.flatMap(\.licenceFamilies)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
-    /// Components matching the search text (name or licence, case and diacritic insensitive) and, when given,
-    /// one licence family. Order is kept.
-    public static func filter(
-        _ components: [ThirdPartySoftwareComponent], search: String, family: String?
-    ) -> [ThirdPartySoftwareComponent] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return components.filter { component in
-            if let family, !component.licenceFamilies.contains(family) { return false }
-            guard !query.isEmpty else { return true }
-            return component.name.localizedStandardContains(query) || component.licenceName.localizedStandardContains(query)
-        }
-    }
 }
 
-/// Trackex's own licence facts and published destinations: the Licences intro card and the About rows.
-/// The copyright line matches LICENSE and NOTICE; the pages are listed in docs/legal/app-store-urls.md.
+/// Trackex's own licence and published destinations: the Licences list and the About rows. The SPDX id matches
+/// NOTICE; the pages are listed in docs/legal/app-store-urls.md.
 public enum TrackexLegal {
-    public static let licenceTitle = "GNU Affero General Public License, version 3 only."
     public static let spdx = "AGPL-3.0-only"
-    public static let copyrightLine = "\u{00A9} 2026 Magrathean UK Ltd"
     public static let privacyURL = url("https://magrathean.uk/solutions/trackex/app/privacy/")
     public static let supportURL = url("https://magrathean.uk/solutions/trackex/app/support/")
     /// NOTICE, "Source code": the public repository that holds the app's source.

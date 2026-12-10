@@ -39,6 +39,24 @@ import Testing
         #expect(text.hasPrefix("# Trackex app third-party notices"))
     }
 
+    /// The notices page shows ThirdPartyNotices in full: every package in the inventory is listed there at its
+    /// version and licence, and its licence text is there word for word.
+    @Test func bundledNoticesCoverEveryPackageInTheInventory() throws {
+        guard case let .content(notices) = ThirdPartyLegalDocuments.load(.notices),
+              case let .content(components) = ThirdPartyLegalDocuments.loadSoftwareInventory() else {
+            Issue.record("bundled notices or inventory unavailable")
+            return
+        }
+        #expect(!components.isEmpty)
+        let words = { (string: String) in string.split { $0.isWhitespace }.joined(separator: " ") }
+        for component in components {
+            #expect(notices.contains("- \(component.name) \(component.version): \(component.licenceName)"),
+                    "\(component.name) is listed in the notices")
+            let text = try #require(component.licenceText, "\(component.name) carries its licence text")
+            #expect(words(notices).contains(words(text)), "\(component.name): its licence text is in the notices")
+        }
+    }
+
     @Test func aMissingFileIsUnavailableNotACrash() throws {
         let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
@@ -49,29 +67,6 @@ import Testing
         }
         #expect(ThirdPartyLegalDocuments.loadSoftwareInventory(bundle: bundle)
             == .unavailable(ThirdPartyLegalDocument.sbom.unavailableMessage))
-    }
-
-    private func component(_ name: String, _ licence: String) throws -> ThirdPartySoftwareComponent {
-        let json = #"{"name":"\#(name)","version":"1.0.0","licenses":[{"license":{"name":"\#(licence)"}}]}"#
-        return try JSONDecoder().decode(ThirdPartySoftwareComponent.self, from: Data(json.utf8))
-    }
-
-    @Test func familiesComeFromTheSPDXExpression() throws {
-        let dual = try component("ring", "MIT OR Apache-2.0")
-        let slash = try component("old", "MIT/Apache-2.0")
-        let isc = try component("rustls", "Apache-2.0 OR ISC OR MIT")
-        #expect(dual.licenceFamilies == ["MIT", "Apache-2.0"])
-        #expect(slash.licenceFamilies == ["MIT", "Apache-2.0"])
-        #expect(ThirdPartyLegalDocuments.licenceFamilies(in: [dual, isc]) == ["Apache-2.0", "ISC", "MIT"])
-    }
-
-    @Test func searchAndFamilyFilterCombine() throws {
-        let all = try [component("GRDB.swift", "MIT"), component("ring", "Apache-2.0 AND ISC"), component("Résumé", "ISC")]
-        #expect(ThirdPartyLegalDocuments.filter(all, search: "", family: nil).map(\.name) == ["GRDB.swift", "ring", "Résumé"])
-        #expect(ThirdPartyLegalDocuments.filter(all, search: "grdb", family: nil).map(\.name) == ["GRDB.swift"])
-        #expect(ThirdPartyLegalDocuments.filter(all, search: "resume", family: nil).map(\.name) == ["Résumé"])
-        #expect(ThirdPartyLegalDocuments.filter(all, search: " ", family: "ISC").map(\.name) == ["ring", "Résumé"])
-        #expect(ThirdPartyLegalDocuments.filter(all, search: "isc", family: "MIT").isEmpty)
     }
 
     @Test func aComponentWithoutLicenceDataSaysWhereToLook() throws {
@@ -154,7 +149,7 @@ import Testing
         #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift"])
     }
 
-    /// The About rows open the pages App Store Connect lists, and the card's copyright matches NOTICE.
+    /// The About rows open the pages App Store Connect lists, and the licence the Licences list names matches NOTICE.
     @Test func trackexLinksMatchTheLegalRecords() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let urls = try String(contentsOf: root.appendingPathComponent("docs/legal/app-store-urls.md"), encoding: .utf8)
@@ -162,8 +157,6 @@ import Testing
         #expect(urls.contains("| Support URL | \(TrackexLegal.supportURL.absoluteString) |"))
         let notice = try String(contentsOf: root.appendingPathComponent("NOTICE"), encoding: .utf8)
         #expect(notice.contains("Copyright \u{00A9} 2026 MAGRATHEAN UK LTD"))
-        #expect(TrackexLegal.copyrightLine == "\u{00A9} 2026 Magrathean UK Ltd")
-        #expect(TrackexLegal.copyrightLine.uppercased() == "\u{00A9} 2026 MAGRATHEAN UK LTD")
         #expect(notice.contains("Trackex is licensed under \(TrackexLegal.spdx)"))
         #expect(TrackexLegal.sourceCodeURL.scheme == "https")
         #expect(notice.contains(TrackexLegal.sourceCodeURL.absoluteString))
