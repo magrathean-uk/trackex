@@ -41,7 +41,7 @@ Not included: a Watch that uploads by itself, and any cloud or relay run by us.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     W["Apple Watch<br>records when the iPhone is away"] -- "points" --> P["iPhone app<br>records, keeps an outbox, draws the map"]
     P -- "HTTPS, pinned certificate" --> H["Trackex hub and its<br>SQLite database,<br>on your own computer"]
     H -- "map and days" --> P
