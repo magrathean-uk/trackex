@@ -159,7 +159,7 @@ trackex-hub status
 Prints the hub's state as one line of JSON. It takes no lock and changes nothing, so it is safe beside a running hub.
 
 ```text
-{"version":"1.0.2","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"schema_version":13,"schema_latest":13,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1}
+{"version":"1.0.2","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"schema_version":17,"schema_latest":17,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1}
 ```
 
 | Field | Meaning |
@@ -220,7 +220,7 @@ trackex-hub migrate
 Applies pending database changes. Normally you never run it: `serve` does it at start. It needs the configured address free, so it refuses while a hub runs, and it takes a snapshot first when `backup_before_upgrade` is on.
 
 ```text
-applied 1 migration(s); schema version 13
+applied 1 migration(s); schema version 17
 ```
 
 A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its history first and records the upgrade as one witnessed revision ([maintenance.md](maintenance.md#managed-schema-upgrades)).

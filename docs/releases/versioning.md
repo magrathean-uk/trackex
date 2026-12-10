@@ -6,7 +6,7 @@ The iPhone app, the Watch app and the hub share one version number of three part
 
 | Part | Where the version is set | Where you can read it |
 | --- | --- | --- |
-| iPhone and Watch apps | `MARKETING_VERSION` in `Config/Version.xcconfig` | The App Store page. Settings > About > **Build** in the app shows the build number, which is set separately (`CURRENT_PROJECT_VERSION`) |
+| iPhone and Watch apps | `MARKETING_VERSION` in `Config/Version.xcconfig` | The App Store page. Settings > About > **Version** in the app shows the version with the build number in brackets, which is set separately (`CURRENT_PROJECT_VERSION`) |
 | Hub | `version` in `hub/Cargo.toml` | `trackex-hub --version`, the `version` field of `trackex-hub status`, `RELEASE.txt` in each release, and the package file names |
 | Source | A git tag `v<version>`, for example `v1.0.0` | `git tag` in the repository |
 
