@@ -18,6 +18,7 @@ extension TrackexAppUITests {
         reset.tap()
         let confirmation = app.alerts["Reset Trackex?"]
         XCTAssertTrue(confirmation.waitForExistence(timeout: 5))
+        designShot(app, "reset-confirmation")
         confirmation.buttons["Cancel"].tap()
         XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5))
         XCTAssertTrue(reset.isHittable)

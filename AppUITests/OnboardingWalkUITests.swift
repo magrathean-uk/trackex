@@ -70,6 +70,7 @@ extension TrackexAppUITests {
                     designShot(app, "design-onboarding")
                     onboardingShot = true
                 }
+                if shots, !seen.contains(step) { designShot(app, "onboarding-step-\(step)") }
                 seen.insert(step)
                 takeOnboardingStep(app, step: step, invite: invite, typed: &typed, shots: shots)
             }
