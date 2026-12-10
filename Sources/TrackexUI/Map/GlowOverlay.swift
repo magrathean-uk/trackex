@@ -116,13 +116,22 @@ public struct GlowOverlayContent: Sendable {
                 if areas.count > Self.maxChangedAreas { return nil }
             }
         }
+        return Self.adding(gone: previous, counts: counts, to: areas, cancelled: cancelled)
+    }
+
+    /// `areas` with the bounds of the lines of `previous` left in `counts` (gone since), checking `cancelled` every
+    /// `cancellationStride` lines (APP-10); nil once cancelled or past `maxChangedAreas`.
+    private static func adding(
+        gone previous: GlowOverlayContent, counts: [Fingerprint: Int], to areas: [MKMapRect], cancelled: () -> Bool
+    ) -> [MKMapRect]? {
+        var counts = counts, areas = areas
         for (index, entry) in previous.entries.enumerated() {
-            if index % Self.cancellationStride == 0, cancelled() { return nil }
+            if index % cancellationStride == 0, cancelled() { return nil }
             let key = Fingerprint(entry)
             guard let count = counts[key], count > 0 else { continue }
             counts[key] = count - 1
             areas.append(entry.bounds)
-            if areas.count > Self.maxChangedAreas { return nil }
+            if areas.count > maxChangedAreas { return nil }
         }
         return areas
     }

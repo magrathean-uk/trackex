@@ -43,8 +43,9 @@ struct HistoryCacheCutFlagTests {
         let key = CacheKey.day(LocalDay(year: 2026, month: 5, day: 30)!)
         // The wire form is what 1.0.0 wrote for each cached point.
         let old = try JSONEncoder().encode(point(0))
-        let json = #"{"key":\#(String(decoding: try JSONEncoder().encode(key), as: UTF8.self)),"fetchedAt":0,"#
-            + #""pages":[{"requestedAt":0,"items":[\#(String(decoding: old, as: UTF8.self))]}]}"#
+        let keyText = try #require(String(bytes: try JSONEncoder().encode(key), encoding: .utf8))
+        let oldText = try #require(String(bytes: old, encoding: .utf8))
+        let json = #"{"key":\#(keyText),"fetchedAt":0,"pages":[{"requestedAt":0,"items":[\#(oldText)]}]}"#
         try json.data(using: .utf8)!.write(to: dir.appendingPathComponent(key.fileName))
         let loaded = try #require(cache.load(key, as: Point.self))
         #expect(loaded.items.count == 1)
@@ -53,7 +54,7 @@ struct HistoryCacheCutFlagTests {
 
     @Test("The wire form carries no cut flags")
     func wireForm() throws {
-        let text = String(decoding: try JSONEncoder().encode(point(0, cutBefore: true, cutAfter: true)), as: UTF8.self)
+        let text = try #require(String(bytes: try JSONEncoder().encode(point(0, cutBefore: true, cutAfter: true)), encoding: .utf8))
         #expect(!text.contains("cut"))
     }
 }
