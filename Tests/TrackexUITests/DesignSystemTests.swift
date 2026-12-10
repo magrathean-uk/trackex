@@ -92,6 +92,20 @@ import Testing
         #expect(full.secondaryDomain == full.primaryDomain)
     }
 
+    /// Speed over time at the largest text size: clock labels wider than their spacing are left out, never drawn
+    /// over each other; the first stays, then the last, then a middle one only where it clears both.
+    @Test func xLabelsThatWouldCollideAreLeftOut() {
+        let gap = TrackexSeriesCanvas.xLabelGap
+        #expect(TrackexSeriesCanvas.keptLabels([], gap: gap).isEmpty)
+        #expect(TrackexSeriesCanvas.keptLabels([0...40], gap: gap) == [0])
+        #expect(TrackexSeriesCanvas.keptLabels([0...40, 80...120, 160...200], gap: gap) == [0, 1, 2])
+        // Wide labels: the middle one touches both neighbours, the last still clears the first.
+        #expect(TrackexSeriesCanvas.keptLabels([0...110, 45...155, 90...200], gap: gap) == [0])
+        #expect(TrackexSeriesCanvas.keptLabels([0...90, 60...150, 120...210], gap: gap) == [0, 2])
+        // Two labels closer than the gap: only the first.
+        #expect(TrackexSeriesCanvas.keptLabels([0...40, 44...80], gap: gap) == [0])
+    }
+
     @MainActor @Test func viewsConstruct() {
         _ = TrackexChartLegendChip(role: .idle, text: "x", symbol: .hollow, dashed: true)
     }
