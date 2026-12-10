@@ -117,7 +117,7 @@ Everything, including policies and release records: [docs/README.md](docs/README
 Hub releases on GitHub list the SHA-256 of every file in `SHA256SUMS`, signed as `SHA256SUMS.asc` with the release key in [RELEASE_SIGNING_KEY.asc](RELEASE_SIGNING_KEY.asc). Its fingerprint is:
 
 ```text
-A43B 517A 25C5 9994 6546  39ED 9CB5 BEA1 F3D6 5EDD
+A8D0 E923 E503 293D 7497  1EFC D363 2193 7AEB BDAA
 ```
 
 ```sh

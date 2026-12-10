@@ -50,7 +50,7 @@ Check the signature first, then the checksums. You need GnuPG (`gpg`).
    ```
 
    ```text
-   A43B 517A 25C5 9994 6546  39ED 9CB5 BEA1 F3D6 5EDD
+   A8D0 E923 E503 293D 7497  1EFC D363 2193 7AEB BDAA
    ```
 
    The key belongs to György Bolyki, who publishes Trackex for MAGRATHEAN UK LTD. The same fingerprint is in [SECURITY.md](../../SECURITY.md) and [NOTICE](../../NOTICE).

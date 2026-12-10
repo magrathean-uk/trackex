@@ -34,7 +34,7 @@ Testing your own hub and your own phone, in good faith, within this policy, and 
 A release's `SHA256SUMS` is signed as `SHA256SUMS.asc` with the OpenPGP key of György Bolyki for MAGRATHEAN UK LTD:
 
 ```text
-A43B 517A 25C5 9994 6546  39ED 9CB5 BEA1 F3D6 5EDD
+A8D0 E923 E503 293D 7497  1EFC D363 2193 7AEB BDAA
 ```
 
 The public key is [RELEASE_SIGNING_KEY.asc](RELEASE_SIGNING_KEY.asc). How to check a download with it: [Verifying a release](docs/releases/verification.md). A signature that does not verify, or a release signed with another key, is a security problem: report it as above.
