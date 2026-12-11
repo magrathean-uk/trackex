@@ -39,9 +39,11 @@ extension TrackexAppUITests {
 
         app.buttons["licences.notices"].tap()
         XCTAssertTrue(app.navigationBars["Notices and attribution"].waitForExistence(timeout: 10), "the notices open")
-        let notice = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Magrathean UK Ltd"))
+        // NOTICE names the publisher in its copyright form, MAGRATHEAN UK LTD.
+        let notice = app.staticTexts.containing(NSPredicate(format: "label CONTAINS[c] %@", "Magrathean UK Ltd"))
         XCTAssertTrue(notice.firstMatch.waitForExistence(timeout: 10), "the notices show NOTICE")
         let thirdParty = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "Trackex app third-party notices"))
+        scrollLegalText(app, to: thirdParty.firstMatch)
         XCTAssertTrue(thirdParty.firstMatch.exists, "the notices show the third-party notices")
         goBack(app, from: "Notices and attribution")
 
@@ -58,5 +60,16 @@ extension TrackexAppUITests {
         designShot(app, "design-licences-grdb")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(grdb.waitForExistence(timeout: 10), "Back returns to the inventory")
+    }
+
+    /// NOTICE fills more than a screen and the reader is a lazy stack: scrolls down to `element` in half-screen
+    /// drags without momentum, since a swipe flings past a block and drops it again.
+    private func scrollLegalText(_ app: XCUIApplication, to element: XCUIElement) {
+        let text = app.descendants(matching: .any)["licences.text"].firstMatch
+        let lower = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+        let upper = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        for _ in 0..<12 where !element.waitForExistence(timeout: 1) {
+            lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
     }
 }
