@@ -119,7 +119,7 @@ extension TrackexAppUITests {
             .filter { !$0.isEmpty }
     }
 
-    /// Pixels of the route on the screen, and their centre in points: bright, saturated pixels. The map under
+    /// Pixels of the route on the screen, and a route pixel near their middle in points: bright, saturated pixels. The map under
     /// the veil is muted and dark with no points of interest, so none of its pixels is both; the route's five
     /// speed bands (`TrackexRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
     /// of the hue circle (B4 added a green and a lime), so no hue is ruled out.
@@ -139,7 +139,7 @@ extension TrackexAppUITests {
             return true
         }
         guard drawn else { return (0, .zero) }
-        var count = 0, sumX = 0, sumY = 0
+        var found: [(x: Int, y: Int)] = []
         let minX = max(0, Int(region.minX * scale)), maxX = min(width, Int(region.maxX * scale))
         let minY = max(0, Int(region.minY * scale)), maxY = min(height, Int(region.maxY * scale))
         let blocked = controls.map {
@@ -152,14 +152,17 @@ extension TrackexAppUITests {
                 let index = (y * width + x) * 4
                 let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
                 let high = max(red, green, blue), low = min(red, green, blue)
-                if high > 110, high - low > 60 {
-                    count += 1
-                    sumX += x
-                    sumY += y
-                }
+                if high > 110, high - low > 60 { found.append((x, y)) }
             }
         }
-        guard count > 0 else { return (0, .zero) }
-        return (count, CGPoint(x: CGFloat(sumX / count) / scale, y: CGFloat(sumY / count) / scale))
+        guard !found.isEmpty else { return (0, .zero) }
+        // The centre is the route pixel nearest the centroid: two strokes far apart have their centroid on bare
+        // map, and a double tap there can zoom the route off screen.
+        let meanX = found.reduce(0) { $0 + $1.x } / found.count, meanY = found.reduce(0) { $0 + $1.y } / found.count
+        let nearest = found.min { lhs, rhs in
+            (lhs.x - meanX) * (lhs.x - meanX) + (lhs.y - meanY) * (lhs.y - meanY)
+                < (rhs.x - meanX) * (rhs.x - meanX) + (rhs.y - meanY) * (rhs.y - meanY)
+        } ?? (meanX, meanY)
+        return (found.count, CGPoint(x: CGFloat(nearest.x) / scale, y: CGFloat(nearest.y) / scale))
     }
 }
