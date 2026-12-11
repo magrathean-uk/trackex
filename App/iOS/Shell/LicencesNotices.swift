@@ -59,7 +59,7 @@ enum LegalTextReader {
 
 /// The generated ThirdPartyNotices.md (scripts/generate-third-party-legal.py, `render_notices`) as the reader shows
 /// it: a title and a one-line introduction, the Components heading over a row per package ("GRDB.swift 7.9.0, MIT"),
-/// then a heading naming the packages and, for packages with several files, the file labels over each verbatim text.
+/// then a heading naming the packages and, for multiple files or a lone NOTICE or COPYRIGHT, the file labels.
 /// Markdown syntax, the generator line and the text hashes stay in the file. A file outside this format is shown
 /// exactly as written so every package and licence text remains available.
 enum ThirdPartyNoticesFormat {
@@ -91,7 +91,7 @@ enum ThirdPartyNoticesFormat {
             } else if line.hasPrefix("### Text ") {
                 let hash = String(line.dropFirst("### Text ".count))
                 guard let users = references[hash], displayed.insert(hash).inserted,
-                      let used = lines.next(), let heading = licenceHeading(used, users: users),
+                      let used = lines.next(), let heading = licenceHeading(used, id: hash, users: users),
                       let text = lines.fencedText() else {
                     return nil
                 }
@@ -172,25 +172,27 @@ enum ThirdPartyNoticesFormat {
             guard entry.hasSuffix(")"), let marker = entry.range(of: " (text ", options: .backwards),
                   marker.lowerBound > entry.startIndex else { return nil }
             let hash = String(entry[marker.upperBound...].dropLast())
-            guard !hash.isEmpty else { return nil }
-            let label = entries.count > 1 ? String(entry[..<marker.lowerBound]) : nil
+            guard hash.count == 12 else { return nil }
+            let file = String(entry[..<marker.lowerBound])
+            let isNotice = file.prefixMatch(of: #/(?i)(notice|copyright)([._-]|$)/#) != nil
+            let label = entries.count > 1 || isNotice ? file : nil
             references[hash, default: []].append(TextReference(package: package, name: name, label: label))
         }
         return "\(package), \(licence)"
     }
 
     /// A shared text still appears once, with all of its package names and applicable file labels in its heading.
-    private static func licenceHeading(_ line: String, users: [TextReference]) -> String? {
-        guard line.hasPrefix("SHA-256 "), let used = line.range(of: ". Used by: "),
-              line[used.upperBound...] == users.map(\.package).joined(separator: ", ") + "." else { return nil }
-        let singleFilePackages = users.allSatisfy { $0.label == nil }
+    private static func licenceHeading(_ line: String, id: String, users: [TextReference]) -> String? {
+        guard let match = line.wholeMatch(of: #/SHA-256 ([0-9a-fA-F]{64})\. Used by: (.+)\./#),
+              match.1.hasPrefix(id), match.2 == users.map(\.package).joined(separator: ", ") else { return nil }
+        let useSharedLicenceSuffix = users.allSatisfy { $0.label == nil }
         var names: [String] = []
         for user in users {
-            let name = singleFilePackages ? user.name : "\(user.name) \(user.label ?? "licence")"
+            let name = useSharedLicenceSuffix ? user.name : "\(user.name) \(user.label ?? "licence")"
             if !names.contains(name) { names.append(name) }
         }
         guard let last = names.last else { return nil }
         let named = names.count == 1 ? last : names.dropLast().joined(separator: ", ") + " and " + last
-        return singleFilePackages ? "\(named) licence" : named
+        return useSharedLicenceSuffix ? "\(named) licence" : named
     }
 }

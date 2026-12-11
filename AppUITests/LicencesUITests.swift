@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 /// Settings > About > Licences (B5b): three plain text rows, the Trackex licence, the notices (the third-party
@@ -82,14 +83,15 @@ extension TrackexAppUITests {
     /// named `<shots>-top`, `-middle` and `-end`.
     private func checkThirdPartyNotices(_ app: XCUIApplication, shots: String) throws {
         let inventory = try noticesInventory()
-        let title = app.staticTexts["Third-party notices"]
+        let headers = app.staticTexts.matching(NSPredicate(format: "(traits & %llu) != 0", UIAccessibilityTraits.header.rawValue))
+        let title = headers["Third-party notices"]
         // The third-party notices are the last part, so a fling cannot pass them; at the largest text size NOTICE
         // alone runs to dozens of screens.
         for _ in 0..<40 where !title.exists {
             app.swipeUp()
         }
         XCTAssertTrue(title.exists, "the notices show the third-party notices under their title")
-        XCTAssertTrue(app.staticTexts["Components"].exists)
+        XCTAssertTrue(headers["Components"].exists)
         var headingPredicates: [NSPredicate] = []
         for component in inventory.components {
             let licence = try XCTUnwrap(component.licenses.first?.license.name)
@@ -97,13 +99,15 @@ extension TrackexAppUITests {
             XCTAssertTrue(app.staticTexts[row].exists, "the third-party notices show \(row)")
             let files = try XCTUnwrap(component.properties.first { $0.name == "trackex:licence-files" }?.value)
                 .components(separatedBy: "; ")
-            let names = files.count == 1 ? [component.name] : files.map { "\(component.name) \($0)" }
+            let singleLicence = files.count == 1 && files[0].prefixMatch(of: #/(?i)(notice|copyright)([._-]|$)/#) == nil
+            let names = singleLicence ? [component.name] : files.map { "\(component.name) \($0)" }
             for name in names {
                 let escaped = NSRegularExpression.escapedPattern(for: name)
-                // Shared text headings can list the package or file label alongside others.
-                let ending = files.count == 1 ? "(?:, .*| and .*| licence)" : "(?:, .*| and .*)?"
+                // A shared heading can read "A and B licence" or "A licence and B NOTICE".
+                let following = "(?:, .*| and .*)"
+                let ending = singleLicence ? "(?: licence\(following)?|\(following))" : "\(following)?"
                 let predicate = NSPredicate(format: "label MATCHES %@", "(?:.*(?:, | and ))?\(escaped)\(ending)")
-                XCTAssertTrue(app.staticTexts.matching(predicate).firstMatch.exists, "the notices show a heading for \(name)")
+                XCTAssertTrue(headers.matching(predicate).firstMatch.exists, "the notices show a heading for \(name)")
                 headingPredicates.append(predicate)
             }
         }
@@ -111,7 +115,7 @@ extension TrackexAppUITests {
                                ("label CONTAINS %@", "SHA-256"), ("label BEGINSWITH %@", "Text ")] {
             XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: format, text)).count, 0, "no text shows \(text)")
         }
-        let headings = app.staticTexts.matching(NSCompoundPredicate(orPredicateWithSubpredicates: headingPredicates))
+        let headings = headers.matching(NSCompoundPredicate(orPredicateWithSubpredicates: headingPredicates))
         bringNearTop(app, title)
         designShot(app, "\(shots)-top")
         bringNearTop(app, headings.firstMatch)

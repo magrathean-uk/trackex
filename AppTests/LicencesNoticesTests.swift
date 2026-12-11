@@ -109,6 +109,52 @@ import TrackexUI
         expectExactFallback(document(rows: rows, texts: text("aaaaaaaaaaaa", users: "A 1", body: "MIT")))
     }
 
+    @Test func malformedHashLinesUseTheExactFile() {
+        let digest = String(repeating: "a", count: 64)
+        let line = "SHA-256 \(digest). Used by: A 1."
+        for replacement in [
+            "SHA-256 \(digest). Mirror of the upstream NOTICE. Used by: A 1.",
+            "SHA-256 \(digest.dropLast()). Used by: A 1.",
+            "SHA-256 \(digest)a. Used by: A 1.",
+            "SHA-256 \(digest.dropLast())g. Used by: A 1.",
+            "SHA-256 b\(digest.dropFirst()). Used by: A 1.",
+            "SHA-256 \(digest). Used by: B 2.",
+            "SHA-256 \(digest). Used by: A 1. Extra text."
+        ] {
+            expectExactFallback(singleFileNotices.replacingOccurrences(of: line, with: replacement))
+        }
+    }
+
+    @Test(arguments: ["aaaaaaaaaaa", "aaaaaaaaaaaaa"])
+    func textIdentifiersMustHaveTwelveDigits(_ id: String) {
+        let rows = "- A 1: MIT. Licence files: LICENSE (text \(id))."
+        expectExactFallback(document(rows: rows, texts: text(id, users: "A 1", body: "MIT")))
+    }
+
+    @Test(arguments: ["NOTICE", "Notice.txt", "COPYRIGHT", "copyright-MIT", "NOTICE_en"])
+    func aSingleNoticeOrCopyrightKeepsItsFileLabel(_ label: String) throws {
+        let markdown = singleFileNotices.replacingOccurrences(of: "LICENSE", with: label)
+        let blocks = try #require(ThirdPartyNoticesFormat.blocks(markdown))
+        #expect(blocks.suffix(2) == [.heading("A \(label)"), .exact("MIT")])
+    }
+
+    @Test(arguments: ["LICENSE", "LICENCE.md", "LICENSE-MIT", "COPYING", "UNLICENSE"])
+    func aSingleLicenceUsesThePackageName(_ label: String) throws {
+        let markdown = singleFileNotices.replacingOccurrences(of: "LICENSE", with: label)
+        let blocks = try #require(ThirdPartyNoticesFormat.blocks(markdown))
+        #expect(blocks.suffix(2) == [.heading("A licence"), .exact("MIT")])
+    }
+
+    @Test func aSharedLicenceAndNoticeKeepTheirDistinctLabels() throws {
+        let rows = """
+        - A 1: MIT. Licence files: LICENSE (text aaaaaaaaaaaa).
+        - B 2: MIT. Licence files: NOTICE (text aaaaaaaaaaaa).
+        """
+        let markdown = document(rows: rows, texts: text("aaaaaaaaaaaa", users: "A 1, B 2", body: "Shared text"))
+        let blocks = try #require(ThirdPartyNoticesFormat.blocks(markdown))
+        #expect(blocks.suffix(2) == [.heading("A licence and B NOTICE"), .exact("Shared text")])
+    }
+
     private var singleFileNotices: String {
         document(rows: "- A 1: MIT. Licence files: LICENSE (text aaaaaaaaaaaa).",
                  texts: text("aaaaaaaaaaaa", users: "A 1", body: "MIT"))
@@ -119,7 +165,8 @@ import TrackexUI
     }
 
     private func text(_ hash: String, users: String, body: String) -> String {
-        "### Text \(hash)\n\nSHA-256 \(hash). Used by: \(users).\n\n```text\n\(body)\n```\n\n"
+        let digest = hash.padding(toLength: 64, withPad: "a", startingAt: 0)
+        return "### Text \(hash)\n\nSHA-256 \(digest). Used by: \(users).\n\n```text\n\(body)\n```\n\n"
     }
 
     private func expectExactFallback(_ markdown: String, sourceLocation: SourceLocation = #_sourceLocation) {
