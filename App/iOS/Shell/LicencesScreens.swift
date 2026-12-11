@@ -106,7 +106,11 @@ private struct LegalTextScreen: View {
                     LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                         ForEach(Array(loaded.enumerated()), id: \.element.part) { index, item in
                             if index > 0 { SettingsDivider().padding(.vertical, MagraSpace.s) }
-                            section(item)
+                            // One stack per part: block offsets repeat across parts, so the
+                            // lazy stack must not flatten the parts' blocks into one list.
+                            VStack(alignment: .leading, spacing: MagraSpace.m) {
+                                section(item)
+                            }
                         }
                     }
                     .textSelection(.enabled)
