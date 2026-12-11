@@ -77,9 +77,19 @@ extension TrackexAppUITests {
 
         selectTab(app, "tab.days", "Days")
         let rows = app.buttons.matching(identifier: "days.row")
-        XCTAssertTrue(rows.element(boundBy: 0).waitForExistence(timeout: 30), "Days rows")
+        // Month rows are lazy: at the largest text size they sit below the summary and exist only once scrolled to
+        // (as in `testXDayBarAtLargestTextSize`). At other sizes the first wait covers loading on a busy host; at
+        // the largest the rows are never on the first screen, so a short wait keeps the test within its allowance.
+        let list = app.descendants(matching: .any)["days.list"].firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout: 30), "the Days list")
+        var swipes = revealRow(rows.element(boundBy: 0), in: list, firstWait: mode == .largeText ? 3 : 20)
+        XCTAssertTrue(rows.element(boundBy: 0).exists, "Days rows")
         magraShot(app, mode, "days")
         audit(app, "days", &findings)
+        // The audit re-lays the list out (its Dynamic Type check among others), which can drop the lazy row
+        // again: find it afresh right before the tap.
+        swipes += revealRow(rows.element(boundBy: 0), in: list, firstWait: 5)
+        XCTAssertTrue(rows.element(boundBy: 0).isHittable, "a Days row is on screen after the audit")
         rows.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["day.pill"].waitForExistence(timeout: 15), "a row opens its Day")
         sleep(2)
@@ -90,6 +100,12 @@ extension TrackexAppUITests {
         audit(app, "day details", &findings)
         app.buttons["day.detailsDone"].tap()
         dayBack(app).tap()
+        // Scrolling down minimises the tab bar: scroll back up until the Settings tab shows again.
+        var back = 0
+        while swipes > 0, !waitForTab(app, "tab.settings", "Settings", timeout: 2), back < 12 {
+            list.swipeDown()
+            back += 1
+        }
     }
 
     private func captureSettings(_ app: XCUIApplication, _ mode: ShotMode, _ findings: inout [String]) {
@@ -133,6 +149,23 @@ extension TrackexAppUITests {
         if back.exists { back.tap() }
         sleep(1)
         for _ in 0..<4 { app.swipeDown() }
+    }
+
+    /// Swipes `list` until `row` exists and is on screen, first down the list, then back up in case a re-layout
+    /// left it above the fold; returns the number of swipes made.
+    private func revealRow(_ row: XCUIElement, in list: XCUIElement, firstWait: TimeInterval) -> Int {
+        func shown(_ timeout: TimeInterval) -> Bool { row.waitForExistence(timeout: timeout) && row.isHittable }
+        var down = 0
+        while !shown(down == 0 ? firstWait : 2), down < 12 {
+            list.swipeUp()
+            down += 1
+        }
+        var up = 0
+        while !shown(2), up < 12 {
+            list.swipeDown()
+            up += 1
+        }
+        return down + up
     }
 
     /// Records every accessibility audit issue on the current screen without failing the test.
