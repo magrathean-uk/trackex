@@ -72,7 +72,7 @@ struct LicencesDestination: View {
         case .notices:
             LegalTextScreen(title: "Notices and attribution", parts: [
                 .init(document: .attribution, style: .exact),
-                .init(document: .notices, style: .exact)
+                .init(document: .notices, style: .notices)
             ])
         }
     }
@@ -83,14 +83,11 @@ struct LicencesDestination: View {
 /// Bundled texts read off the main actor and shown plainly, block by block in a lazy stack, selectable. Each file
 /// opens with its own title, so the parts are only separated by a hairline.
 private struct LegalTextScreen: View {
-    struct Part: Hashable {
-        let document: ThirdPartyLegalDocument
-        let style: ThirdPartyLegalTextStyle
-    }
+    typealias Part = LegalTextPart
 
     private struct Loaded: Equatable {
         let part: Part
-        let result: ThirdPartyLegalTextLoadResult
+        let result: LegalTextLoadResult
     }
 
     let title: String
@@ -128,7 +125,7 @@ private struct LegalTextScreen: View {
             guard loaded == nil else { return }
             var results: [Loaded] = []
             for part in parts {
-                let result = await ThirdPartyLegalDocuments.loadTextInBackground(part.document, style: part.style)
+                let result = await LegalTextReader.load(part)
                 results.append(Loaded(part: part, result: result))
             }
             guard !Task.isCancelled else { return }
@@ -140,11 +137,7 @@ private struct LegalTextScreen: View {
         switch item.result {
         case let .content(blocks):
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                Text(verbatim: block)
-                    .font(item.part.style == .prose ? MagraType.body : MagraType.code)
-                    .foregroundStyle(MagraColor.text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
+                LegalBlockView(block: block)
             }
         case let .unavailable(message):
             LicencesUnavailable(title: "Text unavailable", message: message) {
@@ -152,6 +145,32 @@ private struct LegalTextScreen: View {
                 attempt += 1
             }
         }
+    }
+}
+
+/// One reader block: titles and headings as headers, rows and prose in body text, exact text in monospace.
+private struct LegalBlockView: View {
+    let block: LegalBlock
+
+    var body: some View {
+        switch block {
+        case let .title(text):
+            styled(text, MagraType.section).accessibilityAddTraits(.isHeader)
+        case let .heading(text):
+            styled(text, MagraType.cardTitle).accessibilityAddTraits(.isHeader).padding(.top, MagraSpace.s)
+        case let .text(text), let .prose(text):
+            styled(text, MagraType.body)
+        case let .exact(text):
+            styled(text, MagraType.code)
+        }
+    }
+
+    private func styled(_ text: String, _ font: Font) -> some View {
+        Text(verbatim: text)
+            .font(font)
+            .foregroundStyle(MagraColor.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
