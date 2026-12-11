@@ -74,6 +74,16 @@ import TrackexWatchSync
         #expect(status(.dormant).controlTitle == "Stop")
     }
 
+    // MARK: State word
+
+    @Test func aStateTooWideForOneLineBreaksAtTheMiddleSpace() {
+        #expect(status(.idle).labelLines == ["Not", "armed"])
+        #expect(status(.full, blocked: .locationOff).labelLines == ["Location", "off"])
+        #expect(status(.full, blocked: .whileUsing).labelLines == ["Location", "limited"])
+        #expect(status(.zoneSleep).labelLines == ["In a", "zone"])
+        #expect(status(.full).labelLines == ["Tracking"], "one word stays one line")
+    }
+
     // MARK: Phone line
 
     private func phone(

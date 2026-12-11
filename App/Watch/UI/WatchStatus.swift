@@ -85,6 +85,19 @@ struct WatchStatus: Equatable {
         }
     }
 
+    /// The label broken at the space nearest its middle, for a screen too narrow for it on one line beside the
+    /// glyph ("Not" / "armed", "Location" / "off"); one line for a single word.
+    var labelLines: [String] {
+        let text = label
+        let spaces = text.indices.filter { text[$0] == " " }
+        let middle = text.count / 2
+        guard let cut = spaces.min(by: {
+            abs(text.distance(from: text.startIndex, to: $0) - middle)
+                < abs(text.distance(from: text.startIndex, to: $1) - middle)
+        }) else { return [text] }
+        return [String(text[..<cut]), String(text[text.index(after: cut)...])]
+    }
+
     /// SF Symbol whose shape carries the state, so it still reads in Wayfinder's red night mode.
     var glyph: String {
         if blocked != nil { return "location.slash" }

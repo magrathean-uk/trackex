@@ -168,6 +168,35 @@ struct SettingsTile: View {
     }
 }
 
+/// A row's tile beside its words. At the standard text sizes the tile stays centred on the row. At the
+/// accessibility sizes, where titles wrap, the row aligns on the first text baseline (as `OnboardingFactRow`) and
+/// the tile centres on the title's first line: a hidden one-line stand-in in the title's font carries that baseline.
+struct SettingsRowLine<Content: View>: View {
+    let tile: SettingsTile
+    @ViewBuilder let content: Content
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
+                Text(verbatim: " ")
+                    .font(MagraType.bodyEmphasized)
+                    .hidden()
+                    .frame(width: MagraLayout.settingsTile)
+                    .frame(minHeight: MagraLayout.settingsTile)
+                    .overlay { tile }
+                    .accessibilityHidden(true)
+                content
+            }
+        } else {
+            HStack(spacing: MagraSpace.m) {
+                tile
+                content
+            }
+        }
+    }
+}
+
 /// A destination row: tile, title, optional value and a chevron, or `arrow.up.right` for a row that leaves the app
 /// (N9). The whole row is the hit region.
 struct SettingsRow: View {
@@ -186,8 +215,7 @@ struct SettingsRow: View {
 
     var body: some View {
         Button(role: role, action: action) {
-            HStack(spacing: MagraSpace.m) {
-                SettingsTile(symbol: symbol, tint: symbolTint)
+            SettingsRowLine(tile: SettingsTile(symbol: symbol, tint: symbolTint)) {
                 SettingsRowText(title: title, titleTint: role == .destructive ? MagraColor.danger : nil) { valueText }
                 Group {
                     if external { Image(systemName: "arrow.up.right") } else { Image(magra: .chevronRight) }
@@ -234,8 +262,7 @@ struct SettingsReading: View {
     let identifier: String
 
     var body: some View {
-        HStack(spacing: MagraSpace.m) {
-            SettingsTile(symbol: symbol)
+        SettingsRowLine(tile: SettingsTile(symbol: symbol)) {
             SettingsRowText(title: title) {
                 Text(value ?? "Unavailable")
                     .font(MagraType.body.monospacedDigit())

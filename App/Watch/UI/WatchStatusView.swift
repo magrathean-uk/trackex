@@ -30,33 +30,49 @@ struct WatchStatusView: View {
     /// The glyph, word, caption and control; `fills` pushes the control to the foot of one screen.
     private func column(_ status: WatchStatus, fills: Bool) -> some View {
         VStack(spacing: 0) {
+            // The state row takes the narrower inset so a two-word state still fits beside its glyph on one
+            // line on a 42 mm watch; it is centred, so a state that fitted already does not move.
             state(status)
-            caption
-                .padding(.top, MagraSpace.s)
-            if fills {
-                Spacer(minLength: MagraSpace.s)
-            } else {
-                Color.clear.frame(height: MagraSpace.s)
+                .padding(.horizontal, MagraSpace.s)
+            Group {
+                caption
+                    .padding(.top, MagraSpace.s)
+                if fills {
+                    Spacer(minLength: MagraSpace.s)
+                } else {
+                    Color.clear.frame(height: MagraSpace.s)
+                }
+                control(for: status)
             }
-            control(for: status)
+            .padding(.horizontal, MagraSpace.m)
         }
-        .padding(.horizontal, MagraSpace.m)
     }
 
-    /// The glyph beside the word, baseline aligned 8 pt apart; the glyph above the word where they do not
-    /// fit side by side. A one-second hold opens the pilot diagnostics, also as a VoiceOver action, where
-    /// `DiagnosticsAccess` allows it (never in an App Store install).
+    /// The glyph beside the word, baseline aligned 8 pt apart, in every state. Where the word does not fit beside
+    /// the glyph on one line it breaks into two lines, still beside it ("Location" / "off" on a 42 mm watch);
+    /// only where even that does not fit (the largest text sizes) does the glyph sit above the word. A one-second
+    /// hold opens the pilot diagnostics, also as a VoiceOver action, where `DiagnosticsAccess` allows it (never in
+    /// an App Store install).
     private func state(_ status: WatchStatus) -> some View {
         let glyph = Image(systemName: status.glyph)
             .font(TrackexType.watchGlyph)
             .foregroundStyle(colour(for: status.tone))
             .accessibilityHidden(true)
+        let ink = stateColour(for: status.tone)
         let word = Text(status.label)
             .font(MagraType.section)
-            .foregroundStyle(stateColour(for: status.tone))
+            .foregroundStyle(ink)
             .fixedSize(horizontal: false, vertical: true)
         let row = ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) { glyph; word.fixedSize() }
+            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
+                glyph
+                VStack(spacing: 0) {
+                    ForEach(status.labelLines, id: \.self) { line in
+                        Text(line).font(MagraType.section).foregroundStyle(ink).fixedSize()
+                    }
+                }
+            }
             VStack(spacing: MagraSpace.xs) { glyph; word }
         }
         .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
@@ -71,6 +87,8 @@ struct WatchStatusView: View {
                 row.accessibilityElement(children: .combine)
             }
         }
+        // One label however the word is broken: "Not armed", never "Not, armed".
+        .accessibilityLabel(status.label)
         .accessibilityIdentifier("watch.state")
     }
 
