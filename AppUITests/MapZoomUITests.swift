@@ -1,9 +1,12 @@
 import XCTest
 
 /// Zooms the all-time map from city to country and back against the scratch hub that
-/// `tools/e2e/ui-test.sh` seeded; runs after `TrackexAppUITests`, which pairs the app.
-@MainActor
-final class TrackexMapZoomUITests: XCTestCase {
+/// `tools/e2e/ui-test.sh` seeded. The test pairs the app itself when no earlier test has (`launchPaired`), and
+/// it is part of `TrackexAppUITests` so that `testZResetTrackexReturnsToWelcome`, which unpairs the phone, sorts
+/// after it in every run and selection. The hub's single-use invitation cannot pair the phone again after the
+/// reset. The app's sample data cannot stand in for the hub fixture: it lies in downtown San Jose, under the
+/// map's city marker from about 4 km per point out.
+extension TrackexAppUITests {
     /// The routes stay drawn at every zoom from street to country: from the fitted map the test zooms out
     /// about one level at a time with a pinch, then back in with double taps on the drawn route, and after
     /// each step finds route-coloured pixels on the map. Every step is kept as a screenshot
@@ -12,12 +15,9 @@ final class TrackexMapZoomUITests: XCTestCase {
         executionTimeAllowance = 240
         continueAfterFailure = true
         let app = XCUIApplication()
-        // TrackexAppUITests runs first and pairs the app; the literal is `LocationSetting.uiTestArgument`.
-        app.launchArguments = ["-trackexUITestLocation", "always"]
-        app.launch()
-        let mapTab = app.buttons["tab.map"].exists ? app.buttons["tab.map"] : app.tabBars.buttons["Map"]
-        XCTAssertTrue(mapTab.waitForExistence(timeout: 30), "the tab bar shows (paired by TrackexAppUITests)")
-        mapTab.tap()
+        // Location Always also exposes the camera scale (`LocationSetting.uiTestArgument` in the app).
+        try launchPaired(app, location: "always")
+        selectTab(app, "tab.map", "Map")
         let map = app.descendants(matching: .any)["map.view"]
         XCTAssertTrue(map.waitForExistence(timeout: 30), "map view")
         // The map view itself is not offered to gestures by frame (it cannot be resolved), so the window is.
