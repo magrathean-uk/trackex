@@ -172,6 +172,8 @@ final class HubService {
         if isLoaded {
             try start(keepAwake: keepAwake)
         } else if isInstalled {
+            // As in `start`: the plist must never name a program on the DMG or a translocated copy.
+            if let problem = env.locationProblem() { throw HubError(problem) }
             try writePropertyList(keepAwake: keepAwake)
         }
     }

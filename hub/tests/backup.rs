@@ -191,6 +191,34 @@ fn prune_never_removes_the_snapshot_just_published() {
     assert!(published.exists());
 }
 
+/// An upgrade that keeps failing takes a snapshot at every start: the only one at the schema it
+/// started from stays until the upgrade succeeds, and only then does the limit apply to it.
+#[test]
+fn prune_keeps_the_only_snapshot_of_a_schema_until_the_upgrade_finishes() {
+    let dir = TempDir::new("prune-schema");
+    let snapshot = |stamp: &str, version: u32| {
+        let path = dir.0.join(format!("trackex-{stamp}.sqlite"));
+        let conn = Connection::open(&path).unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        path
+    };
+    let original = snapshot("20260101T000000Z", 1);
+    let first_retry = snapshot("20260102T000000Z", 2);
+    let second_retry = snapshot("20260103T000000Z", 2);
+    let newest = snapshot("20260104T000000Z", 2);
+
+    let removed = backup::prune(&dir.0, 3, &newest, false).unwrap();
+    assert_eq!(removed, [first_retry]);
+    // Even over the limit, only a repeated schema version goes while the upgrade is unfinished.
+    let removed = backup::prune(&dir.0, 1, &newest, false).unwrap();
+    assert_eq!(removed, [second_retry]);
+    assert!(original.exists() && newest.exists());
+
+    let removed = backup::prune(&dir.0, 1, &newest, true).unwrap();
+    assert_eq!(removed, [original]);
+    assert!(newest.exists());
+}
+
 /// F-022: the staging file and journal a killed snapshot leaves are removed by the next one, but
 /// never while another snapshot writes into the directory.
 #[cfg(unix)]

@@ -54,14 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // hub on the new binary; a stopped hub stays stopped, and a service another install
                 // runs (trackex-hub setup) is left alone.
                 let owner = service.foreignOwner()
+                var failure: Error?
                 if owner == nil && service.isInstalled && service.installedPlistIsStale {
-                    try? service.setKeepAwake(service.keepAwakeInstalled)
+                    // The refresh stops a running hub first, so a failure can leave it stopped.
+                    do { try service.setKeepAwake(service.keepAwakeInstalled) } catch { failure = error }
                 }
                 let first = HubSnapshot.gather(service)
                 DispatchQueue.main.async {
                     self.publish(first)
                     if let owner {
                         self.alert("The hub is managed elsewhere", owner)
+                    } else if let failure {
+                        self.alert("Updating the hub service failed", "\(failure)")
                     } else if !first.configExists && !first.installed {
                         self.offerSetUp()
                     }
