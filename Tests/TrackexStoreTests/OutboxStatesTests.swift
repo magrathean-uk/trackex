@@ -188,4 +188,29 @@ import TrackexCore
         #expect(try await store.outboxStatus().lastUploadAt == nil)
         #expect(try await store.operation(9_999) == nil)
     }
+
+    /// An upload that ended while the phone's date was a week ahead holds a delete for one landing window at most.
+    @Test func aLandingDeadlineFromAClockThatWasAheadIsLowered() async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let today = clock.now
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        clock.set(today.addingTimeInterval(7 * 86_400))
+        _ = try store.withCurrentBatch(batch.id) { $0 }
+        try await store.releaseHandoff(batch.id)
+        clock.set(today)
+        let delete = try await store.deleteLocally(.day(day1)).id.rawValue
+        try await store.acknowledgeEmptyBatch(batch.id)
+
+        #expect(try await store.landingDeadline(beforeDelete: delete) == today.addingTimeInterval(PhoneStore.landingWindow))
+        clock.set(today.addingTimeInterval(60))
+        #expect(try await store.landingDeadline(beforeDelete: delete) == today.addingTimeInterval(PhoneStore.landingWindow),
+                "the lowered deadline is stored and does not move")
+        clock.set(today.addingTimeInterval(PhoneStore.landingWindow))
+        #expect(try await store.landingDeadline(beforeDelete: delete) == nil)
+        try await store.markInFlight(delete)
+        #expect(try await store.acknowledgeDelete(delete, hubDeleted: 0) == nil)
+    }
 }

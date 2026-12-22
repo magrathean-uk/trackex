@@ -24,20 +24,25 @@ enum ZoneCoverage {
     ///
     /// `batch` limits the fixes looked at to one batch, whatever its state: a handoff rechecks only the batch it hands
     /// off, after clearing that batch's mark (`PhoneStore.withCurrentBatch`), through the `pending_upload_batch`
-    /// index, so draining a large backlog never scans the whole of it once per batch. The sweep over every upload not
-    /// yet handed off runs on zone writes only (round 4 medium 2).
+    /// index, so draining a large backlog never scans the whole of it once per batch. The search of every upload not
+    /// yet handed off runs on zone writes only (round 4 medium 2), by position, so it reads what lies near `circles`.
     static func withdrawUploads(inside circles: [ZoneCircle], batch: Int64? = nil, _ db: Database) throws {
         let zones = ZoneSet(circles: circles)
         guard !zones.isEmpty else { return }
         let active = ZoneSet(circles: try GRDBZoneStore.circles(db) + circles)
-        let rows = try batch.map { try Row.fetchAll(db, sql: Self.batchCandidates, arguments: [$0]) }
-            ?? Row.fetchAll(db, sql: """
-                SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
-                JOIN pending_upload u ON u.point_id = p.id
-                LEFT JOIN outbox_operation o ON o.id = u.batch_id
-                WHERE u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0)
-                """)
-        let covered = rows.filter { zones.contains(Coordinate(latitude: $0["lat"], longitude: $0["lon"])) }
+        var covered: [Row] = []
+        func collect(_ rows: RowCursor) throws {
+            while let row = try rows.next() {
+                if zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) { covered.append(row.copy()) }
+            }
+        }
+        if let batch {
+            try collect(Row.fetchCursor(db, sql: Self.batchCandidates, arguments: [batch]))
+        } else {
+            for circle in zones.circles {
+                try collect(Row.fetchCursor(db, sql: Self.unsentCandidates, arguments: PhoneStore.boundingBox(of: circle)))
+            }
+        }
         guard !covered.isEmpty else { return }
         for id in Set(covered.map { $0["id"] as Int64 }) {
             try db.execute(sql: "DELETE FROM pending_upload WHERE point_id = ?", arguments: [id])
@@ -121,6 +126,16 @@ enum ZoneCoverage {
         SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM pending_upload u
         JOIN point p ON p.id = u.point_id
         WHERE u.batch_id = ?
+        """
+
+    /// The fixes in a bounding box not yet handed to the hub. CROSS JOIN keeps `point` outermost, so SQLite searches
+    /// `point_lat_lon` instead of reading every pending row.
+    private static let unsentCandidates = """
+        SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
+        CROSS JOIN pending_upload u ON u.point_id = p.id
+        LEFT JOIN outbox_operation o ON o.id = u.batch_id
+        WHERE p.lat BETWEEN ? AND ? AND (? OR p.lon BETWEEN ? AND ?)
+          AND (u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0))
         """
 
     /// The live stream a source's next fix arrives on, for a break owed past its last stored fix.

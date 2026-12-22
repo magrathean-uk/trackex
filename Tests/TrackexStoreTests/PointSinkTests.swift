@@ -174,7 +174,8 @@ import TrackexCore
         let one = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(1), endOfStream: false)
         #expect(one.ackedSeq == 2)
         #expect(one.stored == 0)
-        #expect(one.droppedByTombstone == 3)
+        // The deletion already emptied the held batch, so only the released point of batch 1 is dropped here.
+        #expect(one.droppedByTombstone == 1)
         #expect(try store.rowCount("watch_held") == 0)
         #expect(try await store.pendingPoints().isEmpty)
     }

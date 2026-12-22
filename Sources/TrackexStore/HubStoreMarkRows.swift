@@ -27,7 +27,8 @@ extension PhoneStore {
     /// or higher count is simply kept. A different instance, or a lower count, means the hub's database is not the
     /// one that confirmed our deletions (an older copy was restored): every tombstone whose delete the hub
     /// confirmed gets a new queued delete in the outbox and points at it, so it applies again (its `confirmedAt` is
-    /// nil) until the hub confirms the new one under the new mark. Returns true when it did.
+    /// nil) until the hub confirms the new one under the new mark. A confirmed import undo is queued again itself.
+    /// Returns true when it did either.
     ///
     /// `requestedAt` is when the request that returned `mark` began. A mark going backwards is believed only when
     /// that is after the stored mark arrived, so two requests that overlapped cannot read as a restore.
@@ -100,7 +101,8 @@ extension PhoneStore {
             try db.execute(sql: "UPDATE tombstone SET operation_id = ? WHERE id = ?",
                            arguments: [db.lastInsertedRowID, row["tombstone_id"] as Int64])
         }
-        guard !confirmed.isEmpty else { return false }
+        let undos = try requeueImportUndos(.acknowledged, db)
+        guard !confirmed.isEmpty || undos else { return false }
         // Readers that cache what the tombstones hid refresh on this.
         try db.execute(sql: "UPDATE rules_revision SET value = value + 1")
         return true

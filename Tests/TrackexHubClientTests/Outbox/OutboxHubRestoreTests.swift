@@ -56,4 +56,30 @@ import TrackexStore
         #expect(await rig.hub.cutoffs == [nil])
         #expect(try await rig.store.resendCutoff(of: ticket.id.rawValue) == nil)
     }
+
+    /// The restored copy still holds an import undone since: its keys are deleted again.
+    @Test func aConfirmedImportUndoIsSentAgainAfterARestore() async throws {
+        let rig = try OutboxRig()
+        let points = outboxTrack(from: 0, count: 3).map { point in
+            var point = point
+            point.source = .gpx
+            return point
+        }
+        _ = try await rig.store.pointSink.importing(.gpx, title: "a.gpx")
+            .commit(points, origin: .gpx(routeID: "a#0"), endOfStream: true)
+        await rig.outbox.flush()
+        let copy = Array(await rig.hub.stored.values)
+        #expect(copy.count == 3)
+        try await rig.store.undoImport(try #require(try await rig.store.importRuns().first).id)
+        await rig.outbox.flush()
+        #expect(await rig.hub.stored.isEmpty)
+        try await rig.store.observeHubStore(HubStoreMark(instance: instance, deletions: 3), requestedAt: rig.clock.now)
+
+        await rig.hub.setStored(copy)
+        rig.clock.advance(60)
+        #expect(try await rig.store.observeHubStore(HubStoreMark(instance: instance, deletions: 0), requestedAt: rig.clock.now))
+        await rig.outbox.flush()
+        #expect(await rig.hub.stored.isEmpty)
+        #expect(try await rig.store.importRuns().first?.hubUndo == .done)
+    }
 }

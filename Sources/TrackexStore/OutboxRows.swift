@@ -209,6 +209,14 @@ extension PhoneStore {
             arguments: [nowMs + Int64(landingWindow * 1000)])
     }
 
+    /// No window is longer than `landingWindow`, so a later end was stored while the phone's clock was ahead. It is
+    /// lowered, or a delete and everything behind it would wait until that date.
+    static func capLandingWindows(nowMs: Int64, _ db: Database) throws {
+        let latest = nowMs + Int64(landingWindow * 1000)
+        try db.execute(
+            sql: "UPDATE outbox_operation SET landing_until_ms = ? WHERE landing_until_ms > ?", arguments: [latest, latest])
+    }
+
     /// A background task the outbox cancelled after an in-process rescue confirmed its batch: its own request may
     /// still land (`openLandingWindow`).
     public func cancelledHandoff(_ id: Int64) async throws {

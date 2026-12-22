@@ -47,6 +47,44 @@ import TrackexStore
         #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .done)
     }
 
+    /// Undone while the hub could not be reached: the undo carries no position and gets one when it is first sent.
+    @Test func anUndoMadeOfflineIsAuthorisedWhenAManagedHubReturns() async throws {
+        let rig = try OutboxRig()
+        let run = try await importRun(rig.store, gpx(from: 0, count: 3), title: "fixture.gpx")
+        await rig.outbox.flush()
+        #expect(await rig.hub.stored.count == 3)
+        await rig.hub.setRecoveryError(.unreachable)
+        try await rig.store.undoImport(run)
+        await rig.outbox.flush()
+        #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .pending)
+
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        await rig.hub.setRecovery(.managed(position))
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(await rig.hub.deletionBindings.map(\.position) == [position])
+        #expect(await rig.hub.stored.isEmpty)
+        #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .done)
+    }
+
+    /// An undo the hub refused because its history changed goes with "Send again", under a new authorisation.
+    @Test func aRefusedUndoIsSentAgainWithANewAuthorisation() async throws {
+        let rig = try OutboxRig()
+        let run = try await importRun(rig.store, gpx(from: 0, count: 3), title: "fixture.gpx")
+        await rig.outbox.flush()
+        let old = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
+        try await ImportUndoRecovery.$position.withValue(old) { _ = try await rig.store.undoImport(run) }
+        let current = HubRecoveryPosition(identity: "test-hub", generation: 3, revision: 12)
+        await rig.hub.setRecovery(.managed(current))
+        await rig.outbox.flush()
+        #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .refused("history_recovery_changed"))
+
+        _ = try await rig.outbox.sendQuarantinedAgain()
+        await rig.outbox.flush()
+        #expect(await rig.hub.deletionBindings.map(\.position) == [current])
+        #expect(await rig.hub.stored.isEmpty)
+        #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .done)
+    }
+
     @Test func aBatchInFlightIsUploadedFirstAndThenItsKeysAreDeleted() async throws {
         let rig = try OutboxRig()
         let a = gpx(from: 0, count: 6)
