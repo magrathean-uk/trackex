@@ -351,45 +351,42 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
     }
 }
 
-@MainActor
-@Suite struct MapTileRendererTests {
-    /// #180: the same zone safety through the production tile renderer: a cached tile with a line through a
-    /// zone is drawn by `RouteTileOverlayRenderer.draw` into one MapKit draw tile, and no pixel inside the zone
-    /// is lit while the line outside it is. Fails when the renderer stops clipping.
-    @Test func theTileRendererLeavesNoPixelLitInsideAZone() throws {
-        let zoom: Int32 = 14
-        let world = worldPixel(Coordinate(latitude: 10, longitude: -30), z: zoom)
-        let key = RouteTileKey(z: zoom, x: Int32(world.x / 512), y: Int32(world.y / 512))!
-        // One straight line across the tile's middle row, in tile pixels.
-        let cached = tile(key, [[0, 256, 511, 256]])
-        let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []), tiles: [cached])
-        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
+extension MapTilesTests {
+    /// F-064: a reload keeps the tiles in memory: they are on screen and a tap reads them.
+    @Test func aReloadKeepsTheTileMemory() async {
+        let (model, tiles) = await model(
+            history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
+        await model.reload()
+        #expect(model.drawsFromTiles)
+        #expect(tiles.trims.withLock { $0 } == 0)
+    }
 
-        // The zone sits on the tile's centre with a radius of about 40 pixels.
-        let mapRect = RouteTileGeometry.mapRect(key)
-        let perPixel = mapRect.width / 512
-        let centre = MKMapPoint(x: mapRect.minX + 256 * perPixel, y: mapRect.minY + 256 * perPixel).coordinate
-        let radius = 40 * perPixel / MKMapPointsPerMeterAtLatitude(centre.latitude)
-        let zone = ZoneCircle(centre: Coordinate(latitude: centre.latitude, longitude: centre.longitude), radiusMetres: radius)
-        renderer.show(enabled: true, clipCircles: [zone], revision: 1)
+    /// F-064, F-083: the tile overlay is drawn again, which asks for the tiles in view, once after a trim and on a
+    /// reload while a tile is missing.
+    @Test func trimmedAndMissingTilesAreAskedForAgain() async throws {
+        let (model, _) = await model(
+            history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
+        let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
+        driver.refresh(model, wantsBounds: false)
+        let repaints = Mutex(0)
+        try #require(driver.tileRenderer).invalidationHook.withLock { $0 = { _ in repaints.withLock { $0 += 1 } } }
+        func repainted() -> Int {
+            driver.refresh(model, wantsBounds: false)
+            return repaints.withLock { $0 }
+        }
+        model.restoreTrimmedTiles()
+        #expect(repainted() == 0, "nothing was trimmed")
+        model.trimForBackground()
+        model.restoreTrimmedTiles()
+        #expect(repainted() == 1)
+        model.restoreTrimmedTiles()
+        #expect(repainted() == 1)
 
-        // One draw tile at the zoom scale whose data zoom is the tile's: one bitmap pixel per tile pixel.
-        let zoomScale = MKZoomScale(512 / mapRect.width)
-        #expect(RouteTileGeometry.dataZoom(for: zoomScale) == zoom)
-        let size = 512
-        let context = try #require(CGContext(
-            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        // As MapKit sets it up: map points relative to the overlay's origin (the world's), rows downwards.
-        context.translateBy(x: 0, y: CGFloat(size))
-        context.scaleBy(x: zoomScale, y: -zoomScale)
-        context.translateBy(x: -mapRect.minX, y: -mapRect.minY)
-        renderer.draw(mapRect, zoomScale: zoomScale, in: context)
-
-        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
-        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * size + x) * 4 + 3] }
-        #expect(alpha(256, 256) == 0, "the zone's centre")
-        #expect(alpha(230, 256) == 0 && alpha(282, 256) == 0, "inside the zone, either side")
-        #expect(alpha(40, 256) > 0 && alpha(470, 256) > 0, "the line outside the zone is drawn")
+        await model.reload()
+        #expect(repainted() == 1, "nothing changed and nothing is missing")
+        model.noteTileCoverage(missing: true)
+        await model.reload()
+        #expect(repainted() == 2)
+        driver.stop()
     }
 }

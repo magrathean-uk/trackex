@@ -24,6 +24,22 @@ import TrackexCore
         #expect(!MapRoutesReturn.shows(visible: inside, routeBounds: history, drawnInView: nil))
     }
 
+    /// F-047: the box around the routes can be long work, so a route known to be in view answers without it.
+    @Test func theBoxIsNotAskedForWhileARouteIsInView() {
+        var asked = 0
+        func box() -> MKMapRect {
+            asked += 1
+            return history
+        }
+        let inside = MKMapRect(x: 1_100, y: 1_100, width: 50, height: 100)
+        let hidden = !MapRoutesReturn.shows(visible: inside, routeBounds: box(), drawnInView: true)
+        #expect(hidden)
+        #expect(asked == 0)
+        let shows = MapRoutesReturn.shows(visible: inside, routeBounds: box(), drawnInView: false)
+        #expect(shows)
+        #expect(asked == 1)
+    }
+
     @Test func neverWithoutHistoryOrAView() {
         let view = MKMapRect(x: 0, y: 0, width: 300, height: 600)
         #expect(!MapRoutesReturn.shows(visible: view, routeBounds: .null, drawnInView: false))

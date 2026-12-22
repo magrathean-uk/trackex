@@ -208,12 +208,14 @@ import TrackexCore
         _ = await tiles.load([keyA])
         #expect(await hub.requests.count == 1)
         // The map is told when to draw again, and that draw asks for the tile with no further refresh.
-        let due = try #require(tiles.retryDate(for: [keyA]))
+        // Asked with no keys: the tile itself is complete, so it has no retry of its own (F-204).
+        #expect(tiles.retryDate(for: [keyA]) == nil)
+        let due = try #require(tiles.retryDate(for: []))
         #expect(due == clock.now.addingTimeInterval(50))
         clock.advance(50)
         #expect(await tiles.load([keyA]) == [keyA])
         #expect(tiles.cachedTile(keyA)?.segmentCount == 4)
-        #expect(tiles.retryDate(for: [keyA]) == nil)
+        #expect(tiles.retryDate(for: []) == nil)
     }
 }
 

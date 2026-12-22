@@ -31,6 +31,10 @@ public struct GlowOverlayContent: Sendable {
     private let sortedMinX: [Double]
     private let widest: Double
     public let clipCircles: [ZoneCircle]
+    /// The box around what is drawn: the lines cut at the clip circles, so a stretch hidden by a zone or a deleted
+    /// area does not pull the fit or the return control towards it (#296); null when nothing is drawn. Worked out
+    /// once with the content, off the main actor in `prepared`: with a zone it looks at every edge.
+    public let visibleBounds: MKMapRect
     /// Changes whenever the content does, so the map view swaps content only when needed.
     public let revision: Int
 
@@ -84,6 +88,9 @@ public struct GlowOverlayContent: Sendable {
         widest = built.map(\.bounds.width).max() ?? 0
         self.clipCircles = clipCircles
         self.revision = revision
+        visibleBounds = clipCircles.isEmpty
+            ? built.reduce(MKMapRect.null) { $0.union($1.bounds) }
+            : DayRouteFraming.visibleBounds(of: built.map(\.line), clipCircles: clipCircles)
     }
 
     public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
@@ -182,13 +189,6 @@ public struct GlowOverlayContent: Sendable {
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
-    }
-
-    /// The box around what is drawn: the lines cut at the clip circles, so a stretch hidden by a zone or a deleted
-    /// area does not pull the fit or the return control towards it (#296); null when nothing is drawn.
-    public var visibleBounds: MKMapRect {
-        guard !clipCircles.isEmpty else { return bounds }
-        return DayRouteFraming.visibleBounds(of: entries.map(\.line), clipCircles: clipCircles)
     }
 
     /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit

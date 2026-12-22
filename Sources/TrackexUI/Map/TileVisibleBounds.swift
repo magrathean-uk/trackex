@@ -3,6 +3,31 @@ import MapKit
 import TrackexCore
 
 extension MapOverlayDriver {
+    /// The box of the visible tile segments and all it depends on.
+    struct TileBounds {
+        var box: MKMapRect
+        var clipCircles: [ZoneCircle]
+        var tiles: [RouteTile]
+        var visible: MKMapRect?
+    }
+
+    /// `visibleTileBounds` walked again only when the box, the circles or a covering tile changed; nothing is kept
+    /// while a covering tile is missing.
+    func visibleTileBounds(in box: MKMapRect, clipCircles: [ZoneCircle], tiles: any RouteTileProviding) -> MKMapRect? {
+        let wanted = RouteTileGeometry.coveringKeys(in: box, zoom: 10)
+        let covering = wanted.compactMap { tiles.cachedTile($0) }
+        guard !wanted.isEmpty, covering.count == wanted.count else {
+            tileBounds = nil
+            return nil
+        }
+        if let known = tileBounds, MKMapRectEqualToRect(known.box, box), known.clipCircles == clipCircles, known.tiles == covering {
+            return known.visible
+        }
+        let visible = Self.visibleTileBounds(in: box, clipCircles: clipCircles, tiles: { tiles.cachedTile($0) })
+        tileBounds = TileBounds(box: box, clipCircles: clipCircles, tiles: covering, visible: visible)
+        return visible
+    }
+
     /// Whether a clip circle reaches into `box` (its centre's nearest point is inside the radius), in map points.
     static func zoneReaches(_ box: MKMapRect, masks: [SegmentMask]) -> Bool {
         masks.contains { mask in

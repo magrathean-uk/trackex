@@ -42,6 +42,11 @@ public final class MapOverlayDriver {
     private(set) var preparationWork: Task<Prepared?, Never>?
     /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`.
     public private(set) var fitBounds: MKMapRect?
+    /// What `tileModeBounds` worked out last, kept because it is asked for after every camera move and every tile
+    /// that arrives: the box of what the phone strokes itself, by content revision, and the box of the visible tile
+    /// segments (`TileBounds`).
+    private var localBounds: (revision: Int, rect: MKMapRect)?
+    var tileBounds: TileBounds?
     /// Called on the main actor after a content swap that was prepared off it.
     public var onApplied: (@MainActor () -> Void)?
 
@@ -62,11 +67,12 @@ public final class MapOverlayDriver {
             // With tiles on, the glow overlay gets today and the pending points only, never the history.
             let days = model.locallyDrawnDays(today: MapTileMode.today())
             tileRenderer?.show(
-                enabled: tiled, clipCircles: clipCircles, revision: revision, generation: model.drawGeneration,
+                enabled: tiled, clipCircles: clipCircles, revision: revision,
+                generation: model.drawGeneration + model.tileRepaints,
                 hiddenDays: model.hubCopiesHidden(today: MapTileMode.today()))
             // The bounds only serve the one-off fit; with tiles on they come from the hub's tile summary,
             // or are walked without an index from a hub without it.
-            let tileBounds = wantsBounds && tiled ? Self.tileModeBounds(model) : nil
+            let tileBounds = wantsBounds && tiled ? tileModeBounds(model) : nil
             let nextBase = Base(generation: model.drawGeneration, level: model.displayedLevel, tiled: tiled)
             let sameBase = nextBase == base
             let previousBase = base
@@ -129,9 +135,15 @@ public final class MapOverlayDriver {
     }
 
     /// The fit with tiles on: the summary's box (with what the phone strokes itself), or the loaded days.
-    static func tileModeBounds(_ model: MapModel) -> MKMapRect {
+    func tileModeBounds(_ model: MapModel) -> MKMapRect {
         let circles = model.clipCircles
-        let local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending, clipCircles: circles)
+        let local: MKMapRect
+        if let localBounds, localBounds.revision == model.contentRevision {
+            local = localBounds.rect
+        } else {
+            local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending, clipCircles: circles)
+            localBounds = (model.contentRevision, local)
+        }
         guard let box = model.tileSummaryBounds else { return local }
         let corners = [
             MKMapPoint(CLLocationCoordinate2D(latitude: box.north, longitude: box.west)),
@@ -150,9 +162,8 @@ public final class MapOverlayDriver {
         if hidden { return local }
         // A zone that only partly covers the box would leave the hidden part in the frame: from the visible segments
         // in memory when they are all there, otherwise the box (a later "Show My Routes" finds the tiles in memory).
-        if !circles.isEmpty, zoneReaches(rect, masks: DayRouteFraming.masks(for: circles)),
-           let tiles = model.routeTiles,
-           let visible = visibleTileBounds(in: rect, clipCircles: circles, tiles: { tiles.cachedTile($0) }) {
+        if !circles.isEmpty, Self.zoneReaches(rect, masks: DayRouteFraming.masks(for: circles)),
+           let tiles = model.routeTiles, let visible = visibleTileBounds(in: rect, clipCircles: circles, tiles: tiles) {
             return visible.union(local)
         }
         return rect.union(local)

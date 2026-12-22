@@ -32,6 +32,17 @@ import TrackexCore
         #expect(await rig.history.savedDays(from: day1, to: day10) == nil)
     }
 
+    @Test func aManagedDayHoldsThePointsNotUploadedYet() async throws {
+        let rig = try Rig()
+        let points = walk(on: day2)
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        await rig.hub.setDay(day2, [.init(nil, Array(points.prefix(10)), nil, "p-1")])
+        _ = try await rig.store.pointSink.commit(Array(points.dropFirst(10)), origin: .phone, endOfStream: true)
+        let read = try await rig.history.day(day2)
+        #expect(read.origin == .hub)
+        #expect(read.value.points.map(\.timestamp) == points.map(\.timestamp))
+    }
+
     @Test func anInFlightManagedReadRestartsAfterItsGenerationChanges() async throws {
         let rig = try Rig()
         let old = HubRecoveryPosition(identity: "fixture", generation: 1, revision: 10)

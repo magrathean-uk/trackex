@@ -19,7 +19,7 @@ extension RouteTileStore {
         var lastRevalidation: Date?
         var revalidatedRevision: String?
         /// A revision that moved inside `revalidateInterval`: the tiles are marked when the interval ends, on the
-        /// next load or refresh after it, and `retryDate` tells the map when, so an idle map catches up too.
+        /// next load or refresh after it, and `retryDate` (asked with no keys) tells the map when, so an idle map catches up too.
         var deferredRevision: String?
     }
 

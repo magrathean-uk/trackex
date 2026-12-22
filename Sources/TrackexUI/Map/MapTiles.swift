@@ -85,10 +85,13 @@ extension MapModel {
         return historyIsLarge
     }
 
-    /// The level to draw from: the coarsest while tiles draw the routes or are held back (a finer whole-history
-    /// level would cost memory and main-actor time for nothing), otherwise the level the zoom asks for. Read
+    /// The level to draw from: the level the zoom asks for, except for a whole-history read while tiles draw the
+    /// routes or are held back, which stays at the coarsest (a finer one would cost memory and main-actor time for
+    /// nothing). Today alone is small and stroked over the tiles, so it follows the zoom as they do. Read
     /// again after every await that follows its use, because the tile answer can change meanwhile.
-    var wantedLevel: Int { drawsFromTiles || routesHeldForTiles ? MapSimplification.coarsest : requestedLevel }
+    var wantedLevel: Int {
+        (drawsFromTiles || routesHeldForTiles) && wantedPeriod == .all ? MapSimplification.coarsest : requestedLevel
+    }
 
     /// The period to read at `wantedLevel`: only today while tiles draw the routes or are held back and the tile
     /// summary is known (it gives the decision and the fit, and tiles give the rest); otherwise the whole history.

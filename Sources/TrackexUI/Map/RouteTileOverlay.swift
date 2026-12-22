@@ -28,11 +28,22 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         var hiddenDays: Set<LocalDay> = []
     }
 
+    /// Why a key's area is to be drawn again later.
+    private enum Wait {
+        /// The tile is partial, or failed to load with nothing to draw.
+        case missing
+        /// The tile is complete and only waits for a revalidation the store holds back.
+        case revalidation
+    }
+
     private let content = Mutex(Content())
     private let tiles: any RouteTileProviding
-    /// Keys with a partial-tile retry scheduled, so each is scheduled once.
-    private let retrying = Mutex(Set<RouteTileKey>())
-    /// The sleeping partial-tile retries, cancelled with the loads when the map goes away (APP-10); nil once
+    /// Keys with a repaint scheduled, so each is scheduled once for each reason.
+    private let waiting = Mutex<[Wait: Set<RouteTileKey>]>([:])
+    /// Keys handed to the store and not yet found drawn or failed: one load can download what another queued, so
+    /// each load that ends looks at all of them.
+    private let asked = Mutex(Set<RouteTileKey>())
+    /// The sleeping retries, cancelled with the loads when the map goes away (APP-10); nil once
     /// stopped, when no retry is scheduled any more.
     private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
     /// Test seam for a retry that has woken but has not reached the main actor yet.
@@ -230,8 +241,8 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     /// Hands `keys` to the scheduler (debounced, one batch for many draws, dropped on a zoom change); the area
     /// of each tile that changed is drawn again as soon as that tile is in. A partial tile (the hub still
-    /// warming) has its area drawn again when its retry is due, which asks for it again; the store's growing
-    /// wait sets when, and never sooner than `minimumRetryDelay`.
+    /// warming) or one that failed to load has its area drawn again when its retry is due, which asks for it
+    /// again; the store's growing wait sets when, and never sooner than `minimumRetryDelay`.
     private func request(_ keys: [RouteTileKey], drawn: [RouteTileKey]) {
         guard !keys.isEmpty || !drawn.isEmpty else { return }
         scheduler.request(keys, drawn: drawn) { [weak self] keys in await self?.load(keys) }
@@ -244,6 +255,11 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
 
     private func load(_ keys: [RouteTileKey]) async {
         let tiles = self.tiles
+        asked.withLock { asked in
+            // Keys the store dropped are never settled: a long pan must not pile them up.
+            if asked.count > RouteTileLoadScheduler.maxPending { asked = [] }
+            asked.formUnion(keys)
+        }
         await MapPerf.measure(.tileLoad) {
             await tiles.load(keys) { [weak self] changed in
                 guard let renderer = self else { return }
@@ -257,20 +273,47 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 Task { @MainActor in for area in areas { renderer.invalidate(area) } }
             }
         }
-        guard !Task.isCancelled else { return }
-        scheduleRetry(keys)
-        let missing = retrying.withLock { !$0.isEmpty }
+        guard retries.withLock({ $0 != nil }) else { return }
+        let missing = scheduleRetries()
         if let report = onTileCoverage { Task { @MainActor in report(missing) } }
     }
 
-    /// The shortest wait before a partial tile's area is drawn again, whatever its retry date says.
+    /// Sorts the keys whose loads have ended: a partial or failed tile that the zoom shown needs is missing until its
+    /// retry, a complete one at most waits for a held-back revalidation, which is not worth a notice. Returns whether
+    /// any tile the zoom needs is missing.
+    private func scheduleRetries() -> Bool {
+        let tiles = self.tiles
+        let ended = asked.withLock { $0 }.filter { tiles.cachedTile($0) != nil || tiles.retryDate(for: [$0]) != nil }
+        asked.withLock { $0.subtract(ended) }
+        let shown = lastZoomScale.withLock { $0 }
+        let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
+        let missing = ended.filter {
+            tiles.retryDate(for: [$0]) != nil && RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile)
+        }
+        let complete = ended.subtracting(missing)
+        // A tile that has come in is not missing any more, although its retry may still sleep.
+        waiting.withLock { $0[.missing, default: []].subtract(complete) }
+        scheduleRepaint(of: missing, as: .missing) { tiles.retryDate(for: $0) }
+        if let held = tiles.retryDate(for: []) {
+            scheduleRepaint(of: complete.filter { tiles.cachedTile($0) != nil }, as: .revalidation) { _ in held }
+        }
+        return waiting.withLock { $0[.missing] ?? [] }
+            .contains { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }
+    }
+
+    /// The shortest wait before a tile's area is drawn again, whatever its retry date says.
     static let minimumRetryDelay: TimeInterval = 1
 
-    private func scheduleRetry(_ keys: [RouteTileKey]) {
-        let fresh = retrying.withLock { scheduled in keys.filter { !scheduled.contains($0) } }
-        guard let due = tiles.retryDate(for: fresh) else { return }
-        let partial = fresh.filter { tiles.retryDate(for: [$0]) != nil }
-        retrying.withLock { $0.formUnion(partial) }
+    /// Draws the areas of the `keys` not already waiting for `reason` again at `date` of them.
+    private func scheduleRepaint(of keys: Set<RouteTileKey>, as reason: Wait, at date: ([RouteTileKey]) -> Date?) {
+        let fresh = Array(waiting.withLock { waiting -> Set<RouteTileKey> in
+            let fresh = keys.subtracting(waiting[reason] ?? [])
+            waiting[reason, default: []].formUnion(fresh)
+            return fresh
+        })
+        guard !fresh.isEmpty else { return }
+        // No date any more: the tile came in just now, so its area is drawn at once.
+        let due = date(fresh) ?? Date()
         let delay = max(Self.minimumRetryDelay, due.timeIntervalSinceNow + 0.05)
         let id = UUID()
         retries.withLock { retries in
@@ -278,12 +321,12 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
             retries?[id] = Task.detached(priority: .utility) { [weak self] in
                 let slept: Void? = try? await Task.sleep(for: .seconds(delay))
                 guard let self else { return }
-                self.retrying.withLock { $0.subtract(partial) }
+                self.waiting.withLock { $0[reason, default: []].subtract(fresh) }
                 guard slept != nil else {
                     self.retries.withLock { _ = $0?.removeValue(forKey: id) }
                     return
                 }
-                let areas = MapInvalidation.coalesce(partial.map(RouteTileGeometry.mapRect))
+                let areas = MapInvalidation.coalesce(fresh.map(RouteTileGeometry.mapRect))
                 if let woke = self.retryWoke.withLock({ $0 }) { await woke() }
                 // The retry leaves the registry only on the main actor, where the map is torn down: a stop that
                 // came while it waited there has emptied the registry, so nothing is repainted after it (APP-10).

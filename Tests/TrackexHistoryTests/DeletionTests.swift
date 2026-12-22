@@ -83,6 +83,22 @@ import TrackexStore
         expectDeletedDataGone(relaunched)
     }
 
+    /// A hub with managed recovery is read on its own path (`readManaged`), without the cache: what was deleted on
+    /// this phone is left out there too, before the hub has processed the deletion.
+    @Test func aManagedReadShowsNoDeletedDataBeforeTheHubConfirms() async throws {
+        let rig = try Rig()
+        await scripted(rig)
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        #expect(try await readAll(rig.history).days.value.count == 3)
+
+        rig.clock.set(noon(deletionDay))
+        _ = try await rig.store.deleteLocally(.day(day1))
+        _ = try await rig.store.deleteLocally(.area(deletedCircle))
+        let after = try await readAll(rig.history)
+        #expect(after.origins == [.hub])
+        expectDeletedDataGone(after)
+    }
+
     @Test func aResponseRequestedBeforeADeletionAndArrivingAfterItShowsNoDeletedData() async throws {
         let rig = try Rig()
         await scripted(rig)
