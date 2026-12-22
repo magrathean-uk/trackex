@@ -1113,9 +1113,10 @@ pub fn uninstall(
 }
 
 /// Refuses `--delete-data` when it would leave history behind while the config that names it goes: a
-/// database outside `targets`. A recovery-managed history is never deleted this way, wherever its
-/// roots are, as `remove-data` refuses it too. The keys are read without [`Config::load`], which
-/// refuses an old but genuine config.
+/// database outside `targets`, or one named by a relative path (an older hub accepted those), which
+/// could be a live database in `targets` that [`lock_data`] does not lock. A recovery-managed
+/// history is never deleted this way, wherever its roots are, as `remove-data` refuses it too. The
+/// keys are read without [`Config::load`], which refuses an old but genuine config.
 fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliError> {
     let text = match std::fs::read_to_string(&layout.config) {
         Ok(text) => text,
@@ -1137,11 +1138,22 @@ fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliE
         .map(Path::new)
         .or_else(|| (table.contains_key("bind") && default.exists()).then_some(default))
     {
-        let resolved = cli::resolved_database(database).unwrap_or_else(|_| database.to_path_buf());
-        if !targets.iter().any(|t| resolved.starts_with(&t.path)) {
-            let path = resolved.display().to_string();
-            reasons.push(format!("the database {path} is outside what it deletes"));
-            left.push(path);
+        if database.is_relative() {
+            // An older hub resolved it in its own working directory, which is not known here, so
+            // no lock taken here would prove that hub stopped.
+            reasons.push(format!(
+                "the database {:?} is a relative path, so it cannot tell which file a running hub \
+                 uses",
+                database.display().to_string()
+            ));
+        } else {
+            let resolved =
+                cli::resolved_database(database).unwrap_or_else(|_| database.to_path_buf());
+            if !targets.iter().any(|t| resolved.starts_with(&t.path)) {
+                let path = resolved.display().to_string();
+                reasons.push(format!("the database {path} is outside what it deletes"));
+                left.push(path);
+            }
         }
     }
     if cli::config_mentions_recovery(&text) {

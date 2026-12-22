@@ -1016,6 +1016,51 @@ fn setup_delete_data_refuses_data_kept_elsewhere() {
     }
 }
 
+/// An older hub, started by hand, accepted a relative `database`. Even when that path resolves into
+/// the data directory and a default database is there to lock as well, `--delete-data` refuses
+/// before stopping or deleting anything, so the older hub keeps its live database.
+#[test]
+#[cfg(unix)]
+fn setup_delete_data_refuses_a_relative_database_a_legacy_hub_holds() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("relative-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "synthetic default").unwrap();
+        let legacy = layout.data_dir.join("legacy.sqlite");
+        std::fs::write(&legacy, "synthetic legacy").unwrap();
+
+        // Relative to this process's directory, which parallel tests share, so it is not changed.
+        let mut relative: PathBuf = std::env::current_dir()
+            .unwrap()
+            .components()
+            .map(|_| "..")
+            .collect();
+        relative.push(legacy.strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+        assert_eq!(
+            relative.canonicalize().unwrap(),
+            legacy.canonicalize().unwrap()
+        );
+        let line = format!("database = \"{}\"", relative.display());
+        edit_config(&layout, "database", &line, "");
+        let _held = cli::lock_database(&relative).unwrap();
+        fake.take();
+
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("is a relative path"), "{error}");
+        assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+        assert!(legacy.exists(), "{os:?}: data deleted under a live hub");
+        assert!(layout.database.exists() && layout.config.exists());
+        assert!(layout.service_file.exists());
+    }
+}
+
 /// F-068: `remove-data` (the Mac app's Delete Hub and Data) knows the files setup leaves in the data
 /// folder: its lock on the config and the system unit of the sudo fallback.
 #[test]
