@@ -1,0 +1,75 @@
+import Foundation
+import Testing
+@testable import TrackexCore
+
+@Suite struct UploadBreakdownTests {
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    @Test func anEmptyPhoneQueueWithWaitingWatchBatchesExplainsTheHeadline() {
+        let breakdown = UploadBreakdown(watchBatchesWaiting: 2, outbox: OutboxStatus())
+        #expect(breakdown.watchRow.value == "2 groups waiting")
+        #expect(breakdown.phoneRow.value == "Nothing waiting")
+        let note = breakdown.watchExplanation ?? ""
+        #expect(note.contains("2 groups") && note.contains("queue on this iPhone is empty"))
+    }
+
+    @Test func anUnreadableWatchCountStaysUnknownAndAnUnreadableQueueIsNotZero() {
+        let breakdown = UploadBreakdown(watchBatchesWaiting: nil, outbox: nil)
+        #expect(breakdown.watchRow.value == "Unavailable")
+        #expect(breakdown.phoneRow.value == "Unavailable")
+        #expect(breakdown.deletionRow.value == "Unavailable")
+        #expect(breakdown.watchExplanation == nil)
+    }
+
+    @Test func aPhoneReceiptClearsTheWatchWaitWhileTheHubUploadStillWaits() {
+        let breakdown = UploadBreakdown(
+            watchBatchesWaiting: 0, outbox: OutboxStatus(pendingPoints: 40, queuedOperations: 1))
+        #expect(breakdown.watchRow.value == "Nothing waiting")
+        #expect(breakdown.watchExplanation == nil)
+        #expect(breakdown.phoneRow.value == "40 points, 1 upload")
+    }
+
+    @Test func refusedPointsAreNotCountedAsWaitingToo() {
+        let status = OutboxStatus(
+            pendingPoints: 5, queuedOperations: 2, quarantinedOperations: 1, quarantinedPoints: 3, pendingDeletions: 1)
+        let breakdown = UploadBreakdown(watchBatchesWaiting: 0, outbox: status)
+        #expect(breakdown.waitingPoints == 2)
+        #expect(breakdown.queuedUploads == 1)
+        #expect(breakdown.refusedPoints == 3)
+        #expect(breakdown.phoneRow.value == "2 points, 1 upload")
+        #expect(breakdown.deletionRow.value == "1")
+    }
+
+    @Test func aDeletionAcknowledgementIsNotAPointUpload() {
+        let deleted = OutboxStatus(lastUploadAt: nil, lastDeletionAcknowledgedAt: t0)
+        let breakdown = UploadBreakdown(watchBatchesWaiting: 0, outbox: deleted)
+        #expect(breakdown.lastPointUpload == nil)
+        #expect(breakdown.lastAcknowledgement == t0)
+        let both = UploadBreakdown(
+            watchBatchesWaiting: 0, outbox: OutboxStatus(lastUploadAt: t0, lastDeletionAcknowledgedAt: t0 + 60))
+        #expect(both.lastPointUpload == t0 && both.lastAcknowledgement == t0 + 60)
+        let upload = UploadBreakdown(watchBatchesWaiting: 0, outbox: OutboxStatus(lastUploadAt: t0))
+        #expect(upload.lastAcknowledgement == nil)
+    }
+
+    @Test func oneRetryGivesOneResultAndRequeueingAloneNeverClaimsAcceptance() {
+        #expect(SendAgainState.result(moved: 2, after: OutboxStatus(pendingPoints: 4, queuedOperations: 2)) == .queued(points: 4))
+        #expect(SendAgainState.result(moved: 2, after: OutboxStatus()) == .accepted)
+        #expect(SendAgainState.result(moved: 1, after: OutboxStatus(pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3))
+            == .refusedAgain(points: 3))
+        #expect(SendAgainState.result(moved: 0, after: OutboxStatus(quarantinedPoints: 3)) == .nothingMoved)
+        #expect(SendAgainState.result(moved: nil, after: nil) == .failed)
+        // Unknown queue after a move: queued, not accepted.
+        #expect(SendAgainState.result(moved: 1, after: nil) == .queued(points: 0))
+        let queued = SendAgainState.finished(.queued(points: 4)).message ?? ""
+        #expect(queued.contains("not confirmed") && !queued.contains("accepted"))
+        #expect(SendAgainState.sending.isSending && SendAgainState.sending.message != nil)
+        #expect(SendAgainState.finished(.failed).message?.contains("Could not") == true)
+    }
+
+    @Test func aLocalHubNeverImpliesAVPN() {
+        #expect(!UploadBreakdown.unreachableNote(hubIsLocal: true).contains("VPN"))
+        #expect(UploadBreakdown.unreachableNote(hubIsLocal: false).contains("If your hub needs a VPN"))
+        #expect(UploadBreakdown.unreachableNote(hubIsLocal: nil).contains("If your hub needs a VPN"))
+    }
+}

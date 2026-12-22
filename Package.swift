@@ -30,7 +30,7 @@ let package = Package(
         ]),
         .target(name: "TrackexTracking", dependencies: ["TrackexCore", "TrackexDiagnostics"]),
         .target(name: "TrackexHubClient", dependencies: ["TrackexCore", "TrackexStore"]),
-        .target(name: "TrackexHistory", dependencies: ["TrackexCore", "TrackexStore", "TrackexHubClient"]),
+        .target(name: "TrackexHistory", dependencies: ["TrackexCore", "TrackexStore"]),
         .target(name: "TrackexImport", dependencies: [
             "TrackexCore", "TrackexStore", .product(name: "CoreGPX", package: "CoreGPX")
         ]),
@@ -46,7 +46,8 @@ let package = Package(
         .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
         .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),
         .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory", "TrackexImport"]),
-        .testTarget(name: "TrackexImportTests", dependencies: ["TrackexImport"]),
+        // GPX tests read synthetic files relative to #filePath.
+        .testTarget(name: "TrackexImportTests", dependencies: ["TrackexImport"], exclude: ["Fixtures/gpx"]),
         .testTarget(name: "TrackexUITests", dependencies: ["TrackexUI"]),
         .testTarget(name: "TrackexE2ETests", dependencies: ["TrackexE2E", "TrackexCore"]),
         // v1.1 map-at-scale benchmark, phone side: skipped unless TRACKEX_V11_DIR is set (scripts/bench-v11-phone.sh).

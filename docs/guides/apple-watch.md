@@ -28,7 +28,7 @@ One state word, a glyph, two caption lines and one button.
 
 | Word | Meaning | Button |
 | --- | --- | --- |
-| **Not armed** | Tracking is off | **Turn On Tracking** |
+| **Tracking off** | Tracking is off | **Turn On Tracking** |
 | **Armed** | Waiting. The phone is with you, or silent while you are still | **Stop** |
 | **Tracking** | The Watch is recording | **Stop** |
 | **In a zone** | Inside a zone: resting | **Stop** |

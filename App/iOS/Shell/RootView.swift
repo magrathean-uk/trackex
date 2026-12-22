@@ -48,6 +48,8 @@ private struct MainTabs: View {
     @State private var historyFreshness: HistoryFreshness?
     @State private var settingsPath: [SettingsPage] = []
     @State private var headerRequest = 0
+    /// The height of the Pair card over the map, which the map's controls sit above (#298).
+    @State private var pairCardInset: CGFloat = 0
     /// Read when the tabs are made, so the first frame already knows whether tracking is stopped.
     @State private var location: LocationSetting? = PermissionRequester.currentLocationSetting()
     @Environment(\.scenePhase) private var scenePhase
@@ -94,7 +96,8 @@ private struct MainTabs: View {
                             notificationsAllowed: model.notificationAnswer != .refused,
                             recordingHeld: recordingHeld))
                         .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
-                        .overlay(alignment: .bottom) { MapPairCard(model: model) }
+                        .environment(\.mapPairCardInset, pairCardInset)
+                        .overlay(alignment: .bottom) { MapPairCard(model: model) { pairCardInset = $0 } }
                 }
             }
             .accessibilityIdentifier("tab.map")

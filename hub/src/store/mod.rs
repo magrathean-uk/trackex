@@ -167,6 +167,20 @@ fn owe_truncate(conn: &Connection, owed: bool) {
     }
 }
 
+/// A stop after a delete commits can lose the in-memory retry, even before the first
+/// checkpoint. At service start conservatively schedule any surviving WAL for the normal
+/// nonblocking retry. The managed worker still needs admission to run the checkpoint.
+pub(crate) fn resume_wal_cleanup(conn: &Connection) {
+    let Some(path) = conn.path().filter(|p| !p.is_empty()) else {
+        return;
+    };
+    match std::fs::metadata(format!("{path}-wal")) {
+        Ok(meta) if meta.len() == 0 => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => owe_truncate(conn, true),
+    }
+}
+
 /// True when a truncate of `conn`'s WAL is owed.
 pub fn truncate_owed(conn: &Connection) -> bool {
     conn.path().is_some_and(|path| {
@@ -198,7 +212,7 @@ pub fn retry_owed_truncate(conn: &Connection) -> bool {
         owe_truncate(conn, false);
         let _ = writeln!(
             std::io::stderr(),
-            "trackex-hub: cleared deleted history from the write-ahead log"
+            "trackex-hub: truncated the write-ahead log"
         );
     }
     cleared
@@ -386,5 +400,77 @@ mod wal_tests {
         assert!(retry_owed_truncate(store.conn()));
         assert!(!truncate_owed(store.conn()));
         assert!(!db.carvable(&needle), "the deleted row is still in the WAL");
+    }
+
+    #[tokio::test]
+    async fn store_wal_truncate_recovers_after_writer_exit_with_pinned_reader() {
+        const CHILD: &str = "TRACKEX_TEST_WAL_WRITER";
+        if let Some(path) = std::env::var_os(CHILD) {
+            let writer = Store::open(Path::new(&path)).unwrap();
+            assert_eq!(
+                writer
+                    .conn()
+                    .execute("DELETE FROM synthetic_marker", [])
+                    .unwrap(),
+                1
+            );
+            // Exit immediately after commit, without destructors or a checkpoint.
+            std::process::exit(42);
+        }
+
+        let db = Db::new("restart-owed");
+        let path = db.0.join("hub.sqlite");
+        let store = Store::open(&path).unwrap();
+        let marker = b"synthetic-wal-restart-marker";
+        store
+            .conn()
+            .execute_batch("CREATE TABLE synthetic_marker (value BLOB)")
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO synthetic_marker VALUES (?1)",
+                [marker.as_slice()],
+            )
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT count(*) FROM synthetic_marker;")
+            .unwrap();
+        drop(store);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("store_wal_truncate_recovers_after_writer_exit_with_pinned_reader")
+            .env(CHILD, &path)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(42));
+        assert!(db.carvable(marker));
+        assert!(!truncate_owed(&reader));
+        let state = crate::api::ApiState::with_clock(path, std::sync::Arc::new(|| 0));
+        state.scrub_in_background();
+        // The scrub records the debt once it has looked at the file; the process has no event for that, so
+        // poll for it. The bound only turns a lost event into a clear failure: a loaded machine is slow to
+        // start the background work, and that is not what this test is about.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !truncate_owed(&reader) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            truncate_owed(&reader),
+            "the background scrub never recorded the owed truncate within 60 s"
+        );
+        state.with_store(|_| Ok(())).await.unwrap();
+        assert!(truncate_owed(&reader));
+        reader.execute_batch("COMMIT").unwrap();
+        state.with_store(|_| Ok(())).await.unwrap();
+        assert!(!truncate_owed(&reader));
+        assert!(!db.carvable(marker));
+        assert_eq!(
+            reader
+                .query_row("SELECT count(*) FROM synthetic_marker", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 }

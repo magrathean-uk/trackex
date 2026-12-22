@@ -22,7 +22,7 @@ final class WatchTracker {
 
     @ObservationIgnored var log: JSONLinesDiagnosticsLog
     @ObservationIgnored var eraseTask: (UUID, Task<WatchErase.Receipt?, Never>)?
-    @ObservationIgnored var eraseCheckpoint = WatchEraseCheckpoint.load()
+    @ObservationIgnored var eraseCheckpoint: WatchEraseCheckpoint?
     var erasing = false
     @ObservationIgnored let location = WatchLocation()
     @ObservationIgnored let motion = WatchMotionMonitor()
@@ -64,6 +64,9 @@ final class WatchTracker {
     /// Every fix arrives here; only the screens' own fields are observed. Cleared when the location session
     /// stops, so it is where the watch is while a session runs (a still watch gets no new fixes).
     @ObservationIgnored var lastFix: WatchFix?
+    /// Told how many batches the phone's acknowledgement deleted, when that is more than none: the one source
+    /// of the status screen's handover time.
+    @ObservationIgnored var onReceipt: (@MainActor (Int) -> Void)?
 
     var logExportStatus: String?
 
@@ -113,7 +116,7 @@ final class WatchTracker {
     /// Once per process, from `applicationDidFinishLaunching` (foreground and background launches alike), so
     /// the first run after a restart sets `needs-re-arm` without the app being opened.
     func start() {
-        guard !started else { return }
+        guard !started, prepareForLaunch() else { return }
         started = true
         wireCallbacks()
         if let request = eraseCheckpoint?.pending {
@@ -148,6 +151,11 @@ final class WatchTracker {
         if policy.isTakeoverPending, presenceTimer == nil {
             unsentPing = policy.activePing
             startPresenceTimer()
+        }
+        // An older build may have posted an unscoped alert, or counted a recording check.
+        if policy.state == .needsReArm, snapshot.reArm.notificationID == nil {
+            snapshot.reArm.begin()
+            save()
         }
         postOwedReArmNotification()
         noteDeadManAtLaunch()
@@ -213,7 +221,10 @@ final class WatchTracker {
 
     private func wireCallbacks() {
         notifications.install()
-        notifications.onReArmTapped = { [weak self] in self?.reArmTapped() }
+        notifications.onReArmTapped = { [weak self] episodeID in
+            guard let self, self.snapshot.reArm.notificationID == episodeID, self.policy.state == .needsReArm else { return }
+            self.reArmTapped()
+        }
         motion.onMoving = { [weak self] in self?.moving(signal: "activity") }
         motion.onStill = { [weak self] in self?.dispatch(.stoppedMoving, reason: "still") }
         location.onFix = { [weak self] fix in self?.received(fix) }
@@ -291,14 +302,6 @@ final class WatchTracker {
         settle(from: before, actions: actions, reason: reason)
     }
 
-    func moving(signal: String) {
-        let now = Date()
-        if policy.isPhoneAbsent(at: now) {
-            record(.session, ["event": .string("moving"), "signal": .string(signal)])
-        }
-        dispatch(.moving, at: now)
-    }
-
     /// Logs a state change, performs the policy's actions, ends a tracking stretch (the filter releases its
     /// held point before the flush) and moves Core Location to the new demand.
     func settle(from before: WatchTrackingPolicy, actions: [WatchTrackingPolicy.Action], reason: String) {
@@ -316,6 +319,7 @@ final class WatchTracker {
         followReArm(from: before)
         refreshDeadMan()
         followDemand(from: before)
+        if before.state != policy.state, !isArmed { motion.stop() }  // Stop and Re-arm end it; arming starts it again
         if stretchEnded || actions.contains(.flush) {
             enqueue { tracker in
                 if stretchEnded { await tracker.finishStretch() }
@@ -327,7 +331,6 @@ final class WatchTracker {
         // A tick that changes nothing is not written, so the state file is not rewritten every few seconds.
         if before != policy || !actions.isEmpty { save() }
     }
-
 }
 
 extension WatchTracker {
@@ -360,6 +363,14 @@ extension WatchTracker {
 
 /// The parts of `settle` that follow a policy change.
 extension WatchTracker {
+    func moving(signal: String) {
+        let now = Date()
+        if policy.isPhoneAbsent(at: now) {
+            record(.session, ["event": .string("moving"), "signal": .string(signal)])
+        }
+        dispatch(.moving, at: now)
+    }
+
     private func perform(_ action: WatchTrackingPolicy.Action) {
         switch action {
         case .flush:
@@ -375,13 +386,6 @@ extension WatchTracker {
 
     private func stretchStarted() {
         spacing.reset()
-    }
-
-    private func followReArm(from before: WatchTrackingPolicy) {
-        var reArm = snapshot.reArm
-        reArm.follow(policy.state)
-        if reArm != snapshot.reArm { snapshot.reArm = reArm }
-        if before.state == .needsReArm, policy.state != .needsReArm { notifications.removeReArm() }
     }
 
     /// A summary holds one demand: it is written at the change, even when no further fix arrives. The location

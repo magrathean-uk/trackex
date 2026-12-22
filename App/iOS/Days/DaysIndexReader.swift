@@ -3,7 +3,8 @@ import TrackexCore
 import TrackexUI
 
 extension DaysModel {
-    var months: [DaysMonth] { DaysMonth.groups(days) }
+    /// Grouped once per index: a thumbnail arriving changes `thumbnails`, not `days`, and must not group again.
+    var months: [DaysMonth] { monthsCache.months(of: days) }
     var isSaved: Bool { origin == .cache }
 
     func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary {
@@ -24,6 +25,22 @@ extension DaysModel {
     /// changes (#178); a new window appears only when next year starts a decade, and it holds no day yet.
     static func olderHubWindows(today: LocalDay) -> [(LocalDay, LocalDay)] {
         DayRangeWindows.olderHubDecades(through: today.year)
+    }
+}
+
+/// The last grouping of the Days index and the index it was made from. Comparing arrays is a pointer check while
+/// the index is the same storage, so a body that runs again for a thumbnail does not group, sort and hash it again.
+@MainActor
+final class MonthsCache {
+    private var source: [DaySummary] = []
+    private var cached: [DaysMonth] = []
+
+    func months(of days: [DaySummary]) -> [DaysMonth] {
+        if days != source {
+            source = days
+            cached = DaysMonth.groups(days)
+        }
+        return cached
     }
 }
 

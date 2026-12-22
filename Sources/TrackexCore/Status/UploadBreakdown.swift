@@ -1,0 +1,151 @@
+import Foundation
+
+/// The breakdown behind the Settings upload headline (#287): what the Apple Watch still has to hand over, what
+/// waits in this iPhone's queue, what the hub refused and which deletions are pending. Each part is its own
+/// figure; a nil input is unknown and is shown as unavailable, never as zero. Pure, so the rows are tested
+/// without a view.
+public struct UploadBreakdown: Equatable, Sendable {
+    /// Groups of points the Watch has sent or sealed that this iPhone has not saved; nil when unreadable.
+    public var watchBatchesWaiting: Int?
+    /// The phone's queue counts; nil when the store could not be read.
+    public var outbox: OutboxStatus?
+
+    public init(watchBatchesWaiting: Int?, outbox: OutboxStatus?) {
+        self.watchBatchesWaiting = watchBatchesWaiting
+        self.outbox = outbox
+    }
+
+    /// Points waiting for the hub on this iPhone, without the ones the hub refused (those are still stored as
+    /// pending, but they are held, not waiting).
+    public var waitingPoints: Int? {
+        outbox.map { max(0, $0.pendingPoints - $0.quarantinedPoints) }
+    }
+
+    /// Queued uploads that are not deletions.
+    public var queuedUploads: Int? {
+        outbox.map { max(0, $0.queuedOperations - $0.pendingDeletions) }
+    }
+
+    public var pendingDeletions: Int? { outbox?.pendingDeletions }
+    public var refusedPoints: Int? { outbox?.quarantinedPoints }
+    public var refusedOperations: Int? { outbox?.quarantinedOperations }
+
+    public struct Row: Equatable, Sendable {
+        public var title: String
+        public var value: String
+        public init(_ title: String, _ value: String) {
+            self.title = title
+            self.value = value
+        }
+    }
+
+    /// "From Apple Watch": the wait between the Watch and this iPhone. It ends when this iPhone has saved the
+    /// points, whatever the hub has done since.
+    public var watchRow: Row {
+        guard let count = watchBatchesWaiting else { return Row("From Apple Watch", "Unavailable") }
+        switch count {
+        case 0: return Row("From Apple Watch", "Nothing waiting")
+        case 1: return Row("From Apple Watch", "1 group waiting")
+        default: return Row("From Apple Watch", "\(count.formatted()) groups waiting")
+        }
+    }
+
+    /// "On this iPhone": points and uploads waiting for the hub.
+    public var phoneRow: Row {
+        guard let points = waitingPoints, let uploads = queuedUploads else { return Row("On this iPhone", "Unavailable") }
+        if points == 0, uploads == 0 { return Row("On this iPhone", "Nothing waiting") }
+        let items = uploads == 1 ? "1 upload" : "\(uploads.formatted()) uploads"
+        return Row("On this iPhone", "\(Self.points(points)), \(items)")
+    }
+
+    public var deletionRow: Row {
+        guard let count = pendingDeletions else { return Row("Deletions waiting", "Unavailable") }
+        return Row("Deletions waiting", count.formatted())
+    }
+
+    /// The rows of the main group, in order.
+    public var rows: [Row] { [watchRow, phoneRow, deletionRow] }
+
+    /// Why the headline says "Points waiting from the Watch" while the phone's queue is empty; nil otherwise.
+    public var watchExplanation: String? {
+        guard let batches = watchBatchesWaiting, batches > 0 else { return nil }
+        let phoneEmpty = (waitingPoints ?? 0) == 0 && (queuedUploads ?? 0) == 0
+        let lead = batches == 1
+            ? "1 group of points from your Apple Watch has not reached this iPhone yet."
+            : "\(batches.formatted()) groups of points from your Apple Watch have not reached this iPhone yet."
+        return phoneEmpty
+            ? lead + " The queue on this iPhone is empty because it cannot send what it has not received."
+            : lead + " They are sent on to the hub once this iPhone has saved them."
+    }
+
+    // MARK: Times
+
+    /// "Last upload" is the last acknowledgement of points. A deletion's acknowledgement is its own line, so one
+    /// never looks like the other.
+    public var lastPointUpload: Date? { outbox?.lastUploadAt }
+
+    /// The latest hub acknowledgement of any kind, shown only when a deletion made it newer than the last
+    /// point upload.
+    public var lastAcknowledgement: Date? {
+        guard let acknowledged = outbox?.lastAcknowledgementAt, acknowledged != outbox?.lastUploadAt else { return nil }
+        return acknowledged
+    }
+
+    // MARK: Words
+
+    static func points(_ count: Int) -> String { count == 1 ? "1 point" : "\(count.formatted()) points" }
+
+    /// The note while sends fail as unreachable. `hubIsLocal` is whether the hub's address is on a local
+    /// network, nil when unknown; a VPN is only mentioned where it can be the cause.
+    public static func unreachableNote(hubIsLocal: Bool?) -> String {
+        if hubIsLocal == true {
+            return "Cannot reach your hub. Check that it is on and that this iPhone is on the same network."
+        }
+        return "Cannot reach your hub. Check your connection. If your hub needs a VPN, check that it is on."
+    }
+}
+
+/// One tap on Send Again: in progress, then exactly one result. Requeueing is not acceptance: only a queue
+/// that is empty afterwards is reported as confirmed by the hub.
+public enum SendAgainState: Equatable, Sendable {
+    case idle
+    case sending
+    case finished(Result)
+
+    public enum Result: Equatable, Sendable {
+        /// Moved back to the queue, still waiting for the hub to answer.
+        case queued(points: Int)
+        /// The hub took everything after the retry.
+        case accepted
+        /// The hub refused some of them again.
+        case refusedAgain(points: Int)
+        /// Nothing moved (nothing held, or sending is paused).
+        case nothingMoved
+        /// The retry could not run.
+        case failed
+    }
+
+    public var isSending: Bool { self == .sending }
+
+    /// The result of a retry from what it returned and the queue after it. `moved` is nil when it threw.
+    public static func result(moved: Int?, after: OutboxStatus?) -> Result {
+        guard let moved else { return .failed }
+        guard moved > 0 else { return .nothingMoved }
+        guard let after else { return .queued(points: 0) }
+        if after.quarantinedPoints > 0 { return .refusedAgain(points: after.quarantinedPoints) }
+        if after.pendingPoints > 0 { return .queued(points: after.pendingPoints) }
+        return .accepted
+    }
+
+    public var message: String? {
+        guard case let .finished(result) = self else { return self == .sending ? "Sending again\u{2026}" : nil }
+        switch result {
+        case .queued: return "Queued again. The hub has not confirmed them yet."
+        case .accepted: return "The hub confirmed them."
+        case let .refusedAgain(points):
+            return "The hub refused \(UploadBreakdown.points(points)) again. They stay on this iPhone."
+        case .nothingMoved: return "Nothing was sent again. Held deletions are never sent again."
+        case .failed: return "Could not send again. Try again in a moment."
+        }
+    }
+}

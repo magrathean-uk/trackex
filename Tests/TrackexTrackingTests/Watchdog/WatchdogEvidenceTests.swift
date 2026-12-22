@@ -190,8 +190,8 @@ import TrackexCore
         chain.engine.stop()
         chain.engine.start(launch: .user)
         chain.rig.sink.release()
-        await settle("A's fixes inserted") { chain.rig.sink.stored.contains { $0.timestamp == Fix.time(510) } }
-        await drainTasks()
+        // The retired recording's receipt has been handled, not merely stored.
+        await settle("A's receipt handled") { chain.receiptTimes.contains(Fix.time(510)) }
         #expect(chain.lastRecordedAt == nil, "A's fixes are not B's recency")
         chain.exit(north: 500)
         #expect(chain.watchdogEvents() == ["restart"], "B's qualifying exit is not suppressed by A's fix")

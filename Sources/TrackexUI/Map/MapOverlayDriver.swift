@@ -55,33 +55,40 @@ public final class MapOverlayDriver {
         guard revision != requested || revision == 0 else { return }
         requested = revision
         MapPerf.measure(.mainPrep) {
-            let tiled = model.drawsFromTiles
+            // Tiles carry no times, so they wait for the rules too: with the rules unknown nothing is drawn.
+            let tiled = model.drawsFromTiles && model.rulesConfirmed
+            let wantsBounds = wantsBounds && model.rulesConfirmed
             let clipCircles = model.clipCircles
             // With tiles on, the glow overlay gets today and the pending points only, never the history.
             let days = model.locallyDrawnDays(today: MapTileMode.today())
             tileRenderer?.show(
-                enabled: tiled, clipCircles: clipCircles, revision: revision, generation: model.drawGeneration)
+                enabled: tiled, clipCircles: clipCircles, revision: revision, generation: model.drawGeneration,
+                hiddenDays: model.hubCopiesHidden(today: MapTileMode.today()))
             // The bounds only serve the one-off fit; with tiles on they come from the hub's tile summary,
             // or are walked without an index from a hub without it.
             let tileBounds = wantsBounds && tiled ? Self.tileModeBounds(model) : nil
             let nextBase = Base(generation: model.drawGeneration, level: model.displayedLevel, tiled: tiled)
             let sameBase = nextBase == base
+            let previousBase = base
             base = nextBase
             cancelPreparation()
-            guard sameBase else {
-                let next = GlowOverlayContent(days: days, clipCircles: clipCircles, revision: revision)
-                apply(next, changedAreas: nil, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
-                return
+            // A deletion, a zone, a deleted area or a new tile answer must not leave a removed line drawn while the
+            // new content is built, so the old content goes at once; a level change alone keeps it until the new
+            // one is ready, so zooming does not blink.
+            if !sameBase, previousBase == nil || previousBase?.generation != nextBase.generation
+                || previousBase?.tiled != nextBase.tiled {
+                apply(.empty, changedAreas: nil, bounds: nil)
             }
             let previous = content
             let work = Task.detached(priority: .userInitiated) { () -> Prepared? in
-                // Both loops check for cancellation as they go, so superseded work stops early (APP-10).
+                // Both loops check for cancellation as they go, so superseded work stops early (APP-10). A new base
+                // is built and swapped whole off the main actor (#301); the same base repaints only what changed.
                 guard let next = GlowOverlayContent.prepared(
                     days: days, clipCircles: clipCircles, revision: revision, cancelled: { Task.isCancelled })
                 else { return nil }
-                let changedAreas = next.changedAreas(from: previous) { Task.isCancelled }
+                let changedAreas = sameBase ? next.changedAreas(from: previous) { Task.isCancelled } : nil
                 guard !Task.isCancelled else { return nil }
-                return Prepared(content: next, changedAreas: changedAreas, bounds: wantsBounds ? (tileBounds ?? next.bounds) : nil)
+                return Prepared(content: next, changedAreas: changedAreas, bounds: wantsBounds ? (tileBounds ?? next.visibleBounds) : nil)
             }
             preparationWork = work
             preparation = Task { [weak self] in
@@ -123,7 +130,8 @@ public final class MapOverlayDriver {
 
     /// The fit with tiles on: the summary's box (with what the phone strokes itself), or the loaded days.
     static func tileModeBounds(_ model: MapModel) -> MKMapRect {
-        let local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending)
+        let circles = model.clipCircles
+        let local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending, clipCircles: circles)
         guard let box = model.tileSummaryBounds else { return local }
         let corners = [
             MKMapPoint(CLLocationCoordinate2D(latitude: box.north, longitude: box.west)),
@@ -132,6 +140,21 @@ public final class MapOverlayDriver {
         let rect = MKMapRect(
             x: min(corners[0].x, corners[1].x), y: min(corners[0].y, corners[1].y),
             width: abs(corners[1].x - corners[0].x), height: abs(corners[1].y - corners[0].y))
+        // A summary box wholly under one clip circle holds nothing that is drawn (#296).
+        let hidden = circles.contains { circle in
+            let ends = [(box.north, box.west), (box.north, box.east), (box.south, box.west), (box.south, box.east)]
+            return ends.allSatisfy {
+                MapHitTest.distance(circle.centre, Coordinate(latitude: $0.0, longitude: $0.1)) < circle.radiusMetres
+            }
+        }
+        if hidden { return local }
+        // A zone that only partly covers the box would leave the hidden part in the frame: from the visible segments
+        // in memory when they are all there, otherwise the box (a later "Show My Routes" finds the tiles in memory).
+        if !circles.isEmpty, zoneReaches(rect, masks: DayRouteFraming.masks(for: circles)),
+           let tiles = model.routeTiles,
+           let visible = visibleTileBounds(in: rect, clipCircles: circles, tiles: { tiles.cachedTile($0) }) {
+            return visible.union(local)
+        }
         return rect.union(local)
     }
 }

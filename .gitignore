@@ -6,4 +6,14 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 Config/Signing.local.xcconfig
-.plan/
+
+# Exports from the app's share sheet: Diagnostics (trackex-diagnostics-*.jsonl) and Zones (zones.json),
+# plus the live log files they are built from. Never stage a copy.
+trackex-diagnostics-*.jsonl
+diagnostics.jsonl
+diagnostics.[0-9]*.jsonl
+zones.json
+
+# The owner's plans, records and fuzz campaign kit. Private: never add them to this public repository.
+/.plan
+/fuzz/

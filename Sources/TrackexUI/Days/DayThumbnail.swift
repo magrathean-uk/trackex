@@ -4,19 +4,32 @@ import TrackexCore
 
 /// A Days row's route thumbnail: the day's simplified track with zones and deleted areas clipped out, segment
 /// breaks kept, fitted with an 8 pt inset and drawn in its speed colours on `mapBackdrop`, with no tiles,
-/// labels or rings. Without geometry it stays a blank tile. Decorative: the row reads the day's words. The
-/// clipping is done once per change, off the main thread (`ThumbnailFragment.build`), not in the view.
+/// labels or rings. Without geometry it stays a dark tile, and the tile says why (#302): a small progress
+/// indicator while the routes are read, a slashed pin for a day with no line to draw, a slashed eye when a zone or
+/// deleted area hides all of the route, and the same eye as a badge on a route that is partly hidden. Decorative:
+/// the row reads the day's words. The clipping is done once per change, off the main thread
+/// (`ThumbnailFragment.build`), not in the view.
 public struct DayThumbnail: View {
     let fragments: [ThumbnailFragment]
+    let state: DayThumbnailState
 
-    /// Already clipped fragments; empty draws a blank tile.
+    /// Already clipped fragments; empty draws a dark tile with no line.
     public init(fragments: [ThumbnailFragment]) {
         self.fragments = fragments
+        state = fragments.isEmpty ? .noLine : .drawn
     }
 
-    /// Clips `track` here. Nil `clipCircles` (a clip source could not be read) draws a blank tile.
+    /// Clips `track` here. Nil `clipCircles` (a clip source could not be read) draws a dark tile with no line.
     public init(track: DayTrack?, clipCircles: [ZoneCircle]?) {
-        fragments = clipCircles.map { ThumbnailFragment.fragments(track, clipCircles: $0) } ?? []
+        let pieces = clipCircles.map { ThumbnailFragment.fragments(track, clipCircles: $0) } ?? []
+        fragments = pieces
+        state = pieces.isEmpty ? .noLine : .drawn
+    }
+
+    /// A day's prepared content, or nil while its geometry is still to come (`geometryPending` says whether it is).
+    public init(content: DayThumbnailContent?, geometryPending: Bool) {
+        fragments = content?.fragments ?? []
+        state = DayThumbnailState.resolve(content: content, geometryPending: geometryPending)
     }
 
     public var body: some View {
@@ -36,9 +49,30 @@ public struct DayThumbnail: View {
             }
         }
         .frame(width: TrackexLayout.dayThumbnail, height: TrackexLayout.dayThumbnail)
+        .overlay { stateMark }
         .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityHidden(true)
+    }
+}
+
+extension DayThumbnail {
+    /// What the tile shows besides the route, if anything; never a path.
+    @ViewBuilder fileprivate var stateMark: some View {
+        switch state {
+        case .loading:
+            ProgressView().controlSize(.mini).environment(\.colorScheme, .dark)
+        case .noLine:
+            Image(systemName: "mappin.slash").font(TrackexType.caption).foregroundStyle(TrackexInk.text2)
+        case .hidden:
+            Image(systemName: "eye.slash").font(TrackexType.caption).foregroundStyle(TrackexInk.text2)
+        case .clipped:
+            Image(systemName: "eye.slash").font(TrackexType.footnote).imageScale(.small).foregroundStyle(TrackexInk.text2)
+                .padding(MagraSpace.xs)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        case .drawn:
+            EmptyView()
+        }
     }
 }
 
@@ -51,11 +85,20 @@ public struct ThumbnailFragment: Sendable, Hashable {
 
     static func fragments(_ track: DayTrack?, clipCircles: [ZoneCircle]) -> [ThumbnailFragment] {
         guard let track else { return [] }
-        // Each point is unwrapped next to the one before it, through every fragment of the day, so a crossing of
-        // the antimeridian is drawn the short way and never across the tile (round 2 review).
+        return clippedFragments(track, clipCircles: clipCircles).fragments
+    }
+
+    /// The visible fragments of `track`, and whether any circle took part of a line away (#302). Each point is
+    /// unwrapped next to the one before it, through every fragment of the day, so a crossing of the antimeridian is
+    /// drawn the short way and never across the tile (round 2 review).
+    static func clippedFragments(_ track: DayTrack, clipCircles: [ZoneCircle]) -> (fragments: [ThumbnailFragment], clipped: Bool) {
         var previous: Double?
-        return track.lines.flatMap { line -> [ThumbnailFragment] in
-            CircleClip.outside(line.coordinates, circles: clipCircles).map { piece in
+        var clipped = false
+        let fragments = track.lines.flatMap { line -> [ThumbnailFragment] in
+            let pieces = CircleClip.outside(line.coordinates, circles: clipCircles)
+            if line.coordinates.count >= 2, pieces != [line.coordinates] { clipped = true }
+            // A piece of one point has nothing to stroke: it is not a drawable segment.
+            return pieces.filter { $0.count >= 2 }.map { piece in
                 let points = piece.map { c -> Coordinate in
                     let lon = previous.map { ZoneGeometry.unwrapped(c.longitude, near: $0) } ?? c.longitude
                     previous = lon
@@ -64,6 +107,7 @@ public struct ThumbnailFragment: Sendable, Hashable {
                 return ThumbnailFragment(points: points, meanSpeed: line.meanSpeed)
             }
         }
+        return (fragments, clipped)
     }
 
     /// As `build(_:clipCircles:)`, with every deleted area that applies to tracks read at `fetchedAt` (or a day's

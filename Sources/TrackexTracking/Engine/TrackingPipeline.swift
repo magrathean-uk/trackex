@@ -99,6 +99,8 @@ public struct TrackingPipeline: Sendable {
     private var lastPointSpeed: (time: Date, speed: Double)?
     /// The latest usable fix within the stay radius during the open stay.
     private var stayLastSeen: Date?
+    /// Resolve daylight-saving changes at an inferred marker's own instant.
+    var deviceTimeZone: TimeZone = .autoupdatingCurrent
 
     public init(spacing: PointSpacing = PointSpacing(), stay: Stay? = nil) {
         self.spacing = spacing
@@ -184,7 +186,7 @@ public struct TrackingPipeline: Sendable {
             return [openStay(at: sample, time: sample.timestamp)]
         case .left:
             guard let open = stay, sample.timestamp > open.arrivedAt else { return [] }
-            let marker = closeStay(at: sample.timestamp)
+            let marker = closeStay(at: sample.timestamp, offset: sample.utcOffsetMinutes)
             spacing = PointSpacing(lastKept: marker)
             return [marker]
         }
@@ -259,7 +261,7 @@ public struct TrackingPipeline: Sendable {
             let earliest = max(open.arrivedAt, stayLastSeen ?? .distantPast)
             leftTime = min(leftTime, max(earliest, point.timestamp.addingTimeInterval(-travel)))
         }
-        let left = closeStay(at: leftTime)
+        let left = closeStay(at: leftTime, offset: inferredOffset(at: leftTime, from: point))
         diagnostics += Self.earlyClose(
             open, fixTime: point.timestamp, cause: "fix", distance: distance, speedKnown: hasSpeed)
         spacing = PointSpacing(lastKept: left)
@@ -272,57 +274,15 @@ public struct TrackingPipeline: Sendable {
     private mutating func enterZone(_ point: Point) -> [Point] {
         pendingArrival = nil
         var points: [Point] = []
-        if stay != nil { points.append(closeStay(at: point.timestamp - Self.timestampStep)) }
+        if stay != nil {
+            let time = point.timestamp - Self.timestampStep
+            points.append(closeStay(at: time, offset: inferredOffset(at: time, from: point)))
+        }
         if emit(point) {
             spacing = PointSpacing(lastKept: point)
             points.append(point)
         }
         return points
-    }
-
-    // MARK: Markers
-
-    private mutating func openStay(at sample: LocationSample, time: Date) -> Point {
-        let stamp = stamped(time)
-        let place = Stay(
-            latitude: sample.latitude, longitude: sample.longitude, altitude: sample.altitude,
-            horizontalAccuracy: sample.horizontalAccuracy, utcOffsetMinutes: sample.utcOffsetMinutes,
-            arrivedAt: stamp)
-        stay = place
-        stayLastSeen = nil
-        lastOutput = stamp
-        return Self.marker(.arrived, at: stamp, place: place)
-    }
-
-    private mutating func closeStay(at time: Date) -> Point {
-        guard let place = stay else { preconditionFailure("closeStay needs an open stay") }
-        let stamp = stamped(time)
-        let point = Self.marker(.left, at: stamp, place: place)
-        stay = nil
-        stayLastSeen = nil
-        lastOutput = stamp
-        return point
-    }
-
-    static func marker(_ event: PointEvent, at time: Date, place: Stay) -> Point {
-        Point(
-            timestamp: time, utcOffsetMinutes: place.utcOffsetMinutes,
-            latitude: place.latitude, longitude: place.longitude, altitude: place.altitude,
-            horizontalAccuracy: place.horizontalAccuracy, speed: 0, course: -1, source: .phone, event: event)
-    }
-
-    /// `time`, moved forward to just after the previous output when it is not later.
-    private func stamped(_ time: Date) -> Date {
-        guard let last = lastOutput, time <= last else { return time }
-        return last.addingTimeInterval(Self.timestampStep)
-    }
-
-    /// Records `point` as the last output unless that would break timestamp order.
-    private mutating func emit(_ point: Point) -> Bool {
-        guard point.timestamp > (lastOutput ?? .distantPast) else { return false }
-        lastOutput = point.timestamp
-        lastPointSpeed = (point.timestamp, point.speed)
-        return true
     }
 
     // MARK: Helpers
@@ -372,5 +332,66 @@ public struct TrackingPipeline: Sendable {
         case .always: "always"
         case .reducedAccuracy: "reduced_accuracy"
         }
+    }
+}
+
+// MARK: Stay markers
+
+extension TrackingPipeline {
+    private mutating func openStay(at sample: LocationSample, time: Date) -> Point {
+        let stamp = stamped(time)
+        let place = Stay(
+            latitude: sample.latitude, longitude: sample.longitude, altitude: sample.altitude,
+            horizontalAccuracy: sample.horizontalAccuracy, utcOffsetMinutes: sample.utcOffsetMinutes,
+            arrivedAt: stamp)
+        stay = place
+        stayLastSeen = nil
+        lastOutput = stamp
+        return Self.marker(.arrived, at: stamp, place: place)
+    }
+
+    /// A departure can be backdated before a clock transition. Only apply the
+    /// device's zone rules if they explain both observations. For travel between
+    /// zones the exact change time is unknown, so keep the offset at the stay.
+    private func inferredOffset(at time: Date, from fix: Point) -> Int {
+        guard let stay else { return fix.utcOffsetMinutes }
+        let zone = deviceTimeZone
+        guard zone.secondsFromGMT(for: stay.arrivedAt) / 60 == stay.utcOffsetMinutes,
+              zone.secondsFromGMT(for: fix.timestamp) / 60 == fix.utcOffsetMinutes else {
+            return stay.utcOffsetMinutes
+        }
+        return zone.secondsFromGMT(for: time) / 60
+    }
+
+    private mutating func closeStay(at time: Date, offset: Int) -> Point {
+        guard let place = stay else { preconditionFailure("closeStay needs an open stay") }
+        let stamp = stamped(time)
+        var point = Self.marker(.left, at: stamp, place: place)
+        point.utcOffsetMinutes = offset
+        stay = nil
+        stayLastSeen = nil
+        lastOutput = stamp
+        return point
+    }
+
+    static func marker(_ event: PointEvent, at time: Date, place: Stay) -> Point {
+        Point(
+            timestamp: time, utcOffsetMinutes: place.utcOffsetMinutes,
+            latitude: place.latitude, longitude: place.longitude, altitude: place.altitude,
+            horizontalAccuracy: place.horizontalAccuracy, speed: 0, course: -1, source: .phone, event: event)
+    }
+
+    /// `time`, moved forward to just after the previous output when it is not later.
+    private func stamped(_ time: Date) -> Date {
+        guard let last = lastOutput, time <= last else { return time }
+        return last.addingTimeInterval(Self.timestampStep)
+    }
+
+    /// Records `point` as the last output unless that would break timestamp order.
+    private mutating func emit(_ point: Point) -> Bool {
+        guard point.timestamp > (lastOutput ?? .distantPast) else { return false }
+        lastOutput = point.timestamp
+        lastPointSpeed = (point.timestamp, point.speed)
+        return true
     }
 }

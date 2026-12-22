@@ -78,6 +78,9 @@ impl ServerCertVerifier for Pin {
     }
 }
 
+/// The longest one connect, read or write of [`https`] may take.
+const IO_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// One HTTPS request to `addr`, trusting only the certificate pinned by `pin`.
 fn https(addr: SocketAddr, pin: &str, request: &str) -> std::io::Result<String> {
     let provider = Arc::new(ring::default_provider());
@@ -93,7 +96,12 @@ fn https(addr: SocketAddr, pin: &str, request: &str) -> std::io::Result<String> 
         .with_no_client_auth();
     let name = ServerName::IpAddress(addr.ip().into());
     let conn = ClientConnection::new(Arc::new(config), name).unwrap();
-    let mut tls = StreamOwned::new(conn, TcpStream::connect(addr)?);
+    // Bounded, so a hub that accepts but never answers (as a starting one can) cannot hold the
+    // startup probe past its polling deadline.
+    let socket = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
+    socket.set_read_timeout(Some(IO_TIMEOUT))?;
+    socket.set_write_timeout(Some(IO_TIMEOUT))?;
+    let mut tls = StreamOwned::new(conn, socket);
     tls.write_all(request.as_bytes())?;
     let mut response = String::new();
     tls.read_to_string(&mut response)?;
@@ -245,7 +253,10 @@ fn auth_tls_invite_refuses_a_mismatched_key_before_writing_an_invitation() {
     std::fs::copy(&other_key, &key).unwrap();
     std::fs::write(
         dir.join("hub.toml"),
-        format!("bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n", db.display()),
+        format!(
+            "bind = \"127.0.0.1:8443\"\ndatabase = \"{}\"\n",
+            db.display()
+        ),
     )
     .unwrap();
 
@@ -307,7 +318,7 @@ impl Served {
         let (cert, key) = tls::paths_for(&served.dir.join("hub.sqlite"));
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let ready = TcpStream::connect(addr).is_ok()
+            let ready = TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
                 && tls::load(&cert, &key).is_ok_and(|identity| {
                     https(
                         addr,

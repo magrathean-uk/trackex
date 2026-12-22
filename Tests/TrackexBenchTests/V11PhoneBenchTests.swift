@@ -58,7 +58,7 @@ struct V11PhoneBenchTests {
         var days: [DayTrack] = []
         var bytes = 0
         var decodeTime = Duration.zero
-        let urls = settings.pageURLs()
+        let urls = try settings.pageURLs()
         try #require(!urls.isEmpty)
         meter.restartPeak()
         for url in urls {

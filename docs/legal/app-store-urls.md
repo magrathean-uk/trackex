@@ -10,6 +10,6 @@ For the Trackex app record. G publishes the pages on magrathean.uk; the sources 
 | Support email | contact+trackex@magrathean.uk | |
 | Licence agreement | Apple's standard EULA | no terms page |
 
-App Privacy answer: Data Not Collected. Export compliance: `ITSAppUsesNonExemptEncryption` false (HTTPS only).
+App Privacy answer: Data Not Linked to You (crash data, performance data, other diagnostic data and product interaction; no tracking); details in `docs/appstore/privacy-answers.md`. Export compliance: `ITSAppUsesNonExemptEncryption` false (HTTPS only).
 
 The pages must be live before the app is submitted.

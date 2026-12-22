@@ -6,7 +6,7 @@ import XCTest
 /// hub's invitation line in `TRACKEX_INVITE` and checks afterwards that the hub no longer holds 2025-06-16.
 /// The tests attach the build 13 design screenshots (DEC-027): Map healthy, badged and with the opaque bar;
 /// Days populated and after a deletion; Day and Day details from Map and from Days; Settings recording,
-/// stopped, stopped at AX5, its Upload details, Hub, About the map and Import; Zones; and the largest text size.
+/// stopped, stopped at AX5, its Upload details, Hub and Import; Zones; and the largest text size.
 @MainActor
 final class TrackexAppUITests: XCTestCase {
     /// The latest seeded day, 2025-06-16, as the day pill reads it.

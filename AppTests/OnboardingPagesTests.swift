@@ -31,8 +31,19 @@ import UIKit
 
     @Test func theThreePagesKeepOnlyTheirFacts() {
         #expect(OnboardingCopy.Tracking.facts.map(\.title) == ["Choose While Using, then Always", "Apple Watch"])
-        #expect(OnboardingCopy.Privacy.facts.count == 2)
-        #expect(OnboardingCopy.Welcome.message == nil && OnboardingCopy.Tracking.message == nil)
+        #expect(OnboardingCopy.Privacy.facts.count == 3)
+        // The three destinations are named, and nothing denies the crash reports and usage counts (#285).
+        let privacyText = (OnboardingCopy.Privacy.facts.flatMap { [$0.title, $0.detail ?? ""] }
+            + [OnboardingCopy.Privacy.message]).joined(separator: " ").lowercased()
+        #expect(!privacyText.contains("no account or analytics") && !privacyText.contains("no analytics"))
+        #expect(privacyText.contains("crash reports") && privacyText.contains("usage counts"))
+        #expect(privacyText.contains("never your location or routes") && privacyText.contains("icloud keychain"))
+        #expect(OnboardingPageID.privacy.rawValue < OnboardingPageID.tracking.rawValue, "the notice comes before Location is asked")
+        #expect(OnboardingCopy.Welcome.message == nil)
+        // The button before the system prompt is Continue, never Allow, and the page says what comes next (#289).
+        #expect(OnboardingCopy.Tracking.primary == "Continue" && OnboardingCopy.Notifications.primary == "Continue")
+        #expect(OnboardingCopy.Tracking.message?.contains("iOS asks") == true)
+        #expect(OnboardingCopy.Notifications.message.contains("iOS asks"))
         // Zones being left out is said once, on Places to leave out, not again on Privacy.
         #expect(!OnboardingCopy.Privacy.facts.contains { ($0.detail ?? $0.title).contains("left out") })
         // No row repeats its page's hero glyph (location.fill on Location access, lock on Privacy).

@@ -6,7 +6,7 @@
 To keep and see your history, yes. The hub is a small server you run on a computer at home ([hub overview](../hub/README.md)). Without one you can still look around with [sample data](sample-data.md).
 
 **Is there an account, or a Trackex cloud?**
-No. Trackex has no account, no cloud of ours, no analytics, no advertising and no tracking. Your phone sends your history to your hub and nowhere else. See the [privacy notice](../../PRIVACY.md).
+No. Trackex has no account, no cloud of ours, no advertising and no tracking. Your phone sends your history to your hub and nowhere else. The iPhone app also sends anonymous crash reports and usage counts to Magrathean, never your location or routes. See the [privacy notice](../../PRIVACY.md).
 
 **What does it cost?**
 The app is free, with no in-app purchases. The hub is free software under the GNU Affero General Public License version 3. The source is at <https://github.com/magrathean-uk/trackex>.
@@ -18,7 +18,7 @@ An iPhone with iOS 26.4 or later, and a computer at home that stays on: a Mac, a
 The pipx install is the shortest and works on Mac and Linux. The Mac app suits a Mac with no terminal. The Debian package suits an always-on Debian or Ubuntu machine or a Raspberry Pi. Docker suits a machine that already runs containers. See [getting-started.md](getting-started.md).
 
 **Do the app and the hub need the same version?**
-No. The apps and the hub have their own version numbers, and any 1.x app works with any 1.x hub. Keep both up to date ([versioning](../releases/versioning.md)).
+They share one version number. Keep them on the same release ([versioning](../releases/versioning.md)).
 
 ## Recording
 

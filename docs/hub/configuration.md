@@ -1,6 +1,6 @@
 # Configuration
 
-The hub reads one TOML file. `trackex-hub setup`, the Debian package, the Mac app and the Docker kit all write it for you, so most people never edit it. This page lists every key and its default, as of version 1.0.2.
+The hub reads one TOML file. `trackex-hub setup`, the Debian package, the Mac app and the Docker kit all write it for you, so most people never edit it. This page lists every key and its default, as of version 1.2.0.
 
 ## Where the file is
 
@@ -76,7 +76,9 @@ The SQLite database, created and updated by `serve` and `migrate`. The certifica
 | Type | `true` or `false` |
 | Default | `false` (the files `setup` and `init` write set it to `true`) |
 
-Before `serve` or `migrate` changes the schema of an existing database, save a copy in `pre-upgrade/` beside it. The hub keeps the newest three. It logs `schema version N will be migrated to M; snapshot at <path>`.
+On an ordinary hub, set this to `true` to save a copy in `pre-upgrade/` beside the database before `serve` or `migrate` changes its schema. If the setting is missing, no automatic copy is made. The hub keeps the newest three. It logs `schema version N will be migrated to M; snapshot at <path>`.
+
+For a hub with `[recovery]`, take a witnessed snapshot and follow [Managed schema upgrades](maintenance.md#managed-schema-upgrades). This setting does not take that snapshot.
 
 ### recovery
 

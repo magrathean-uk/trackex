@@ -53,15 +53,29 @@ import TrackexCore
         #expect(unknown.fastest == nil)
     }
 
-    @Test func streakCrossesMonthAndYearBoundaries() {
+    /// The longest run is the one that crosses the boundary in each case, so cutting a streak at a month or year end
+    /// would leave a shorter, different winner.
+    @Test func theLongestStreakCanCrossAYearEnd() {
         let days = [
-            day("2025-12-30"), day("2025-12-31"), day("2026-01-01"), day("2026-03-28"), day("2026-03-29"),
-            day("2026-03-30"), day("2026-03-31"), day("2024-02-28"), day("2024-02-29"), day("2024-03-01")
+            day("2025-12-30"), day("2025-12-31"), day("2026-01-01"), day("2026-01-02"), day("2026-01-03"),
+            day("2026-03-28"), day("2026-03-29"), day("2026-03-30"), day("2026-03-31")
         ]
         let summary = DaysSummary(days: days, today: LocalDay("2026-11-24")!)
-        #expect(summary.streak?.length == 4)
-        #expect(summary.streak?.end == LocalDay("2026-03-31"))
+        #expect(summary.streak?.length == 5)
+        #expect(summary.streak?.end == LocalDay("2026-01-03"))
+    }
+
+    @Test func theLongestStreakCanCrossAMonthEndAndALeapDay() {
+        let days = [
+            day("2026-02-26"), day("2026-02-27"), day("2026-02-28"), day("2026-03-01"), day("2026-03-02"),
+            day("2024-02-28"), day("2024-02-29"), day("2024-03-01"), day("2026-05-10"), day("2026-05-11")
+        ]
+        let summary = DaysSummary(days: days, today: LocalDay("2026-11-24")!)
+        #expect(summary.streak?.length == 5)
+        #expect(summary.streak?.end == LocalDay("2026-03-02"))
         #expect(DaysSummary.next(LocalDay("2024-02-28")!) == LocalDay("2024-02-29"))
+        #expect(DaysSummary.next(LocalDay("2024-02-29")!) == LocalDay("2024-03-01"))
+        #expect(DaysSummary.next(LocalDay("2025-12-31")!) == LocalDay("2026-01-01"))
     }
 
     @Test func monthsGroupNewestFirstAndDropDuplicates() {

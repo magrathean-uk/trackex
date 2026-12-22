@@ -341,3 +341,14 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(!policy.phoneAbsent && policy.armedAt == at(210))
     }
 }
+
+extension PresenceAnswerPolicyTests {
+    /// A watch clock moved back after the ping makes its age negative; a step beyond the slack matches nothing.
+    @Test func anAnswerAfterTheClockWasSetFarBackIsNotMatched() throws {
+        let (policy, id) = try pinged(at: 190)
+        #expect(policy.acceptsAnswer(to: id, at: at(200)))
+        #expect(policy.acceptsAnswer(to: id, at: at(190 - WatchTrackingPolicy.clockSlack)), "a small step back is slack")
+        #expect(!policy.acceptsAnswer(to: id, at: at(190 - WatchTrackingPolicy.clockSlack - 1)))
+        #expect(!policy.acceptsAnswer(to: id, at: at(190 - 3600)))
+    }
+}

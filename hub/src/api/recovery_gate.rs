@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as BlockingMutex, PoisonError};
+use std::time::Duration;
 use std::{fs, path::Path};
 
 use axum::body::Body;
@@ -36,7 +37,13 @@ struct Inner {
     deltas: PathBuf,
     serial: Arc<Mutex<()>>,
     proofs: Arc<ProofCache>,
+    /// How long a credential record write may take before the request fails and releases its locks.
+    credential_write_limit: Duration,
 }
+
+/// How long the independent credential record write may take by default. Its fsyncs are fast on
+/// a healthy volume; a hung one must not hold the request serial and the witness lock for ever.
+const CREDENTIAL_WRITE_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,8 +94,19 @@ impl RecoveryGate {
                 deltas: config.deltas,
                 serial: Arc::default(),
                 proofs: Arc::default(),
+                credential_write_limit: CREDENTIAL_WRITE_LIMIT,
             }),
         }
+    }
+
+    /// Bound the credential record write by `limit` instead of the default (tests).
+    #[doc(hidden)]
+    pub fn with_credential_write_limit(mut self, limit: Duration) -> Self {
+        // Built before the gate is shared, so the Arc has one owner.
+        if let Some(inner) = Arc::get_mut(&mut self.inner) {
+            inner.credential_write_limit = limit;
+        }
+        self
     }
 
     /// Full logical-history scans and proofs this gate has run, for scale and abuse checks.
@@ -735,33 +753,57 @@ pub(crate) async fn admit_request(
     let mut response = next.run(request).await;
     if (is_pair || credential_action.is_some()) && response.status().is_success() {
         // Raise the independent credential record while the witness lock is still held, so a
-        // volume rollback straight after this change is held at the next start. The blocking
-        // task owns the request serial and the admission (its witness lock), so a cancelled
-        // request cannot release them while the write is still running.
+        // volume rollback straight after this change is held at the next start.
         let (database, authority) = (gate.inner.database.clone(), gate.inner.authority.clone());
+        let head = admission.head();
+        let limit = gate.inner.credential_write_limit;
         let held_admission = Arc::clone(&admission);
-        let raised = tokio::task::spawn_blocking(move || {
-            let _held = (serial, &held_admission);
-            let conn = Connection::open_with_flags(
-                &database,
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )
-            .map_err(|e| e.to_string())?;
-            crate::recovery::credentials::check(&authority, &conn, &held_admission.head())
-        })
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|raised| raised);
+        // The detached task owns the serial and the admission, so a cancelled request cannot
+        // release them while the write runs. It also bounds the write: a hung authority fsync
+        // fails the request after `limit` and releases both locks, and the write, abandoned,
+        // never lands once the fsync returns. Success is only ever reported after the fsync.
+        let raising = tokio::spawn(async move {
+            let _held = (serial, held_admission);
+            let abandon = crate::recovery::witness::Abandon::default();
+            let work = tokio::task::spawn_blocking({
+                let abandon = abandon.clone();
+                move || {
+                    let conn = Connection::open_with_flags(
+                        &database,
+                        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+                    )
+                    .map_err(|e| e.to_string())?;
+                    crate::recovery::credentials::check_unless(
+                        &authority,
+                        &conn,
+                        &head,
+                        Some(&abandon),
+                    )
+                }
+            });
+            match tokio::time::timeout(limit, work).await {
+                Ok(done) => done.map_err(|e| e.to_string()).and_then(|raised| raised),
+                Err(_) => {
+                    abandon.set();
+                    Err(format!(
+                        "the credential record write did not finish within {} seconds",
+                        limit.as_secs_f32()
+                    ))
+                }
+            }
+        });
+        let raised = raising
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|raised| raised);
         if let Err(error) = raised {
             crate::api::log_stderr(&format!(
                 "trackex-hub: credential record not raised: {error}"
             ));
-            // A pairing or revocation the record does not cover could come back after a volume
-            // rollback, so it is not acknowledged. A rotation changes no retired count, so the
-            // record does not cover it either way and the new bearer is still returned.
-            if credential_action != Some("rotate") {
-                return held("the credential change could not be recorded independently");
-            }
+            // A pairing, revocation or rotation the record does not cover could come back after
+            // a volume rollback, so it is not acknowledged. A rotation retried with the replaced
+            // bearer re-derives the same successor and raises the record again.
+            return held("the credential change could not be recorded independently");
         }
     }
     if is_receipt(&path) {

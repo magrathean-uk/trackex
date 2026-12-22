@@ -45,8 +45,9 @@ extension StoreOutbox {
     public func sendQuarantinedAgain() async throws -> Int {
         guard !stopped, !paused() else { return 0 }
         let moved = try await store.requeueQuarantined()
-        guard moved > 0 else { return 0 }
+        // A fully held batch moves nothing but can have its reason rewritten, so the status is always refreshed.
         signals.send()
+        guard moved > 0 else { return 0 }
         await flush(trigger: .sendAgain)
         return moved
     }

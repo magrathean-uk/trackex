@@ -1,12 +1,52 @@
 # Changelog
 
-All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. The versions below are hub and source releases. The iPhone and Watch apps go to the App Store as version 1.0, which contains every app change listed here.
+All notable changes to Trackex are listed here, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. From 2026.12.0 the iPhone and Apple Watch apps use calendar versions and the hub keeps its own `MAJOR.MINOR.PATCH` number; see [Versioning](docs/releases/versioning.md).
 
 ## [Unreleased]
 
+### Fixed
+
+- First-run Privacy page and the README, FAQ and issue template no longer say the iPhone app has no analytics: they now name the anonymous crash reports and usage counts, and link the full privacy notice. The Privacy page now comes before the Location request.
+
+## [2027.1.0] - not yet released
+
+Version set on 16 December 2026 for the App Store update in January 2027 (build 7). Not submitted; the hub version is unchanged.
+
+### Added
+
+- Crash reports from the iPhone app go to Magrathean's own crash server (sentry-cocoa sending to a self-hosted GlitchTip) with no user, install or device identifier, no IP address and no locations. It is always on, with no setting in the app; only Magrathean's remote server switch can stop all uploads. The Watch app sends nothing. Anonymous usage counts (opens per day, whether a watch is paired, whether a hub is paired) go to Magrathean's own statistics server (Umami), never a location, zone or route.
+
 ### Changed
 
-- The iPhone app, the Watch app and its complication are version 1.0 for their first App Store release. The hub stays 1.0.2.
+- iPhone and Apple Watch apps use the system's own controls throughout, in the current Liquid Glass design: Settings, Days, Import, Hub, Upload details, Watch, Licences and Day details are standard grouped lists; buttons, sheets and toolbars are the system's; the controls floating on the map are glass. A day shows its date and readings in the navigation bar, with the day steps and **Day details** in the toolbar at the bottom. First run keeps Back and its progress in the navigation bar. On the Watch, the tracking button is the system's glass button. Nothing about recording or syncing changes.
+
+## [2026.12.0] - 2026-12-16
+
+### Changed
+
+- The iPhone and Apple Watch apps move to calendar versions. 2026.12.0 (build 6) is a version-only App Store update with no feature change. The hub version is unchanged.
+
+## [1.2.0] - not yet released
+
+Hub only. The apps are unchanged by it. Release notes: [1.2.0](docs/releases/release-notes-1.2.0.md).
+
+### Added
+
+- Hub database schema 20 (the store mark) and the `Trackex-Store-Mark` response header, so a phone can tell when a hub has been restored from an older copy.
+- Optional `before_ms` on delete-day and delete-area, to remove only points recorded before that time.
+
+### Changed
+
+- The upgrade takes a snapshot in `pre-upgrade/` first when `backup_before_upgrade = true`. Hubs 1.1.0 and older cannot open a schema 20 database, so keep the snapshot to go back. Phones keep working with older hubs.
+- `trackex-hub status` says `migrating`, not `running`, until the schema is current (#316), and `serve` waits for a database held briefly during an upgrade.
+- The hub refuses port 0 and invalid input with a clear message (#6, #10, #126).
+
+### Fixed
+
+- Managed recovery fixes (#272) and private file permissions (umask).
+- Backup and tile warmer fixes (#126, #130).
+
+## [1.1.0] - 2026-12-15
 
 ### Added
 
@@ -33,7 +73,7 @@ Hub (`trackex-hub`)
 - A request body must arrive within 15 seconds, or the hub answers 408 `request_timeout`.
 - Docker: a loopback publish (`TRACKEX_PUBLISH_ADDRESS=127.0.0.1`) now works.
 - Managed recovery (experimental in 1.0): `status`, `devices` and `revoke` work on a managed hub, and `revoke` can run while the hub serves. A managed hub holds its history when its database has lost a revocation or pairing.
-- Database schema 17 (1.0.1 was 12).
+- The 1.0.2 source package includes database migrations through schema 19. Version 1.0.1 used schema 12.
 
 ### Changed
 

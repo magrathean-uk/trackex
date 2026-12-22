@@ -14,6 +14,9 @@ extension MapModel {
         staleCause = nil
         displayedFreshness = nil
         lastFetchedAt = nil
+        lastConfirmedAt = nil
+        refreshFailedOverContent = false
+        tilesMissing = false
         drawGeneration += 1
         contentRevision += 1
     }

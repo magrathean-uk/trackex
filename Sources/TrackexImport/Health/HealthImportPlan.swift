@@ -37,7 +37,8 @@ public struct HealthImportPlan: Sendable, Hashable {
     /// The zones and deletions the preview was worked out under; nil checks nothing.
     var rules: PreviewRules?
 
-    public init(preview: ImportPreview, routeIDs: [UUID], anchor: Data?, newAnchor: Data) {
+    /// Internal: a plan made outside the importer would carry no rules revision, so its run would skip the check.
+    init(preview: ImportPreview, routeIDs: [UUID], anchor: Data?, newAnchor: Data) {
         self.preview = preview
         self.routeIDs = routeIDs
         self.anchor = anchor

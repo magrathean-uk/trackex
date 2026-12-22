@@ -33,7 +33,7 @@ const pages = {
   location: [2,'welcome','loc','Allow background tracking','Location is set to While Using. In Settings, choose Always and turn on Precise Location.',
     note('You can explore your map with your current settings.'), action('Open Settings','#privacy'),action('Continue anyway','#privacy')],
   privacy: [3,'tracking','lock','Your history is yours','Your iPhone sends route history to a hub that you run. Only you choose where it lives.',
-    group(fact('hub','Your own storage','Trackex has no account to create and collects no analytics.'),fact('zones','Places to leave out','Exclude places such as home before importing.'),
+    group(fact('hub','Your own storage','Trackex has no account to create. Anonymous crash reports and usage counts go to Magrathean, never your location or routes.'),fact('zones','Places to leave out','Exclude places such as home before importing.'),
       fact('lock','Zone backup','Your zone circles can sync through iCloud Keychain.')),next('#setup')],
   setup: [4,'privacy','hub','Set up your hub','Start on a computer on the same network as your iPhone.',
     '<h3 class="t-cardTitle">1. Install Trackex Hub</h3>' + group(install('Mac','Install and open Trackex Hub.app'),install('Linux','Install the Debian package')) +

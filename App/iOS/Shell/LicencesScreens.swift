@@ -16,23 +16,17 @@ enum LicencesPage: Hashable {
 /// attribution". Everything is bundled and read offline.
 struct LicencesScreen: View {
     var body: some View {
-        ScrollView {
-            SettingsSection("") {
-                LicencesRow(
-                    title: "Trackex licence", subtitle: TrackexLegal.spdx,
-                    page: .trackexLicence, identifier: "licences.trackexLicence")
-                SettingsDivider()
-                LicencesRow(
-                    title: "Open-source components", subtitle: nil,
-                    page: .components, identifier: "licences.components")
-                SettingsDivider()
-                LicencesRow(
-                    title: "Notices and attribution", subtitle: nil,
-                    page: .notices, identifier: "licences.notices")
-            }
-            .magraTabPage()
+        List {
+            LicencesRow(
+                title: "Trackex licence", subtitle: TrackexLegal.spdx,
+                page: .trackexLicence, identifier: "licences.trackexLicence")
+            LicencesRow(
+                title: "Open-source components", subtitle: nil,
+                page: .components, identifier: "licences.components")
+            LicencesRow(
+                title: "Notices and attribution", subtitle: nil,
+                page: .notices, identifier: "licences.notices")
         }
-        .background(MagraColor.ground)
         .navigationTitle("Licences")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("settings.licencesDetail")
@@ -48,10 +42,8 @@ private struct LicencesRow: View {
 
     var body: some View {
         NavigationLink(value: SettingsPage.licence(page)) {
-            MagraRow(title, subtitle: subtitle, showsChevron: true)
-                .padding(.horizontal, MagraSpace.cardPadding)
+            LicencesRowText(title: title, subtitle: subtitle)
         }
-        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier(identifier)
     }
@@ -72,7 +64,7 @@ struct LicencesDestination: View {
         case .notices:
             LegalTextScreen(title: "Notices and attribution", parts: [
                 .init(document: .attribution, style: .exact),
-                .init(document: .notices, style: .notices)
+                .init(document: .notices, style: .exact)
             ])
         }
     }
@@ -83,11 +75,14 @@ struct LicencesDestination: View {
 /// Bundled texts read off the main actor and shown plainly, block by block in a lazy stack, selectable. Each file
 /// opens with its own title, so the parts are only separated by a hairline.
 private struct LegalTextScreen: View {
-    typealias Part = LegalTextPart
+    struct Part: Hashable {
+        let document: ThirdPartyLegalDocument
+        let style: ThirdPartyLegalTextStyle
+    }
 
     private struct Loaded: Equatable {
         let part: Part
-        let result: LegalTextLoadResult
+        let result: ThirdPartyLegalTextLoadResult
     }
 
     let title: String
@@ -102,7 +97,7 @@ private struct LegalTextScreen: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
                         ForEach(Array(loaded.enumerated()), id: \.element.part) { index, item in
-                            if index > 0 { SettingsDivider().padding(.vertical, MagraSpace.s) }
+                            if index > 0 { Divider().padding(.vertical, MagraSpace.s) }
                             // One stack per part: block offsets repeat across parts, so the
                             // lazy stack must not flatten the parts' blocks into one list.
                             VStack(alignment: .leading, spacing: MagraSpace.m) {
@@ -111,21 +106,21 @@ private struct LegalTextScreen: View {
                         }
                     }
                     .textSelection(.enabled)
-                    .magraTabPage()
+                    .padding(.horizontal, MagraSpace.screenPadding)
+                    .padding(.bottom, MagraSpace.xl)
                 }
                 .accessibilityIdentifier("licences.text")
             } else {
                 LicencesStatus()
             }
         }
-        .background(MagraColor.ground)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: attempt) {
             guard loaded == nil else { return }
             var results: [Loaded] = []
             for part in parts {
-                let result = await LegalTextReader.load(part)
+                let result = await ThirdPartyLegalDocuments.loadTextInBackground(part.document, style: part.style)
                 results.append(Loaded(part: part, result: result))
             }
             guard !Task.isCancelled else { return }
@@ -137,7 +132,13 @@ private struct LegalTextScreen: View {
         switch item.result {
         case let .content(blocks):
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                LegalBlockView(block: block)
+                // Prose keeps a comfortable line length on wide layouts; code and notices keep the full width.
+                Text(verbatim: block)
+                    .font(item.part.style == .prose ? MagraType.body : MagraType.code)
+                    .foregroundStyle(MagraColor.text)
+                    .frame(maxWidth: item.part.style == .prose ? MagraLayout.contentMaxWidth : .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         case let .unavailable(message):
             LicencesUnavailable(title: "Text unavailable", message: message) {
@@ -145,32 +146,6 @@ private struct LegalTextScreen: View {
                 attempt += 1
             }
         }
-    }
-}
-
-/// One reader block: titles and headings as headers, rows and prose in body text, exact text in monospace.
-private struct LegalBlockView: View {
-    let block: LegalBlock
-
-    var body: some View {
-        switch block {
-        case let .title(text):
-            styled(text, MagraType.section).accessibilityAddTraits(.isHeader)
-        case let .heading(text):
-            styled(text, MagraType.cardTitle).accessibilityAddTraits(.isHeader).padding(.top, MagraSpace.s)
-        case let .text(text), let .prose(text):
-            styled(text, MagraType.body)
-        case let .exact(text):
-            styled(text, MagraType.code)
-        }
-    }
-
-    private func styled(_ text: String, _ font: Font) -> some View {
-        Text(verbatim: text)
-            .font(font)
-            .foregroundStyle(MagraColor.text)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -188,31 +163,19 @@ struct ComponentsScreen: View {
     @State private var attempt = 0
 
     var body: some View {
-        ScrollView {
-            Group {
-                switch load {
-                case .loading:
-                    MagraLoadingSwap(isLoading: true, height: LicencesLayout.skeletonHeight) { EmptyView() }
-                        .accessibilityIdentifier("licences.loading")
-                case let .unavailable(message):
-                    LicencesUnavailable(title: "Components unavailable", message: message) {
-                        load = .loading
-                        attempt += 1
-                    }
-                case let .loaded(components):
-                    SettingsSection("") {
-                        LazyVStack(spacing: 0) {
-                            ForEach(Array(components.enumerated()), id: \.element.id) { index, component in
-                                if index > 0 { SettingsDivider() }
-                                row(component)
-                            }
-                        }
-                    }
+        Group {
+            switch load {
+            case .loading:
+                LicencesStatus()
+            case let .unavailable(message):
+                LicencesUnavailable(title: "Components unavailable", message: message) {
+                    load = .loading
+                    attempt += 1
                 }
+            case let .loaded(components):
+                List(components) { component in row(component) }
             }
-            .magraTabPage()
         }
-        .background(MagraColor.ground)
         .navigationTitle("Open-source components")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("licences.componentsList")
@@ -229,10 +192,8 @@ struct ComponentsScreen: View {
 
     private func row(_ component: ThirdPartySoftwareComponent) -> some View {
         NavigationLink(value: SettingsPage.licence(.component(component))) {
-            MagraRow(component.name, subtitle: LicencesText.versionLine(component), showsChevron: true)
-                .padding(.horizontal, MagraSpace.cardPadding)
+            LicencesRowText(title: component.name, subtitle: LicencesText.versionLine(component))
         }
-        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("licences.component.\(component.name)")
     }
@@ -251,28 +212,25 @@ struct ComponentScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: MagraSpace.m) {
-                Text(LicencesText.versionLine(component))
-                    .font(MagraType.label)
-                    .foregroundStyle(MagraColor.text2)
+        List {
+            Section {
                 if let url = component.sourceURL {
-                    SettingsSection("") {
-                        Button { openURL(url) } label: {
-                            MagraRow("Repository", subtitle: component.repositoryName ?? url.absoluteString, showsChevron: true)
-                                .padding(.horizontal, MagraSpace.cardPadding)
+                    Button { openURL(url) } label: {
+                        LabeledContent {
+                            Image(systemName: "arrow.up.forward").foregroundStyle(MagraColor.text3).accessibilityHidden(true)
+                        } label: {
+                            LicencesRowText(title: "Repository", subtitle: component.repositoryName ?? url.absoluteString)
                         }
-                        .buttonStyle(MagraPlainButtonStyle())
-                        .accessibilityHint("Opens the repository in Safari")
-                        .accessibilityIdentifier("licences.repository")
                     }
+                    .accessibilityHint("Opens the repository in Safari")
+                    .accessibilityIdentifier("licences.repository")
                 }
-                licenceText
+            } header: {
+                Text(LicencesText.versionLine(component))
             }
-            .textSelection(.enabled)
-            .magraTabPage()
+            Section("Licence") { licenceText }
         }
-        .background(MagraColor.ground)
+        .textSelection(.enabled)
         .navigationTitle(component.name)
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("licences.componentDetail")
@@ -281,13 +239,12 @@ struct ComponentScreen: View {
     @ViewBuilder private var licenceText: some View {
         if paragraphs.isEmpty {
             Text("This package's licence is in Notices and attribution.")
-                .font(MagraType.body)
                 .foregroundStyle(MagraColor.text2)
         } else {
             ForEach(Array(paragraphs.enumerated()), id: \.offset) { _, paragraph in
                 Text(verbatim: paragraph)
-                    .font(MagraType.body)
                     .foregroundStyle(MagraColor.text)
+                    .frame(maxWidth: MagraLayout.contentMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -304,17 +261,27 @@ enum LicencesText {
     }
 }
 
-enum LicencesLayout {
-    /// The skeleton shown while a bundled list or text is read.
-    static let skeletonHeight: CGFloat = 120
+/// A Licences row's words: the title and an optional subtitle in the secondary colour.
+private struct LicencesRowText: View {
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.stack) {
+            Text(title).foregroundStyle(MagraColor.text)
+            if let subtitle {
+                Text(subtitle).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
+            }
+        }
+    }
 }
 
-/// A read in progress: the kit's skeleton, announced as loading.
+/// A read in progress: the system's spinner, announced as loading.
 private struct LicencesStatus: View {
     var body: some View {
-        MagraLoadingSwap(isLoading: true, height: LicencesLayout.skeletonHeight) { EmptyView() }
-            .magraTabPage()
-            .frame(maxHeight: .infinity, alignment: .top)
+        ProgressView()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Loading")
             .accessibilityIdentifier("licences.loading")
     }
 }
@@ -326,16 +293,15 @@ struct LicencesUnavailable: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.s) {
-            Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.danger)
-            Text(message).font(MagraType.body).foregroundStyle(MagraColor.text2)
-                .fixedSize(horizontal: false, vertical: true)
+        ContentUnavailableView {
+            Label(title, systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
             Button("Try Again", action: retry)
-                .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
-                .padding(.top, MagraSpace.xs)
+                .trackexSecondaryAction(tint: MagraColor.danger)
                 .accessibilityIdentifier("licences.retry")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("licences.unavailable")
     }

@@ -33,6 +33,9 @@ public final class DayModel {
     /// Where the day's trips start and end, for the Day map (A8, APP-01).
     public private(set) var tripMarks: [DayTripMark] = []
     public private(set) var chart: TrackexSeriesCanvas.Model?
+    /// The lines prepared for the Day map once per read of the day or of the rules (#307), never per draw; each
+    /// read replaces it, so a superseded preparation is released and never drawn for another day or rules.
+    public private(set) var routeIndex = DayRouteIndex.empty
     public private(set) var clipCircles: [ZoneCircle] = []
     /// Deleted areas: applied to `points` and passed to export, each only to what was recorded before it (#75).
     public private(set) var purgedAreas: [PurgedArea] = []
@@ -47,10 +50,13 @@ public final class DayModel {
     public private(set) var cacheCause: HistoryCacheCause?
     /// True when nothing was saved for the day and the hub could not be asked: only the phone's points show.
     public private(set) var partial = false
+    /// True when the latest refresh failed and the figures are what an earlier read gave (#303); cleared by the
+    /// next successful read. The screen shows it beside the data, so a retained day never reads as fresh.
+    public private(set) var refreshFailed = false
 
     /// The nearest earlier and later days that have history; nil at either end or when the list is unreadable.
-    public private(set) var previousDay: LocalDay?
-    public private(set) var nextDay: LocalDay?
+    public internal(set) var previousDay: LocalDay?
+    public internal(set) var nextDay: LocalDay?
 
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false
@@ -66,12 +72,13 @@ public final class DayModel {
     /// The day's points as read, before any deleted area was applied: what tells a real trip end from one a
     /// purge made (APP-01).
     @ObservationIgnored private var recorded: [Point] = []
-    private let history: any HistoryReading
+    let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
     /// Bumped by every read of the day; a read publishes only while it is still the latest, so an earlier reply
     /// never replaces a later one. UInt64, never Int (arm64_32 watch).
     @ObservationIgnored private var readGeneration: UInt64 = 0
+    @ObservationIgnored private var routeGeneration: UInt64 = 0
 
     public init(
         day: LocalDay, history: any HistoryReading, deletions: any DeletionCoordinator,
@@ -85,6 +92,7 @@ public final class DayModel {
 
     public func load() async {
         phase = .loading
+        refreshFailed = false
         await read(refreshing: false)
     }
 
@@ -99,6 +107,9 @@ public final class DayModel {
         figures.pointCount = points.count
         stats = figures
         lines = DayRoute.lines(of: shown, areas: rules.purgedAreas)
+        routeGeneration &+= 1
+        routeIndex = DayRouteIndex(
+            revision: .init(day: day, rules: rules.revision, generation: routeGeneration), lines: lines)
         tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
         chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
     }
@@ -109,13 +120,25 @@ public final class DayModel {
     public func followRules() async {
         for await revision in history.clipRuleChanges() {
             note(revision)
-            guard phase == .ready, revision != rulesRevision else { continue }
-            lines = []
-            guard let rules = try? await history.clipRules() else { continue }
-            // A load that finished meanwhile may already show newer rules.
-            if let shown = rulesRevision, let read = rules.revision, read < shown { continue }
-            show(points, under: rules)
+            guard phase == .ready, !dayIsGone, revision != rulesRevision else { continue }
+            // Withdraw all results, including export, until the rules have caught up.
+            await load()
         }
+    }
+
+    private struct RulesNotSettled: Error {}
+
+    private func settledRules() async throws -> ClipRules {
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            let rules = try await history.clipRules()
+            note(history.rulesRevisionNow())
+            if let latest = latestRulesRevision {
+                guard let revision = rules.revision, revision >= latest else { continue }
+            }
+            return rules
+        }
+        throw RulesNotSettled()
     }
 
     private func note(_ revision: Int64?) {
@@ -129,64 +152,6 @@ public final class DayModel {
         deletion = .pending
         phase = .ready
         Task { await follow(ticket) }
-    }
-
-    /// Finds the neighbouring recorded days from the same whole-range query used by Days.
-    /// Show saved neighbours first, including on older hubs that use bounded windows.
-    public func loadNeighbours() async {
-        let thisYear = Calendar(identifier: .gregorian).component(.year, from: Date())
-        guard let first = LocalDay("0001-01-01"), let last = LocalDay("9999-12-31"),
-              let start = LocalDay(year: min(1970, day.year), month: 1, day: 1),
-              let end = LocalDay(year: max(day.year, thisYear), month: 12, day: 31)
-        else { return }
-        // The fixed decades Days saves an older hub's index under (#178), so the saved neighbours are found offline
-        // after a new year; a day before 1970 needs the earlier windows as well.
-        let windows = day.year >= 1970 ? DayRangeWindows.olderHubDecades(through: max(day.year, thisYear))
-            : DayRangeWindows.windows(from: start, to: end)
-        let saved: [DaySummary]?
-        let calendar = Calendar.current
-        let now = calendar.dateComponents([.year, .month, .day], from: Date())
-        if let whole = await history.savedDays(from: first, to: last) {
-            saved = whole.value
-        } else if day.year >= 1970, let year = now.year, let month = now.month, let date = now.day,
-                  let today = LocalDay(year: year, month: month, day: date) {
-            // The same lookup as Days, including the shorter windows build 17 saved (#178).
-            saved = await DayRangeWindows.savedOlderHubIndex(
-                today: today, through: max(day.year, thisYear), history: history)?.flatMap(\.value)
-        } else {
-            saved = await neighbourIndex(in: windows) { await history.savedDays(from: $0, to: $1) }
-        }
-        guard !Task.isCancelled else { return }
-        if let saved { setNeighbours(saved) }
-
-        if let whole = try? await history.days(from: first, to: last) {
-            setNeighbours(whole.value)
-            return
-        }
-        guard !Task.isCancelled else { return }
-        let index = await neighbourIndex(in: windows) { try? await history.days(from: $0, to: $1) }
-        guard !Task.isCancelled else { return }
-        setNeighbours(index ?? saved ?? [])
-    }
-
-    private func neighbourIndex(
-        in windows: [(LocalDay, LocalDay)],
-        read: (LocalDay, LocalDay) async -> HistoryValue<[DaySummary]>?
-    ) async -> [DaySummary]? {
-        var index: [DaySummary] = []
-        for (from, to) in windows {
-            guard let value = await read(from, to) else { return nil }
-            index += value.value
-        }
-        return index
-    }
-
-    private func setNeighbours(_ index: [DaySummary]) {
-        guard cacheCause != .recoveryHeld else { return }
-        let withHistory = index.filter { $0.pointCount > 0 }.map(\.date)
-        let neighbours = DayNeighbours.around(day, in: withHistory)
-        previousDay = neighbours.previous
-        nextDay = neighbours.next
     }
 
     /// The zones, deleted areas and rules revision as they stand now, read together, for an export (#211).
@@ -306,18 +271,11 @@ public final class DayModel {
     /// Text for the deletion banner, nil when no deletion has started.
     public var deletionBanner: String? {
         switch deletion {
-        case .pending: "Deletion pending on hub"
+        case .pending: "Deletion pending on hub. The hub removes it when next reachable, so keep Trackex installed until then."
         case .confirmed: "Deleted on the hub"
         case let .failed(message): message
         case .idle, .confirming, .running: nil
         }
-    }
-}
-
-/// The days either side of one day, among the days that have history.
-public enum DayNeighbours {
-    public static func around(_ day: LocalDay, in days: [LocalDay]) -> (previous: LocalDay?, next: LocalDay?) {
-        (days.filter { $0 < day }.max(), days.filter { $0 > day }.min())
     }
 }
 
@@ -352,17 +310,21 @@ extension DayModel {
             }
             // Read after the day, so a purge made while it was read still applies to its points. A newer revision
             // announced while this ran is read before anything is shown (round 3 medium 4).
-            var rules = try await history.clipRules()
-            for _ in 0..<3 {
-                guard let latest = latestRulesRevision, let read = rules.revision, read < latest else { break }
-                rules = try await history.clipRules()
+            let rules: ClipRules
+            do {
+                rules = try await settledRules()
+            } catch {
+                guard current(), !Task.isCancelled else { return }
+                phase = .failed("The day’s privacy rules could not be verified. Try again.")
+                return
             }
-            guard current() else { return }
+            guard current(), !Task.isCancelled else { return }
             note(rules.revision)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
             if cacheCause == .recoveryHeld { (previousDay, nextDay) = (nil, nil) }
             partial = value.partial
+            refreshFailed = false
             recorded = value.value.points
             show(value.value.points, under: rules)
             phase = .ready
@@ -379,12 +341,16 @@ extension DayModel {
             cacheCause = .recoveryHeld
             fromCache = false
             partial = false
+            refreshFailed = false
             (previousDay, nextDay) = (nil, nil)
             phase = .failed("Trackex could not verify the hub’s recovery.")
         } else if let pendingTicket {
             showPending(pendingTicket)
         } else if !refreshing || phase != .ready {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
+        } else {
+            // The shown day stays, marked as not current.
+            refreshFailed = true
         }
     }
 }

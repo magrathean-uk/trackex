@@ -14,7 +14,7 @@ private final class FakeLoadingSource: OnboardingLoadingSource {
     var healthFailure: String?
     var status: OutboxStatus?
     /// What the queue holds once a drain has run.
-    var statusAfterDrain: OutboxStatus?
+    var statusAfterDrain: OutboxStatus? = OutboxStatus()
     var tilesAvailable = false
     private(set) var events: [String] = []
 
@@ -49,7 +49,7 @@ private final class FakeLoadingSource: OnboardingLoadingSource {
 private final class DefaultSeamSource: OnboardingLoadingSource {
     var healthImportRunning: Bool { false }
     var healthImportProgress: HealthImportProgress? { nil }
-    var outboxStatus: OutboxStatus? { nil }
+    var outboxStatus: OutboxStatus? { OutboxStatus() }
     func readHistory() async throws -> Int { 3 }
     func drainOutbox() async {}
 }
@@ -215,6 +215,36 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         await run.run()
         #expect(run.phase == .ready)
         #expect(run.readiness.stage(.outbox)?.note == "10 points sent")
+    }
+
+    @Test func anUnreadableQueueFailsTheOutboxStageAsUnknownNotAsNothingWaiting() async {
+        let source = FakeLoadingSource()
+        source.statusAfterDrain = nil
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .failed(.outbox, "This iPhone could not read its upload queue"))
+        source.statusAfterDrain = OutboxStatus()
+        await run.run()
+        #expect(run.phase == .ready)
+        #expect(run.readiness.stage(.outbox)?.note == "Queue is empty")
+    }
+
+    @Test func refusedPointsFailTheOutboxStageWithTheirOwnCause() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(pendingPoints: 3, queuedOperations: 1)
+        source.statusAfterDrain = OutboxStatus(pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3)
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .failed(.outbox, "The hub refused 3 points"))
+    }
+
+    @Test func aGenuinelyEmptyQueueSaysNothingWasWaiting() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus()
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .ready)
+        #expect(run.readiness.stage(.outbox)?.note == "Nothing was waiting")
     }
 
     @Test func aFailedHealthImportIsRetriedFromTryAgain() async {

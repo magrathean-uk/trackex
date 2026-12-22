@@ -61,10 +61,10 @@ fn load_reads_a_file_and_reports_a_missing_one() {
     let dir = std::env::temp_dir().join(format!("trackex-hub-config-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("hub.toml");
-    std::fs::write(&path, "bind = \"127.0.0.1:0\"\n").unwrap();
+    std::fs::write(&path, "bind = \"127.0.0.1:8443\"\n").unwrap();
     assert_eq!(
         Config::load(&path).unwrap().bind,
-        "127.0.0.1:0".parse::<SocketAddr>().unwrap()
+        "127.0.0.1:8443".parse::<SocketAddr>().unwrap()
     );
     std::fs::remove_file(&path).unwrap();
     assert!(matches!(Config::load(&path), Err(ConfigError::Io(_))));
@@ -281,4 +281,44 @@ fn advertise_host_loses_a_trailing_dot() {
         config.certificate_names(),
         vec!["10.8.0.1".to_owned(), "hub.local".to_owned()]
     );
+}
+
+/// Review residual: port zero cannot be advertised as the pairing destination.
+#[test]
+fn port_zero_is_refused() {
+    let err = Config::from_toml("bind = \"10.8.0.1:0\"\n").unwrap_err();
+    assert!(matches!(err, ConfigError::ZeroPort), "{err:?}");
+}
+
+/// Review residual: an unspecified advertised address is not a destination a device can reach.
+#[test]
+fn unspecified_advertised_address_is_refused_on_a_wildcard_listener() {
+    for (bind, host) in [("0.0.0.0:8443", "0.0.0.0"), ("[::]:8443", "::")] {
+        let err = Config::from_toml(&format!(
+            "bind = \"{bind}\"\nlan = true\nadvertise_host = \"{host}\"\n"
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::UnreachableAdvertiseHost { .. }),
+            "{bind} {host}: {err:?}"
+        );
+    }
+}
+
+/// Review residual: parsing and validation each removed one final dot, so two were accepted.
+#[test]
+fn host_with_two_final_dots_is_refused() {
+    for host in ["hub.local..", "my-mac.local.."] {
+        let err = Config::from_toml(&format!(
+            "bind = \"10.8.0.1:8443\"\nadvertise_host = \"{host}\"\n"
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidAdvertiseHost(_)),
+            "{host}: {err:?}"
+        );
+    }
+    let one =
+        Config::from_toml("bind = \"10.8.0.1:8443\"\nadvertise_host = \"hub.local.\"\n").unwrap();
+    assert_eq!(one.host(), "hub.local");
 }

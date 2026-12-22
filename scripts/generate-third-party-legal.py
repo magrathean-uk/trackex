@@ -39,6 +39,11 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_RESOLVED = Path("Package.resolved")
+# The app target's own remote packages (project.yml) are resolved by Xcode, not by Package.swift: their exact
+# versions are read from the package state scripts/build-apps.sh leaves under $CLEAN_DEV_BUILDS/trackex.
+XCODE_PACKAGE_STATE = Path("xcode-packages/workspace-state.json")
+# Magrathean's own packages: not third-party, so not listed.
+OWN_PACKAGES = {"magrathean-telemetry"}
 HUB_MANIFEST = Path("hub/Cargo.toml")
 HUB_LOCK = Path("hub/Cargo.lock")
 APP_SBOM = Path("Sources/TrackexUI/Resources/ThirdPartySBOM.json")
@@ -62,6 +67,7 @@ HUB_TARGETS = (
 APP_LICENCES = {
     "coregpx": "MIT",
     "grdb.swift": "MIT",
+    "sentry-cocoa": "MIT",
 }
 LICENCE_MARKERS = {
     "MIT": "Permission is hereby granted, free of charge",
@@ -76,7 +82,9 @@ CRATE_FALLBACKS = {
     ("yasna", "0.5.2"): ("MIT OR Apache-2.0", "Apache-2.0", Path("LICENSES/Apache-2.0.txt")),
 }
 
-NOTICE_NAME = re.compile(r"^(?:licen[cs]e|copying|notice|copyright|unlicense)(?:[._-].*)?$", re.IGNORECASE)
+NOTICE_NAME = re.compile(
+    r"^(?:licen[cs]e|copying|notice|copyright|unlicense|third[_-]party[_-]notices)(?:[._-].*)?$", re.IGNORECASE
+)
 CYCLONEDX_SCHEMA = "http://cyclonedx.org/schema/bom-1.5.schema.json"
 
 
@@ -100,6 +108,10 @@ class Component:
     purl: str
     source: str
     notices: tuple[Notice, ...]
+    # Extra SBOM properties as (name, value) pairs, and the purls of the components this one depends on
+    # (None: the inventory does not record relationships).
+    properties: tuple[tuple[str, str], ...] = ()
+    depends_on: tuple[str, ...] | None = None
 
 
 def sha256_bytes(value: bytes) -> str:
@@ -112,6 +124,8 @@ def notice_text(raw: bytes, what: str) -> str:
     except UnicodeDecodeError as error:
         raise LegalGenerationError(f"{what} is not UTF-8") from error
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # House style allows no em dash in Markdown; only sentry-cocoa's notice headings use one.
+    text = text.replace("\u2014", "-")
     if not text.strip():
         raise LegalGenerationError(f"{what} is empty")
     return text
@@ -162,6 +176,30 @@ def find_spm_repository(repo_name: str, revision: str, roots: list[Path]) -> Pat
     )
 
 
+def xcode_pins() -> list[dict]:
+    """Remote packages Xcode resolved for the app target, as Package.resolved-style pins."""
+    builds = os.environ.get("CLEAN_DEV_BUILDS")
+    if not builds:
+        raise LegalGenerationError("CLEAN_DEV_BUILDS is not set; the app's Xcode packages are read from it")
+    path = Path(builds) / "trackex" / XCODE_PACKAGE_STATE
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise LegalGenerationError(f"cannot read {path}; run scripts/build-apps.sh first: {error}") from error
+    pins = []
+    for dependency in state.get("object", {}).get("dependencies", []):
+        ref = dependency.get("packageRef") or {}
+        checkout = (dependency.get("state") or {}).get("checkoutState") or {}
+        if ref.get("kind") not in (None, "remoteSourceControl"):
+            continue
+        pins.append({
+            "identity": ref.get("identity"),
+            "location": ref.get("location"),
+            "state": {"version": checkout.get("version"), "revision": checkout.get("revision")},
+        })
+    return pins
+
+
 def app_components(project_root: Path, roots: list[Path]) -> list[Component]:
     try:
         resolved = json.loads((project_root / PACKAGE_RESOLVED).read_text(encoding="utf-8"))
@@ -170,6 +208,8 @@ def app_components(project_root: Path, roots: list[Path]) -> list[Component]:
     pins = resolved.get("pins")
     if not isinstance(pins, list) or not pins:
         raise LegalGenerationError(f"{PACKAGE_RESOLVED} has no pins")
+    pins = pins + [pin for pin in xcode_pins() if pin["identity"] not in {p.get("identity") for p in pins}]
+    pins = [pin for pin in pins if pin.get("identity") not in OWN_PACKAGES]
     components = []
     for pin in pins:
         identity = pin.get("identity")
@@ -239,6 +279,7 @@ def normal_closure(metadata: dict) -> set[str]:
     nodes = {n["id"]: n for n in resolve.get("nodes") or [] if isinstance(n, dict) and "id" in n}
     if root not in nodes:
         raise LegalGenerationError("cargo metadata has no resolved root")
+    packages = {p["id"]: p for p in metadata.get("packages") or [] if isinstance(p, dict) and "id" in p}
     closure: set[str] = set()
     pending = [root]
     while pending:
@@ -249,6 +290,10 @@ def normal_closure(metadata: dict) -> set[str]:
         if node is None:
             raise LegalGenerationError(f"cargo resolve is missing {package_id}")
         closure.add(package_id)
+        # A procedural macro runs in the compiler only; what it depends on is not in the binary unless
+        # something else needs it, so the walk stops at the proc-macro edge.
+        if package_id in packages and is_proc_macro(packages[package_id]):
+            continue
         for dep in node.get("deps") or []:
             # A normal dependency has kind null; dev and build edges never reach the binary.
             if any(k.get("kind") is None for k in dep.get("dep_kinds") or [] if isinstance(k, dict)):
@@ -260,6 +305,31 @@ def normal_closure(metadata: dict) -> set[str]:
 def is_proc_macro(package: dict) -> bool:
     kinds = [k for t in package.get("targets") or [] for k in t.get("kind") or []]
     return "proc-macro" in kinds and "lib" not in kinds
+
+
+def normal_edges(metadata: dict) -> dict[str, set[str]]:
+    """The normal (not dev or build) dependency edges of every resolved node."""
+    resolve = metadata.get("resolve") or {}
+    edges: dict[str, set[str]] = {}
+    for node in resolve.get("nodes") or []:
+        if isinstance(node, dict) and "id" in node:
+            edges[node["id"]] = {
+                dep["pkg"] for dep in node.get("deps") or []
+                if any(k.get("kind") is None for k in dep.get("dep_kinds") or [] if isinstance(k, dict))
+            }
+    return edges
+
+
+def bundled_sqlite_version(package: dict) -> str:
+    """The SQLite release libsqlite3-sys compiles into the binary, read from its bundled header."""
+    header = Path(package["manifest_path"]).parent / "sqlite3" / "sqlite3.h"
+    try:
+        found = re.search(r'^#define SQLITE_VERSION\s+"([0-9][0-9.]*)"', header.read_text(encoding="utf-8"), re.M)
+    except OSError as error:
+        raise LegalGenerationError(f"cannot read the bundled SQLite header of {package['name']}: {error}") from error
+    if found is None:
+        raise LegalGenerationError(f"{header} names no SQLITE_VERSION")
+    return found.group(1)
 
 
 def crate_notices(package: dict, project_root: Path) -> tuple[Notice, ...]:
@@ -301,10 +371,15 @@ def crate_notices(package: dict, project_root: Path) -> tuple[Notice, ...]:
 def hub_components(project_root: Path) -> list[Component]:
     packages: dict[str, dict] = {}
     closure: set[str] = set()
+    edges: dict[str, set[str]] = {}
     for target in HUB_TARGETS:
         metadata = cargo_metadata(project_root, target)
         packages.update({p["id"]: p for p in metadata.get("packages") or []})
         closure |= normal_closure(metadata)
+        for package_id, targets in normal_edges(metadata).items():
+            edges.setdefault(package_id, set()).update(targets)
+    shipped = {i for i in closure if i in packages and not is_proc_macro(packages[i])}
+    purl = lambda i: f"pkg:cargo/{packages[i]['name']}@{packages[i]['version']}"  # noqa: E731
     components = []
     for package_id in closure:
         package = packages.get(package_id)
@@ -326,11 +401,20 @@ def hub_components(project_root: Path) -> list[Component]:
             purl=f"pkg:cargo/{package['name']}@{package['version']}",
             source="crates.io",
             notices=crate_notices(package, project_root),
+            properties=(("trackex:bundled-sqlite-version", bundled_sqlite_version(package)),)
+            if package["name"] == "libsqlite3-sys" else (),
+            depends_on=tuple(sorted(purl(d) for d in edges.get(package_id, set()) & shipped)),
         ))
     return sorted(components, key=lambda c: (c.name.casefold(), c.version))
 
 
 # Rendering
+
+
+def spdx_expression(licence: str) -> str | None:
+    """`licence` as an SPDX expression when it combines licences (cargo's old `A/B` meaning `A OR B`), else None."""
+    text = " ".join(licence.replace("/", " OR ").split())
+    return text if re.search(r"\s(?:AND|OR|WITH)\s", f" {text} ") else None
 
 
 def render_sbom(product: str, scope: str, lock_name: str, lock_sha256: str, components: list[Component],
@@ -339,17 +423,21 @@ def render_sbom(product: str, scope: str, lock_name: str, lock_sha256: str, comp
         licence: dict = {"name": c.licence}
         if include_text:
             licence["text"] = {"contentType": "text/plain", "content": "\n\n".join(n.text.rstrip("\n") for n in c.notices)}
+        # A compound declaration is an SPDX expression, not the name of one licence; the inventory that carries
+        # licence texts keeps the name, since an expression cannot hold the text.
+        expression = None if include_text else spdx_expression(c.licence)
         result = {
             "bom-ref": c.purl,
             "type": "library",
             "name": c.name,
             "version": c.version,
             "purl": c.purl,
-            "licenses": [{"license": licence}],
+            "licenses": [{"expression": expression}] if expression else [{"license": licence}],
             "properties": [
                 {"name": "trackex:source", "value": c.source},
                 {"name": "trackex:licence-files", "value": "; ".join(n.label for n in c.notices)},
                 {"name": "trackex:licence-sha256", "value": "; ".join(n.sha256 for n in c.notices)},
+                *({"name": name, "value": value} for name, value in c.properties),
             ],
         }
         if c.repository:
@@ -371,6 +459,8 @@ def render_sbom(product: str, scope: str, lock_name: str, lock_sha256: str, comp
         },
         "components": [entry(c) for c in components],
     }
+    if any(c.depends_on is not None for c in components):
+        document["dependencies"] = [{"ref": c.purl, "dependsOn": list(c.depends_on or ())} for c in components]
     return (json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8")
 
 

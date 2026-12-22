@@ -34,6 +34,22 @@ public struct ImportRun: Sendable, Hashable, Identifiable {
     /// Keys the hub left in place on undo because an earlier import (on this or an earlier install) wrote
     /// them there first (DEC-060); 0 until the hub replied.
     public var hubKept: Int = 0
+
+    public init(
+        id: Int64, source: PointSource, title: String, created: Date, firstDay: LocalDay, lastDay: LocalDay,
+        pointCount: Int, undone: Date? = nil, hubUndo: HubUndo? = nil, hubKept: Int = 0
+    ) {
+        self.id = id
+        self.source = source
+        self.title = title
+        self.created = created
+        self.firstDay = firstDay
+        self.lastDay = lastDay
+        self.pointCount = pointCount
+        self.undone = undone
+        self.hubUndo = hubUndo
+        self.hubKept = hubKept
+    }
 }
 
 /// What one undo operation asks the hub to delete (`POST /v1/points/delete-keys`): one import source, the
@@ -145,7 +161,7 @@ extension PhoneStore {
         let removed = db.changesCount
         try db.execute(sql: """
             DELETE FROM outbox_operation
-            WHERE kind = 'batch' AND state = 'queued'
+            WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
               AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE pending_upload.batch_id = outbox_operation.id)
             """)
         try db.execute(sql: "UPDATE import_run SET undone_ms = ? WHERE id = ?", arguments: [nowMs, id])

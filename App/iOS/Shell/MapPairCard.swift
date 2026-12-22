@@ -6,6 +6,8 @@ import TrackexUI
 /// pairing sheet; the card goes once the pairing works. Not in sample data, which has its own way to a hub.
 struct MapPairCard: View {
     let model: AppModel
+    /// Told the height the card covers at the bottom of the map (zero when it goes), so the map lifts its controls.
+    var onInset: (CGFloat) -> Void = { _ in }
     @State private var pairing = false
 
     static func isShown(loss: PairingLoss?, sampleData: Bool) -> Bool {
@@ -24,7 +26,7 @@ struct MapPairCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(loss == .notPaired ? "Pair" : "Pair Again") { pairing = true }
-                    .buttonStyle(MagraSecondaryButtonStyle())
+                    .buttonStyle(.glassProminent)
                     .fixedSize()
                     .accessibilityIdentifier("map.pairCard.pair")
             }
@@ -32,6 +34,8 @@ struct MapPairCard: View {
             .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .padding(.horizontal, MagraSpace.screenPadding)
             .padding(.bottom, MagraSpace.s)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onInset($0) }
+            .onDisappear { onInset(0) }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("map.pairCard")
             .pairingSheet(isPresented: $pairing, model: model)

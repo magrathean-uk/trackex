@@ -108,11 +108,14 @@ final class OnboardingCoordinator {
 struct OnboardingView: View {
     @State private var coordinator: OnboardingCoordinator
     /// How far the page follows an edge swipe towards Back.
-    @State private var dragOffset: CGFloat = 0
+    /// Resets by itself when the system cancels the drag, so a cancelled edge swipe never leaves the page offset.
+    @GestureState private var dragOffset: CGFloat = 0
     @State private var pageWidth: CGFloat = 0
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private var reduceMotion: Bool { systemReduceMotion || UITestArguments.reducesMotion }
+    private var rightToLeft: Bool { layoutDirection == .rightToLeft }
     /// "Try with Sample Data" on Welcome: the shell's route into sample mode; false when it was refused (the
     /// phone is paired or holds data). Unset, the button does nothing.
     private let onTrySample: (@MainActor () async -> Bool)?
@@ -123,12 +126,12 @@ struct OnboardingView: View {
     }
 
     var body: some View {
+        // On the system background, where the group boxes of facts show as the system draws them.
         ZStack {
-            MagraColor.ground.ignoresSafeArea()
             if let flow = coordinator.flow {
                 pager(flow)
             } else {
-                MagraLoadingSwap(isLoading: true, height: MagraLayout.heroVisualHeight) { EmptyView() }
+                ProgressView()
                     .padding(MagraSpace.xl)
                     .magraReadableColumn()
             }
@@ -145,13 +148,15 @@ struct OnboardingView: View {
         let back = coordinator.headerBack
         let busy = coordinator.header.busy
         return VStack(spacing: 0) {
-            OnboardingHeader(progress: flow.progress, back: back, busy: busy)
             ZStack {
                 page(for: flow)
                     .environment(\.onboardingChrome, chrome(for: flow))
                     .offset(x: dragOffset)
+                    // Animates only the start and end of a drag (and a cancelled one settling), not each move.
+                    .animation(OnboardingPageMotion.animation(reduceMotion: reduceMotion), value: dragOffset == 0)
                     .id(flow.page)
-                    .transition(OnboardingPageMotion.transition(reduceMotion: reduceMotion, coordinator: coordinator))
+                    .transition(OnboardingPageMotion.transition(
+                        reduceMotion: reduceMotion, rightToLeft: rightToLeft, coordinator: coordinator))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
@@ -160,28 +165,32 @@ struct OnboardingView: View {
             }
         }
         .animation(OnboardingPageMotion.animation(reduceMotion: reduceMotion), value: flow.page)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { OnboardingToolbar(progress: flow.progress, back: back, busy: busy) }
     }
 
-    /// Back as a swipe from the leading edge, as in a navigation stack: the page follows the finger and, once
-    /// released past the threshold, slides off while the previous page comes in; short of it, it settles back.
-    /// A thin strip inside the page margin, so it never takes a tap meant for the page.
+    /// Back as a swipe from the leading edge (the left, or the right in a right-to-left language), as in a
+    /// navigation stack: the page follows the finger and, once released past the threshold, slides off while the
+    /// previous page comes in; short of it, or if the system cancels the drag, it settles back. A thin strip
+    /// inside the page margin, so it never takes a tap meant for the page, a scanner's gestures or the keyboard.
     private func edgeSwipe(_ back: @escaping @MainActor () -> Void) -> some View {
         Color.clear
             .frame(width: MagraSpace.l)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: MagraSpace.s, coordinateSpace: .global)
-                    .onChanged { value in
+                    .updating($dragOffset) { value, state, _ in
                         guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        dragOffset = max(0, value.translation.width)
+                        state = CGFloat(SetupPageTravel.pageOffset(
+                            translation: Double(value.translation.width), rightToLeft: rightToLeft))
                     }
                     .onEnded { value in
-                        let completes = OnboardingPageMotion.swipeCompletes(
-                            translation: dragOffset, predicted: value.predictedEndTranslation.width, width: pageWidth)
-                        withAnimation(OnboardingPageMotion.animation(reduceMotion: reduceMotion)) {
-                            dragOffset = 0
-                            if completes { back() }
-                        }
+                        let completes = abs(value.translation.width) > abs(value.translation.height)
+                            && OnboardingPageMotion.swipeCompletes(
+                                translation: value.translation.width, predicted: value.predictedEndTranslation.width,
+                                width: pageWidth, rightToLeft: rightToLeft)
+                        guard completes else { return }
+                        withAnimation(OnboardingPageMotion.animation(reduceMotion: reduceMotion)) { back() }
                     })
             .accessibilityHidden(true)
     }

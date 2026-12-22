@@ -14,8 +14,7 @@ import TrackexCore
 ///   back from Send again when a removed point lies between them or the edge to it passes inside the
 ///   circle, since only a break on that neighbour could stop the line. A neighbour already on the hub with
 ///   `break_before` that reached it (the flag and no pending-upload row, `PhoneStore.markBreak`) stops the line,
-///   so it holds nothing back (#84). Holding one back changes its neighbours' neighbours, so this repeats until
-///   nothing changes.
+///   so it holds nothing back (#84). A point depends on the next survivor, so each source is processed newest first.
 /// - `gapBreaks`: a removed point that never reached the hub (not in a batch, or in a queued or quarantined
 ///   one) leaves a gap the hub's delete-area cannot see, so the next point of its source that stays and is not
 ///   in a batch gets `break_before` here (#26); one already on the hub is sent again with it (`markBreak`).
@@ -93,20 +92,25 @@ struct AreaDeleteHolds {
         return result
     }
 
+    // A hold depends only on later points of the same source. Visit those first and
+    // reuse the resolved suffix once the next candidate timestamp is exhausted.
     private mutating func planHolds(_ db: Database) throws {
-        var changed = true
-        while changed {
-            changed = false
-            for point in candidates.values where !held.contains(point.id) {
-                let (next, acrossRemoved) = try neighbour(of: point, after: true, db)
+        for group in Dictionary(grouping: candidates.values, by: \.source).values {
+            var boundary: Int64?
+            var suffix: (Neighbour?, Bool) = (nil, false)
+            for point in group.sorted(by: { $0.tMs > $1.tMs }) {
+                if boundary != point.tMs {
+                    let interval = try neighbour(of: point, after: true, through: boundary, db)
+                    suffix = interval.0 == nil ? (suffix.0, interval.1 || suffix.1) : interval
+                    boundary = point.tMs
+                }
+                let (next, acrossRemoved) = suffix
                 guard let next, !next.inBatch, !next.brokenOnHub else { continue }
                 let removedGap = acrossRemoved ? true : try overlapsEarlierRemovedGap(point.id, db)
                 guard removedGap || crosses(point.at, next.at) else { continue }
                 held.insert(point.id)
-                // Only an observed removal supplies provenance for another purge. An inherited
-                // hold must not make the area of that evidence expand through a chain of overlaps.
+                // An inherited hold must not extend evidence through a chain of overlaps.
                 if acrossRemoved { removedGapHolds.insert(point.id) }
-                changed = true
             }
         }
     }
@@ -151,48 +155,43 @@ struct AreaDeleteHolds {
 
     /// The first point of `source` after `tMs` that this delete does not remove.
     private func firstStaying(after tMs: Int64, source: String, _ db: Database) throws -> (id: Int64, tMs: Int64)? {
-        var from = tMs
-        while true {
-            let rows = try Row.fetchAll(
-                db, sql: "SELECT id, t_ms FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 256",
-                arguments: [source, from])
-            for row in rows {
-                let id: Int64 = row["id"]
-                from = row["t_ms"]
-                if !removed.contains(id) { return (id, from) }
-            }
-            if rows.count < 256 { return nil }
+        let rows = try Row.fetchCursor(
+            db, sql: "SELECT id, t_ms FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms",
+            arguments: [source, tMs])
+        while let row = try rows.next() {
+            let id: Int64 = row["id"]
+            if !removed.contains(id) { return (id, row["t_ms"]) }
         }
+        return nil
     }
 
     private func crosses(_ a: Coordinate, _ b: Coordinate) -> Bool {
         PhoneStore.entersCircle(from: a, to: b, circle: circle)
     }
 
-    /// The nearest point of the same source on one side that stays and is sent, and whether a removed
-    /// point lies between. Read in pages, since a deleted area may hold a long run of points.
-    private func neighbour(of point: Candidate, after: Bool, _ db: Database) throws -> (Neighbour?, Bool) {
+    /// The nearest point that stays and is sent. Use a cursor so a long removed run
+    /// cannot skip equal-time Watch installs at a page boundary.
+    private func neighbour(
+        of point: Candidate, after: Bool, through boundary: Int64? = nil, _ db: Database
+    ) throws -> (Neighbour?, Bool) {
         let sql = after
-            ? "SELECT id, t_ms, lat, lon, break_before FROM point WHERE source = ? AND t_ms > ? ORDER BY t_ms LIMIT 256"
-            : "SELECT id, t_ms, lat, lon, break_before FROM point WHERE source = ? AND t_ms < ? ORDER BY t_ms DESC LIMIT 256"
-        var from = point.tMs
+            ? "SELECT id, lat, lon, break_before FROM point WHERE source = ? AND t_ms > ? AND t_ms <= ? ORDER BY t_ms"
+            : "SELECT id, lat, lon, break_before FROM point WHERE source = ? AND t_ms < ? ORDER BY t_ms DESC"
+        let args: StatementArguments = after ? [point.source, point.tMs, boundary ?? Int64.max] : [point.source, point.tMs]
+        let rows = try Row.fetchCursor(db, sql: sql, arguments: args)
         var acrossRemoved = false
-        while true {
-            let rows = try Row.fetchAll(db, sql: sql, arguments: [point.source, from])
-            for row in rows {
-                let id: Int64 = row["id"]
-                from = row["t_ms"]
-                if removed.contains(id) {
-                    acrossRemoved = true
-                } else if !held.contains(id) {
-                    let at = Coordinate(latitude: row["lat"], longitude: row["lon"])
-                    let pending = try Bool.fetchOne(
-                        db, sql: "SELECT EXISTS (SELECT 1 FROM pending_upload WHERE point_id = ?)", arguments: [id]) ?? false
-                    let brokenOnHub = !pending && (row["break_before"] as Bool)
-                    return (Neighbour(at: at, inBatch: candidates[id] != nil, brokenOnHub: brokenOnHub), acrossRemoved)
-                }
+        while let row = try rows.next() {
+            let id: Int64 = row["id"]
+            if removed.contains(id) {
+                acrossRemoved = true
+            } else if !held.contains(id) {
+                let at = Coordinate(latitude: row["lat"], longitude: row["lon"])
+                let pending = try Bool.fetchOne(
+                    db, sql: "SELECT EXISTS (SELECT 1 FROM pending_upload WHERE point_id = ?)", arguments: [id]) ?? false
+                let brokenOnHub = !pending && (row["break_before"] as Bool)
+                return (Neighbour(at: at, inBatch: candidates[id] != nil, brokenOnHub: brokenOnHub), acrossRemoved)
             }
-            if rows.count < 256 { return (nil, acrossRemoved) }
         }
+        return (nil, acrossRemoved)
     }
 }

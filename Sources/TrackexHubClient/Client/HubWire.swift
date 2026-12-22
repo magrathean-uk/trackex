@@ -87,11 +87,11 @@ struct WireObject {
         return day
     }
 
-    /// `defs.cursor`: null on the last page, otherwise 1 to 512 characters.
+    /// `defs.cursor`: null on the last page, otherwise 1 to 512 code points, as the schema counts them.
     func cursor(_ key: String = "cursor") throws -> String? {
         if isNull(key) { return nil }
         let text = try string(key)
-        guard (1...512).contains(text.count) else { throw fail(key, "is not a cursor") }
+        guard (1...512).contains(text.unicodeScalars.count) else { throw fail(key, "is not a cursor") }
         return text
     }
 
@@ -178,7 +178,7 @@ enum HubWire {
         let outer = try WireObject.parse(data, "error reply", required: ["error"])
         let inner = try WireObject(outer.values["error"], "error", required: ["code", "message"])
         let message = try inner.string("message")
-        guard message.count <= 1024 else { throw HubWireError("error.message is longer than 1024") }
+        guard message.unicodeScalars.count <= 1024 else { throw HubWireError("error.message is longer than 1024") }
         return (try inner.string("code", pattern: errorCodePattern), message)
     }
 

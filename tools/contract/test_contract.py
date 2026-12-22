@@ -119,6 +119,13 @@ class ValidatorTests(unittest.TestCase):
         for v in bad:
             self.assertIsNotNone(check_format("date-time", v), v)
 
+    def test_offsets_stop_at_the_hubs_fourteen_hours(self):
+        for v in ["2026-06-14T07:00:00+14:00", "2026-06-14T07:00:00-14:00", "2026-06-14T07:00:00+1400"]:
+            self.assertIsNone(check_format("date-time", v), v)
+        for v in ["2026-06-14T07:00:00+14:01", "2026-06-14T07:00:00-14:30", "2026-06-14T07:00:00+18:00",
+                  "2026-06-14T07:00:00+1801"]:
+            self.assertIsNotNone(check_format("date-time", v), v)
+
     def test_date_and_uuid(self):
         self.assertIsNone(check_format("date", "2026-06-14"))
         self.assertIsNotNone(check_format("date", "2026-06-31"))
@@ -162,6 +169,18 @@ def chord_gap(a, b, circle, samples=50):
     return worst
 
 
+class FractionTests(unittest.TestCase):
+    """The hub keeps the first three fraction digits and drops the rest, whatever their length."""
+
+    def test_long_fractions_truncate_to_milliseconds(self):
+        whole = ref.epoch_ms({"timestamp": "2026-06-14T07:00:00Z"})
+        self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.1239999Z"}), whole + 123)
+        self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.123999Z"}), whole + 123)
+        self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.0009Z"}), whole)
+        self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.5Z"}), whole + 500)
+        self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.123456789+01:00"}), whole - 3_600_000 + 123)
+
+
 class HistoryFixtureTests(unittest.TestCase):
     def setUp(self):
         self.zone = load("history", "valid", "zones--zone-day.json")["zones"][0]
@@ -183,6 +202,17 @@ class HistoryFixtureTests(unittest.TestCase):
                 for a, b in zip(line, line[1:]):
                     for c in (self.zone, self.deleted):
                         self.assertGreater(chord_gap(a, b, c), -ref.RIM_TOLERANCE_M, f"level {level} chord enters a circle")
+
+    def test_a_day_maximum_leaves_out_implausible_speeds(self):
+        """The hub treats a point speed above 340 m/s as unknown; 340 itself and the speeds below count."""
+        base = [dict(p, device_id="fixture-phone") for p in self.detail["points"]
+                if p["event"] not in ("arrived", "left")]
+        day = ref.by_day(base)["2026-06-14"]
+        for speed, want in ((340.0, 340.0), (339.99, 339.99), (340.01, None), (5000.0, None)):
+            same = [dict(p, speed=speed) for p in day]
+            self.assertEqual(ref.day_summary("x", same)["max_speed_mps"], want, speed)
+        mixed = [dict(p, speed=5000.0 if i == 2 else 3.0) for i, p in enumerate(day)]
+        self.assertEqual(ref.day_summary("x", mixed)["max_speed_mps"], 3.0)
 
     def test_detour_needs_the_keep_flags(self):
         """Without keep points, the level 3 chord of the detour segment would cross the deleted circle."""

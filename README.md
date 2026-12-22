@@ -8,22 +8,22 @@
 
 <p align="center">
   <a href="https://magrathean.uk/solutions/trackex/">Website</a> ·
-  <a href="https://magrathean.uk/solutions/trackex/docs/">Documentation</a> ·
+  <a href="https://github.com/magrathean-uk/trackex/tree/main/docs">Documentation</a> ·
   <a href="https://github.com/magrathean-uk/trackex/releases">Releases</a> ·
   <a href="https://pypi.org/project/trackex-hub/">Hub on PyPI</a>
 </p>
 
 - **iPhone** and Apple Watch apps record your location and speed in the background, written in Swift.
 - The **hub** is one Rust program with a SQLite database. It runs on a Mac, Linux machine or Windows PC with WSL2 on your home network.
-- The phone talks to the hub over HTTPS with a pinned certificate and pairs with a one-time QR code. There is no cloud, account, analytics or third-party SDK.
+- The phone talks to the hub over HTTPS with a pinned certificate and pairs with a one-time QR code. There is no cloud or account. The iPhone app sends only anonymous crash reports and usage counts to Magrathean, never locations or routes.
 - Zones such as home and work are applied on the device, so points inside them are removed before anything is uploaded.
 
 > [!NOTE]
-> The iPhone and Watch app is coming to the App Store. Until then, build it from source and install it with your own Apple developer account.
+> Development happens in this repository. Raising the stable hub version on `main` triggers the package checks and the public PyPI release.
 
 ## Documentation
 
-The guides are on the [product site](https://magrathean.uk/solutions/trackex/docs/) and in [docs/](docs/README.md):
+The guides are in [docs/](docs/README.md) and on the [product site](https://magrathean.uk/solutions/trackex/docs/):
 
 - [Getting started](docs/guides/getting-started.md), [sample data](docs/guides/sample-data.md), [FAQ](docs/guides/faq.md) and [troubleshooting](docs/guides/troubleshooting.md)
 - Using the [iPhone app](docs/guides/iphone-app.md), the [Apple Watch app](docs/guides/apple-watch.md), [zones and privacy](docs/guides/zones-and-privacy.md) and [import and export](docs/guides/import-and-export.md)
@@ -31,7 +31,7 @@ The guides are on the [product site](https://magrathean.uk/solutions/trackex/doc
 - Running the hub: [pairing](docs/hub/pairing.md), [away from home](docs/hub/away-from-home.md), [maintenance](docs/hub/maintenance.md), [configuration](docs/hub/configuration.md) and [command line](docs/hub/cli.md)
 - How it works: [architecture](docs/architecture/overview.md), [security model](docs/architecture/security-model.md), [data and retention](docs/architecture/data-and-retention.md), [Watch handover](docs/architecture/watch-handover.md) and [HTTP API](docs/reference/http-api.md)
 - Releases: [versioning](docs/releases/versioning.md), [verifying a release](docs/releases/verification.md) and the [changelog](CHANGELOG.md)
-- Development: [build from source](docs/reference/build-from-source.md), [source layout](docs/architecture/source-layout.md) and [CONTRIBUTING.md](CONTRIBUTING.md)
+- Development: [local gate and build from source](docs/reference/build-from-source.md), [source layout](docs/architecture/source-layout.md) and [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ### Getting started
 
@@ -73,7 +73,7 @@ Report vulnerabilities by email as described in [SECURITY.md](SECURITY.md), neve
 
 ## Licence
 
-Free software under the [GNU Affero General Public License, version 3 only](LICENSE). See [NOTICE](NOTICE), [REUSE.toml](REUSE.toml) and [provenance](docs/provenance.md) for the licence of each file and for code taken from other projects.
+Free software under the [GNU Affero General Public License, version 3 only](LICENSE), with an [additional permission under section 7](LICENSE-EXCEPTION) to link sentry-cocoa, including its Apple Public Source License 2.0 parts, for crash reports. See [NOTICE](NOTICE), [REUSE.toml](REUSE.toml) and [provenance](docs/provenance.md) for the licence of each file and for code taken from other projects.
 
 ## Credits
 

@@ -161,8 +161,8 @@ private actor PilotSendStub {
             })
         defer { phone.stop(); input.finish() }
         phone.launch(ack: nil)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await restore.waiting)
+        // Waits for the launch to reach the restore, however late its task starts.
+        try await waitUntil { await restore.waiting }
         #expect(sentCount.value == 0)
         await restore.open()
         let first = try #require(await contexts.next())

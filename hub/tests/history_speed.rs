@@ -29,6 +29,12 @@ async fn walk(hub: &Hub, first: &str) -> (u128, u128, String) {
         let reply = hub.get(&path).await;
         let ms = started.elapsed().as_millis();
         assert_eq!(reply.status, 200, "{}", reply.body);
+        // A partial reply is also 200, but has no ETag (and is `no-store`): timing it would count
+        // a page that left cold days out as a finished read.
+        assert!(
+            reply.etag.is_some(),
+            "{path}: a partial 200 is not a completed read"
+        );
         total += ms;
         slowest = slowest.max(ms);
         bodies.push_str(&reply.body);

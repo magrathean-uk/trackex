@@ -113,7 +113,10 @@ fn read_record(dir: &Path, hash: &str) -> Result<Record> {
 /// before this returns.
 pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
     let dir = records_dir(deltas, true)?.ok_or("replay record store missing")?;
-    let mut added = false;
+    // A record already in place counts as well as one added: an earlier attempt may have landed it
+    // and failed to renew the stamp, so this retry renews it rather than leave the old stamp
+    // standing over a record no serving cache has read.
+    let mut renew = false;
     for record in records {
         let hash = record_hash(record);
         let bytes = record_bytes(record)?;
@@ -124,6 +127,7 @@ pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
                 File::open(&target)
                     .and_then(|f| f.sync_all())
                     .map_err(err)?;
+                renew = true;
                 continue;
             }
             Ok(_) => return Err(format!("replay record {hash} conflicts with its name")),
@@ -156,9 +160,9 @@ pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
         })();
         let _ = fs::remove_file(&temp);
         result?;
-        added = true;
+        renew = true;
     }
-    if added {
+    if renew {
         renew_stamp(&dir)?;
     }
     File::open(&dir).and_then(|d| d.sync_all()).map_err(err)
@@ -368,4 +372,61 @@ pub(crate) fn check_store(deltas: &Path, head: &TrustedHead, chain: &Journal) ->
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recovery::RecordState;
+
+    fn record(revision: u64) -> Record {
+        Record {
+            identity: "identity-synthetic".into(),
+            generation: 0,
+            revision,
+            predecessor: None,
+            digest: format!("{revision:064x}"),
+            state: RecordState::Committed,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+            migration_receipt: None,
+        }
+    }
+
+    fn deltas() -> PathBuf {
+        let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "trackex-records-{}",
+            crate::auth::token::new_uuid()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        dir
+    }
+
+    /// A renewal that failed after the record landed must not leave the old stamp in place when
+    /// the writer retries: the retry finds the record already published, but a serving cache
+    /// that saw the old stamp has not read it.
+    #[test]
+    fn a_retry_after_a_failed_stamp_renewal_renews_the_stamp() {
+        let deltas = deltas();
+        let (first, second) = (record(1), record(2));
+        publish(&deltas, &[&first]).unwrap();
+        let old = store_stamp(&deltas).unwrap().unwrap();
+        let stamp = deltas.join(RECORDS).join(STAMP);
+
+        // The renewal fails: a directory stands where the stamp file is renamed to.
+        fs::remove_file(&stamp).unwrap();
+        fs::create_dir(&stamp).unwrap();
+        fs::write(stamp.join("keep"), b"x").unwrap();
+        assert!(publish(&deltas, &[&second]).is_err());
+        assert!(deltas.join(RECORDS).join(record_hash(&second)).exists());
+
+        // The fault clears with the old stamp still in place; the writer retries.
+        fs::remove_dir_all(&stamp).unwrap();
+        fs::write(&stamp, &old).unwrap();
+        fs::set_permissions(&stamp, fs::Permissions::from_mode(0o600)).unwrap();
+        publish(&deltas, &[&second]).unwrap();
+        assert_ne!(store_stamp(&deltas).unwrap().unwrap(), old);
+        fs::remove_dir_all(&deltas).unwrap();
+    }
 }

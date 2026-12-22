@@ -60,6 +60,7 @@ g_step() {
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
+. "$here/../../scripts/package-resolved-guard.sh"
 builds_file="${TRACKEX_BUILDS_FILE:-$HOME/dev/machine/records/trackex/builds.txt}"
 
 # conf_value <KEY>: the value of KEY in Config/Release.env, empty when absent
@@ -257,11 +258,39 @@ signin_failure() {
 
 derived="${CLEAN_DEV_BUILDS:-}/trackex/xcode-device"
 
+# One run at a time per build root: the build number is chosen, built, installed and recorded under a lock
+# (a directory, which `mkdir` creates or refuses in one step), and the run that holds it is the only one using
+# the shared derived data and the generated project. A lock whose process has gone is taken over.
+install_lock="${CLEAN_DEV_BUILDS:-}/trackex/device/install.lock"
+acquire_install_lock() {
+  mkdir -p "$(dirname "$install_lock")" || fail "cannot create $(dirname "$install_lock")"
+  local holder tries=0
+  while ! mkdir "$install_lock" 2>/dev/null; do
+    holder="$(cat "$install_lock/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+      fail "another install-device.sh run (process $holder) is using $CLEAN_DEV_BUILDS/trackex; wait for it to finish"
+    fi
+    # No live holder: a run that was killed, or one that has made the directory but not yet written its
+    # process id. Give the second a moment, then take the lock over.
+    tries=$((tries + 1))
+    if [ "$tries" -gt 3 ]; then
+      rm -rf "$install_lock"
+      tries=0
+    else
+      sleep 1
+    fi
+  done
+  echo "$$" >"$install_lock/pid"
+  trap 'rm -rf "$install_lock"; trackex_restore_package_resolved' EXIT
+}
+
 # release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
 # the install's Release build of the iPhone app with its embedded Watch app.
 release_build() {
   local blog="$1" team="$2" build="$3" commit="$4"
   shift 4
+  local rc=0
+  trackex_guard_package_resolved
   xcodebuild build \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
     -destination 'generic/platform=iOS' \
@@ -269,7 +298,9 @@ release_build() {
     -clonedSourcePackagesDirPath "$CLEAN_DEV_BUILDS/trackex/xcode-packages" \
     "$@" -quiet \
     CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
-    CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1
+    CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1 || rc=$?
+  trackex_restore_package_resolved
+  return "$rc"
 }
 
 # identity_for_team <team>: the keychain holds a valid Apple Development
@@ -468,6 +499,7 @@ main() {
     fail "build number must be a positive integer: $requested"
   fi
   [ -n "${CLEAN_DEV_BUILDS:-}" ] || fail "CLEAN_DEV_BUILDS is not set; build output goes under \$CLEAN_DEV_BUILDS/trackex"
+  acquire_install_lock
   if [ "$preflight_mode" = 1 ]; then
     local rc=0
     preflight || rc=$?

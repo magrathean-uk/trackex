@@ -229,7 +229,7 @@ extension PhoneStore {
     }
 
     private static func batchUpload(_ id: Int64, _ db: Database) throws -> [Point] {
-        try Row.fetchAll(db, sql: """
+        let points: [Point] = try Row.fetchAll(db, sql: """
             SELECT \(PointRows.columns), import_run.token AS import_token
             FROM point JOIN pending_upload ON pending_upload.point_id = point.id
             LEFT JOIN import_run ON import_run.id = point.import_id
@@ -239,6 +239,9 @@ extension PhoneStore {
             point.importRun = row["import_token"]
             return point
         }
+        guard points.contains(where: { $0.source == .watch }),
+              let edges = try PurgedWatchEdges(Tombstone.fetchAll(db)) else { return points }
+        return try edges.preparing(points, batch: id, db)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.

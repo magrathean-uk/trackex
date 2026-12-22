@@ -40,8 +40,9 @@ import TrackexCore
         #expect(await backend.live == ["sleep2-zone0"])
         #expect(await monitor.activeWaits == 1)
 
+        let handled = await monitor.eventsHandled
         await backend.send("sleep1-zone0", .unsatisfied)
-        await drainTasks()
+        await settle("the retired event handled") { await monitor.eventsHandled == handled + 1 }
         #expect(!currentReturned.isSet, "an old identifier cannot wake the current wait")
         await backend.send("sleep2-zone0", .unsatisfied)
         try? await current.value
@@ -66,8 +67,9 @@ import TrackexCore
         await backend.releaseRemoves()
         await settle("current registered") { await backend.added.contains("sleep2-zone0") }
         #expect(await backend.removed == ["sleep1-zone0"])
+        let handled = await monitor.eventsHandled
         await backend.send("sleep1-zone0", .unsatisfied)
-        await drainTasks()
+        await settle("the retired event handled") { await monitor.eventsHandled == handled + 1 }
         #expect(!currentReturned.isSet)
         await backend.send("sleep2-zone0", .unsatisfied)
         try? await current.value

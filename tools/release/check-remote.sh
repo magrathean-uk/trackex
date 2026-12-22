@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Checks that GitHub holds trackex as a public source repository with no
-# hosted CI: the repository is PUBLIC, Actions are disabled, there are no webhooks and no
-# deploy keys, and the commit (default: local `main`) is on GitHub's `main`.
+# Checks the GitHub repository behind `origin`: it is the PUBLIC one, there are
+# no webhooks and no deploy keys, and the commit (default: local `main`) is on
+# GitHub's `main`.
 # Every answer comes from the GitHub API through `gh`, never from local
 # tracking refs. Every check runs; the exit code is 1 if any failed, 2 on usage.
 #
@@ -65,7 +65,6 @@ ask() {
 }
 
 ask "visibility" PUBLIC repo view "$repo" --json visibility --jq .visibility
-ask "actions enabled" false api "repos/$repo/actions/permissions" --jq .enabled
 ask "webhook count" 0 api "repos/$repo/hooks" --jq length
 ask "deploy key count" 0 api "repos/$repo/keys" --jq length
 

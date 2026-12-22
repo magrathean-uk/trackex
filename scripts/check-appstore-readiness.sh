@@ -2,7 +2,7 @@
 # App Store readiness of the source tree (item 12F, batch B8). Static and light: no build, no network.
 #
 #   scripts/check-appstore-readiness.sh                      check the tree
-#   scripts/check-appstore-readiness.sh --archive <path> [--report <file>]
+#   scripts/check-appstore-readiness.sh --archive <path> [--candidate <full-sha> <build>] [--report <file>]
 #                                                            also check a built .xcarchive and write its privacy
 #                                                            report (every PrivacyInfo.xcprivacy it holds, as
 #                                                            Xcode's Organizer report lists them)
@@ -11,16 +11,18 @@
 #   - Info.plist: version keys bound to Config/Version.xcconfig, purpose strings present for every protected API
 #     the target's code uses and none empty or placeholder, ITSAppUsesNonExemptEncryption = false, background
 #     modes, the watch's companion id and the widget's extension point.
-#   - PrivacyInfo.xcprivacy: present, no tracking, no collected data types (App Privacy "Data Not Collected"),
-#     and required-reason API categories and reasons exactly matching what the target's code calls.
+#   - PrivacyInfo.xcprivacy: present, no tracking; the iPhone app declares exactly the data it sends to Magrathean's
+#     own servers (Product Interaction, Crash Data, Performance Data, Other Diagnostic Data: not linked, not used
+#     for tracking) and the Watch app and widget declare none; and required-reason API categories and reasons exactly matching what the target's code calls.
 #   - Entitlements: nothing Debug-only (get-task-allow, development push or iCloud environments), HealthKit only
 #     with its purpose string.
-#   - Version: MARKETING_VERSION is x.y or x.y.z and at least 1.0; CURRENT_PROJECT_VERSION is an integer.
+#   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer.
 #   - docs/appstore: the privacy answer and the metadata field lengths and URLs (docs/legal/app-store-urls.md).
 # Exit 1 on any failure, listing each.
 set -euo pipefail
 ROOT="${TRACKEX_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 exec python3 -I - "$ROOT" "$@" <<'PY'
+import hashlib
 import os
 import plistlib
 import re
@@ -28,16 +30,23 @@ import sys
 
 root = sys.argv[1]
 args = sys.argv[2:]
-archive = report = None
+archive = report = candidate = None
 while args:
     flag = args.pop(0)
     if flag == "--archive" and args:
         archive = args.pop(0)
+    elif flag == "--candidate" and len(args) >= 2 and candidate is None:
+        candidate = (args.pop(0), args.pop(0))
     elif flag == "--report" and args:
         report = args.pop(0)
     else:
-        print(f"usage: check-appstore-readiness.sh [--archive <xcarchive> [--report <file>]] (bad: {flag})", file=sys.stderr)
+        print(f"usage: check-appstore-readiness.sh [--archive <xcarchive> [--candidate <full-sha> <build>] [--report <file>]] (bad: {flag})", file=sys.stderr)
         sys.exit(2)
+
+if (report is not None or candidate is not None) and not archive:
+    sys.exit("--candidate and --report require --archive")
+if candidate and (not re.fullmatch("[0-9a-f]{40}", candidate[0]) or not re.fullmatch("[1-9][0-9]*", candidate[1])):
+    sys.exit("--candidate needs a full lowercase Git SHA and a positive build number")
 
 failures = []
 
@@ -96,6 +105,16 @@ if set(targets) != expected:
     fail(f"project.yml: expected app targets {sorted(expected)}, found {sorted(targets)}")
 
 
+# What the iPhone app sends to Magrathean's own servers (anonymous usage counts to Umami, crash reports and
+# MetricKit diagnostics to GlitchTip, error-type counts), as (data type, purpose). The Watch app and widget send nothing.
+COLLECTED_DATA = {
+    ("NSPrivacyCollectedDataTypeProductInteraction", "NSPrivacyCollectedDataTypePurposeAnalytics"),
+    ("NSPrivacyCollectedDataTypeCrashData", "NSPrivacyCollectedDataTypePurposeAppFunctionality"),
+    ("NSPrivacyCollectedDataTypePerformanceData", "NSPrivacyCollectedDataTypePurposeAppFunctionality"),
+    ("NSPrivacyCollectedDataTypeOtherDiagnosticData", "NSPrivacyCollectedDataTypePurposeAppFunctionality"),
+}
+
+
 def swift_files(target):
     paths = [os.path.join(root, s) for s in target["sources"]]
     # Every package product links TrackexCore; the products are the Sources/<name> directories.
@@ -126,9 +145,9 @@ def code_of(target):
 version_cfg = read(os.path.join(root, "Config/Version.xcconfig"))
 mv = re.search(r"(?m)^MARKETING_VERSION = (\S+)$", version_cfg)
 pv = re.search(r"(?m)^CURRENT_PROJECT_VERSION = (\S+)$", version_cfg)
-if not mv or not re.fullmatch(r"\d+\.\d+(\.\d+)?", mv.group(1)):
-    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y or x.y.z")
-elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0):
+if not mv or not re.fullmatch(r"\d+\.\d+\.\d+", mv.group(1)):
+    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y.z")
+elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0, 0):
     fail(f"Config/Version.xcconfig: MARKETING_VERSION {mv.group(1)} is below 1.0.0")
 if not pv or not pv.group(1).isdigit():
     fail("Config/Version.xcconfig: CURRENT_PROJECT_VERSION must be an integer")
@@ -209,6 +228,7 @@ for name, t in sorted(targets.items()):
 
     for key, value in (("CFBundleShortVersionString", "$(MARKETING_VERSION)"),
                        ("CFBundleVersion", "$(CURRENT_PROJECT_VERSION)"),
+                       ("TrackexCommit", "$(TRACKEX_COMMIT)"),
                        ("CFBundleIdentifier", "$(PRODUCT_BUNDLE_IDENTIFIER)")):
         if info.get(key) != value:
             fail(f"{where}: {key} must be {value}")
@@ -270,8 +290,16 @@ for name, t in sorted(targets.items()):
         fail(f"{mw}: NSPrivacyTracking must be false")
     if man.get("NSPrivacyTrackingDomains", []) != []:
         fail(f"{mw}: NSPrivacyTrackingDomains must be empty")
-    if man.get("NSPrivacyCollectedDataTypes") != []:
-        fail(f"{mw}: NSPrivacyCollectedDataTypes must be an empty array (App Privacy: Data Not Collected)")
+    declared_data = set()
+    for entry in man.get("NSPrivacyCollectedDataTypes", []):
+        if entry.get("NSPrivacyCollectedDataTypeLinked") is not False or entry.get("NSPrivacyCollectedDataTypeTracking") is not False:
+            fail(f"{mw}: {entry.get('NSPrivacyCollectedDataType', '?')} must be not linked to the user and not used for tracking")
+        for purpose in entry.get("NSPrivacyCollectedDataTypePurposes", []):
+            declared_data.add((entry.get("NSPrivacyCollectedDataType"), purpose))
+    wanted_data = COLLECTED_DATA if name == "Trackex" else set()
+    if declared_data != wanted_data:
+        fail(f"{mw}: NSPrivacyCollectedDataTypes declares {sorted(declared_data)}, expected {sorted(wanted_data)}"
+             + ("" if name == "Trackex" else " (this target sends nothing)"))
     declared = declared_reasons(man)
     for category, pattern in REASON_APIS.items():
         used = re.search(pattern, code) is not None
@@ -292,11 +320,11 @@ for name, t in sorted(targets.items()):
 # ---- docs/appstore ----
 appstore = os.path.join(root, "docs/appstore")
 answers_path = os.path.join(appstore, "privacy-answers.md")
-if not os.path.isfile(answers_path) or "Data Not Collected" not in read(answers_path):
-    fail("docs/appstore/privacy-answers.md: must state Data Not Collected")
+if not os.path.isfile(answers_path) or "Data Not Linked to You" not in read(answers_path):
+    fail("docs/appstore/privacy-answers.md: must state Data Not Linked to You, as the manifests do")
 privacy = os.path.join(root, "PRIVACY.md")
-if os.path.isfile(privacy) and "Data Not Collected" not in read(privacy):
-    fail("PRIVACY.md: must state Data Not Collected, as the manifests and App Privacy answers do")
+if os.path.isfile(privacy) and "Data Not Linked to You" not in read(privacy):
+    fail("PRIVACY.md: must state Data Not Linked to You, as the manifests and App Privacy answers do")
 if not os.path.isfile(os.path.join(appstore, "review-notes.md")):
     fail("docs/appstore/review-notes.md: missing")
 
@@ -360,6 +388,32 @@ if archive:
     lines = ["# Privacy report", "", f"Archive: `{os.path.basename(archive.rstrip('/'))}`, "
              f"version {app_info.get('CFBundleShortVersionString')} ({app_info.get('CFBundleVersion')}).", "",
              "| Bundle | Tracking | Collected data types | Required-reason APIs |", "|---|---|---|---|"]
+    if candidate:
+        commit, build = candidate
+        receipts = [f"Candidate commit `{commit}`, build {build}.", "",
+                      "| Product | Executable SHA-256 |", "|---|---|"]
+        for bundle, name in product_bundles.items():
+            directory = os.path.join(apps, bundle)
+            info = load_plist(os.path.join(directory, "Info.plist")) or {}
+            expected = {"CFBundleIdentifier": targets[name]["bundle"], "CFBundleVersion": build,
+                        "CFBundleShortVersionString": mv.group(1) if mv else None, "TrackexCommit": commit}
+            for key, value in expected.items():
+                if info.get(key) != value:
+                    fail(f"archive: {bundle} {key} does not match the candidate")
+            executable = info.get("CFBundleExecutable")
+            if not isinstance(executable, str) or not executable or os.path.basename(executable) != executable:
+                fail(f"archive: {bundle} missing executable name")
+                continue
+            path = os.path.join(directory, executable)
+            if not os.path.isfile(path) or not os.access(path, os.X_OK) or not os.path.getsize(path):
+                fail(f"archive: {bundle} missing or empty executable")
+                continue
+            digest = hashlib.sha256()
+            with open(path, "rb") as binary:
+                for chunk in iter(lambda: binary.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            receipts.append(f"| {name} | {digest.hexdigest()} |")
+        lines[2:2] = receipts + [""]
     for path in sorted(found):
         man = load_plist(path) or {}
         bundle = os.path.relpath(os.path.dirname(path), apps)
@@ -373,11 +427,13 @@ if archive:
         collected = ", ".join(c.get("NSPrivacyCollectedDataType", "?") for c in man.get("NSPrivacyCollectedDataTypes", []))
         lines.append(f"| {bundle} | "
                      f"{'yes' if man.get('NSPrivacyTracking') else 'no'} | {collected or 'none'} | {apis} |")
-        if man.get("NSPrivacyTracking") or man.get("NSPrivacyCollectedDataTypes"):
-            fail(f"archive: {os.path.relpath(path, apps)} declares tracking or collected data")
+        if man.get("NSPrivacyTracking"):
+            fail(f"archive: {os.path.relpath(path, apps)} declares tracking")
+        if target in manifests and man.get("NSPrivacyCollectedDataTypes") != manifests[target].get("NSPrivacyCollectedDataTypes"):
+            fail(f"archive: {bundle} collected data types differ from the source manifest")
     text = "\n".join(lines) + "\n"
     print(text)
-    if report:
+    if report and not failures:
         with open(report, "w", encoding="utf-8") as f:
             f.write(text)
 

@@ -36,6 +36,9 @@ extension MapModel {
             Self.prepare(value, areas: areas, previous: previous)
         }.value
         guard epoch == recoveryEpoch else { return }
+        // A rule change that landed while this was read: nothing is drawn until the rules are read again.
+        let superseded = rulesAreSuperseded()
+        if superseded { supersedeRules() }
         MapPerf.measure(.mainPrep) {
             loaded[level] = value
             let unchanged: Bool
@@ -51,11 +54,18 @@ extension MapModel {
             // A whole-history read that changed (a day deleted elsewhere drops the tile cache with it) repaints
             // everything; today's read in tile mode repaints only what it touched.
             if !unchanged, value.value.period == .all { drawGeneration += 1 }
-            if value.origin == .hub { lastFetchedAt = now() }
+            if value.origin == .hub {
+                lastFetchedAt = now()
+                refreshFailedOverContent = false
+                if !value.incomplete { lastConfirmedAt = value.fetchedAt }
+            }
             if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
+            } else {
+                syncFreshness()
             }
         }
+        if superseded { await loadHistoryCircles() }
     }
 
     /// The stale notice: what it says and whether it offers Try Again. A failed read with nothing on screen says the
@@ -74,7 +84,13 @@ extension MapModel {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
             return
         }
-        guard displayedLevel == nil else { return }
+        guard displayedLevel == nil else {
+            // The lines already on screen stay (a failed read never blanks the map); they are marked as from an
+            // earlier read, with one notice and Try Again.
+            refreshFailedOverContent = true
+            syncFreshness()
+            return
+        }
         guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
         isStale = true
         staleCause = .unreachable

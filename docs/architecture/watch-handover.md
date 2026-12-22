@@ -6,7 +6,7 @@ The iPhone records whenever it is with you. The Apple Watch records only when th
 
 | Label on the Watch | Meaning |
 | --- | --- |
-| Not armed | Tracking has never been turned on on this Watch. The button is **Turn On Tracking**. |
+| Tracking off | Tracking has never been turned on on this Watch. The button is **Turn On Tracking**. |
 | Armed | Waiting. The Watch listens for the iPhone and for movement, and records nothing. |
 | Tracking | The Watch has taken over and is recording. |
 | In a zone | Tracking, but inside one of your zones, so the GPS sleeps and nothing is recorded. |

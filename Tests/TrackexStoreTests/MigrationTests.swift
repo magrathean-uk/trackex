@@ -44,11 +44,12 @@ import TrackexCore
 
     /// The full order: import undo, zone records, then the watch floor migrations.
     @Test func phoneMigrationsRunInTheirNumberedOrder() {
-        #expect(Array(Schema.migrationIdentifiers.suffix(13)) == [
+        #expect(Array(Schema.migrationIdentifiers.suffix(14)) == [
             "0015-import-undo", "0016-zone-records", "0017-watch-committed", "0018-point-watch-install",
             "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window",
             "0022-watch-point-identity", "0023-area-delete-holds", "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input",
-            "0027-delete-own-operations"
+            "0027-delete-own-operations",
+            "0028-hub-store-mark"
         ])
         #expect(Schema.zoneRecordsMigration == "0016-zone-records")
     }
@@ -64,17 +65,25 @@ import TrackexCore
                 try db.execute(sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, 'Z', 0, 0, 100)",
                                arguments: [UUID().uuidString])
                 try db.execute(sql: "INSERT INTO watch_ack (install_id, acked_seq) VALUES ('w', 4)")
+                // Old points go in before the upgrade, so losing one fails the count below.
+                for timeMs in [1, 2] {
+                    try db.execute(sql: """
+                        INSERT INTO point (t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy, speed, course,
+                            source, synthetic, break_before, keep)
+                        VALUES (?, 0, '2026-01-01', 10, -30, 5, 1, 0, 'phone', 0, 0, 0)
+                        """, arguments: [timeMs])
+                }
             }
         }
         do {
             let store = try db.open()
-            _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+            _ = try await store.pointSink.commit(track(from: 100, count: 2), origin: .phone, endOfStream: true)
         }
         let store = try db.open()
         #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
         #expect(try !store.isFreshInstall())
         #expect(try store.zoneStore.snapshot().records.map(\.version) == [1])
-        #expect(try store.rowCount("point") == 2)
+        #expect(try store.rowCount("point") == 4)
         let queue = try DatabaseQueue(path: db.path)
         let committed = try await queue.read { db in
             try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'w'")

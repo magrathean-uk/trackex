@@ -1,29 +1,18 @@
 import AppKit
 
-/// What the menu shows, gathered off the main thread in one go.
-struct HubSnapshot {
-    var configExists = false
-    var installed = false
-    var loaded = false
-    var keepAwake = false
-    /// Set when another install runs the hub (see `HubService.foreignOwner`).
-    var foreignOwner: String?
-    var status: HubStatus?
-
-    static func gather(_ service: HubService) -> HubSnapshot {
-        HubSnapshot(configExists: service.configExists,
-                    installed: service.isInstalled,
-                    loaded: service.isLoaded,
-                    keepAwake: service.keepAwakeInstalled,
-                    foreignOwner: service.foreignOwner(),
-                    status: service.status())
-    }
-
-    var summary: String {
-        if !configExists && !installed { return "Hub not set up" }
-        if foreignOwner != nil { return loaded ? "Hub running (managed elsewhere)" : "Hub stopped (managed elsewhere)" }
-        if !loaded { return "Hub stopped" }
-        return status?.running == true ? "Hub running" : "Hub starting or not answering"
+extension HubSnapshot {
+    /// Reads everything the menu shows, off the main thread. The status read only runs for a loaded service,
+    /// and a failed or timed-out read is `.failed`, never an empty answer.
+    static func gather(_ service: HubService, now: Date = Date()) -> HubSnapshot {
+        let loaded = service.isLoaded
+        let configExists = service.configExists
+        var statusRead = HubStatusRead.notAsked
+        if loaded && configExists {
+            statusRead = service.status().map(HubStatusRead.answered) ?? .failed
+        }
+        return HubSnapshot(read: true, configExists: configExists, installed: service.isInstalled, loaded: loaded,
+                           keepAwake: service.keepAwakeInstalled, foreignOwner: service.foreignOwner(),
+                           statusRead: statusRead, checkedAt: now)
     }
 }
 
@@ -31,10 +20,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var service: HubService?
     private var statusItem: NSStatusItem?
     private var snapshot = HubSnapshot()
+    /// Main thread only: one status read at a time, and none that an action has since made stale.
+    private var gate = HubRefreshGate()
+    private var menuIsOpen = false
+    private var shownPlan: HubMenuPlan?
     private var refreshTimer: Timer?
     private var pairWindow: PairWindowController?
     /// Every launchctl and hub call runs here, one at a time, never on the main thread.
     private let work = DispatchQueue(label: "com.magrathean.trackex.hub.app.work")
+    /// Status reads only, so a slow `trackex-hub status` never holds up an action or New Code behind it.
+    private let reads = DispatchQueue(label: "com.magrathean.trackex.hub.app.reads")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -63,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 let first = HubSnapshot.gather(service)
                 DispatchQueue.main.async {
-                    self.snapshot = first
+                    self.publish(first)
                     if let owner {
                         self.alert("The hub is managed elsewhere", owner)
                     } else if !first.configExists && !first.installed {
@@ -83,51 +78,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refresh()
+        rebuild(menu)
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { menuIsOpen = true }
+
+    func menuDidClose(_ menu: NSMenu) { menuIsOpen = false }
+
+    /// Builds the menu from the latest snapshot (`HubMenuPlan` decides what it says).
+    private func rebuild(_ menu: NSMenu) {
+        let plan = HubMenuPlan.make(snapshot, refreshing: gate.isRefreshing)
+        shownPlan = plan
         menu.removeAllItems()
-        let state = snapshot
-        menu.addItem(disabled(state.summary))
-        if let status = state.status {
-            menu.addItem(disabled("Address: \(status.hubUrl)"))
-            if let devices = status.devicesActive {
-                menu.addItem(disabled(devices == 1 ? "1 paired device" : "\(devices) paired devices"))
+        for entry in plan.entries {
+            if entry.isSeparator {
+                menu.addItem(.separator())
+                continue
             }
+            let item: NSMenuItem
+            if let selector = Self.selector(for: entry.id) {
+                item = action(entry.title, selector)
+                if !entry.keyEquivalent.isEmpty {
+                    item.keyEquivalent = entry.keyEquivalent
+                    item.keyEquivalentModifierMask = .command
+                }
+            } else {
+                item = disabled(entry.title)
+            }
+            item.isEnabled = entry.enabled
+            item.state = entry.checked ? .on : .off
+            item.toolTip = entry.detail
+            menu.addItem(item)
         }
-        menu.addItem(.separator())
-        if let owner = state.foreignOwner {
-            let pair = action("Pair a Phone…", #selector(pairPhone))
-            pair.isEnabled = state.loaded
-            menu.addItem(pair)
-            let byApp = owner.hasPrefix("Another copy")
-            let managed = action(byApp ? "Managed by Another Copy of Trackex Hub…" : "Managed by trackex-hub setup…",
-                                 #selector(explainOwner))
-            managed.toolTip = owner
-            menu.addItem(managed)
-        } else if !state.configExists && !state.installed {
-            menu.addItem(action("Set Up Hub…", #selector(setUp)))
-        } else {
-            let pair = action("Pair a Phone…", #selector(pairPhone))
-            pair.isEnabled = state.loaded
-            menu.addItem(pair)
-            menu.addItem(state.loaded ? action("Stop Hub", #selector(stopHub)) : action("Start Hub", #selector(startHub)))
-            let awake = action("Keep Mac Awake While Hub Runs", #selector(toggleKeepAwake))
-            awake.state = state.keepAwake ? .on : .off
-            awake.isEnabled = state.installed
-            menu.addItem(awake)
-        }
-        menu.addItem(.separator())
-        menu.addItem(action("Open Hub Log", #selector(openLog)))
-        menu.addItem(action("Show Hub Data in Finder", #selector(showData)))
-        let remove = action("Remove Hub Service…", #selector(removeService))
-        remove.isEnabled = state.installed && state.foreignOwner == nil
-        menu.addItem(remove)
-        let delete = action("Delete Hub and Data…", #selector(deleteData))
-        delete.isEnabled = state.foreignOwner == nil
-        menu.addItem(delete)
-        menu.addItem(.separator())
-        menu.addItem(action("About Trackex Hub", #selector(about)))
-        let quit = action("Quit Trackex Hub", #selector(quit))
-        quit.toolTip = "The hub keeps running in the background; use Stop Hub to stop it."
-        menu.addItem(quit)
+    }
+
+    /// The selector each actionable entry runs; a note has none.
+    private static let selectors: [HubMenuPlan.EntryID: Selector] = [
+        .pair: #selector(AppDelegate.pairPhone), .setUp: #selector(AppDelegate.setUp),
+        .managed: #selector(AppDelegate.explainOwner), .startOrStop: #selector(AppDelegate.toggleHub),
+        .keepAwake: #selector(AppDelegate.toggleKeepAwake), .openLog: #selector(AppDelegate.openLog),
+        .showData: #selector(AppDelegate.showData), .removeService: #selector(AppDelegate.removeService),
+        .deleteData: #selector(AppDelegate.deleteData), .about: #selector(AppDelegate.about),
+        .quit: #selector(AppDelegate.quit)
+    ]
+
+    private static func selector(for id: HubMenuPlan.EntryID) -> Selector? { selectors[id] }
+
+    /// A result landed: an open menu follows it at once, only when what it says changed.
+    private func publish(_ next: HubSnapshot) {
+        snapshot = next
+        guard menuIsOpen, let menu = statusItem?.menu,
+              HubMenuPlan.make(next, refreshing: gate.isRefreshing) != shownPlan else { return }
+        rebuild(menu)
     }
 
     private func disabled(_ title: String) -> NSMenuItem {
@@ -142,24 +144,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return item
     }
 
+    /// Starts a status read unless one is running; its answer is shown only if no action has come since.
     private func refresh() {
-        guard let service else { return }
-        work.async {
+        guard let service, let token = gate.begin() else { return }
+        reads.async {
             let next = HubSnapshot.gather(service)
-            DispatchQueue.main.async { self.snapshot = next }
+            DispatchQueue.main.async {
+                if self.gate.finish(token) { self.publish(next) } else { self.publishRefreshState() }
+            }
         }
     }
 
-    /// Runs a hub action off the main thread, then refreshes; an error becomes an alert.
+    /// An open menu drops its "Checking again…" line when a superseded read ends.
+    private func publishRefreshState() { publish(snapshot) }
+
+    /// Runs a hub action off the main thread, then reads again; an error becomes an alert.
     private func perform(_ title: String, _ body: @escaping (HubService) throws -> Void,
                          then: (() -> Void)? = nil) {
         guard let service else { return }
+        gate.supersede()
         work.async {
             var failure: Error?
             do { try body(service) } catch { failure = error }
             let next = HubSnapshot.gather(service)
             DispatchQueue.main.async {
-                self.snapshot = next
+                self.gate.supersede()
+                self.publish(next)
                 if let failure {
                     self.alert(title, "\(failure)")
                 } else {
@@ -185,9 +195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         perform("Setting up the hub failed", { try $0.start() }, then: { [weak self] in self?.pairPhone() })
     }
 
-    @objc private func startHub() { perform("The hub did not start", { try $0.start() }) }
-
-    @objc private func stopHub() { perform("The hub did not stop", { try $0.stop() }) }
+    @objc private func toggleHub() {
+        if snapshot.loaded {
+            perform("The hub did not stop", { try $0.stop() })
+        } else {
+            perform("The hub did not start", { try $0.start() })
+        }
+    }
 
     @objc private func toggleKeepAwake() {
         let next = !snapshot.keepAwake

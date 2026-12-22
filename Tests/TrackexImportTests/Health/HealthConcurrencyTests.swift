@@ -52,9 +52,8 @@ final class Counter: @unchecked Sendable {
     static let pointsPerWorkout = 8
 
     /// Sixty workouts on sixty days, each in its own place.
-    static func savedHealth() -> (FakeHealth, [UUID]) {
+    static func savedHealth(ids: [UUID] = (0..<workouts).map { _ in UUID() }) -> (FakeHealth, [UUID]) {
         let health = FakeHealth()
-        let ids = (0..<workouts).map { _ in UUID() }
         for (day, id) in ids.enumerated() {
             health.save(id, healthRoute(
                 count: pointsPerWorkout, lat: 10 + Double(day) * 0.01,
@@ -120,17 +119,22 @@ final class Counter: @unchecked Sendable {
 
     @Test func aStoppedRunResumesWithoutReadingAnImportedWorkoutAgain() async throws {
         let store = try PhoneStore.inMemory()
-        let (health, _) = Self.savedHealth()
+        let (health, ids) = Self.savedHealth()
         // The store fails once, part-way through: the routes committed before it stay recorded.
         let flaky = FlakyAfterSink(store.pointSink, failAt: 25)
         let first = HealthRouteImporter(
             source: health, state: store, sink: flaky, utcOffsetMinutes: { _ in 60 }, concurrency: 6)
         await #expect(throws: HealthImportError.self) { try await first.run() }
         #expect(try await store.healthAnchor() == nil)
-        let readsBefore = health.pointReads.count
-        let report = try await makeImporter(health, store).run()
+        // Reads abandoned by the stopped run can still finish. Model the next
+        // launch with the same workout IDs and its own source instrumentation.
+        let (resumed, _) = Self.savedHealth(ids: ids)
+        var remaining = Set<UUID>()
+        for id in ids where try await !store.isRouteImported(id) { remaining.insert(id) }
+        let report = try await makeImporter(resumed, store).run()
         #expect(report.routesAlreadyImported == 24 && report.routesImported == Self.workouts - 24)
-        #expect(health.pointReads.count - readsBefore == Self.workouts - 24)
+        #expect(resumed.pointReads.count == Self.workouts - 24)
+        #expect(Set(resumed.pointReads) == remaining)
         #expect(try await store.pendingPoints().count == Self.workouts * Self.pointsPerWorkout)
     }
 }

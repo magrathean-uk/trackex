@@ -41,6 +41,19 @@ import TrackexCore
         #expect(p.count == 4 && p.allSatisfy { $0.speed == 4.0 && $0.course == 0 })
     }
 
+    @Test func prefixedTracksUnderADefaultNamespacedRootAreRead() throws {
+        let original = try gpxFixture("two-segments-1.1.gpx")
+        var xml = try #require(String(data: original, encoding: .utf8))
+        xml = xml.replacingOccurrences(of: "<gpx ", with: "<gpx xmlns:g=\"http://www.topografix.com/GPX/1/1\" ")
+        for tag in ["trk", "trkseg", "trkpt"] {
+            xml = xml.replacingOccurrences(of: "<\(tag)>", with: "<g:\(tag)>")
+                .replacingOccurrences(of: "<\(tag) ", with: "<g:\(tag) ")
+                .replacingOccurrences(of: "</\(tag)>", with: "</g:\(tag)>")
+        }
+        #expect(try GPXImporter.parse(Data(xml.utf8), utcOffsetMinutes: { _ in 0 })
+            == GPXImporter.parse(original, utcOffsetMinutes: { _ in 0 }))
+    }
+
     /// Fixes either side of local midnight at UTC+1, imported on a phone at UTC-5.
     private func nearMidnight() -> [Point] {
         // 2026-03-14 22:50 UTC is 23:50 at UTC+1; the last fixes fall after local midnight.

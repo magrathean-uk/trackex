@@ -6,14 +6,17 @@ import UIKit
 
 /// The day as a full map: the muted dark, veiled `MKMapView` of the main map, fitted to the day's route
 /// clear of the chrome, with the route drawn by `GlowRenderCore` in the day style, coloured by
-/// speed and with every clip circle cut out. While Day details is open the route is fitted once above the
-/// sheet's settled height, and the camera from before the sheet comes back when it closes.
+/// speed and with every clip circle cut out. The route is fitted again whenever what it frames changes (the route,
+/// the map's size, a notice, the sheet's settled height), unless the owner has moved the camera; the camera from
+/// before the sheet comes back when it closes, if the owner has not moved it meanwhile (#304).
 struct DayMapView: UIViewRepresentable {
     let day: LocalDay
     let lines: [TrackLine]
     let clipCircles: [ZoneCircle]
     /// Where the day's trips start and end (`DayModel.tripMarks`).
     let marks: [DayTripMark]
+    /// The lines prepared once for this read of the day and its rules (`DayModel.routeIndex`).
+    let routeIndex: DayRouteIndex
     /// Space the floating chrome covers; the route is fitted inside the rest.
     let chromeInsets: UIEdgeInsets
     /// The settled height of Day details from the screen's bottom edge; nil while it is closed.
@@ -46,7 +49,7 @@ struct DayMapView: UIViewRepresentable {
         context.coordinator.animated = animated
         context.coordinator.show(
             DayOverlayContent(
-                day: day, lines: lines.filter { $0.coordinates.count >= 2 }, clipCircles: clipCircles, marks: marks),
+                day: day, lines: lines, clipCircles: clipCircles, marks: marks, index: routeIndex),
             insets: chromeInsets, sheetHeight: sheetHeight, on: mapView)
     }
 
@@ -59,15 +62,14 @@ struct DayMapView: UIViewRepresentable {
         private let overlay = GlowOverlay()
         private lazy var renderer = DayOverlayRenderer(overlay: overlay, renderer: GlowRenderCore())
         private var routeBounds = MKMapRect.null
-        private var fittedInsets: UIEdgeInsets?
         private var insets = UIEdgeInsets.zero
-        /// The sheet height the route was last fitted above, and the camera to restore when the sheet closes.
-        private var fittedSheetHeight: CGFloat?
+        private var sheetHeight: CGFloat?
+        /// When to fit, keep and restore the camera (#304): keyed on the route's bounds, the map's size, the occupied
+        /// edges and the sheet height, and silent once the owner has moved the camera.
+        private var plan = DayCameraPlan()
+        /// The camera from before the sheet opened, to return to when it closes untouched.
         private var cameraBeforeSheet: MKMapCamera?
         var animated = true
-
-        /// The smallest map height worth fitting the route into above the sheet.
-        private static let minimumRouteRoom: CGFloat = 120
 
         func attach(to mapView: MKMapView) {
             // The delegate must be in place before the overlay is added, or MapKit caches an empty renderer.
@@ -76,8 +78,8 @@ struct DayMapView: UIViewRepresentable {
             mapView.addOverlay(overlay, level: .aboveRoads)
         }
 
-        /// Swaps the drawn route when it changed, then fits it whenever the chrome insets change, once above
-        /// a newly settled sheet, and back to the earlier camera when the sheet closes.
+        /// Swaps the drawn route when it changed, then lets the plan decide whether to fit above the sheet, keep the
+        /// camera to return to, or put it back.
         func show(_ content: DayOverlayContent, insets: UIEdgeInsets, sheetHeight: CGFloat?, on mapView: MKMapView) {
             if renderer.show(content) {
                 // Only drawn route may move the camera (#172). When a zone now hides all of it, the earlier fit
@@ -88,48 +90,49 @@ struct DayMapView: UIViewRepresentable {
                     mapView.setVisibleMapRect(.world, animated: false)
                 }
                 routeBounds = visible
-                fittedInsets = nil
             }
             self.insets = insets
-            if let sheetHeight {
-                fitAboveSheet(sheetHeight, on: mapView)
-            } else {
-                if let camera = cameraBeforeSheet {
-                    mapView.setCamera(camera, animated: animated)
-                    cameraBeforeSheet = nil
-                }
-                fittedSheetHeight = nil
-                fitIfNeeded(on: mapView)
+            self.sheetHeight = sheetHeight
+            evaluate(on: mapView)
+        }
+
+        /// Asks the plan what the current frame needs and acts on it. Also called when the map's region changes, which
+        /// is how a first layout or a rotation that SwiftUI does not report as an update is noticed.
+        private func evaluate(on mapView: MKMapView) {
+            let step = plan.update(fitKey(insets: insets, sheetHeight: sheetHeight, on: mapView))
+            if step.saveCamera { cameraBeforeSheet = mapView.camera.copy() as? MKMapCamera }
+            if step.restoreCamera, let camera = cameraBeforeSheet {
+                mapView.setCamera(camera, animated: animated)
             }
+            if step.restoreCamera || sheetHeight == nil { cameraBeforeSheet = nil }
+            if step.fit { fit(on: mapView, sheetHeight: sheetHeight) }
         }
 
-        private func fitAboveSheet(_ height: CGFloat, on mapView: MKMapView) {
-            guard fittedSheetHeight != height, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
-            fittedSheetHeight = height
-            if cameraBeforeSheet == nil { cameraBeforeSheet = mapView.camera.copy() as? MKMapCamera }
-            var above = insets
-            above.bottom = height + MagraSpace.m
+        private func fitKey(insets: UIEdgeInsets, sheetHeight: CGFloat?, on mapView: MKMapView) -> DayFitKey {
+            let bounds = routeBounds.isNull ? nil : DayFitKey.Bounds(
+                x: routeBounds.origin.x, y: routeBounds.origin.y, width: routeBounds.width, height: routeBounds.height)
+            return DayFitKey(
+                bounds: bounds, viewport: mapView.bounds.size,
+                insets: DayFitKey.Edges(top: insets.top, left: insets.left, bottom: insets.bottom, right: insets.right),
+                sheetHeight: sheetHeight)
+        }
+
+        private func fit(on mapView: MKMapView, sheetHeight: CGFloat?) {
+            var padding = insets
+            if let sheetHeight { padding.bottom = sheetHeight + MagraSpace.m }
             // Too little map left above the sheet: leave the camera where it is.
-            guard mapView.bounds.height - above.top - above.bottom >= Self.minimumRouteRoom else { return }
-            fit(on: mapView, insets: above, animated: animated)
-        }
-
-        /// Fits the route once the view has a size, and again when the chrome resizes.
-        private func fitIfNeeded(on mapView: MKMapView) {
-            guard !routeBounds.isNull, mapView.bounds.width > 0, fittedInsets != insets else { return }
-            let animate = fittedInsets != nil && animated
-            fittedInsets = insets
-            fit(on: mapView, insets: insets, animated: animate)
-        }
-
-        private func fit(on mapView: MKMapView, insets: UIEdgeInsets, animated: Bool) {
+            guard DayFitKey.hasRouteRoom(
+                viewportHeight: mapView.bounds.height, topInset: padding.top, bottomInset: padding.bottom) else { return }
             // A single point or a short route still gets a readable neighbourhood around it.
             let minimum = MKMapPointsPerMeterAtLatitude(routeBounds.origin.coordinate.latitude) * 500
             let width = max(routeBounds.width, minimum)
             let height = max(routeBounds.height, minimum)
             let rect = MKMapRect(
                 x: routeBounds.midX - width / 2, y: routeBounds.midY - height / 2, width: width, height: height)
-            mapView.setVisibleMapRect(rect, edgePadding: insets, animated: animated)
+            // The animation of this fit is the app's own move, not the owner's.
+            programmatic = true
+            mapView.setVisibleMapRect(rect, edgePadding: padding, animated: animated)
+            programmatic = false
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
@@ -138,8 +141,25 @@ struct DayMapView: UIViewRepresentable {
             return MKOverlayRenderer(overlay: overlay)
         }
 
+        /// True while the coordinator itself moves the camera, so only the owner's pan, pinch or rotation counts.
+        private var programmatic = false
+        /// The owner's gesture started a change; a change MapKit makes on its own (a fit, a restore) has no gesture.
+        private var gestureChange = false
+
+        func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
+            gestureChange = !programmatic && Self.gestureIsActive(on: mapView)
+        }
+
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            if fittedSheetHeight == nil { fitIfNeeded(on: mapView) }
+            if gestureChange { plan.userMovedCamera() }
+            gestureChange = false
+            evaluate(on: mapView)
+        }
+
+        /// MapKit has no public "the user moved it" flag; its own gesture recognisers on the first subview tell.
+        private static func gestureIsActive(on mapView: MKMapView) -> Bool {
+            let recognisers = mapView.subviews.first?.gestureRecognizers ?? []
+            return recognisers.contains { $0.state == .began || $0.state == .changed }
         }
     }
 }

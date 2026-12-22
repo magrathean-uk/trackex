@@ -10,65 +10,56 @@ public enum DayRouteFraming {
     /// the same projected masks, each world copy included; every edge is cut where it enters or leaves a mask, and
     /// the cut points count, so a visible stretch that starts under a mask is framed from its start.
     public static func visibleBounds(of lines: [TrackLine], clipCircles: [ZoneCircle]) -> MKMapRect {
-        let projection = MapPointProjection(origin: MKMapRect.world.origin)
-        let width = Double(MKMapSize.world.width)
-        let masks = clipCircles.flatMap { circle -> [Mask] in
-            let centre = projection.point(for: circle.centre)
-            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(across: circle))
-            return [0, -width, width].map { Mask(x: Double(centre.x) + $0, y: Double(centre.y), radius: radius) }
-        }
+        let masks = masks(for: clipCircles)
         var bounds = MKMapRect.null
-        func add(_ x: Double, _ y: Double) { bounds = bounds.union(MKMapRect(x: x, y: y, width: 0, height: 0)) }
-        for line in lines where line.coordinates.count >= 2 {
-            for piece in GlowRenderCore.seamPieces(line.coordinates) where piece.count >= 2 {
-                let points = piece.map { projection.point(for: $0) }.map { (x: Double($0.x), y: Double($0.y)) }
-                for (a, b) in zip(points, points.dropFirst()) {
-                    for (start, end) in outside(from: a, to: b, masks: masks) {
-                        add(a.x + (b.x - a.x) * start, a.y + (b.y - a.y) * start)
-                        add(a.x + (b.x - a.x) * end, a.y + (b.y - a.y) * end)
-                    }
-                }
+        for line in lines {
+            forEachVisibleSegment(of: line, masks: masks) { from, to in
+                bounds = bounds.union(MKMapRect(x: from.x, y: from.y, width: 0, height: 0))
+                    .union(MKMapRect(x: to.x, y: to.y, width: 0, height: 0))
+                return false
             }
         }
         return bounds
     }
 
-    /// A drawn clip circle in map points.
-    struct Mask {
-        var x: Double
-        var y: Double
-        var radius: Double
-    }
+    typealias Mask = SegmentMask
 
     /// The parameter ranges of the segment `a`-`b` outside every mask.
     static func outside(
         from a: (x: Double, y: Double), to b: (x: Double, y: Double), masks: [Mask]
     ) -> [(Double, Double)] {
-        let dx = b.x - a.x, dy = b.y - a.y
-        let length2 = dx * dx + dy * dy
-        var inside: [(Double, Double)] = []
-        for mask in masks {
-            let px = a.x - mask.x, py = a.y - mask.y
-            let c = px * px + py * py - mask.radius * mask.radius
-            guard length2 > 0 else {
-                if c < 0 { inside.append((0, 1)) }
-                continue
+        SegmentMask.outside(from: a, to: b, masks: masks)
+    }
+
+    /// The clip circles as drawn in map points: each in the world copy it sits in and the copies either side.
+    static func masks(for clipCircles: [ZoneCircle]) -> [Mask] {
+        let projection = MapPointProjection(origin: MKMapRect.world.origin)
+        let width = Double(MKMapSize.world.width)
+        return clipCircles.flatMap { circle -> [Mask] in
+            let centre = projection.point(for: circle.centre)
+            let radius = circle.radiusMetres * Double(projection.unitsPerMetre(across: circle))
+            return [0, -width, width].map { Mask(x: Double(centre.x) + $0, y: Double(centre.y), radius: radius) }
+        }
+    }
+
+    /// The visible parts of `line`, as the renderer draws it (seam pieces, every edge cut at the masks), each as
+    /// a pair of map points. `body` returns true to stop early. Used by framing, the return control and hit tests
+    /// so they all see the same ink (#296).
+    static func forEachVisibleSegment(
+        of line: TrackLine, masks: [Mask], _ body: ((x: Double, y: Double), (x: Double, y: Double)) -> Bool
+    ) {
+        let projection = MapPointProjection(origin: MKMapRect.world.origin)
+        guard line.coordinates.count >= 2 else { return }
+        for piece in GlowRenderCore.seamPieces(line.coordinates) where piece.count >= 2 {
+            let points = piece.map { projection.point(for: $0) }.map { (x: Double($0.x), y: Double($0.y)) }
+            for (a, b) in zip(points, points.dropFirst()) {
+                for (start, end) in outside(from: a, to: b, masks: masks) {
+                    let from = (x: a.x + (b.x - a.x) * start, y: a.y + (b.y - a.y) * start)
+                    let to = (x: a.x + (b.x - a.x) * end, y: a.y + (b.y - a.y) * end)
+                    if body(from, to) { return }
+                }
             }
-            let half = (px * dx + py * dy) / length2
-            let disc = half * half - c / length2
-            guard disc > 0 else { continue }
-            let root = disc.squareRoot()
-            let enter = max(0, -half - root), leave = min(1, -half + root)
-            if enter < leave { inside.append((enter, leave)) }
         }
-        var visible: [(Double, Double)] = []
-        var from = 0.0
-        for (enter, leave) in inside.sorted(by: { $0.0 < $1.0 }) {
-            if enter > from { visible.append((from, enter)) }
-            from = max(from, leave)
-        }
-        if from < 1 || (length2 == 0 && inside.isEmpty) { visible.append((from, 1)) }
-        return visible
     }
 }
 #endif

@@ -193,4 +193,16 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
         }
         _ = try OverlandCodec.encode([point()], deviceID: String(repeating: "a", count: 128))
     }
+
+    /// Unknown member names that differ only canonically (one precomposed, one with a combining accent) are two
+    /// names; the same name spelt with an escape is still a repeat.
+    @Test func canonicallyEquivalentUnknownMemberNamesAreNotDuplicates() throws {
+        let ts = #""timestamp":"2026-03-01T12:00:00Z""#
+        let distinct = ts + #","caf\u00e9":1,"cafe\u0301":2"#
+        #expect(try OverlandCodec.decode(body(distinct)).count == 1)
+        let repeated = ts + #","cafe\u0301":1,"cafe\u0301":2"#
+        #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(body(repeated)) }
+        let spelledTwice = ts + #","caf\u0065":1,"cafe":2"#
+        #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(body(spelledTwice)) }
+    }
 }

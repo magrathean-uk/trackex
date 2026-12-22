@@ -1,0 +1,144 @@
+{
+  "format": 1,
+  "screenshots": [
+    {
+      "file": "originals/iphone/appstore-01-map.png",
+      "kind": "iphone",
+      "scene": "appstore-01-map",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 1317749,
+      "sha256": "a64cb98215aa555e53df100ea3665bf2a3d3225408a0f2f5cfda7a3949556919",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-02-map-area.png",
+      "kind": "iphone",
+      "scene": "appstore-02-map-area",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 1806888,
+      "sha256": "839848331d1fb5a3c1f8f8b4ace7d5608009340bfc8dd8efb4f446c4a54c5ff2",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-03-days.png",
+      "kind": "iphone",
+      "scene": "appstore-03-days",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 300462,
+      "sha256": "53786cef8441e81d110e75a103618bdc4288b58641cd83659277070e2c65e91f",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-04-day.png",
+      "kind": "iphone",
+      "scene": "appstore-04-day",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 1825427,
+      "sha256": "9429c7e01215dc9da0e4d457ff7a7835e5c7920964f6223baa46d9a72f33e3bf",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-05-day-details.png",
+      "kind": "iphone",
+      "scene": "appstore-05-day-details",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 1286916,
+      "sha256": "e0b1215e232c00006c79abb2f542e5d937fd9258fd4234afbddc59cf13b58162",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-06-settings.png",
+      "kind": "iphone",
+      "scene": "appstore-06-settings",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 201043,
+      "sha256": "7283bcf18a8d0163b4da9567a87b38743734175ffdebeca59476d40da9189d87",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/iphone/appstore-07-welcome.png",
+      "kind": "iphone",
+      "scene": "appstore-07-welcome",
+      "width": 1320,
+      "height": 2868,
+      "bytes": 168624,
+      "sha256": "ac40a08d1d0bd2b4bdf6d1ee813f6cb1b2a5d98bd32cfef4a314aaf8f27c16bd",
+      "exported_at": "2026-12-18T00:30:32Z",
+      "build": "2027.1.0 (7), Debug",
+      "commit": "9f44bed1",
+      "simulator": {
+        "device": "iPhone 17 Pro Max",
+        "runtime": "iOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data"
+    },
+    {
+      "file": "originals/watch/appstore-watch-01-status.png",
+      "kind": "watch",
+      "scene": "appstore-watch-01-status",
+      "width": 422,
+      "height": 514,
+      "bytes": 24336,
+      "sha256": "026893c080ec3af97d9a0fe8d96a934af257139fd7dad560487de38a404a5d88",
+      "exported_at": "2026-12-16T21:56:14Z",
+      "build": "1.1.0 (5), Debug, branch design-ios27",
+      "commit": "c933d7b8",
+      "simulator": {
+        "device": "Apple Watch Ultra 4 (49mm)",
+        "runtime": "watchOS-27-2"
+      },
+      "source": "simulator capture of the sample data reached through Try with sample data",
+      "committed_as": "watch/appstore-watch-01-status.png",
+      "committed_note": "alpha channel removed (magick -alpha off); pixels otherwise unchanged",
+      "committed_sha256": "5adbe541c2ab0ebb814ffa1be36589049bb658ce4e5e62e695d9ff41ebabbb56"
+    }
+  ]
+}

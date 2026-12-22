@@ -1,6 +1,8 @@
-# cargo-fuzz targets for the hub's untrusted wire decoders. Separate workspace, nightly only:
-#   cargo +nightly fuzz run <target>
-# Seeds: cargo run --example make_seeds (stable) writes synthetic inputs under corpus/.
+# cargo-fuzz targets for the hub's untrusted wire decoders and recovery journal. Separate workspace,
+# nightly only (pin it by date, see ../../fuzz/README.md):
+#   cargo +nightly-YYYY-MM-DD fuzz run <target>
+# The harness logic lives in harness/ so the AFL++ binaries (afl/) share it with these targets.
+# Seeds: ../../fuzz/seeds/<target>/ (cargo run --example make_seeds, stable, regenerates them).
 [package]
 name = "trackex-hub-fuzz"
 version = "0.0.0"
@@ -12,16 +14,15 @@ publish = false
 cargo-fuzz = true
 
 [workspace]
-members = ["."]
+members = [".", "harness"]
+exclude = ["afl"]
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+harness = { package = "trackex-hub-fuzz-harness", path = "harness" }
 hub = { package = "trackex-hub", path = ".." }
 libfuzzer-sys = "0.4"
 rusqlite = { version = "0.42", features = ["bundled"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt"] }
-tower = { version = "0.5", features = ["util"] }
 
 [[bin]]
 name = "ingest_overland"
@@ -54,6 +55,27 @@ bench = false
 [[bin]]
 name = "delete_bodies"
 path = "fuzz_targets/delete_bodies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ingest_roundtrip"
+path = "fuzz_targets/ingest_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "delete_roundtrip"
+path = "fuzz_targets/delete_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recovery_chain"
+path = "fuzz_targets/recovery_chain.rs"
 test = false
 doc = false
 bench = false

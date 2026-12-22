@@ -29,29 +29,66 @@ public enum MapHitTest {
     public static func day(
         at coordinate: Coordinate, toleranceMetres: Double, in days: [DayTrack], clipCircles: [ZoneCircle]
     ) -> LocalDay? {
+        choose(hits(at: coordinate, toleranceMetres: toleranceMetres, in: days, clipCircles: clipCircles),
+               toleranceMetres: toleranceMetres)
+    }
+
+    /// A day's nearest drawn line to a tap, in metres.
+    struct Hit: Equatable {
+        var day: LocalDay
+        var metres: Double
+    }
+
+    /// Each day with a line drawn within `toleranceMetres` of `coordinate`, with its nearest distance. Only the
+    /// parts of a line outside every clip circle count (#296): a tap just outside a mask cannot pick a stretch
+    /// that is hidden, and a hidden stretch never makes a day nearer. Nothing inside a clip circle.
+    static func hits(
+        at coordinate: Coordinate, toleranceMetres: Double, in days: [DayTrack], clipCircles: [ZoneCircle]
+    ) -> [Hit] {
         guard toleranceMetres > 0,
               !clipCircles.contains(where: { distance(coordinate, $0.centre) < $0.radiusMetres })
-        else { return nil }
-        var nearest: [(day: LocalDay, metres: Double)] = []
-        for track in days {
-            let metres = track.lines.map { distance(from: coordinate, to: $0.coordinates) }.min() ?? .infinity
-            if metres <= toleranceMetres { nearest.append((track.date, metres)) }
+        else { return [] }
+        let plane = LocalPlane(origin: coordinate)
+        // Circles on the tap's plane, as far as they can touch a line within the tolerance.
+        let masks = clipCircles.compactMap { circle -> SegmentMask? in
+            let centre = plane.xy(circle.centre)
+            guard (centre.x * centre.x + centre.y * centre.y).squareRoot() < circle.radiusMetres + toleranceMetres + 1
+            else { return nil }
+            return SegmentMask(x: centre.x, y: centre.y, radius: circle.radiusMetres)
         }
-        guard let best = nearest.map(\.metres).min() else { return nil }
+        var found: [Hit] = []
+        for track in days {
+            var nearest = Double.infinity
+            for line in track.lines { nearest = min(nearest, distance(plane: plane, to: line.coordinates, masks: masks)) }
+            if nearest <= toleranceMetres { found.append(Hit(day: track.date, metres: nearest)) }
+        }
+        return found
+    }
+
+    /// The day of the nearest hit; of days within the tie slack of it the newest.
+    static func choose(_ hits: [Hit], toleranceMetres: Double) -> LocalDay? {
+        guard let best = hits.map(\.metres).min() else { return nil }
         let slack = tieSlackMetres(toleranceMetres: toleranceMetres)
-        return nearest.filter { $0.metres <= best + slack }.map(\.day).max()
+        return hits.filter { $0.metres <= best + slack }.map(\.day).max()
     }
 
     /// Metres from `point` to the nearest part of a polyline, on a local equirectangular plane
     /// around `point` (accurate at tap distances).
     static func distance(from point: Coordinate, to line: [Coordinate]) -> Double {
+        distance(plane: LocalPlane(origin: point), to: line, masks: [])
+    }
+
+    private static func distance(plane: LocalPlane, to line: [Coordinate], masks: [SegmentMask]) -> Double {
         guard let first = line.first else { return .infinity }
-        let plane = LocalPlane(origin: point)
         var previous = plane.xy(first)
-        var nearest = (previous.x * previous.x + previous.y * previous.y).squareRoot()
+        if line.count == 1 {
+            let inside = masks.contains { hypot(previous.x - $0.x, previous.y - $0.y) < $0.radius }
+            return inside ? .infinity : hypot(previous.x, previous.y)
+        }
+        var nearest = Double.infinity
         for coordinate in line.dropFirst() {
             let next = plane.xy(coordinate)
-            nearest = min(nearest, distanceFromOrigin(toSegment: previous, next))
+            nearest = min(nearest, SegmentMask.distance(from: (0, 0), toSegment: previous, next, masks: masks))
             previous = next
         }
         return nearest
@@ -60,18 +97,6 @@ public enum MapHitTest {
     static func distance(_ a: Coordinate, _ b: Coordinate) -> Double {
         let p = LocalPlane(origin: a).xy(b)
         return (p.x * p.x + p.y * p.y).squareRoot()
-    }
-
-    private static func distanceFromOrigin(
-        toSegment a: (x: Double, y: Double), _ b: (x: Double, y: Double)
-    ) -> Double {
-        let dx = b.x - a.x
-        let dy = b.y - a.y
-        let lengthSquared = dx * dx + dy * dy
-        let t = lengthSquared > 0 ? min(1, max(0, -(a.x * dx + a.y * dy) / lengthSquared)) : 0
-        let x = a.x + t * dx
-        let y = a.y + t * dy
-        return (x * x + y * y).squareRoot()
     }
 
     private struct LocalPlane {

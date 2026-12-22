@@ -1,0 +1,49 @@
+# AFL++ (CmpLog) builds of the same harnesses, through cargo-afl. Own workspace and lockfile so the
+# libFuzzer workspace stays free of the afl crate. Built with cargo-afl.
+# ingest_routes is not built here: it keeps a SQLite temp dir per process, which a forking
+# engine would leak once per child.
+[package]
+name = "trackex-hub-fuzz-afl"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace]
+
+[dependencies]
+afl = "=0.19.2"
+harness = { package = "trackex-hub-fuzz-harness", path = "../harness" }
+
+[[bin]]
+name = "ingest_overland"
+path = "src/bin/ingest_overland.rs"
+
+[[bin]]
+name = "ingest_roundtrip"
+path = "src/bin/ingest_roundtrip.rs"
+
+[[bin]]
+name = "timestamp"
+path = "src/bin/timestamp.rs"
+
+[[bin]]
+name = "delete_bodies"
+path = "src/bin/delete_bodies.rs"
+
+[[bin]]
+name = "delete_roundtrip"
+path = "src/bin/delete_roundtrip.rs"
+
+[[bin]]
+name = "recovery_journal"
+path = "src/bin/recovery_journal.rs"
+
+[[bin]]
+name = "recovery_chain"
+path = "src/bin/recovery_chain.rs"
+
+[profile.release]
+debug = 1
+overflow-checks = true
+debug-assertions = true

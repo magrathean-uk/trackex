@@ -15,7 +15,7 @@ struct MapModelRefreshTests {
 
         await history.holdNextTracks()
         let first = Task { await model.load() }
-        while await !history.isHolding { await Task.yield() }
+        #expect(await history.waitUntilHolding(), "the first fetch was held")
         #expect(model.phase == .loading)
         await history.setDays(MapFixture.days(dates + ["2026-11-14"]), level: 3)
         await model.reloadIfStale(maxAge: 0)

@@ -10,6 +10,11 @@ public enum Contract {
     public static let keepMarginMetres: Double = 60
     /// A route segment ends where consecutive points are more than this far apart in time.
     public static let segmentGapSeconds: TimeInterval = 600
+    /// Whether `later` is more than `segmentGapSeconds` after `earlier`. Compared in whole milliseconds, so a gap of
+    /// exactly the limit is never pushed over it by the floating-point difference of two dates.
+    public static func exceedsSegmentGap(from earlier: Date, to later: Date) -> Bool {
+        later.epochMilliseconds - earlier.epochMilliseconds > Int64(segmentGapSeconds * 1000)
+    }
     /// Points of different sources this close in time overlap; the map shows the higher priority one.
     public static let sourceOverlapSeconds: TimeInterval = 120
     /// Radius for the per-line `visits` count of `GET /v1/tracks`.

@@ -8,6 +8,8 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
 EARTH_RADIUS_M = 6371008.8
 SEGMENT_GAP_S = 600
 OVERLAP_GAP_S = 120
@@ -60,7 +62,17 @@ def upload_device_id(source, install_id, watch_install=None):
 # ---------------------------------------------------------------- time and day keys
 
 def parse_utc(ts):
-    return datetime.strptime(ts.replace("Z", "+0000"), "%Y-%m-%dT%H:%M:%S.%f%z" if "." in ts else "%Y-%m-%dT%H:%M:%S%z")
+    """The instant of an ISO 8601 timestamp. As the hub does, keep the first three fraction digits and drop the
+    rest (never round), however many there are."""
+    ts = ts.replace("Z", "+0000")
+    if "." not in ts:
+        return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S%z")
+    head, rest = ts.split(".", 1)
+    digits = ""
+    while rest and rest[0].isdigit():
+        digits, rest = digits + rest[0], rest[1:]
+    millis = int(digits[:3].ljust(3, "0"))
+    return datetime.strptime(f"{head}.{millis * 1000:06d}{rest}", "%Y-%m-%dT%H:%M:%S.%f%z")
 
 
 def format_utc(dt):
@@ -72,7 +84,7 @@ def format_utc(dt):
 
 def epoch_ms(p):
     dt = parse_utc(p["timestamp"])
-    return int(round(dt.timestamp() * 1000))
+    return (dt - EPOCH) // timedelta(milliseconds=1)
 
 
 def instant_in_range(ms):
@@ -391,9 +403,13 @@ def round_half_up(x, places):
     return math.floor(x * q + 0.5) / q
 
 
+# Point speeds above this, metres per second, are unknown in a day's maximum (hub MAX_PLAUSIBLE_SPEED_MPS).
+MAX_PLAUSIBLE_SPEED_MPS = 340.0
+
+
 def day_summary(day, day_points):
     segs = segments(day_points)
-    speeds = [p["speed"] for s in segs for p in s if p["speed"] >= 0]
+    speeds = [p["speed"] for s in segs for p in s if 0 <= p["speed"] <= MAX_PLAUSIBLE_SPEED_MPS]
     return {
         "date": day,
         "distance_m": round_half_up(sum(segment_distance(s) for s in segs), 1),

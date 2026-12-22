@@ -389,4 +389,12 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(restored == policy)
         #expect(restored.handle(.launched(bootID: "boot-2"), at: at(220)) == [.postReArmNotification])
     }
+    @Test func stopAndRearmAfterRestartIsNotPausedByLaterTicks() {
+        var policy = armedA()
+        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(300)) == [.postReArmNotification])
+        _ = policy.handle(.stopPressed, at: at(310))
+        _ = policy.handle(.arm, at: at(320))
+        _ = policy.handle(.tick, at: at(420))
+        #expect(policy.state == .dormant)
+    }
 }

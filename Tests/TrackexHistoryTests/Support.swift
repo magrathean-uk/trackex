@@ -102,6 +102,8 @@ actor ScriptedHub: HubAPI {
     enum Failure: Sendable { case unreachable, server, unauthorized, pinMismatch, notPaired, malformed, recoveryHeld }
 
     var failure: Failure?
+    /// The `Trackex-Store-Mark` every history reply carries; nil is an older hub that sends none.
+    private var storeMark: HubStoreMark?
     private var managedHistory = false
     private var position: HubRecoveryPosition?
     private(set) var requests: [Request] = []
@@ -137,6 +139,7 @@ actor ScriptedHub: HubAPI {
     // MARK: Scripting
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
+    func setStoreMark(_ mark: HubStoreMark?) { storeMark = mark }
     func markManagedHistoryKnown() { managedHistory = true }
     func managedHistoryKnown() async -> Bool { managedHistory }
     func setRecoveryPosition(_ position: HubRecoveryPosition) {
@@ -271,6 +274,7 @@ actor ScriptedHub: HubAPI {
         if stalling { try await Task.sleep(for: .seconds(60)) }
         if let delay = delays[cursor ?? ""] { try await Task.sleep(for: delay) }
         try throwFailure()
+        if let storeMark { HubStoreMarks.current?.record(storeMark) }
         if cursor == nil { try serveAtHead() }
         if let cursor, let left = refusedContinuations[cursor], left > 0 {
             refusedContinuations[cursor] = left - 1
@@ -325,14 +329,15 @@ struct Rig {
     let history: HistoryStore
     let cacheDeadline: Duration
 
-    init(clock: TestClock = TestClock(), cacheDeadline: Duration = .seconds(3)) throws {
+    init(clock: TestClock = TestClock(), cacheDeadline: Duration = .seconds(3), outbox: (any Outbox)? = nil) throws {
         self.clock = clock
         hub = ScriptedHub()
         store = try PhoneStore.inMemory(clock: clock.function)
         directory = TempDirectory()
         self.cacheDeadline = cacheDeadline
         history = HistoryStore(
-            hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function, cacheDeadline: cacheDeadline)
+            hub: hub, store: store, cacheDirectory: directory.url, clock: clock.function, cacheDeadline: cacheDeadline,
+            outbox: outbox)
     }
 
     /// A second history store over the same hub, phone store and cache directory (a relaunch).
@@ -346,4 +351,13 @@ struct Rig {
 func clear(of circle: ZoneCircle, _ coordinates: [Coordinate]) -> Bool {
     let set = ZoneSet(circles: [circle])
     return coordinates.allSatisfy { (set.distanceToEdge($0) ?? 0) > -0.001 }
+}
+
+/// An outbox that only counts the flushes it is asked for.
+final class FlushCounter: Outbox {
+    private let count = Mutex(0)
+    var flushes: Int { count.withLock { $0 } }
+    func flush() async { count.withLock { $0 += 1 } }
+    func status() async throws -> OutboxStatus { OutboxStatus() }
+    func statusUpdates() -> AsyncStream<OutboxStatus> { AsyncStream { $0.finish() } }
 }

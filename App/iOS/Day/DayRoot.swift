@@ -13,14 +13,16 @@ struct DayRoot: View {
         if let day = openedDay {
             DayScreen(day: day, environment: environment).id(day)
         } else {
-            MagraEmptyState("No day selected", message: "Choose a day from Days or the map.", icon: .calendar)
-                .padding(MagraSpace.screenPadding)
+            ContentUnavailableView(
+                "No day selected", systemImage: "calendar", description: Text("Choose a day from Days or the map."))
         }
     }
 }
 
-/// The day as a full map: the route fills the screen, one bar at the top carries Back, the day steps, the
-/// date and the day's three readings, and a chart button opens Day details.
+/// The day as a full map: the route fills the screen; the system navigation bar carries Back, the date and the
+/// day's three readings, and the bottom toolbar the day steps and the chart button that opens Day details.
+/// Stepping to another date changes the day inside one `DayMapScreen`, so Day details stays presented at the
+/// detent it was at (#304).
 struct DayScreen: View {
     let environment: AppEnvironment
     @State private var current: LocalDay
@@ -32,19 +34,21 @@ struct DayScreen: View {
 
     var body: some View {
         DayMapScreen(day: current, environment: environment, step: { current = $0 })
-            .id(current)
     }
 }
 
 struct DayMapScreen: View {
+    let day: LocalDay
+    let environment: AppEnvironment
     @State private var model: DayModel
     @State private var showDetails = false
     /// Settings > Choose a day opens the Day with its details once it has loaded.
     @State private var openedDetailsForChooser = false
     @State private var detailsDetent: PresentationDetent = .medium
     @State private var gpx = GPXExportJob()
-    /// The bar's measured height and the screen's safe areas; the route is fitted clear of them.
-    @State private var barHeight: CGFloat = DayLayout.estimatedBarHeight
+    /// The status notices' measured height under the navigation bar and the screen's safe areas (which hold
+    /// both system bars); the route is fitted clear of them.
+    @State private var noticeHeight: CGFloat = 0
     @State private var safeArea = EdgeInsets()
     /// Day details' height from the screen's bottom edge once it has settled; nil while it is closed.
     @State private var settledSheetHeight: CGFloat?
@@ -58,10 +62,27 @@ struct DayMapScreen: View {
     let step: (LocalDay) -> Void
 
     init(day: LocalDay, environment: AppEnvironment, step: @escaping (LocalDay) -> Void) {
+        self.day = day
+        self.environment = environment
         self.step = step
-        _model = State(initialValue: DayModel(
+        _model = State(initialValue: Self.makeModel(day, environment))
+    }
+
+    private static func makeModel(_ day: LocalDay, _ environment: AppEnvironment) -> DayModel {
+        DayModel(
             day: day, history: environment.history, deletions: environment.deletions,
-            diagnostics: environment.diagnostics))
+            diagnostics: environment.diagnostics)
+    }
+
+    /// Starts afresh for another date while the sheet stays up: a new model (so the old chart, route and neighbours
+    /// are gone at once), and an export or scrub of the old date cannot carry across. Safe to call twice.
+    private func showDay() {
+        guard model.day != day else { return }
+        gpx.cancel()
+        gpx = GPXExportJob()
+        let next = Self.makeModel(day, environment)
+        next.unitsLocale = locale
+        model = next
     }
 
     var body: some View {
@@ -70,6 +91,7 @@ struct DayMapScreen: View {
             if model.phase == .ready, !model.dayIsGone {
                 DayMapView(
                     day: model.day, lines: model.lines, clipCircles: model.clipCircles, marks: model.tripMarks,
+                    routeIndex: model.routeIndex,
                     chromeInsets: chromeInsets,
                     sheetHeight: showDetails ? settledSheetHeight : nil, animated: !reduceMotion)
                     .ignoresSafeArea()
@@ -78,8 +100,7 @@ struct DayMapScreen: View {
             }
             switch model.phase {
             case .loading:
-                MagraLoadingSwap(isLoading: true, height: 96) { EmptyView() }
-                    .padding(.horizontal, MagraSpace.screenPadding)
+                ProgressView().environment(\.colorScheme, .dark)
             case let .failed(message):
                 failedPanel(message)
             case .ready:
@@ -88,34 +109,33 @@ struct DayMapScreen: View {
         }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeArea = $0 }
         .overlay(alignment: .top) {
-            DayBar(model: model, step: step)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+            DayNotices(model: model)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
                 .padding(.horizontal, TrackexLayout.mapEdgeInset)
                 .padding(.top, TrackexLayout.mapChromeTop)
         }
-        .overlay(alignment: .bottomTrailing) {
-            if model.phase == .ready, !model.dayIsGone { detailsButton }
-        }
-        .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: barHeight) } }
-        // N1: Back is the system's glass back control, as on every other pushed screen; the bar keeps the date
-        // and the day steps. The bar is transparent so the map runs under it.
+        .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: noticeHeight) } }
+        // N1: Back is the system's glass back control, as on every other pushed screen. The date and the readings
+        // are the bar's title and subtitle; the day steps and Day details are bottom toolbar items. The map runs
+        // under both bars, which the system draws in glass.
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbar { DayToolbar(model: model, step: step, openDetails: openDetails) }
+        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
-            DayDetailsSheet(model: model, gpx: gpx, done: { showDetails = false })
+            // Keyed on the date: its scrub and list position start afresh, while the sheet itself stays presented.
+            DayDetailsSheet(model: model, gpx: gpx, step: step, done: { showDetails = false }, purpose: chooserPurpose)
+                .id(model.day)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height + $0.safeAreaInsets.bottom } action: {
                     settleSheet($0)
                 }
                 .presentationDetents([.medium, .large], selection: $detailsDetent)
                 .presentationDragIndicator(.visible)
-                .presentationBackground(MagraColor.ground)
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         })
         // A day that could not be read (offline, never cached) has no details sheet: its "Delete this day"
         // asks here. While details is up the sheet asks instead, because this screen cannot present then.
         .alert(
-            "Delete this day?",
+            model.coverage.deleteConfirmTitle,
             isPresented: Binding(get: { !showDetails && model.deletion == .confirming }, set: { _ in })
         ) {
             // Synchronous: the state leaves `.confirming` inside the tap, so the question never comes back
@@ -123,14 +143,20 @@ struct DayMapScreen: View {
             Button("Delete", role: .destructive) { model.confirmDelete() }
             Button("Cancel", role: .cancel) { model.cancelDelete() }
         } message: {
-            Text("Every point of this day is removed from this phone and from the hub.")
+            Text(model.coverage.deleteConfirmMessage)
         }
-        .task {
-            await model.load()
-            await model.loadNeighbours()
+        .onChange(of: day) { showDay() }
+        .task(id: day) {
+            showDay()
+            let current = model
+            await current.load()
+            await current.loadNeighbours()
         }
         // A zone or deletion written while the day is open redraws it under the new rules.
-        .task { await model.followRules() }
+        .task(id: day) {
+            showDay()
+            await model.followRules()
+        }
         // Tracking goes on in the background: back in the foreground, or after a history change, the figures
         // and the points a new export takes are read again (#177).
         .onChange(of: scenePhase) { _, phase in
@@ -160,7 +186,7 @@ struct DayMapScreen: View {
     /// The map's fitting insets: below the measured bar and above the safe bottom, with 12 pt clearance.
     private var chromeInsets: UIEdgeInsets {
         UIEdgeInsets(
-            top: safeArea.top + TrackexLayout.mapChromeTop + barHeight + DayLayout.clearance,
+            top: safeArea.top + (noticeHeight > 0 ? TrackexLayout.mapChromeTop + noticeHeight : 0) + DayLayout.clearance,
             left: TrackexLayout.mapEdgeInset + DayLayout.clearance,
             bottom: safeArea.bottom + DayLayout.clearance,
             right: TrackexLayout.mapEdgeInset + DayLayout.clearance)
@@ -177,183 +203,129 @@ struct DayMapScreen: View {
         }
     }
 
-    /// The 44 pt chart button at the bottom trailing corner that opens Day details.
-    private var detailsButton: some View {
-        Button {
-            detailsDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
-            showDetails = true
-        } label: {
-            Image(systemName: "chart.xyaxis.line")
-                .font(MagraType.body)
-                .foregroundStyle(MagraColor.text)
-                .frame(width: TrackexLayout.floatingButton, height: TrackexLayout.floatingButton)
-                .trackexFloatingSurface(Circle())
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .environment(\.colorScheme, .dark)
-        .accessibilityLabel("Day details")
-        .accessibilityIdentifier("day.details")
-        .padding(TrackexLayout.mapEdgeInset)
+    private var chooserPurpose: ChooseDayPurpose? {
+        if case let .chooser(purpose) = origin { purpose } else { nil }
     }
 
-    /// A day that could not be read: the kit's error card with Try Again, and, offline and never cached, the
+    /// Day details opens at medium, large at the accessibility sizes.
+    private func openDetails() {
+        detailsDetent = dynamicTypeSize.isAccessibilitySize ? .large : .medium
+        showDetails = true
+    }
+
+    /// A day that could not be read: unavailable content with Try Again, and, offline and never cached, the
     /// day can still be deleted by its date.
     private func failedPanel(_ message: String) -> some View {
-        VStack(spacing: MagraSpace.s) {
-            MagraErrorState(
-                model.cacheCause == .recoveryHeld ? "History is held" : "No day", message: message,
-                retry: { Task { await model.load() } })
+        ContentUnavailableView {
+            Label(model.cacheCause == .recoveryHeld ? "History is held" : "No day", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(message)
+        } actions: {
+            Button("Try Again") { Task { await model.load() } }
+                .trackexSecondaryAction()
             if model.canDelete {
-                Button { model.askToDelete() } label: {
-                    Text("Delete this day").frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
-                }
-                .buttonStyle(MagraSecondaryButtonStyle())
-                .accessibilityIdentifier("day.delete.unread")
+                Button("Delete This Day", role: .destructive) { model.askToDelete() }
+                    .trackexSecondaryAction()
+                    .accessibilityIdentifier("day.delete.unread")
             }
         }
-        .padding(.horizontal, MagraSpace.screenPadding)
+        .environment(\.colorScheme, .dark)
     }
 
     private var deletedPanel: some View {
-        MagraCard {
-            VStack(alignment: .leading, spacing: MagraSpace.s) {
-                Label("Day deleted from this phone", magra: .trash2).font(MagraType.cardTitle)
-                if let banner = model.deletionBanner {
-                    Text(banner)
-                        .font(MagraType.body)
-                        .foregroundStyle(model.deletion == .confirmed ? MagraColor.success : MagraColor.text2)
-                        .accessibilityIdentifier("day.deletion.status")
-                }
-                Button(origin.backTitle) { dismiss() }
-                    .buttonStyle(TrackexPrimaryButtonStyle())
-                    .padding(.top, MagraSpace.xs)
+        ContentUnavailableView {
+            Label("Day deleted from this phone", systemImage: "trash")
+        } description: {
+            if let banner = model.deletionBanner {
+                Text(banner)
+                    .foregroundStyle(model.deletion == .confirmed ? MagraColor.success : MagraColor.text2)
+                    .accessibilityIdentifier("day.deletion.status")
             }
+        } actions: {
+            Button(origin.backTitle) { dismiss() }
+                .trackexPrimaryAction()
         }
-        .padding(.horizontal, MagraSpace.screenPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.colorScheme, .dark)
     }
 }
 
-/// The day's one top surface (docs/design/DESIGN.md, "Day view"), under the system navigation bar and its Back:
-/// Previous day, the centred date and Next day in a 44 pt row, then the three readings in one centred caption
-/// line (`day.summary`), and the saved-copy cause under them. At accessibility sizes, or where it does not fit,
-/// the date comes first, the two steps share the next row and the readings wrap between whole readings.
-struct DayBar: View {
+/// The Day's bars (docs/design/DESIGN.md, "Day view"): the date and its three readings as the navigation bar's
+/// title, then Previous day and Next day grouped at the leading end of the bottom toolbar and Day details at
+/// its trailing end. Every item is the system's own glass toolbar button.
+struct DayToolbar: ToolbarContent {
     let model: DayModel
     let step: (LocalDay) -> Void
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let openDetails: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) { DayTitle(model: model) }
+        // Monochrome items over the colourful routes (HIG "Toolbars").
+        ToolbarItemGroup(placement: .bottomBar) {
+            DayStepButton(model: model, direction: -1, step: step, identifier: "day.previous").tint(MagraColor.text)
+            DayStepButton(model: model, direction: 1, step: step, identifier: "day.next").tint(MagraColor.text)
+        }
+        ToolbarSpacer(.flexible, placement: .bottomBar)
+        if model.phase == .ready, !model.dayIsGone {
+            ToolbarItem(placement: .bottomBar) {
+                Button(action: openDetails) {
+                    Label("Day details", systemImage: "chart.xyaxis.line")
+                }
+                .tint(MagraColor.text)
+                .accessibilityIdentifier("day.details")
+            }
+        }
+    }
+
+}
+
+/// Previous day or Next day as a toolbar button, disabled at the ends of the recorded days. The Day's bottom
+/// toolbar and the Day details sheet's bar (which covers the bottom toolbar at medium height) both carry it.
+struct DayStepButton: View {
+    let model: DayModel
+    let direction: Int
+    let step: (LocalDay) -> Void
+    let identifier: String
+
+    var body: some View {
+        let target = direction < 0 ? model.previousDay : model.nextDay
+        Button {
+            if let target { step(target) }
+        } label: {
+            Label(direction < 0 ? "Previous day" : "Next day", systemImage: direction < 0 ? "chevron.backward" : "chevron.forward")
+        }
+        .disabled(target == nil)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+/// The navigation bar's title: the date, and under it "42.7 km · 1 h 15 min · Max 118 km/h", shortened to
+/// fewer whole readings where the line does not fit (Day details has all of them). VoiceOver reads each
+/// reading on its own with its full units.
+struct DayTitle: View {
+    let model: DayModel
     @Environment(\.locale) private var locale
 
     var body: some View {
         VStack(spacing: 0) {
-            if dynamicTypeSize.isAccessibilitySize {
-                stackedNavigation
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    oneRowNavigation
-                    stackedNavigation
-                }
-            }
+            Text(TrackexDateText.dayTitle(model.day))
+                .font(MagraType.cardTitle)
+                .foregroundStyle(MagraColor.text)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("day.pill")
             if model.phase == .ready, !model.dayIsGone {
                 summary
-                    .padding(.top, MagraSpace.xs)
-                    .padding(.horizontal, MagraSpace.s)
-                if model.fromCache {
-                    let cause = model.cacheCause ?? .unreachable
-                    Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
-                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, MagraSpace.xs)
-                        .accessibilityIdentifier("day.cached")
-                }
-                if let banner = model.deletionBanner {
-                    Text(banner)
-                        .font(TrackexType.caption).foregroundStyle(MagraColor.danger)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, MagraSpace.xs)
-                }
             }
         }
-        .padding(.bottom, MagraSpace.s)
-        .frame(maxWidth: .infinity)
-        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-        .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .contain)
+        // Bar titles stop growing where the system's own do.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
-    private var oneRowNavigation: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            stepButton(-1)
-            date.fixedSize()
-            stepButton(1)
-            Spacer(minLength: 0)
-        }
-    }
-
-    private var stackedNavigation: some View {
-        VStack(spacing: 0) {
-            date
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, MagraSpace.m)
-                .padding(.top, MagraSpace.s)
-            HStack(spacing: MagraSpace.l) {
-                stepButton(-1)
-                stepButton(1)
-            }
-        }
-    }
-
-    private var date: some View {
-        Text(TrackexDateText.dayTitle(model.day))
-            .font(TrackexType.mapPill)
-            .foregroundStyle(MagraColor.text)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)  // wraps at large text sizes, never truncates
-            .accessibilityAddTraits(.isHeader)
-            .accessibilityIdentifier("day.pill")
-    }
-
-    private func stepButton(_ direction: Int) -> some View {
-        let target = direction < 0 ? model.previousDay : model.nextDay
-        return Button {
-            if let target { step(target) }
-        } label: {
-            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(TrackexType.caption)
-                .foregroundStyle(target == nil ? MagraColor.text3 : MagraColor.text)
-                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(target == nil)
-        .accessibilityLabel(direction < 0 ? "Previous day" : "Next day")
-        .accessibilityIdentifier(direction < 0 ? "day.previous" : "day.next")
-    }
-
-    /// "42.7 km · 1 h 15 min · Max 118 km/h" on one line where it fits, else one complete reading per line.
-    /// VoiceOver reads each reading on its own with its full units.
     private var summary: some View {
         let figures = DayFigure.all(model.stats, includeMean: false, locale: locale)
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                summaryColumn(figures)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: MagraSpace.xs) {
-                        ForEach(Array(figures.enumerated()), id: \.element.id) { index, figure in
-                            if index > 0 {
-                                Text(verbatim: "\u{00B7}").accessibilityHidden(true)
-                            }
-                            reading(figure)
-                        }
-                    }
-                    .fixedSize()
-                    summaryColumn(figures)
-                }
-            }
+        return ViewThatFits(in: .horizontal) {
+            line(figures)
+            line(Array(figures.prefix(2)))
+            line(Array(figures.prefix(1)))
         }
         .font(TrackexType.caption)
         .foregroundStyle(MagraColor.text2)
@@ -361,23 +333,60 @@ struct DayBar: View {
         .accessibilityIdentifier("day.summary")
     }
 
-    private func summaryColumn(_ figures: [DayFigure]) -> some View {
-        VStack(spacing: 2) {
-            ForEach(figures) { reading($0).fixedSize(horizontal: false, vertical: true) }
+    private func line(_ figures: [DayFigure]) -> some View {
+        HStack(spacing: MagraSpace.xs) {
+            ForEach(Array(figures.enumerated()), id: \.element.id) { index, figure in
+                if index > 0 {
+                    Text(verbatim: "\u{00B7}").accessibilityHidden(true)
+                }
+                Text(figure.title == "Max speed" ? "Max \(figure.value)" : figure.value)
+                    .accessibilityLabel(figure.title)
+                    .accessibilityValue(figure.spoken)
+            }
         }
-        .multilineTextAlignment(.center)
+        .fixedSize()
     }
+}
 
-    private func reading(_ figure: DayFigure) -> some View {
-        Text(figure.title == "Max speed" ? "Max \(figure.value)" : figure.value)
-            .accessibilityLabel(figure.title)
-            .accessibilityValue(figure.spoken)
+/// Under the navigation bar, only while there is something to say: why a saved copy shows, and the deletion's
+/// progress. A glass surface over the map; empty, it takes no room.
+struct DayNotices: View {
+    let model: DayModel
+
+    var body: some View {
+        if model.phase == .ready, !model.dayIsGone, model.fromCache || model.refreshFailed || model.deletionBanner != nil {
+            VStack(spacing: MagraSpace.xs) {
+                if model.fromCache {
+                    let cause = model.cacheCause ?? .unreachable
+                    Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("day.cached")
+                }
+                if model.refreshFailed {
+                    Label("Showing what was read before. The latest refresh failed.", systemImage: "exclamationmark.triangle")
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("day.refreshFailed")
+                }
+                if let banner = model.deletionBanner {
+                    Text(banner)
+                        .font(TrackexType.caption).foregroundStyle(MagraColor.danger)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, MagraSpace.m)
+            .padding(.vertical, MagraSpace.s)
+            .frame(maxWidth: .infinity)
+            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .environment(\.colorScheme, .dark)
+            .accessibilityElement(children: .contain)
+        }
     }
 }
 
 /// Clearance kept between the fitted route and the chrome.
 private enum DayLayout {
     static let clearance: CGFloat = MagraSpace.m
-    /// The bar's height before it is measured.
-    static let estimatedBarHeight: CGFloat = 72
 }

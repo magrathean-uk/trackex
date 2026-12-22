@@ -71,7 +71,8 @@ public struct WatchSyncThrottle: Sendable {
 
     /// After a failed transfer of batch `seq`: the delay until its retry, the end of its window (at once when that has
     /// passed). Nil for a transfer that is not a batch, or while a retry is already pending; that retry resends
-    /// every unacknowledged batch without an outstanding transfer, unthrottled. Call `retryRan` when it runs.
+    /// the unacknowledged batches without an outstanding transfer whose window has ended (`resendable`), and
+    /// asks for another retry for one still inside its window. Call `retryRan` when it runs.
     public mutating func retryAfterFailure(seq: Int?, now: Date) -> TimeInterval? {
         guard let seq, !retryPending else { return nil }
         retryPending = true

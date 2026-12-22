@@ -50,6 +50,33 @@ enum PointRows {
     }
 }
 
+/// `Tombstone.covers` with its geometry prepared once (`Tombstone.coverage`).
+struct TombstoneCoverage {
+    let isArea: Bool
+    private let deletedMs: Int64
+    private let day: LocalDay?
+    private let zones: ZoneSet?
+
+    init(_ tombstone: Tombstone) {
+        isArea = tombstone.isArea
+        deletedMs = tombstone.deletedMs
+        switch tombstone.target {
+        case .day(let day):
+            self.day = day
+            zones = nil
+        case .area(let circle):
+            day = nil
+            zones = ZoneSet(circles: [circle])
+        }
+    }
+
+    func covers(_ p: Point) -> Bool {
+        guard p.timestamp.storeMilliseconds < deletedMs else { return false }
+        if let day { return p.day == day }
+        return zones?.contains(p) ?? false
+    }
+}
+
 /// A permanent deletion record (interface 8).
 struct Tombstone {
     var target: DeletionTarget
@@ -68,6 +95,9 @@ struct Tombstone {
         case .area(let circle): return ZoneSet(circles: [circle]).contains(p)
         }
     }
+
+    /// The same test with an area's `ZoneSet` built once, for a filter that asks it of every point.
+    var coverage: TombstoneCoverage { TombstoneCoverage(self) }
 
     static func fetchAll(_ db: Database) throws -> [Tombstone] {
         try Row.fetchAll(db, sql: "SELECT kind, day, lat, lon, radius_m, deleted_ms FROM tombstone ORDER BY id").compactMap { row in

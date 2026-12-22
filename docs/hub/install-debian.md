@@ -56,7 +56,7 @@ journalctl -u trackex-hub -e
 `systemctl status` should say `active (running)`. `trackex-hub status` prints one line of JSON, for example:
 
 ```text
-{"version":"1.0.2",...,"hub_url":"https://192.168.1.20:8443","lan":true,"running":true,...,"devices_active":0}
+{"version":"1.2.0",...,"hub_url":"https://192.168.1.20:8443","lan":true,"running":true,...,"devices_active":0}
 ```
 
 ## Firewall

@@ -69,6 +69,15 @@ pub fn snapshot(
         .map_err(error)?;
     let result = (|| {
         let db = stage.join(DB);
+        // VACUUM INTO creates a missing file with the process umask, so make it first: private from
+        // the start, empty (which SQLite accepts) and independent of the umask the hub runs under.
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&db)
+            .map_err(error)?;
         write_partial(conn, &db).map_err(error)?;
         let digest = file_digest(&db)?;
         let m = Manifest {

@@ -78,6 +78,9 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 
     // MARK: Used by StoreOutbox
 
+    /// Tests pause here, between the session inventory and the sweep that relies on it.
+    var afterInventory: (@Sendable () async -> Void)?
+
     /// Installs the completion handler and opens the session, which reconnects to the tasks of an
     /// earlier launch and delivers their outstanding events. Request bodies no task uses any more are
     /// removed.
@@ -86,6 +89,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         guard let session = openSession() else { return }
         let tasks = await session.allTasks
         let live = Set(tasks.compactMap { Self.parse($0.taskDescription)?.file })
+        await afterInventory?()
         lock.withLock {
             guard !stopped else { return }
             let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []

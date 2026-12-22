@@ -79,6 +79,8 @@ public enum WatchPayloadCodec {
 
     private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do {
+            // `JSONDecoder` keeps one value of a repeated member, which the member check below cannot see.
+            do { try JSONMemberCheck.requireUnique(data) } catch { throw WatchPayloadError("\(error)") }
             return try JSONDecoder().decode(type, from: data)
         } catch let error as WatchPayloadError {
             throw error

@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import hashlib
 import http.client
+import importlib.util
 import ipaddress
 import json
 import math
@@ -30,7 +31,21 @@ from collections import Counter
 from pathlib import Path
 
 sys.dont_write_bytecode = True  # a tool run must not leave __pycache__ in the checkout
-import hubdb  # noqa: E402
+
+
+def _sibling(name):
+    """A module next to this file, loaded by its path: found whatever sys.path holds (`python3 -I` has no script directory)."""
+    existing = sys.modules.get(name)
+    if existing is not None:
+        return existing
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+hubdb = _sibling("hubdb")
 
 EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
 FIRST_POINT_BAR_M = 300.0
@@ -382,9 +397,12 @@ def check_stay(stay, events):
     centre = coords(enter.fields)
     radius = number(enter.f("radius_m"))
     # Logs from round 3 on carry no zone geometry; without fix_summary lines the stay needs it.
-    if fix_summaries(events):
+    summaries = fix_summaries(events)
+    # A stay that ended before the first summary line is from an older build: it keeps its per-fix evidence.
+    legacy = bool(summaries) and stay.until < min(e.t - (number(e.f("window_s")) or 0) for e in summaries)
+    if summaries and not legacy:
         # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
-        covering = [e for e in fix_summaries(events)
+        covering = [e for e in summaries
                     if e.t >= enter.t and e.t > stay.since and e.t - (number(e.f("window_s")) or 0) <= stay.until]
         counts = [e.f("full_in_zone") for e in covering]
         if not covering:

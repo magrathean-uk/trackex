@@ -39,7 +39,8 @@ docker info >/dev/null 2>&1 || { echo "build-linux: docker is not running (start
 mkdir -p "$out_dir"
 
 name="trackex-hub-linux-$arch-$$"
-cleanup() { docker rm -f -v "$name" >/dev/null 2>&1 || true; }
+staged="$out_dir/trackex-hub.new"
+cleanup() { rm -f "$staged"; docker rm -f -v "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 
 # Copy the crate (sources, manifest, lock file, migrations and the declared example, which cargo
@@ -52,11 +53,12 @@ COPYFILE_DISABLE=1 tar --no-xattrs -C "$hub_dir" -cf - Cargo.toml Cargo.lock src
         && cargo build --locked --release -j 3 --target $target --bin trackex-hub \
         && cp /target/$target/release/trackex-hub /trackex-hub"
 
-docker cp "$name:/trackex-hub" "$out_dir/trackex-hub.new"
-mv -f "$out_dir/trackex-hub.new" "$out_dir/trackex-hub"
+# The new binary is checked where it lands, and only a binary that passes replaces the published one: a wrong
+# architecture or a dynamic build leaves the earlier output as it was.
 bin="$out_dir/trackex-hub"
+docker cp "$name:/trackex-hub" "$staged"
 
-kind="$(file -b "$bin")"
+kind="$(file -b "$staged")"
 case "$kind" in
   *"$file_arch"*) ;;
   *) echo "build-linux: not a $arch binary: $kind" >&2; exit 1 ;;
@@ -65,6 +67,7 @@ case "$kind" in
   *"statically linked"*|*"static-pie linked"*) ;;
   *) echo "build-linux: not statically linked: $kind" >&2; exit 1 ;;
 esac
+mv -f "$staged" "$bin"
 
 echo "build-linux: $bin"
 echo "build-linux: $kind"

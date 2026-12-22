@@ -206,6 +206,14 @@ func waitUntil(_ condition: () -> Bool) async {
     while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
+/// Waits for an event, not for a time: the bound is only there so a lost event fails with `what` instead of
+/// hanging, and is long enough that a machine under load never reaches it.
+nonisolated(nonsending) func requireEvent(_ what: String, seconds: Double = 60, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(condition(), "never happened: \(what)")
+}
+
 /// Debounced, cancellable tile loading (M3).
 @Suite struct RouteTileLoadSchedulerTests {
     private let a = RouteTileKey(z: 12, x: 100, y: 200)!

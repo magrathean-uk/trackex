@@ -47,7 +47,8 @@ extension MapModel {
     /// they were read (the same filter as `allDays`, so every draw and tap path drops it before the next
     /// refresh replaces them).
     public var visiblePending: [DayTrack] {
-        withoutLocalDeletions(tileRefresh.pending, readAt: tileRefresh.deletionSequence)
+        guard rulesConfirmed else { return [] }
+        return withoutLocalDeletions(tileRefresh.pending, readAt: tileRefresh.deletionSequence)
     }
 
     /// True when the routes are drawn from hub tiles: a tile source that allows them (paired, no unconfirmed day
@@ -126,31 +127,46 @@ extension MapModel {
     /// tiles on or held back above the local budget, only `today` and what is pending, drawn on top of the tiles so nothing recorded is
     /// missing before its upload or before the tiles are revalidated.
     public func locallyDrawnDays(today: LocalDay?) -> [DayTrack] {
+        guard rulesConfirmed else { return [] }
         guard drawsFromTiles || routesHeldForTiles else { return allDays + visiblePending }
         return displayedDays(on: today) + visiblePending
     }
 
-    /// The day under a tap: with tiles on, what the glow overlay strokes itself (today and pending) first,
-    /// then the tiles under it (`RouteTileHitTest`, payload v2), then the loaded tracks (a v1 tile from an
-    /// older hub carries no days, and a tile may not be loaded yet); otherwise the loaded and pending tracks.
+    /// The days whose hub copy in the tiles is not drawn because the glow overlay strokes them itself (#299): with
+    /// tiles on, today's loaded lines, which the tiles hold too once uploaded, so the same ink is never drawn twice
+    /// and a stroke twice as heavy. Pending days are not in it: their uploaded part exists only in the tiles.
+    public func hubCopiesHidden(today: LocalDay?) -> Set<LocalDay> {
+        guard drawsFromTiles, rulesConfirmed else { return [] }
+        return Set(displayedDays(on: today).filter { $0.lines.contains { $0.coordinates.count >= 2 } }.map(\.date))
+    }
+
+    /// The day under a tap: with tiles on, the nearest visible line of what the glow overlay strokes itself (today
+    /// and pending) and the tiles under it (`RouteTileHitTest`, payload v2) compared together, and only when neither
+    /// has one the loaded tracks (a v1 tile from an older hub carries no days, and a tile may not be loaded yet);
+    /// otherwise the loaded and pending tracks.
     func tappedDay(at coordinate: Coordinate, toleranceMetres: Double) -> LocalDay? {
+        guard rulesConfirmed else { return nil }
         let loadedNearTap = daysNear(coordinate, toleranceMetres: toleranceMetres)
         guard drawsFromTiles, let routeTiles else {
             return MapHitTest.day(
                 at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap + visiblePending, clipCircles: clipCircles)
         }
-        return MapHitTest.day(
+        // One choice across the layers (#296): the nearest visible line within the tolerance wins whichever layer
+        // draws it, in metres on the same plane, and near ties keep the newest day. Per layer only each day's
+        // nearest distance is kept, so the work follows the lines and tiles under the tap, not the history.
+        let drawn = MapHitTest.hits(
             at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: MapTileMode.today()),
             clipCircles: clipCircles)
-            ?? RouteTileHitTest.day(
+            + RouteTileHitTest.hits(
                 at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
-            ?? MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap, clipCircles: clipCircles)
+        if let day = MapHitTest.choose(drawn, toleranceMetres: toleranceMetres) { return day }
+        return MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap, clipCircles: clipCircles)
     }
 
     /// The displayed level's lines that can be within `toleranceMetres` of `coordinate` (M4: from the level's tap
     /// index, not a scan of every vertex), deleted days left out as in `allDays`; every day when there is no index.
     private func daysNear(_ coordinate: Coordinate, toleranceMetres: Double) -> [DayTrack] {
-        guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        guard rulesConfirmed, let displayedLevel, let set = loaded[displayedLevel] else { return [] }
         guard let index = hitIndex[displayedLevel] else { return allDays }
         return withoutLocalDeletions(
             index.candidates(at: coordinate, toleranceMetres: toleranceMetres), readAt: set.deletionSequence)

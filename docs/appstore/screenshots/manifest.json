@@ -1,0 +1,104 @@
+{
+  "format": 1,
+  "screenshots": [
+    {
+      "file": "iphone-6.9/appstore-01-map.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-01-map",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "7409bb3356fb1d3e2c4b34b9d6168d4ff3ee62aaffa9f74a13ff2d0bd600f532",
+      "caption": {
+        "title": "All-time map",
+        "subtitle": "Coloured by speed"
+      },
+      "original": "originals/iphone/appstore-01-map.png",
+      "original_sha256": "a64cb98215aa555e53df100ea3665bf2a3d3225408a0f2f5cfda7a3949556919"
+    },
+    {
+      "file": "iphone-6.9/appstore-02-map-area.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-02-map-area",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "d58aa4517bf626fbc5733395b16e9da171bc410d2f4be24d477201c592f93da7",
+      "caption": {
+        "title": "Street to country",
+        "subtitle": "Routes stay drawn at every zoom"
+      },
+      "original": "originals/iphone/appstore-02-map-area.png",
+      "original_sha256": "839848331d1fb5a3c1f8f8b4ace7d5608009340bfc8dd8efb4f446c4a54c5ff2"
+    },
+    {
+      "file": "iphone-6.9/appstore-03-days.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-03-days",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "dd775df3f666410aa802323e93a266423b11ece4718328a99fda5e7baa4d15ae",
+      "caption": {
+        "title": "Days",
+        "subtitle": "Distance and time for each day"
+      },
+      "original": "originals/iphone/appstore-03-days.png",
+      "original_sha256": "53786cef8441e81d110e75a103618bdc4288b58641cd83659277070e2c65e91f"
+    },
+    {
+      "file": "iphone-6.9/appstore-04-day.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-04-day",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "7c9b673cd53292b993dcbfa411190468e5bc9e69b99e52d4ca3990e30a26bf02",
+      "caption": {
+        "title": "One day",
+        "subtitle": "Route and speed"
+      },
+      "original": "originals/iphone/appstore-04-day.png",
+      "original_sha256": "9429c7e01215dc9da0e4d457ff7a7835e5c7920964f6223baa46d9a72f33e3bf"
+    },
+    {
+      "file": "iphone-6.9/appstore-05-day-details.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-05-day-details",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "8a50a4084c6fd40ebddf63a6f8a8e2427dee9c6eeaed84725ea933a3ef49f447",
+      "caption": {
+        "title": "Day details",
+        "subtitle": "Distance, time and a speed chart"
+      },
+      "original": "originals/iphone/appstore-05-day-details.png",
+      "original_sha256": "e0b1215e232c00006c79abb2f542e5d937fd9258fd4234afbddc59cf13b58162"
+    },
+    {
+      "file": "iphone-6.9/appstore-06-settings.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-06-settings",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "16034ef0dacadb86aa5bf55aa7970cf03d2252477be9ed9a7a27e82c11ba47ef",
+      "caption": {
+        "title": "No account",
+        "subtitle": "History goes to your own hub"
+      },
+      "original": "originals/iphone/appstore-06-settings.png",
+      "original_sha256": "7283bcf18a8d0163b4da9567a87b38743734175ffdebeca59476d40da9189d87"
+    },
+    {
+      "file": "iphone-6.9/appstore-07-welcome.png",
+      "set": "iphone-6.9",
+      "scene": "appstore-07-welcome",
+      "width": 1320,
+      "height": 2868,
+      "sha256": "705a826b4897328a951f8a257b21ed0f476d2fbf4eff95c5b174273817c6fc13",
+      "caption": {
+        "title": "Sample data",
+        "subtitle": "Try it without a hub"
+      },
+      "original": "originals/iphone/appstore-07-welcome.png",
+      "original_sha256": "ac40a08d1d0bd2b4bdf6d1ee813f6cb1b2a5d98bd32cfef4a314aaf8f27c16bd"
+    }
+  ],
+  "note": "Framed 6.9-inch set (asc-screens iphone-latest, title-top). Originals kept outside git; matched by SHA-256."
+}

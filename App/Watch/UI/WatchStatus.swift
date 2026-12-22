@@ -81,12 +81,12 @@ struct WatchStatus: Equatable {
         // Not "Re-arm": the button under it says that.
         case .needsReArm: "Paused"
         case .stopped: "Stopped"
-        case .idle: "Not armed"
+        case .idle: "Tracking off"
         }
     }
 
     /// The label broken at the space nearest its middle, for a screen too narrow for it on one line beside the
-    /// glyph ("Not" / "armed", "Location" / "off"); one line for a single word.
+    /// glyph ("Tracking" / "off", "Location" / "off"); one line for a single word.
     var labelLines: [String] {
         let text = label
         let spaces = text.indices.filter { text[$0] == " " }
@@ -150,9 +150,6 @@ struct WatchStatus: Equatable {
         case .stop: "Stop tracking"
         }
     }
-
-    /// The complication's line: the state, or "Re-arm" after a restart (the complication has no button to say it).
-    var complicationText: String { state == .needsReArm ? "Re-arm" : label }
 }
 
 /// The watch's notification permission as short strings for the diagnostics (`authorization`: "authorized",
@@ -175,6 +172,26 @@ struct NotificationAccess: Equatable {
         let armed = state == .dormant || state == .full || state == .zoneSleep || state == .needsReArm
         return armed && !access.alertsEnabled
     }
+}
+
+/// When the phone last accepted data from the watch. Only a confirmed receipt moves it: an acknowledgement that
+/// deleted batches. A cold start, a restored queue (its sequences appearing), a policy-only context, a repeated
+/// acknowledgement (it deletes nothing) and a reset (`reset`) never create or advance a time.
+struct HandoverLedger: Equatable {
+    private(set) var last: Date?
+
+    init(last: Date? = nil) { self.last = last }
+
+    /// True when the receipt was confirmed and the time moved. Never moves it backwards.
+    @discardableResult
+    mutating func confirm(deleted: Int, at now: Date) -> Bool {
+        guard deleted > 0 else { return false }
+        if let last, last > now { return false }
+        last = now
+        return true
+    }
+
+    mutating func reset() { last = nil }
 }
 
 /// The screen's one caption: two short lines carrying phone presence, the points waiting and the last
@@ -226,6 +243,13 @@ enum WatchCaption {
         }
         guard let when else { return nil }
         return "All handed over · \(when)"
+    }
+
+    /// The caption's lines in order of weight: a save failure leads, so it stays on the first screen of the
+    /// smallest wrist before the phone line and the receipt.
+    static func lines(phone: String, handover: String?, unsaved: Bool) -> [String] {
+        guard let handover else { return [phone] }
+        return unsaved ? [handover, phone] : [phone, handover]
     }
 
     /// The time of day for a moment today, otherwise the day and month.

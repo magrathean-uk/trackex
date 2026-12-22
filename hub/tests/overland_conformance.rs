@@ -579,3 +579,79 @@ fn overland_timestamp_forms_and_edge_cases() {
         assert!(parse_timestamp(s).is_ok(), "{s:?} refused");
     }
 }
+
+/// Review residual: Serde's struct visitors also decode positional arrays; the schema says
+/// objects, at every level the hub reads.
+#[tokio::test]
+async fn overland_refuses_positional_arrays_at_every_object_position() {
+    let hub = Hub::start("positional").await;
+    let good = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
+    for body in [
+        // The batch, a feature, its geometry and its properties as arrays.
+        r#"[[{"type":"Feature"}]]"#.to_owned(),
+        r#"{"locations":[["Feature",{"type":"Point","coordinates":[10,50]},{"timestamp":"2026-06-15T09:00:00+01:00"}]]}"#.to_owned(),
+        r#"{"locations":[{"type":"Feature","geometry":["Point",[10,50]],"properties":{"timestamp":"2026-06-15T09:00:00+01:00"}}]}"#.to_owned(),
+        r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10,50]},"properties":["2026-06-15T09:00:00+01:00"]}]}"#.to_owned(),
+        format!(r#"{{"locations":[{good}],"watch_privacy_gaps":[["abc",1]]}}"#),
+    ] {
+        hub.ingest(body.as_bytes())
+            .await
+            .assert_error(400, "invalid_body");
+    }
+    assert_eq!(hub.points(), 0);
+    hub.ingest(&batch(&[good])).await.assert_ok();
+}
+
+/// Review residual: a message that repeats request text stays inside the error schema's
+/// 1,024 characters, so the phone still reads the code and reason.
+#[tokio::test]
+async fn overland_error_messages_stay_within_the_schema_limit() {
+    let hub = Hub::start("long-message").await;
+    let long = "x".repeat(100_000);
+    let plain = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
+    for body in [
+        plain.replace("\"phone\"", &format!("\"{long}\"")),
+        feature(
+            "2026-06-15T09:00:00+01:00",
+            10.0,
+            50.0,
+            &format!(r#","trackex_event":"{long}""#),
+        ),
+        plain.replace("\"Feature\"", &format!("\"{long}\"")),
+    ] {
+        let reply = hub.ingest(&batch(&[body])).await;
+        reply.assert_error(400, "invalid_body");
+        let value: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.chars().count() <= 1024, "{}", message.len());
+        assert!(message.starts_with("locations[0]: "), "{message}");
+    }
+    let reply = hub
+        .ingest(&batch(&[feature(&format!("{long}Z"), 10.0, 50.0, "")]))
+        .await;
+    reply.assert_error(400, "invalid_body");
+    assert!(reply.body.len() < 1200, "{}", reply.body.len());
+}
+
+/// Review residual: a body stream that fails is not the permanent 413 size refusal.
+#[tokio::test]
+async fn overland_reports_a_failed_body_stream_as_invalid_body_not_too_large() {
+    let hub = Hub::start("stream-failure").await;
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let head = format!(
+        "POST {PATH} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Type: application/json\r\nContent-Length: 5000\r\nAuthorization: Bearer {}\r\n\r\n",
+        hub.bearer
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(b"{\"locations\":[").await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw).await;
+    let raw = String::from_utf8_lossy(&raw).into_owned();
+    assert!(!raw.is_empty(), "the hub closed without a reply");
+    assert!(!raw.starts_with("HTTP/1.1 413"), "{raw}");
+    assert!(raw.starts_with("HTTP/1.1 400"), "{raw}");
+    assert!(raw.contains("invalid_body"), "{raw}");
+    assert_eq!(hub.points(), 0);
+}

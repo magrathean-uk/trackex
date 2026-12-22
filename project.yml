@@ -15,6 +15,14 @@ packages:
     path: magra/app/MagraUI
   Trackex:
     path: .
+  MagratheanTelemetry:
+    path: Packages/magrathean-telemetry
+  # Pins the crash reporter MagratheanTelemetry pulls in (it allows 9.37.0..<10.0.0), so every app build
+  # resolves the version the bundled notices and SBOM list. Raise it together with
+  # scripts/generate-third-party-legal.py --write.
+  sentry-cocoa:
+    url: https://github.com/getsentry/sentry-cocoa.git
+    exactVersion: 9.37.1
 settings:
   base:
     SWIFT_VERSION: '6.0'
@@ -50,6 +58,7 @@ targets:
       - package: MagraUI
       - package: Trackex
         products: [TrackexCore, TrackexDiagnostics, TrackexWatchSync, TrackexStore, TrackexTracking, TrackexHubClient, TrackexHistory, TrackexImport, TrackexUI]
+      - package: MagratheanTelemetry
       - target: TrackexWatch
   TrackexWatch:
     type: application
@@ -63,6 +72,7 @@ targets:
       # The complication views, also compiled here so debug builds can render them to PNG (ComplicationShots).
       - path: App/WatchWidget/ComplicationViews.swift
       - path: App/WatchWidget/ComplicationRestart.swift
+      - path: App/WatchWidget/ComplicationState.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp

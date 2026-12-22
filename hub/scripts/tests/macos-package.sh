@@ -17,7 +17,8 @@ build="$hub_dir/scripts/build-macos.sh"
 release="$hub_dir/scripts/release-macos.sh"
 : "${CLEAN_DEV_BUILDS:?CLEAN_DEV_BUILDS is not set}"
 out="$CLEAN_DEV_BUILDS/trackex/macos-test"
-work="$(mktemp -d "${TMPDIR:-/tmp}/trackex-macos-test.XXXXXX")"
+tmp_root="${TMPDIR:-/tmp}"; tmp_root="${tmp_root%/}"  # macOS TMPDIR ends in "/": keep paths in messages comparable
+work="$(mktemp -d "$tmp_root/trackex-macos-test.XXXXXX")"
 # launchd refuses a plist on a volume mounted noowners (the external build volume), so the live
 # service's files sit on the system volume.
 live="$(mktemp -d /private/tmp/trackex-macos-live.XXXXXX)"
@@ -160,7 +161,9 @@ expect_fail "delete-data without --yes" "usage" "$app_exe" --delete-data
 fg="$live/fg"
 mkdir -p "$fg/agents" "$fg/logs"
 mkdir -m 700 "$fg/data"
-printf 'bind = "127.0.0.1:0"\ndatabase = "%s"\n' "$fg/data/trackex.sqlite" >"$fg/data/config.toml"
+# The hub refuses port 0 (it cannot be advertised for pairing), so take a free loopback port.
+fg_port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+printf 'bind = "127.0.0.1:%s"\ndatabase = "%s"\n' "$fg_port" "$fg/data/trackex.sqlite" >"$fg/data/config.toml"
 fg_app() {
   TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$fg/data" \
     TRACKEX_HUB_LAUNCH_AGENTS_DIR="$fg/agents" TRACKEX_HUB_LOG_DIR="$fg/logs" "$app_exe" "$@"

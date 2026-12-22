@@ -53,4 +53,7 @@ extension EnvironmentValues {
     @Entry var mapShellStatus = MapShellStatus()
     /// Called whenever the map's history freshness changes. The default does nothing.
     @Entry var reportHistoryFreshness = HistoryFreshnessAction { _ in }
+    /// How much of the map's bottom the Pair card covers (its height and the gap under it), measured by the card
+    /// itself so the map's controls sit above it. Zero while no card shows.
+    @Entry var mapPairCardInset: CGFloat = 0
 }

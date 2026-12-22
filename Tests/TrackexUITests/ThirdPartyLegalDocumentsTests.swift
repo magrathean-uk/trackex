@@ -23,8 +23,8 @@ import Testing
             Issue.record("bundled inventory unavailable")
             return
         }
-        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift"])
-        let grdb = try #require(components.last)
+        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift", "sentry-cocoa"])
+        let grdb = try #require(components.first { $0.name == "GRDB.swift" })
         #expect(grdb.version == "7.9.0")
         #expect(grdb.licenceName == "MIT")
         #expect(grdb.sourceURL?.absoluteString == "https://github.com/groue/GRDB.swift")
@@ -39,8 +39,24 @@ import Testing
         #expect(text.hasPrefix("# Trackex app third-party notices"))
     }
 
+    /// The page's last section is the last thing in the file, and the blocks the page is built from end with it:
+    /// nothing after the final heading is cut off. The UI test scrolls to this same heading at large text.
+    @Test func bundledNoticesEndWithTheirLastSection() throws {
+        guard case let .content(notices) = ThirdPartyLegalDocuments.load(.notices) else {
+            Issue.record("bundled notices unavailable")
+            return
+        }
+        let last = try #require(notices.split(separator: "\n").last { $0.hasPrefix("## ") })
+        #expect(last == "## SentryCrash - Apple-originated code (APSL 2.0)", "AppUITests scrolls to this heading")
+        let blocks = ThirdPartyLegalDocuments.textBlocks(notices, preferredLinesPerBlock: 4, maximumLinesPerBlock: 16)
+        #expect(blocks.joined(separator: "\n") == notices)
+        #expect(blocks.last?.isEmpty == false)
+    }
+
     /// The notices page shows ThirdPartyNotices in full: every package in the inventory is listed there at its
-    /// version and licence, and its licence text is there word for word.
+    /// version and licence, and its licence text is there word for word. A package with several licence files
+    /// (sentry-cocoa: LICENSE.md and THIRD_PARTY_NOTICES.md) has them joined in the inventory but under their own
+    /// headings in the notices, so the text is compared paragraph by paragraph.
     @Test func bundledNoticesCoverEveryPackageInTheInventory() throws {
         guard case let .content(notices) = ThirdPartyLegalDocuments.load(.notices),
               case let .content(components) = ThirdPartyLegalDocuments.loadSoftwareInventory() else {
@@ -53,7 +69,11 @@ import Testing
             #expect(notices.contains("- \(component.name) \(component.version): \(component.licenceName)"),
                     "\(component.name) is listed in the notices")
             let text = try #require(component.licenceText, "\(component.name) carries its licence text")
-            #expect(words(notices).contains(words(text)), "\(component.name): its licence text is in the notices")
+            let paragraphs = text.components(separatedBy: "\n\n").map(words).filter { !$0.isEmpty }
+            #expect(!paragraphs.isEmpty)
+            for paragraph in paragraphs {
+                #expect(words(notices).contains(paragraph), "\(component.name): its licence text is in the notices")
+            }
         }
     }
 
@@ -146,7 +166,7 @@ import Testing
             Issue.record("bundled inventory unavailable")
             return
         }
-        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift"])
+        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift", "sentry-cocoa"])
     }
 
     /// The About rows open the pages App Store Connect lists, and the licence the Licences list names matches NOTICE.

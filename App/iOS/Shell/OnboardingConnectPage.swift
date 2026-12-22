@@ -44,6 +44,11 @@ struct OnboardingConnectPage: View {
     @State private var localNetworkBlocked = false
     /// The hub granted the pairing but this iPhone could not save it: Retry save stores that grant.
     @State private var retrySave = false
+    /// The photo being read; replaced by the next pick, paste or scan, which cancels it.
+    @State private var photoTask: Task<Void, Never>?
+    @State private var readingPhoto = false
+    /// Two or more invitations in one photo, until the person chooses.
+    @State private var photoChoices: [String] = []
 
     init(model: AppModel, alreadyPaired: Bool, onContinue: @escaping @MainActor () async -> Void,
          onSetUpLater: @escaping @MainActor () async -> Void) {
@@ -67,8 +72,11 @@ struct OnboardingConnectPage: View {
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
-            Task { await open(item) }
+            photoTask?.cancel()
+            photoTask = Task { await open(item) }
         }
+        .invitationChoice($photoChoices) { review($0) }
+        .onDisappear { photoTask?.cancel() }
     }
 
     private var later: OnboardingAction { OnboardingAction("Set Up Later", perform: onSetUpLater) }
@@ -94,6 +102,10 @@ struct OnboardingConnectPage: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("onboarding.scanHint")
                     }
+                }
+                if readingPhoto {
+                    ProgressView("Reading the photo")
+                        .accessibilityIdentifier("onboarding.connect.reading")
                 }
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
@@ -147,11 +159,9 @@ struct OnboardingConnectPage: View {
             }
             PhotosPicker(selection: $photo, matching: .images) {
                 Text("Choose Photo")
-                    .font(MagraType.label)
-                    .foregroundStyle(.tint)
-                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
-                    .contentShape(Rectangle())
             }
+            .buttonStyle(.borderless)
+            .controlSize(.large)
             .accessibilityLabel("Choose a photo of the QR code")
             .accessibilityIdentifier("onboarding.connect.photo")
         }
@@ -172,12 +182,8 @@ struct OnboardingConnectPage: View {
         .accessibilityLabel("QR code scanner")
         .frame(maxWidth: .infinity)
         .frame(height: Self.scanningHeight)
-        .background(MagraColor.card)
+        // The live camera has no system container: it keeps the app's card corner.
         .clipShape(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
-                .strokeBorder(MagraColor.hairline, lineWidth: MagraLayout.hairlineWidth)
-        }
         .accessibilityIdentifier("onboarding.connect.finder")
     }
 
@@ -188,13 +194,9 @@ struct OnboardingConnectPage: View {
             // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
             .font(MagraType.code)
-            .foregroundStyle(MagraColor.text)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
-            .textFieldStyle(.plain)
-            .padding(MagraSpace.cardPadding)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
-            .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .textFieldStyle(.roundedBorder)
             .accessibilityLabel("Invitation")
             .accessibilityIdentifier("onboarding.invitation")
     }
@@ -217,17 +219,29 @@ struct OnboardingConnectPage: View {
         scanning = true
     }
 
+    /// A picked photo: read off the main thread, replaced by anything newer (a newer pick cancels this task, and a
+    /// paste or scan takes a newer turn, so a late result is dropped). One invitation goes to the review, several
+    /// ask which, and anything else says what to do.
     private func open(_ item: PhotosPickerItem) async {
         let turn = inputTurn.next()
         photo = nil
+        error = nil
+        readingPhoto = true
+        defer { if inputTurn.isCurrent(turn) { readingPhoto = false } }
         do {
-            guard let data = try await item.loadTransferable(type: Data.self) else { throw InvitationInput.Failure.noCode }
+            let choice = try await InvitationPhoto.choose(from: item)
             // Read after the await: a paste or scan made while the photo loaded is newer and stays.
-            guard inputTurn.isCurrent(turn) else { return }
-            review(try InvitationInput.qrText(in: data), turn: turn)
+            guard inputTurn.isCurrent(turn), !Task.isCancelled else { return }
+            switch choice {
+            case let .one(code): review(code, turn: turn)
+            case let .several(codes): photoChoices = codes
+            case .none, .unrelated: error = InvitationPhoto.message(for: choice)
+            }
+        } catch is CancellationError {
+            return
         } catch {
             guard inputTurn.isCurrent(turn) else { return }
-            self.error = (error as? InvitationInput.Failure)?.description ?? "That photo could not be read."
+            self.error = InvitationPhoto.message(for: error)
         }
     }
 
@@ -255,8 +269,7 @@ extension OnboardingConnectPage {
     // MARK: Confirm
 
     private func confirmPage(_ invitation: HubInvitation) -> some View {
-        let summary = InvitationSummary(invitation)
-        return OnboardingPage(
+        OnboardingPage(
             symbol: "link", title: "Confirm your hub",
             message: "Check that the host and fingerprint match your hub.",
             primary: OnboardingAction("Pair with This Hub") { await pair(invitation) },
@@ -267,10 +280,7 @@ extension OnboardingConnectPage {
                 localNetworkBlocked = false
                 step = .scan
             }) {
-                OnboardingFactGroup {
-                    OnboardingFactRow(symbol: "server.rack", title: summary.host, detail: "Host")
-                    OnboardingFactRow(symbol: "lock", title: summary.fingerprintPrefix, detail: "Certificate fingerprint")
-                }
+                InvitationReviewGroup(invitation: invitation)
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle")
                         .font(MagraType.footnote)

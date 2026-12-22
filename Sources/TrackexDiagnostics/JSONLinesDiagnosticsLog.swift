@@ -198,6 +198,8 @@ final class DiagnosticsFileWriter: @unchecked Sendable {
         }
 
         mutating func append(_ line: Data, limits: Limits) {
+            // A line over the whole file cap could only be kept by going past it: it is not written.
+            guard line.count <= limits.maxBytes else { return }
             guard let handle = openIfNeeded() else { return }
             var target = handle
             if size > 0, size + line.count > limits.maxBytes {

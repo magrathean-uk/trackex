@@ -59,7 +59,6 @@ public enum TrackexLayout {
     /// Room kept above the bottom edge for Apple Maps' own logo and "Legal" link, which sit bottom left.
     public static let mapAttributionClearance: CGFloat = 28
     public static let stripBarMaxHeight: CGFloat = 22
-    public static let legendWidth: CGFloat = 200
     public static let zoneStroke: CGFloat = 1.5
     public static let zoneStrokeSelected: CGFloat = 3
     /// Full rows the resting Zones list shows before it scrolls in place.
@@ -74,14 +73,6 @@ public enum TrackexTabScrollClearance {
 }
 
 public extension View {
-    func trackexMinimumTapTarget() -> some View {
-        frame(
-            minWidth: MagraLayout.minimumTapTarget,
-            minHeight: MagraLayout.minimumTapTarget
-        )
-        .contentShape(Rectangle())
-    }
-
     func trackexMainTabScrollClearance() -> some View {
         safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear
@@ -96,16 +87,6 @@ public extension View {
         // proposed by their scroll viewport, including iPad split views and
         // Catalyst windows; the readable-flow cap is for onboarding/overlays.
         frame(maxWidth: .infinity, alignment: .top)
-    }
-
-    /// A bar surface: the system material where it exists, a solid fill on watchOS.
-    @ViewBuilder
-    func trackexBarSurface() -> some View {
-        #if os(watchOS)
-        background(Color.surfaceRaised)
-        #else
-        background(Material.regularMaterial)
-        #endif
     }
 }
 

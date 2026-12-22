@@ -1186,6 +1186,12 @@ fn setup_never_listens_on_all_interfaces() {
     assert!(!layout.config.exists());
     assert!(fake.calls.is_empty(), "{:?}", fake.calls);
     assert!(setup::setup_bind("hub.local", 1, &fake).is_err());
+    // The loopback name with a final dot is still loopback, as config loading reads it.
+    for name in ["localhost.", "LOCALHOST."] {
+        let bind = setup::setup_bind(name, 1, &fake).unwrap();
+        assert_eq!(bind.to_string(), "127.0.0.1:1", "{name}");
+    }
+    assert!(setup::setup_bind("localhost..", 1, &fake).is_err());
 }
 
 /// Service files and the config are 0600 and the directories setup creates 0700, under the

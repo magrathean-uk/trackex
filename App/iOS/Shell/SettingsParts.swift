@@ -1,13 +1,17 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
-/// The tracking card at the top of Settings (`settings.header`): the phone's own tracking state from the
-/// Location setting, the restore wait and the engine's zone sleep, never from the queue or the watch. It is the
-/// screen's status card: the state as a word in its tone, one sentence, and while stopped the cause
-/// (`settings.stopCause`) with Fix (`settings.fix`), a secondary button on a 44 pt hit area (G, 24 Nov 2026).
+/// The tracking state at the top of Settings (`settings.header`), the list's first row: the phone's own tracking
+/// state from the Location setting, the restore wait and the engine's zone sleep, never from the queue or the
+/// watch. The state as a word in its tone, one sentence, and while stopped the cause (`settings.stopCause`) with
+/// Fix (`settings.fix`), a small bordered system button (G, 24 Nov 2026).
 struct TrackingCard: View {
     enum State: Equatable {
-        case recording, sleeping, restoring, checking
+        /// What the engine has delivered (#286): recording needs a saved point. `lastSaved` is the newest saved
+        /// point, kept for the line under a state that has none yet this run.
+        case live(TrackingEvidence.Live, lastSaved: Date?)
+        case sleeping, restoring, checking
         case stopped(MapStopCause)
         /// Sample data is on: nothing is recorded (item 12G).
         case sample
@@ -17,28 +21,24 @@ struct TrackingCard: View {
     let fix: () -> Void
 
     var body: some View {
-        MagraCard {
-            VStack(alignment: .leading, spacing: MagraSpace.m) {
-                words
-                fixButton
-            }
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
+            words
+            fixButton
         }
+        .padding(.vertical, MagraSpace.xs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("settings.header")
     }
 
     private var words: some View {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
-            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
-                Image(systemName: symbol)
-                    .font(MagraType.cardTitle)
-                    .foregroundStyle(tint)
-                    .accessibilityHidden(true)
+            Label {
                 MagraStatus(title, tone: tone)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(tint)
             }
             if let explanation {
                 Text(explanation)
-                    .font(MagraType.body)
                     .foregroundStyle(MagraColor.text2)
             }
         }
@@ -50,9 +50,10 @@ struct TrackingCard: View {
     }
 
     @ViewBuilder private var fixButton: some View {
-        if isStopped {
+        if isStopped || isStalled {
+            // G, 24 Nov 2026: no big Fix button; the system's bordered button at the regular size.
             Button("Fix", action: fix)
-                .buttonStyle(MagraSecondaryButtonStyle())
+                .buttonStyle(.bordered)
                 .accessibilityIdentifier("settings.fix")
         }
     }
@@ -62,9 +63,22 @@ struct TrackingCard: View {
         return false
     }
 
+    /// A restart that got no location keeps Fix, so there is something to do about it.
+    private var isStalled: Bool {
+        if case .live(.restartStalled, _) = state { return true }
+        return false
+    }
+
     private var symbol: String {
         switch state {
-        case .recording: "location.fill"
+        case let .live(live, _):
+            switch live {
+            case .recording: "location.fill"
+            case .starting: "arrow.triangle.2.circlepath"
+            case .restartStalled: "exclamationmark.triangle.fill"
+            case .notRunning: "pause.circle"
+            case .waitingForFix, .fixReceived: "location"
+            }
         case .sleeping: "moon.fill"
         case .restoring: "pause.circle"
         case .checking: "clock"
@@ -75,7 +89,13 @@ struct TrackingCard: View {
 
     private var tone: MagraStatus.Tone {
         switch state {
-        case .recording: .success
+        case let .live(live, _):
+            switch live {
+            case .recording: .success
+            case .restartStalled: .warning
+            case .starting, .waitingForFix, .fixReceived: .info
+            case .notRunning: .neutral
+            }
         case .sleeping: .info
         case .restoring, .checking, .sample: .neutral
         case .stopped: .danger
@@ -84,7 +104,13 @@ struct TrackingCard: View {
 
     private var tint: Color {
         switch state {
-        case .recording: MagraColor.success
+        case let .live(live, _):
+            switch live {
+            case .recording: MagraColor.success
+            case .restartStalled: MagraColor.warning
+            case .starting, .waitingForFix, .fixReceived: MagraColor.info
+            case .notRunning: MagraColor.text2
+            }
         case .sleeping: MagraColor.info
         case .restoring, .checking, .sample: MagraColor.text2
         case .stopped: MagraColor.danger
@@ -93,7 +119,7 @@ struct TrackingCard: View {
 
     private var title: String {
         switch state {
-        case .recording: "Recording"
+        case let .live(live, _): TrackingLiveText.title(live)
         case .sleeping: "Sleeping in a zone"
         case .restoring: TrackingCardText.restoring
         case .checking: "Checking tracking"
@@ -104,7 +130,7 @@ struct TrackingCard: View {
 
     private var explanation: String? {
         switch state {
-        case .recording: nil
+        case let .live(live, lastSaved): TrackingLiveText.detail(live, lastSaved: lastSaved)
         case .sleeping: "Recording resumes when you leave."
         // The zone restore card under the Zones row explains the wait; the title alone says recording is held.
         case .restoring: nil
@@ -122,83 +148,33 @@ enum TrackingCardText {
     static let restoring = "Recording on hold"
 }
 
-/// A Settings group: a section header over one card of hairline-separated rows.
+/// A Settings group: a grouped list section under an optional header.
 struct SettingsSection<Content: View>: View {
     let title: String
+    let footer: String?
     @ViewBuilder let content: Content
 
-    init(_ title: String, @ViewBuilder content: () -> Content) {
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: () -> Content) {
         self.title = title
+        self.footer = footer
         self.content = content()
     }
 
     var body: some View {
-        if title.isEmpty {
+        Section {
+            content
+        } header: {
             // No header where it would only repeat the screen's title.
-            card
-        } else {
-            MagraSection(title) { card }
-        }
-    }
-
-    private var card: some View {
-        MagraCard(padding: 0) {
-            VStack(spacing: 0) { content }
+            if !title.isEmpty { Text(title) }
+        } footer: {
+            if let footer { Text(footer) }
         }
     }
 }
 
-/// The 29 pt rounded symbol tile: the accent ink on a light accent wash, or a status tint for a glyph that
-/// reports a condition. Decorative: VoiceOver reads the row's words.
-struct SettingsTile: View {
-    let symbol: String
-    var tint: Color?
-
-    var body: some View {
-        let ink = tint ?? Color.accentColor
-        Image(systemName: symbol)
-            .font(MagraType.label)
-            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-            .foregroundStyle(ink)
-            .frame(width: MagraLayout.settingsTile, height: MagraLayout.settingsTile)
-            .background(
-                ink.opacity(MagraOpacity.tint),
-                in: RoundedRectangle(cornerRadius: MagraRadius.settingsTile, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
-/// A row's tile beside its words. At the standard text sizes the tile stays centred on the row. At the
-/// accessibility sizes, where titles wrap, the row aligns on the first text baseline (as `OnboardingFactRow`) and
-/// the tile centres on the title's first line: a hidden one-line stand-in in the title's font carries that baseline.
-struct SettingsRowLine<Content: View>: View {
-    let tile: SettingsTile
-    @ViewBuilder let content: Content
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
-                Text(verbatim: " ")
-                    .font(MagraType.bodyEmphasized)
-                    .hidden()
-                    .frame(width: MagraLayout.settingsTile)
-                    .frame(minHeight: MagraLayout.settingsTile)
-                    .overlay { tile }
-                    .accessibilityHidden(true)
-                content
-            }
-        } else {
-            HStack(spacing: MagraSpace.m) {
-                tile
-                content
-            }
-        }
-    }
-}
-
-/// A destination row: tile, title, optional value and a chevron, or `arrow.up.right` for a row that leaves the app
-/// (N9). The whole row is the hit region.
+/// A Settings row: a symbol and title, an optional value trailing, as the system list draws it. With a `page`
+/// it is a navigation link the stack pushes, with its disclosure; otherwise a button, with `arrow.up.forward`
+/// for a row that leaves the app (N9). The whole row is the hit region.
 struct SettingsRow: View {
     let symbol: String
     let title: String
@@ -208,31 +184,43 @@ struct SettingsRow: View {
     var valueTint: Color?
     /// What VoiceOver reads for the value when the shown words are shortened; the shown value otherwise.
     var spoken: String?
-    /// Opens outside the app (Safari), so the trailing mark is an outward arrow, not a push chevron.
+    /// Opens outside the app (Safari), so the trailing mark is an outward arrow.
     var external = false
     var role: ButtonRole?
-    let action: () -> Void
+    var page: SettingsPage?
+    var action: () -> Void = {}
 
     var body: some View {
-        Button(role: role, action: action) {
-            SettingsRowLine(tile: SettingsTile(symbol: symbol, tint: symbolTint)) {
-                SettingsRowText(title: title, titleTint: role == .destructive ? MagraColor.danger : nil) { valueText }
-                Group {
-                    if external { Image(systemName: "arrow.up.right") } else { Image(magra: .chevronRight) }
-                }
-                .font(MagraType.caption)
-                .foregroundStyle(MagraColor.text3)
-                .accessibilityHidden(true)
+        Group {
+            if let page {
+                NavigationLink(value: page) { content }
+            } else {
+                Button(role: role, action: action) { content }
             }
-            .padding(.horizontal, MagraSpace.cardPadding)
-            .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityLabel(title)
         .accessibilityValue(spoken ?? value ?? "")
         .accessibilityAddTraits(external ? .isLink : [])
+    }
+
+    private var content: some View {
+        LabeledContent {
+            HStack(spacing: MagraSpace.xs) {
+                valueText
+                if external {
+                    Image(systemName: "arrow.up.forward")
+                        .font(MagraType.caption)
+                        .foregroundStyle(MagraColor.text3)
+                        .accessibilityHidden(true)
+                }
+            }
+        } label: {
+            Label {
+                Text(title).foregroundStyle(role == .destructive ? MagraColor.danger : MagraColor.text)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(symbolTint ?? Color.accentColor)
+            }
+        }
     }
 
     @ViewBuilder private var valueText: some View {
@@ -244,14 +232,14 @@ struct SettingsRow: View {
                         .foregroundStyle(valueTint ?? MagraColor.text2)
                 }
                 Text(value)
-                    .font(MagraType.body.monospacedDigit())
+                    .monospacedDigit()
                     .foregroundStyle(valueTint ?? MagraColor.text2)
             }
         }
     }
 }
 
-/// A read-only row: tile, title and value as one element. A nil value is unknown: it reads "Unavailable",
+/// A read-only row: symbol, title and value as one element. A nil value is unknown: it reads "Unavailable",
 /// spoken "Not available".
 struct SettingsReading: View {
     let symbol: String
@@ -262,16 +250,13 @@ struct SettingsReading: View {
     let identifier: String
 
     var body: some View {
-        SettingsRowLine(tile: SettingsTile(symbol: symbol)) {
-            SettingsRowText(title: title) {
-                Text(value ?? "Unavailable")
-                    .font(MagraType.body.monospacedDigit())
-                    .foregroundStyle(tint ?? MagraColor.text2)
-            }
+        LabeledContent {
+            Text(value ?? "Unavailable")
+                .monospacedDigit()
+                .foregroundStyle(tint ?? MagraColor.text2)
+        } label: {
+            Label(title, systemImage: symbol)
         }
-        .padding(.horizontal, MagraSpace.cardPadding)
-        .padding(.vertical, MagraSpace.s)
-        .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(value == nil ? "Not available" : (spoken ?? value ?? ""))
@@ -279,60 +264,7 @@ struct SettingsReading: View {
     }
 }
 
-/// The one layout rule of every Settings row (item 1A): title left and value right, each on one line, when
-/// both fit; otherwise the value under the title, both wrapping, as at the accessibility sizes. Nothing is
-/// truncated or scaled to fit (DESIGN.md, "Settings").
-struct SettingsRowText<Value: View>: View {
-    let title: String
-    var titleTint: Color?
-    @ViewBuilder let value: Value
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-
-    var body: some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            stacked
-        } else {
-            ViewThatFits(in: .horizontal) {
-                inline
-                stacked
-            }
-        }
-    }
-
-    /// Both texts at their full one-line width, so this layout fits only when neither would wrap.
-    private var inline: some View {
-        HStack(spacing: MagraSpace.s) {
-            // magra-allow: truncation a fit probe: fixedSize keeps the full text, ViewThatFits stacks it instead.
-            titleText.lineLimit(1).fixedSize()
-            Spacer(minLength: MagraSpace.s)
-            // magra-allow: truncation a fit probe: fixedSize keeps the full text, ViewThatFits stacks it instead.
-            value.lineLimit(1).fixedSize()
-        }
-    }
-
-    private var stacked: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.stack) {
-            titleText.fixedSize(horizontal: false, vertical: true)
-            value.fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var titleText: Text {
-        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(titleTint ?? MagraColor.text)
-    }
-}
-
-/// A full-width hairline between Settings rows.
-struct SettingsDivider: View {
-    var body: some View {
-        Rectangle()
-            .fill(MagraColor.hairline)
-            .frame(height: MagraLayout.hairlineWidth)
-    }
-}
-
-/// A short status line under the row it explains, inset to the row titles, in the warning tone.
+/// A short status line in its own row under the row it explains, in the warning tone.
 struct SettingsRowNote: View {
     let text: String
     let identifier: String
@@ -342,10 +274,6 @@ struct SettingsRowNote: View {
             .font(MagraType.footnote)
             .foregroundStyle(MagraColor.warning)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, MagraSpace.cardPadding + MagraLayout.settingsTile + MagraSpace.m)
-            .padding(.trailing, MagraSpace.cardPadding)
-            .padding(.bottom, MagraSpace.m)
             .accessibilityIdentifier(identifier)
     }
 }
@@ -358,6 +286,22 @@ extension StatusHeadline.Tone {
         case .pending: MagraColor.warning
         case .error: MagraColor.danger
         case .neutral: MagraColor.text2
+        }
+    }
+}
+
+enum StopAlertsText {
+    /// The Stop alerts row shows only while alerts are off or were never asked; allowed or unknown hides it.
+    static func showsRow(_ answer: PermissionAnswer?) -> Bool {
+        answer == .refused || answer == .notAsked
+    }
+
+    static func value(_ answer: PermissionAnswer?) -> String {
+        switch answer {
+        case .granted?, .limited?: "Allowed"
+        case .refused?: "Off"
+        case .notAsked?: "Not requested"
+        case nil: "Unavailable"
         }
     }
 }

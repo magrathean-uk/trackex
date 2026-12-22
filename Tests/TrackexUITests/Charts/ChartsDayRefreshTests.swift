@@ -40,6 +40,20 @@ struct ChartsDayRefreshTests {
         #expect(model.phase == .ready)
     }
 
+    @Test func failedRulesReadDuringRefreshRequiresRetry() async {
+        let rig = make()
+        await rig.model.load()
+        #expect(rig.model.canExport)
+        await rig.history.setFailClip(true)
+        await rig.model.refresh()
+        if case .failed = rig.model.phase {} else { Issue.record("Rules failure must withdraw the day") }
+        #expect(!rig.model.canExport)
+        await rig.history.setFailClip(false)
+        await rig.model.load()
+        #expect(rig.model.phase == .ready)
+        #expect(rig.model.canExport)
+    }
+
     @Test func recoveryHoldWithdrawsThePreviouslyDisplayedRoute() async {
         let rig = make()
         await rig.model.load()

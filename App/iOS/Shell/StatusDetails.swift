@@ -12,53 +12,52 @@ struct StatusUploadDetail: View {
 
     var body: some View {
         let status = model.outboxStatus
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                StatusGroup(notes: [
-                    model.hubUnreachable ? SyncText.hubUnreachable : nil,
-                    SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
-                    SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 }
-                ]) {
-                    StatusValueRow(title: "Queue", value: SyncText.queue(status))
-                    StatusDivider()
-                    StatusValueRow(title: "Last upload", value: SettingsText.lastUpload(status))
-                    StatusDivider()
-                    StatusValueRow(title: "History", value: SyncText.history(history))
-                    StatusDivider()
-                    StatusValueRow(title: "Pending deletions", value: SyncText.count(status?.pendingDeletions))
+        let breakdown = UploadBreakdown(watchBatchesWaiting: watchBatchesWaiting, outbox: status)
+        List {
+            StatusGroup(notes: [
+                model.hubUnreachable ? SyncText.hubUnreachable(pairing: model.router.pairing) : nil,
+                SyncText.mapNote(history: history, pairingLoss: model.router.pairingLoss),
+                SyncText.uploadNote(status).flatMap { SyncText.hasHeldBack(status) ? nil : $0 },
+                breakdown.watchExplanation,
+                (watchBatchesWaiting ?? 0) > 0 ? SyncText.watchWaitingNote : nil
+            ]) {
+                ForEach(breakdown.rows, id: \.title) { row in
+                    StatusValueRow(title: row.title, value: row.value)
                 }
-                if SyncText.hasHeldBack(status) {
-                    heldBack(status)
+                // Only a point upload moves this; a deletion's acknowledgement has its own line below.
+                StatusValueRow(title: "Last upload", value: SettingsText.lastUpload(status))
+                if let acknowledged = breakdown.lastAcknowledgement {
+                    StatusValueRow(
+                        title: "Last Hub acknowledgement",
+                        value: acknowledged.formatted(date: .abbreviated, time: .shortened))
                 }
+                StatusValueRow(title: "History", value: SyncText.history(history))
             }
-            .magraTabPage()
+            if SyncText.hasHeldBack(status) {
+                heldBack(status)
+            }
         }
-        .background(MagraColor.ground)
         .navigationTitle("Upload details")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MagraColor.ground, for: .navigationBar)
+        // A result is for the visit that asked for it.
+        .onDisappear { if !model.sendAgain.isSending { model.sendAgain = .idle } }
         .accessibilityIdentifier("settings.uploadDetail")
     }
 
     private func heldBack(_ status: OutboxStatus?) -> some View {
-        StatusGroup(title: "Not sent", notes: [SyncText.uploadNote(status)]) {
+        StatusGroup(title: "Not sent", notes: [SyncText.uploadNote(status), model.sendAgain.message]) {
             StatusValueRow(
                 title: "Points", value: SyncText.count(status?.quarantinedPoints),
                 tint: (status?.quarantinedPoints ?? 0) > 0 ? MagraColor.danger : nil)
-            StatusDivider()
             StatusValueRow(title: "Operations", value: SyncText.operations(status?.quarantinedOperations))
             if let reason = SyncText.heldBackReason(status) {
-                StatusDivider()
                 StatusValueRow(title: "Hub reason", value: reason, selectable: true)
             }
-            StatusDivider()
-            Button { Task { await model.sendHeldBackAgain() } } label: {
-                StatusActionLabel(title: "Send Again", enabled: SyncText.canSendAgain(status))
-            }
-                .buttonStyle(MagraPlainButtonStyle())
-                .disabled(!SyncText.canSendAgain(status))
+            Button("Send Again") { Task { await model.sendHeldBackAgain() } }
+                .disabled(!SyncText.canSendAgain(status) || model.sendAgain.isSending)
                 .accessibilityLabel(SyncText.sendAgainLabel(status))
                 .accessibilityIdentifier("sync.sendAgain")
+            if model.sendAgain.isSending { ProgressView().accessibilityIdentifier("sync.sendAgainProgress") }
         }
     }
 }
@@ -75,49 +74,41 @@ struct StatusHubDetail: View {
     /// "Test connection": the run in progress or finished, and a counter that starts the next one.
     @State private var connectionTest: ConnectionTest?
     @State private var testRun = 0
+    /// The pairing the shown check was started for, and when it finished. A check is shown only while that is
+    /// still the current pairing (#290).
+    @State private var testPairing: PairingIdentity?
+    @State private var testedAt: Date?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                StatusGroup(notes: [SettingsText.pairingNote(model.router.pairing), pairingError]) {
-                    addressRow
-                    StatusDivider()
-                    StatusValueRow(title: "Pairing", value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
-                    StatusDivider()
-                    Button {
-                        // Nothing to remove when the pairing is already lost: go straight to a new invitation.
-                        if model.router.pairingLoss != nil {
-                            showPairing = true
-                        } else {
-                            confirmPairAgain = true
-                        }
-                    } label: {
-                        StatusActionLabel(title: model.router.pairingLoss == .notPaired ? "Pair" : "Pair Again")
-                    }
-                    .buttonStyle(MagraPlainButtonStyle())
-                    .accessibilityIdentifier("settings.pairAgain")
-                    if model.router.isPaired {
-                        StatusDivider()
-                        testConnectionButton
+        List {
+            StatusGroup(notes: [SettingsText.pairingNote(model.router.pairing), pairingError]) {
+                addressRow
+                StatusValueRow(title: "Pairing", value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
+                Button(model.router.pairingLoss == .notPaired ? "Pair" : "Pair Again") {
+                    // Nothing to remove when the pairing is already lost: go straight to a new invitation.
+                    if model.router.pairingLoss != nil {
+                        showPairing = true
+                    } else {
+                        confirmPairAgain = true
                     }
                 }
+                .accessibilityIdentifier("settings.pairAgain")
                 if model.router.isPaired {
-                    StatusGroup {
-                        Button { confirmUnpair = true } label: { StatusActionLabel(title: "Unpair", destructive: true) }
-                            .buttonStyle(MagraPlainButtonStyle())
-                            .accessibilityIdentifier("settings.unpair")
-                    }
-                }
-                if let connectionTest {
-                    connectionResult(connectionTest)
+                    testConnectionButton
                 }
             }
-            .magraTabPage()
+            if let connectionTest, testPairing == currentPairing {
+                connectionResult(connectionTest)
+            }
+            if model.router.isPaired {
+                Section {
+                    Button("Unpair", role: .destructive) { confirmUnpair = true }
+                        .accessibilityIdentifier("settings.unpair")
+                }
+            }
         }
-        .background(MagraColor.ground)
         .navigationTitle("Hub")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .accessibilityIdentifier("settings.hubDetail")
         .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
             Button("Pair Again", role: .destructive) { Task { await pairAgain() } }
@@ -132,12 +123,24 @@ struct StatusHubDetail: View {
         }
         .pairingSheet(isPresented: $showPairing, model: model)
         .task { await model.router.refresh() }
+        // Unpairing or replacing the pairing drops the result: it was for another hub.
+        .onChange(of: currentPairing) {
+            connectionTest = nil
+            testPairing = nil
+            testedAt = nil
+        }
         // The same three checks as first run, started by the row and cancelled when this page goes away.
         .task(id: testRun) {
             guard testRun > 0, let connectionTest else { return }
+            let pairing = testPairing
             await connectionTest.run()
+            // A check that was cancelled, or ran for a pairing that has since changed, records no time.
+            guard !Task.isCancelled, pairing == currentPairing, self.connectionTest === connectionTest else { return }
+            if connectionTest.phase == .passed || connectionTest.failure != nil { testedAt = .now }
         }
     }
+
+    private var currentPairing: PairingIdentity? { PairingIdentity(model.router.pairing) }
 
     private var testRunning: Bool { connectionTest?.phase == .running }
 
@@ -153,13 +156,9 @@ struct StatusHubDetail: View {
                     copied = true
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(MagraType.bodyEmphasized)
-                        .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
-                        .contentShape(Rectangle())
+                        .contentTransition(.symbolEffect(.replace))
                 }
-                .buttonStyle(MagraPlainButtonStyle())
-                .foregroundStyle(.tint)
-                .padding(.trailing, MagraSpace.s)
+                .buttonStyle(.borderless)
                 .accessibilityLabel(copied ? "Address copied" : "Copy address")
                 .accessibilityIdentifier("settings.copyAddress")
             }
@@ -172,13 +171,12 @@ struct StatusHubDetail: View {
     }
 
     private var testConnectionButton: some View {
-        Button {
+        Button("Test Connection") {
             connectionTest = ConnectionTest(hub: model.services.hub)
+            testPairing = currentPairing
+            testedAt = nil
             testRun += 1
-        } label: {
-            StatusActionLabel(title: "Test Connection", enabled: !testRunning)
         }
-        .buttonStyle(MagraPlainButtonStyle())
         .disabled(testRunning)
         .accessibilityIdentifier("settings.testConnection")
     }
@@ -190,11 +188,13 @@ struct StatusHubDetail: View {
             notes: [failure.map { $0.message(hubIsLocal: test.hubIsLocal) }]
         ) {
             ForEach(ConnectionCheck.allCases, id: \.rawValue) { check in
-                if check.rawValue > 0 { StatusDivider() }
                 let state = test.states[check.rawValue]
                 StatusValueRow(
                     title: state == .passed ? check.passedTitle : check.title, value: state.summary,
                     tone: Self.tone(state))
+            }
+            if let testedAt {
+                StatusValueRow(title: "Checked", value: testedAt.formatted(date: .omitted, time: .shortened))
             }
         }
         .accessibilityIdentifier("settings.connectionTest")
@@ -214,112 +214,51 @@ struct StatusHubDetail: View {
     }
 }
 
-/// Rows in one card, under an optional section header, with footnotes below.
+/// One grouped list section under an optional header, with its notes as the section footer.
 struct StatusGroup<Content: View>: View {
     var title: String?
     var notes: [String?] = []
     @ViewBuilder let content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.s) {
-            if let title {
-                MagraSection(title) { card }
-            } else {
-                card
+        Section {
+            content
+        } header: {
+            if let title { Text(title) }
+        } footer: {
+            let shown = notes.compactMap { $0 }
+            if !shown.isEmpty {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
+                    ForEach(shown, id: \.self) { Text($0) }
+                }
             }
-            ForEach(notes.compactMap { $0 }, id: \.self) { note in
-                Text(note)
-                    .font(MagraType.footnote)
-                    .foregroundStyle(MagraColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var card: some View {
-        MagraCard(padding: 0) {
-            VStack(spacing: 0) { content }
         }
     }
 }
 
-/// The label of a text action row in a card: accent ink on a 44 pt row; text-2 while disabled.
-struct StatusActionLabel: View {
-    let title: String
-    var enabled = true
-    /// A destructive answer to a danger state takes the danger ink.
-    var destructive = false
-
-    var body: some View {
-        Text(title)
-            .font(MagraType.bodyEmphasized)
-            .foregroundStyle(ink)
-            // Wraps at the largest text sizes instead of being cut (B7: Hub and Diagnostics clipped).
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
-            .padding(.horizontal, MagraSpace.cardPadding)
-            .contentShape(Rectangle())
-    }
-
-    private var ink: AnyShapeStyle {
-        guard enabled else { return AnyShapeStyle(MagraColor.text2) }
-        return destructive ? AnyShapeStyle(MagraColor.danger) : AnyShapeStyle(.tint)
-    }
-}
-
-/// A read-only title and value, side by side where they fit, the value under the title where they do not. A
-/// tone turns the value into a status word.
+/// A read-only title and value as the system lists them: side by side where they fit, the value under the
+/// title where they do not. A tone turns the value into a status word.
 struct StatusValueRow: View {
     let title: String
     let value: String
     var tint: Color?
     var tone: MagraStatus.Tone?
     var selectable = false
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                stacked
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
-                        titleText
-                        Spacer(minLength: MagraSpace.s)
-                        valueText.multilineTextAlignment(.trailing)
-                    }
-                    stacked
-                }
-            }
-        }
-        .padding(.horizontal, MagraSpace.cardPadding)
-        .padding(.vertical, MagraSpace.s)
-        .frame(minHeight: MagraLayout.rowMinHeight)
-        .accessibilityElement(children: .combine)
-    }
-
-    /// The value under the title, both wrapping: always at the accessibility sizes, so nothing is clipped.
-    private var stacked: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.stack) {
-            titleText
+        LabeledContent(title) {
             valueText
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var titleText: some View {
-        Text(title).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text).fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var valueText: some View {
         if let tone {
-            MagraStatus(value, tone: tone).fixedSize(horizontal: false, vertical: true)
+            MagraStatus(value, tone: tone)
         } else {
             let text = Text(value)
-                .font(MagraType.body.monospacedDigit())
+                .monospacedDigit()
                 .foregroundStyle(tint ?? MagraColor.text2)
-                .fixedSize(horizontal: false, vertical: true)
             if selectable { text.textSelection(.enabled) } else { text }
         }
     }

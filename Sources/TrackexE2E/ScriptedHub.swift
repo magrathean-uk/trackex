@@ -45,13 +45,19 @@ final class ScriptedHub: HubAPI, Sendable {
     }
 
     func ingest(_ points: [Point], identity: UploadIdentity) async throws {
+        try await ingest(points, identity: identity, watchPrivacyGaps: [])
+    }
+
+    func ingest(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
         let (call, hooks) = state.withLock { s in
             s.ingestCalls += 1
             s.payloads.append(points)
             return (s.ingestCalls, s.hooks)
         }
         try await hooks.beforeIngest?(call, points)
-        try await recording { try await real.ingest(points, identity: identity) }
+        try await recording {
+            try await real.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+        }
         try await hooks.afterIngest?(call, points)
     }
 

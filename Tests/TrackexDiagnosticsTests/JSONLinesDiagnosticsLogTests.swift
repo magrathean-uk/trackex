@@ -91,12 +91,30 @@ import TrackexCore
         #expect(retained == Array((100 - retained.count)..<100))
     }
 
+    @Test func aSingleLineOverTheCapIsNotWrittenAndTheFilesStayWithinIt() throws {
+        let dir = try makeDirectory()
+        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity, maxBytes: 1000, maxRotatedFiles: 2)
+        log.record(DiagnosticsEvent(kind: .heartbeat, fields: ["i": .int(1)]))
+        log.record(DiagnosticsEvent(kind: .heartbeat, fields: ["i": .int(2), "big": .string(String(repeating: "x", count: 5000))]))
+        log.record(DiagnosticsEvent(kind: .heartbeat, fields: ["i": .int(3)]))
+        log.flush()
+        var retained: [Int] = []
+        for file in log.logFiles() {
+            let size = try #require(try FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int)
+            #expect(size <= 1000, "\(file.lastPathComponent) is \(size) bytes")
+            retained += ids(try lines(file))
+        }
+        #expect(retained.sorted() == [1, 3], "the oversized line is dropped and its neighbours kept")
+    }
+
     @Test func reopenedLogCountsTheSizeAlreadyOnDisk() throws {
         let dir = try makeDirectory()
         do {
             let first = JSONLinesDiagnosticsLog(directory: dir, identity: identity, maxBytes: 600, maxRotatedFiles: 3)
             for index in 0..<3 { first.record(DiagnosticsEvent(kind: .launch, fields: ["i": .int(index)])) }
             first.flush()
+            // Retire the shared writer so the reopened log gets a fresh one that must read the size from disk.
+            first.stopWriting()
         }
         let second = JSONLinesDiagnosticsLog(directory: dir, identity: identity, maxBytes: 600, maxRotatedFiles: 3)
         for index in 3..<10 { second.record(DiagnosticsEvent(kind: .launch, fields: ["i": .int(index)])) }

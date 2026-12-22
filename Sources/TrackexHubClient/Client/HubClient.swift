@@ -117,11 +117,11 @@ public actor HubClient: HubAPI {
         return .unpaired
     }
 
-    /// Removes the pairing from this device only, without contacting the hub (for "Pair again" when the
-    /// hub has changed or cannot be reached). The hub keeps the device until it is revoked there or
-    /// its bearer expires. Succeeds when there is no pairing.
-    /// `source` names the caller for the diagnostics line (for example `settings` or `re_pair_required`).
+    /// Removes the pairing from this device only, without contacting the hub (for "Pair again"). The hub keeps the
+    /// device until it is revoked there or its bearer expires. Succeeds when there is no pairing. `source` names the
+    /// caller for the diagnostics line (for example `settings` or `re_pair_required`).
     public func forgetPairing(source: String = "unspecified") throws {
+        pairingGeneration &+= 1  // a pairing still out is dropped when its reply comes
         try persist(nil)
         record("pairing_forgotten", ["source": .string(source)])
     }
@@ -143,10 +143,10 @@ public actor HubClient: HubAPI {
 
     // MARK: Interface 6
 
-    /// Redeems `invitation` and stores the pairing. When another `pair` call started while this one waited for
-    /// the hub, this reply is dropped before the Keychain write and `HubPairingSuperseded` is thrown. When the hub
-    /// granted the pairing but the Keychain write failed, this throws `HubPairingNotSaved` and keeps the grant, so
-    /// a retry with the same invitation stores it without contacting the hub; any previous pairing stays.
+    /// Redeems `invitation` and stores the pairing. When another `pair` or a `forgetPairing` came while this one
+    /// waited for the hub, the reply is dropped and `HubPairingSuperseded` is thrown. When the hub granted the pairing
+    /// but the Keychain write failed, this throws `HubPairingNotSaved` and keeps the grant, so a retry with the same
+    /// invitation stores it without contacting the hub; any previous pairing stays.
     public func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential {
         pairingGeneration &+= 1
         let generation = pairingGeneration
@@ -228,15 +228,15 @@ public actor HubClient: HubAPI {
     public func revoke() async throws {
         guard let stored = try credential() else { return }
         if !stored.rePairRequired {
-            let response = try await send(HubRequest(method: "POST", path: "/v1/device/revoke", recoveryAware: true),
-                                          to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
+            let request = HubRequest(method: "POST", path: "/v1/device/revoke", recoveryAware: true)
+            let response = try await send(request, to: stored.hubURL, pin: stored.tlsPin, bearer: stored)
             // 401 means the hub already treats this bearer as revoked.
-            guard (200..<300).contains(response.status) || response.status == 401 else {
-                throw failure(response, bearerRoute: true)
-            }
+            guard (200..<300).contains(response.status) || response.status == 401 else { throw failure(response, bearerRoute: true) }
         }
-        // A pairing made while the request ran is not the one revoked, so it stays.
-        _ = try persist(ifStill: stored) { _ in nil }
+        // A new pairing made meanwhile stays; a rotation's successor of this device was revoked with it, so it goes.
+        if try !persist(ifStill: stored, { _ in nil }), let now = try credential(), now.deviceID == stored.deviceID {
+            _ = try persist(ifStill: now) { _ in nil }
+        }
     }
 
     // MARK: Interface 2
@@ -348,6 +348,10 @@ extension HubClient {
             response.managedMutation = try response.verifyRecovery(of: request)
             if request.isHistoryRead, let served = try response.recoveryPosition() { HubRecoveryRead.served?.record(served) }
         }
+        if (200..<300).contains(response.status) || response.status == 304,
+           let mark = HubStoreMark(header: response.storeMark) {
+            HubStoreMarks.current?.record(mark)
+        }
         return (stored, response)
     }
 
@@ -377,9 +381,6 @@ extension HubClient {
         do { return try body() } catch { throw HubError.malformedReply }
     }
 
-}
-
-extension HubClient {
     /// Points the pairing at a new hub address (for example a changed WireGuard address or port). The pin and
     /// the bearer stay: a hub at the new address must present the same certificate.
     public func updateHubURL(_ url: URL) throws -> HubCredential {

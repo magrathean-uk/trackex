@@ -41,6 +41,7 @@ fn managed_revocation_works_while_the_hub_serves() {
     let lock = cli::lock_database(&fixture.database).unwrap();
     let journal = fixture.database.parent().unwrap().to_owned();
     let authority = journal.parent().unwrap().join("authority");
+    let _serving = hub::recovery::witness::hold_serving(&authority).unwrap();
     let request = Witness::lock(&authority, &journal, &conn).unwrap();
     let finish = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -79,6 +80,16 @@ fn serve_and_migrate_require_recovery_config_for_an_enrolled_database() {
     );
 }
 
+/// A free loopback port: a configuration cannot name port 0, so tests that need "any port" take
+/// one here and release it before the hub binds it.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
 struct ManagedConfig {
     _temp: Scratch,
     config: PathBuf,
@@ -100,8 +111,9 @@ impl ManagedConfig {
         }
         let config = root.join("config.toml");
         let database = journal.join("db.sqlite");
+        let port = free_port();
         fs::write(&config, format!(
-            "bind = '127.0.0.1:0'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
+            "bind = '127.0.0.1:{port}'\ndatabase = {database:?}\n[recovery]\nauthority = {authority:?}\njournal = {journal:?}\ndeltas = {deltas:?}\n"
         )).unwrap();
         recovery(&config, &[Path::new("enrol"), Path::new("--fresh")]).unwrap();
         Self {
@@ -115,7 +127,10 @@ impl ManagedConfig {
         let database = &self.database;
         fs::write(
             &self.config,
-            format!("bind = '127.0.0.1:0'\ndatabase = {database:?}\n"),
+            format!(
+                "bind = '127.0.0.1:{}'\ndatabase = {database:?}\n",
+                free_port()
+            ),
         )
         .unwrap();
     }
@@ -314,5 +329,56 @@ fn managed_revoke_refuses_an_authority_that_is_not_the_serving_one() {
     let serving = cli::lock_database(&fixture.database).unwrap();
     assert!(fixture.run(&["revoke", "phone"]).is_err());
     assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    drop(serving);
+}
+
+/// Issue 272: a copy of the authority taken at the current head proves the database too, so the
+/// 271 proof alone does not show it is the serving hub's. The serving hub holds a lock in its
+/// own authority root for as long as it serves; a revoke that finds the database in use but that
+/// lock free (a copy) is refused, and nothing is revoked or recorded.
+#[test]
+fn managed_revoke_refuses_a_current_copy_of_the_serving_authority() {
+    let fixture = ManagedConfig::new();
+    let conn = Connection::open(&fixture.database).unwrap();
+    let bearer = synthetic_phone(&conn);
+    let root = fixture.database.parent().unwrap().parent().unwrap();
+    let authority = root.join("authority");
+    let copy = root.join("authority-copy");
+    fs::DirBuilder::new().mode(0o700).create(&copy).unwrap();
+    for entry in fs::read_dir(&authority).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+    }
+    let text = fs::read_to_string(&fixture.config).unwrap();
+    let text = text.replace(&format!("{authority:?}"), &format!("{copy:?}"));
+    fs::write(&fixture.config, text).unwrap();
+    // The serving hub: the database lock and the serving lock in the real authority root.
+    let serving = cli::lock_database(&fixture.database).unwrap();
+    let _serving_authority = hub::recovery::witness::hold_serving(&authority).unwrap();
+    assert!(fixture.run(&["revoke", "phone"]).is_err());
+    assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
+    assert!(!copy.join(hub::recovery::credentials::FILE).exists());
+    drop(serving);
+}
+
+/// The configured authority is the serving hub's: the revoke goes through.
+#[test]
+fn managed_revoke_accepts_the_serving_authority() {
+    let fixture = ManagedConfig::new();
+    let conn = Connection::open(&fixture.database).unwrap();
+    let bearer = synthetic_phone(&conn);
+    let authority = fixture
+        .database
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("authority");
+    let serving = cli::lock_database(&fixture.database).unwrap();
+    let _serving_authority = hub::recovery::witness::hold_serving(&authority).unwrap();
+    fixture.run(&["revoke", "phone"]).unwrap();
+    assert!(!hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
     drop(serving);
 }

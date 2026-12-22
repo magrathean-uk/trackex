@@ -4,8 +4,7 @@ import TrackexDiagnostics
 import TrackexWatchSync
 import WatchKit
 
-/// Arming (arm, the single re-arm notification after a restart and its tap, and the dead-man
-/// notification that stands in for it when the app stops running).
+/// Arming, restart notifications and separate active recording checks.
 extension WatchTracker {
     /// How far ahead the check sits while the Watch is actively recording outside a privacy zone.
     static let deadManDelay: TimeInterval = 60 * 60
@@ -54,6 +53,7 @@ extension WatchTracker {
     func refreshNotificationAccess() {
         Task {
             let access = await notifications.accessNow()
+            if access.alertsEnabled { postOwedReArmNotification() }
             guard access != notificationAccess else { return }
             notificationAccess = access
             record(.session, Self.accessFields(access, event: "notification_access"))
@@ -68,35 +68,42 @@ extension WatchTracker {
         return fields
     }
 
+    func followReArm(from before: WatchTrackingPolicy) {
+        var reArm = snapshot.reArm
+        reArm.follow(policy.state)
+        if reArm != snapshot.reArm { snapshot.reArm = reArm }
+        if before.state == .needsReArm, policy.state != .needsReArm { notifications.removeReArm() }
+    }
+
     /// Posts the episode's one re-arm notification if it is still owed (it failed or the process ended
     /// before it was posted); nothing while one is being posted or once it has been.
     func postOwedReArmNotification() {
         guard snapshot.reArm.owesNotification, policy.state == .needsReArm, !postingReArm else { return }
         postingReArm = true
         reArmNotice = Task {
-            defer { postingReArm = false; reArmNotice = nil }
+            let episodeID = snapshot.reArm.notificationID
+            defer {
+                postingReArm = false
+                reArmNotice = nil
+                if snapshot.reArm.notificationID != episodeID { postOwedReArmNotification() }
+            }
             var fields: [String: DiagnosticsValue] = ["event": .string("notification_posted")]
             // Posting succeeds with alerts off, so the setting is logged beside the result.
             let access = await notifications.accessNow()
             notificationAccess = access
             fields.merge(Self.accessFields(access)) { current, _ in current }
-            if await notifications.deadManDelivered() {
-                // The dead-man notification already told G while the app was not running: it is the one.
-                fields["via"] = .string("dead_man")
-            } else {
-                // The tap may have re-armed while the delivered notifications were read.
-                guard policy.state == .needsReArm else { return }
-                if let error = await notifications.postReArm() {
-                    fields["event"] = .string("notification_failed")
-                    fields["error"] = .string(error)
-                }
+            guard access.alertsEnabled, let episodeID, snapshot.reArm.notificationID == episodeID,
+                  policy.state == .needsReArm else { return }
+            if let error = await notifications.postReArm(episodeID: episodeID) {
+                fields["event"] = .string("notification_failed")
+                fields["error"] = .string(error)
             }
-            if fields["error"] == nil {
+            if fields["error"] == nil, policy.state == .needsReArm, snapshot.reArm.notificationID == episodeID {
                 snapshot.reArm.markNotified()
                 save()
             }
             // The episode can end while the post is under way; nothing may stay on the watch then.
-            if policy.state != .needsReArm { notifications.removeReArm() }
+            if policy.state != .needsReArm || snapshot.reArm.notificationID != episodeID { notifications.removeReArm() }
             record(.rearm, fields)
         }
     }

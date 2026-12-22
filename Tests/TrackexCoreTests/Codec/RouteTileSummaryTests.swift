@@ -54,6 +54,18 @@ import Testing
         #expect(summary.days.last == LocalDay(civilDayNumber: LocalDay("1000-01-01")!.civilDayNumber + span - 1))
     }
 
+    @Test func aDayCountThatDisagreesWithALargeBitmapIsRefused() {
+        let span = 400_000
+        let bits = Data(repeating: 0xFF, count: span / 8).base64EncodedString()
+        for count in [1, span - 1, span + 1] {
+            let body = Data(#"""
+                {"revision":"r","deletions":0,"days":{"first":"1000-01-01","span":\#(span),"bits":"\#(bits)"},\#
+                "day_count":\#(count),"vertices":0,"points":0,"cold":0,"bounds":null}
+                """#.utf8)
+            #expect(throws: RouteTileSummaryError.malformed, "count \(count)") { try RouteTileSummary.decode(body) }
+        }
+    }
+
     @Test func aMalformedSummaryIsRefused() {
         let tail = #""vertices":0,"points":0,"cold":0,"bounds":null}"#
         for body in [

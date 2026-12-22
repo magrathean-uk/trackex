@@ -8,6 +8,16 @@ public struct WatchErase: Codable, Equatable, Sendable {
 
     public let id: UUID
     public let requestedAt: Date
+    // A phone can reset repeatedly while offline. Only the outstanding chain needs to travel.
+    // Optional so existing journals and older phone requests decode unchanged.
+    public private(set) var supersededIDs: [UUID]?
+
+    public func superseding(_ pending: Self) -> Self {
+        guard pending.id != id else { return pending }
+        var next = self
+        next.supersededIDs = (pending.supersededIDs ?? []) + [pending.id]
+        return next
+    }
 
     public init(id: UUID = UUID(), requestedAt: Date = Date()) {
         self.id = id
@@ -18,10 +28,18 @@ public struct WatchErase: Codable, Equatable, Sendable {
         guard let id = (userInfo[Self.requestKey] as? String).flatMap(UUID.init(uuidString:)),
               let date = userInfo[Self.requestKey + ".at"] as? Date else { return nil }
         self.init(id: id, requestedAt: date)
+        if let raw = userInfo[Self.requestKey + ".supersedes"] {
+            guard let strings = raw as? [String] else { return nil }
+            let ids = strings.compactMap(UUID.init(uuidString:))
+            guard ids.count == strings.count, !ids.contains(id) else { return nil }
+            supersededIDs = ids
+        }
     }
 
     public var userInfo: [String: Any] {
-        [Self.requestKey: id.uuidString, Self.requestKey + ".at": requestedAt]
+        var info: [String: Any] = [Self.requestKey: id.uuidString, Self.requestKey + ".at": requestedAt]
+        info[Self.requestKey + ".supersedes"] = supersededIDs?.map(\.uuidString)
+        return info
     }
 
     public struct Receipt: Codable, Equatable, Sendable {

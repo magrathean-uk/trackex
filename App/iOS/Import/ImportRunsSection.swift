@@ -11,30 +11,31 @@ struct ImportRunsSection: View {
     @State private var pendingUndo: ImportRun?
 
     var body: some View {
-        MagraSection("Recent imports") {
-            if let note = model.undoNote {
-                Text(note).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
+        Section {
+            ForEach(model.runs) { run in
+                // Each row asks for its own run, so exactly one dialog presents.
+                runRow(run)
+                    .confirmationDialog(
+                        ImportUndoText.confirmationTitle(run), isPresented: undoBinding(run), titleVisibility: .visible, presenting: run
+                    ) { run in
+                        Button("Undo Import", role: .destructive) {
+                            guard !model.undoGuard.isUndoing(run.id) else { return }
+                            Task { await model.undo(run) }
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { run in
+                        Text(ImportUndoText.confirmationMessage(run))
+                    }
             }
-            if !model.runs.isEmpty {
-                MagraRows(model.runs) { run in runRow(run) }
-            }
-            Text("Undo removes only the points that import added.")
-                .font(MagraType.footnote)
-                .foregroundStyle(MagraColor.text2)
-        }
-        .confirmationDialog(
-            "Undo \(pendingUndo?.title ?? "this import")?", isPresented: undoBinding, titleVisibility: .visible,
-            presenting: pendingUndo
-        ) { run in
-            Button("Undo Import", role: .destructive) { Task { await model.undo(run) } }
-            Button("Cancel", role: .cancel) {}
-        } message: { run in
-            Text("Removes the \(run.pointCount.formatted()) points it added, from this iPhone and from the hub.")
+        } header: {
+            Text("Recent imports")
+        } footer: {
+            Text("Undo removes only the points that import added. It removes them from this iPhone first, then asks the hub.")
         }
     }
 
-    private var undoBinding: Binding<Bool> {
-        Binding(get: { pendingUndo != nil }, set: { if !$0 { pendingUndo = nil } })
+    private func undoBinding(_ run: ImportRun) -> Binding<Bool> {
+        Binding(get: { pendingUndo?.id == run.id }, set: { if !$0 { pendingUndo = nil } })
     }
 
     private func runRow(_ run: ImportRun) -> some View {
@@ -51,18 +52,21 @@ struct ImportRunsSection: View {
                 }
             }
             Text(detail(run)).font(MagraType.caption).foregroundStyle(MagraColor.text2)
-            if let state = undoState(run) {
-                MagraStatus(state.word, tone: state.tone)
+            if let state = ImportUndoText.state(for: run, inFlight: model.undoGuard.isUndoing(run.id)) {
+                MagraStatus(state.word, tone: tone(state.tone))
                 Text(state.text).font(MagraType.caption).foregroundStyle(MagraColor.text2)
+            }
+            if let note = model.undoGuard.note(for: run.id) {
+                Text(note).font(MagraType.caption).foregroundStyle(MagraColor.text2)
             }
             if run.undone == nil {
                 Button("Undo Import") { pendingUndo = run }
-                    .buttonStyle(MagraSecondaryButtonStyle())
-                    .disabled(model.undoBlocked)
+                    .trackexSecondaryAction()
+                    .disabled(model.undoBlocked || model.undoGuard.isUndoing(run.id))
                     .accessibilityHint("Removes the points this import added.")
             }
         }
-        .padding(.vertical, MagraSpace.m)
+        .padding(.vertical, MagraSpace.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
     }
@@ -84,26 +88,12 @@ struct ImportRunsSection: View {
         return "\(days). Imported \(created)"
     }
 
-    static func keptText(_ count: Int) -> String {
-        count == 1
-            ? "1 point also belongs to an earlier import and was kept on the hub."
-            : "\(count.formatted()) points also belong to an earlier import and were kept on the hub."
-    }
-
-    private struct UndoState {
-        let word: String
-        let tone: MagraStatus.Tone
-        let text: String
-    }
-
-    private func undoState(_ run: ImportRun) -> UndoState? {
-        switch run.hubUndo {
-        case nil: nil
-        case .pending?: UndoState(word: "Pending", tone: .warning, text: "Undone on this iPhone. Waiting to remove it from the hub.")
-        case .done? where run.hubKept > 0: UndoState(word: "Undone", tone: .success, text: Self.keptText(run.hubKept))
-        case .done?: UndoState(word: "Undone", tone: .success, text: "Removed from this iPhone and the hub.")
-        case .refused(let code)?:
-            UndoState(word: "Failed", tone: .danger, text: "Undone on this iPhone. The hub refused the removal (\(code)).")
+    private func tone(_ tone: ImportUndoText.Tone) -> MagraStatus.Tone {
+        switch tone {
+        case .neutral: .neutral
+        case .warning: .warning
+        case .success: .success
+        case .danger: .danger
         }
     }
 }

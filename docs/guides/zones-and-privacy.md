@@ -23,10 +23,10 @@ You can have up to 100 zones. A zone cannot be centred beyond 84 degrees of lati
 
 ### Points you have already recorded
 
-After you save a new zone, Trackex asks **Remove points inside this zone?** It says how it works: the points are deleted from the phone and from your hub, and this cannot be undone.
+After you save a new zone, Trackex asks **Delete or keep the points inside this zone?** It says how it works: the points are deleted from the phone and from your hub, and this cannot be undone.
 
-- **Remove** deletes them. The panel then shows how many were removed on the phone and, once the hub confirms, on the hub. If the hub does not accept the request it says so, and the points on the hub stay.
-- **Keep** leaves them stored but hidden. They stay hidden while the zone exists, and show again if you delete the zone.
+- **Delete Points** deletes them. The panel then shows how many were removed on the phone and, once the hub confirms, on the hub. If the hub does not accept the request it says so, and the points on the hub stay.
+- **Keep Points** leaves them stored but hidden. They stay hidden while the zone exists, and show again if you delete the zone.
 
 ## Change or delete a zone
 
@@ -57,13 +57,13 @@ You can withdraw any permission in the iPhone's Settings at any time.
 
 ## What leaves the phone
 
-Only to the hub you paired with, over HTTPS, pinned to the hub's own certificate:
+Your history goes only to the hub you paired with, over HTTPS, pinned to the hub's own certificate:
 
 - Each recorded point: time, time zone offset, coordinates, altitude, accuracy, speed, direction, whether it came from the phone, the Watch or an import, and a few flags the hub uses to draw routes. Also a random identifier for this installation.
 - The date, or the circle, of a day or an area you delete, so the hub can delete the points.
 - Your iPhone's name, so you can recognise it in `trackex-hub devices`.
 
-Not collected, and not sent anywhere: accounts, analytics, advertising, crash reports. The developer sees nothing. The app has no third-party code that sends data. The full text is the [privacy notice](../../PRIVACY.md).
+Also sent, to Magrathean's own servers and never to anyone else: anonymous crash reports and one batch of usage counts a day (the app and iOS version, device class, language and region, whether a Watch and a hub are paired, a rough range for days of history, and whether GPX import has been used). They are always on, have no setting in the app, carry no identifier, location, zone or route, and are not linked to you. Not collected: accounts, advertising, tracking. The developer sees none of your locations or history. The full text is the [privacy notice](../../PRIVACY.md).
 
 The key that lets the app talk to your hub is kept in the Keychain on this iPhone only and is never synced.
 

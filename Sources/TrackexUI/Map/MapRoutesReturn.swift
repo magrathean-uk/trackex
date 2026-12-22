@@ -25,7 +25,7 @@ extension MapOverlayDriver {
     /// The box around every route the map draws now: the tile summary's with what the phone strokes itself while
     /// tiles draw the routes, otherwise the lines the glow overlay draws. Null without routes.
     public func routeBounds(_ model: MapModel) -> MKMapRect {
-        model.drawsFromTiles ? Self.tileModeBounds(model) : currentContent.bounds
+        model.drawsFromTiles && model.rulesConfirmed ? Self.tileModeBounds(model) : currentContent.visibleBounds
     }
 
     /// Whether any route is drawn in `rect` at `zoomScale`: true when a line the phone strokes or a segment of a
@@ -35,8 +35,9 @@ extension MapOverlayDriver {
     public func routesDrawn(in rect: MKMapRect, zoomScale: MKZoomScale, model: MapModel) -> Bool? {
         // A line counts by its segments meeting `rect`, not by its bounding box (APP-12).
         let lines = currentContent.tracks(intersecting: rect).flatMap(\.lines)
-        if lines.contains(where: { Self.reaches($0, rect) }) { return true }
-        guard model.drawsFromTiles, let tiles = model.routeTiles else { return false }
+        let masks = DayRouteFraming.masks(for: currentContent.clipCircles)
+        if lines.contains(where: { Self.reaches($0, rect, masks: masks) }) { return true }
+        guard model.drawsFromTiles, model.rulesConfirmed, let tiles = model.routeTiles else { return false }
         let keys = RouteTileGeometry.keys(in: rect, zoom: RouteTileGeometry.dataZoom(for: zoomScale))
         guard !keys.isEmpty else { return nil }
         let clipCircles = model.clipCircles
@@ -52,41 +53,43 @@ extension MapOverlayDriver {
     }
 
     /// Whether a segment of `tile` reaching `rect` keeps a part outside every clip circle, as the renderer draws it.
+    /// Asked in the tile's own pixels, segment by segment with no path built, and stops at the first drawn part, so
+    /// a tile arriving costs a scan that ends early rather than a path of every segment in view (#301).
     static func drawsSegment(of tile: RouteTile, in rect: MKMapRect, clipCircles: [ZoneCircle]) -> Bool {
-        let path = RouteTileGeometry.path(of: tile, within: rect, padding: 0, origin: MKMapPoint(x: 0, y: 0))
-        guard !path.isEmpty else { return false }
-        var drawn = false
-        var start: CGPoint?
-        path.applyWithBlock { element in
-            guard !drawn else { return }
-            switch element.pointee.type {
-            case .moveToPoint:
-                start = element.pointee.points[0]
-            case .addLineToPoint:
-                let point = element.pointee.points[0]
-                // The part of the segment inside `rect`, not its bounding box (APP-12).
-                if let from = start, let (a, b) = Self.clip(from, point, to: rect) {
-                    let ends = [a, b].map { MKMapPoint(x: Double($0.x), y: Double($0.y)).coordinate }
-                        .map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
-                    if clipCircles.isEmpty || !CircleClip.outside(ends, circles: clipCircles).isEmpty { drawn = true }
-                }
-                start = point
-            default:
-                break
-            }
+        guard tile.segmentCount > 0 else { return false }
+        let span = RouteTileGeometry.tileSpan(zoom: tile.key.z)
+        let perPixel = span / RouteTileGeometry.tilePixels
+        let tileX = Double(tile.key.x) * span, tileY = Double(tile.key.y) * span
+        let area = MKMapRect(
+            x: (rect.minX - tileX) / perPixel, y: (rect.minY - tileY) / perPixel,
+            width: rect.width / perPixel, height: rect.height / perPixel)
+        for index in 0..<tile.segmentCount {
+            let s = tile.segment(index)
+            let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
+            if max(x1, x2) < area.minX || min(x1, x2) > area.maxX || max(y1, y2) < area.minY || min(y1, y2) > area.maxY { continue }
+            // The part of the segment inside `rect`, not its bounding box (APP-12).
+            guard let (a, b) = Self.clip(CGPoint(x: x1, y: y1), CGPoint(x: x2, y: y2), to: area) else { continue }
+            if clipCircles.isEmpty { return true }
+            let ends = [a, b].map { MKMapPoint(x: tileX + Double($0.x) * perPixel, y: tileY + Double($0.y) * perPixel).coordinate }
+                .map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
+            if !CircleClip.outside(ends, circles: clipCircles).isEmpty { return true }
         }
-        return drawn
+        return false
     }
 
-    /// Whether a segment of `line` meets `rect` (a lone point counts when it lies in it).
-    static func reaches(_ line: TrackLine, _ rect: MKMapRect) -> Bool {
-        let points = line.coordinates.map {
-            let p = MKMapPoint(CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude))
-            return CGPoint(x: p.x, y: p.y)
+    /// Whether a visible segment of `line` meets `rect`: the parts outside every clip circle, as drawn, and no
+    /// edge across the antimeridian (a lone point counts when it lies in `rect` and outside the masks).
+    static func reaches(_ line: TrackLine, _ rect: MKMapRect, masks: [SegmentMask] = []) -> Bool {
+        if line.coordinates.count == 1, let only = line.coordinates.first {
+            let p = MKMapPoint(CLLocationCoordinate2D(latitude: only.latitude, longitude: only.longitude))
+            return rect.contains(p) && !masks.contains { hypot(p.x - $0.x, p.y - $0.y) < $0.radius }
         }
-        guard let first = points.first else { return false }
-        if points.count == 1 { return rect.contains(MKMapPoint(x: Double(first.x), y: Double(first.y))) }
-        return zip(points, points.dropFirst()).contains { clip($0, $1, to: rect) != nil }
+        var reached = false
+        DayRouteFraming.forEachVisibleSegment(of: line, masks: masks) { a, b in
+            if clip(CGPoint(x: a.x, y: a.y), CGPoint(x: b.x, y: b.y), to: rect) != nil { reached = true }
+            return reached
+        }
+        return reached
     }
 
     /// The part of the segment from `a` to `b` inside `rect` (Liang-Barsky), or nil when it misses.

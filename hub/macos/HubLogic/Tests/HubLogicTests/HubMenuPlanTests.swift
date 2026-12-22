@@ -1,0 +1,153 @@
+import Foundation
+import Testing
+@testable import HubLogic
+
+/// One state the menu is checked against: what it reads as, what it says and whether Pair is offered.
+private struct MenuCase {
+    let state: HubSnapshot
+    let readiness: HubSnapshot.Readiness
+    let headline: String
+    let pairs: Bool
+
+    init(_ state: HubSnapshot, _ readiness: HubSnapshot.Readiness, _ headline: String, _ pairs: Bool) {
+        self.state = state
+        self.readiness = readiness
+        self.headline = headline
+        self.pairs = pairs
+    }
+}
+
+/// #313: the menu says what is known about the hub and no more. Synthetic snapshots only.
+@Suite struct HubMenuPlanTests {
+    private let now = Date(timeIntervalSince1970: 1_781_604_000)
+
+    private func status(running: Bool = true, devices: Int? = 2) -> HubStatus {
+        HubStatus(version: "1.0.0", hubUrl: "https://hub.example.test:8443", lan: true, running: running,
+                  devicesActive: devices, tlsPin: nil)
+    }
+
+    private func snapshot(
+        loaded: Bool = true, config: Bool = true, installed: Bool = true, read: HubStatusRead, owner: String? = nil
+    ) -> HubSnapshot {
+        HubSnapshot(read: true, configExists: config, installed: installed, loaded: loaded, foreignOwner: owner,
+                    statusRead: read, checkedAt: now)
+    }
+
+    private func titles(_ plan: HubMenuPlan) -> [String] { plan.entries.filter { !$0.isSeparator }.map(\.title) }
+    private func entry(_ plan: HubMenuPlan, _ id: HubMenuPlan.EntryID) -> HubMenuPlan.Entry? {
+        plan.entries.first { $0.id == id }
+    }
+
+    @Test func eachStateHasItsOwnHeadlineAndPairDecision() {
+        let cases = [
+            MenuCase(HubSnapshot(), .checking, "Checking the hub…", false),
+            MenuCase(snapshot(loaded: false, config: false, installed: false, read: .notAsked), .notSetUp, "Hub not set up", false),
+            MenuCase(snapshot(loaded: false, read: .notAsked), .stopped, "Hub stopped", false),
+            MenuCase(snapshot(read: .checking), .checking, "Checking the hub…", false),
+            MenuCase(snapshot(read: .answered(status(running: false))), .starting, "Hub starting, not answering yet", false),
+            MenuCase(snapshot(read: .failed), .unavailable, "Hub loaded, status not available", false),
+            MenuCase(snapshot(read: .answered(status())), .answering, "Hub answering", true)
+        ]
+        for item in cases {
+            let (state, readiness, headline, pairs) = (item.state, item.readiness, item.headline, item.pairs)
+            #expect(state.readiness == readiness, "\(headline)")
+            #expect(HubMenuPlan.headline(state) == headline)
+            let plan = HubMenuPlan.make(state, now: now)
+            #expect(entry(plan, .pair)?.enabled ?? false == pairs, "\(headline)")
+            if !pairs && readiness != .notSetUp {
+                #expect(entry(plan, .pairNote)?.title.isEmpty == false, "a disabled Pair says what is missing")
+            }
+        }
+    }
+
+    @Test func aLoadedJobIsNeverTakenAsReadyUntilTheListenerAnswers() {
+        for read in [HubStatusRead.notAsked, .checking, .failed, .answered(status(running: false))] {
+            let state = snapshot(read: read)
+            #expect(state.readiness != .answering)
+            #expect(!HubMenuPlan.pairAvailability(state).enabled)
+        }
+        #expect(!HubMenuPlan.headline(snapshot(read: .answered(status()))).lowercased().contains("ready"))
+    }
+
+    @Test func anUnknownDeviceCountIsNotZero() {
+        let unknown = snapshot(read: .answered(status(devices: nil)))
+        #expect(HubMenuPlan.devicesLine(unknown) == "Paired devices: unknown")
+        #expect(HubMenuPlan.devicesLine(snapshot(read: .answered(status(devices: 0)))) == "0 paired devices")
+        #expect(HubMenuPlan.devicesLine(snapshot(read: .answered(status(devices: 1)))) == "1 paired device")
+        // No answer, no line: never a zero.
+        #expect(HubMenuPlan.devicesLine(snapshot(read: .failed)) == nil)
+        #expect(HubMenuPlan.devicesLine(snapshot(read: .checking)) == nil)
+        #expect(!titles(HubMenuPlan.make(snapshot(read: .failed), now: now)).contains { $0.contains("paired device") })
+    }
+
+    @Test func managementElsewhereIsSeparateFromReadiness() {
+        let owner = "The hub was installed with trackex-hub setup and runs /opt/trackex-hub, so this app leaves it alone."
+        let answering = snapshot(read: .answered(status()), owner: owner)
+        let plan = HubMenuPlan.make(answering, now: now)
+        #expect(HubMenuPlan.headline(answering) == "Hub answering", "the headline does not mention who manages it")
+        #expect(entry(plan, .managed)?.title == "Managed by trackex-hub setup…")
+        #expect(entry(plan, .managed)?.detail == owner)
+        #expect(entry(plan, .pair)?.enabled == true)
+        #expect(entry(plan, .removeService)?.enabled == false && entry(plan, .deleteData)?.enabled == false)
+        #expect(entry(plan, .startOrStop) == nil, "no Stop for a service this app does not manage")
+        let copy = HubMenuPlan.make(snapshot(read: .failed, owner: "Another copy of Trackex Hub (/Apps/X.app) runs it"), now: now)
+        #expect(entry(copy, .managed)?.title == "Managed by Another Copy of Trackex Hub…")
+        #expect(entry(copy, .pair)?.enabled == false)
+    }
+
+    @Test func aSlowReadSaysItIsCheckingAndAnOldOneIsDated() {
+        let answered = snapshot(read: .answered(status()))
+        let refreshing = HubMenuPlan.make(answered, refreshing: true, now: now.addingTimeInterval(2))
+        #expect(titles(refreshing).contains("Checking again…"))
+        #expect(entry(refreshing, .pair)?.enabled == true, "the last answer was good and is said to be rechecked")
+        let calm = HubMenuPlan.make(answered, refreshing: false, now: now.addingTimeInterval(10))
+        #expect(!titles(calm).contains { $0.hasPrefix("Last checked") || $0.hasPrefix("Checking") })
+        let old = HubMenuPlan.make(answered, refreshing: false, now: now.addingTimeInterval(HubMenuPlan.staleAfter + 1))
+        #expect(titles(old).contains { $0.hasPrefix("Last checked") })
+    }
+
+    @Test func quitSaysItLeavesTheHubAloneAndStopRemoveDeleteStaySeparate() {
+        let running = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
+        #expect(entry(running, .quitNote)?.title == "Quit closes this menu only. The hub keeps running.")
+        #expect(entry(running, .quit)?.keyEquivalent == "q")
+        #expect(entry(running, .startOrStop)?.title == "Stop Hub")
+        #expect(entry(running, .removeService)?.title == "Remove Hub Service…")
+        #expect(entry(running, .deleteData)?.title == "Delete Hub and Data…")
+        let stopped = HubMenuPlan.make(snapshot(loaded: false, read: .notAsked), now: now)
+        #expect(entry(stopped, .quitNote)?.title == "Quit closes this menu only. The hub is not running.")
+        #expect(entry(stopped, .startOrStop)?.title == "Start Hub")
+        let titlesRunning = titles(running)
+        #expect(titlesRunning.filter { $0.contains("Quit") }.count == 2)
+        #expect(titlesRunning.last == "Quit Trackex Hub")
+    }
+
+    @Test func notSetUpOffersSetUpAndNothingToStop() {
+        let plan = HubMenuPlan.make(snapshot(loaded: false, config: false, installed: false, read: .notAsked), now: now)
+        #expect(entry(plan, .setUp)?.title == "Set Up Hub…")
+        #expect(entry(plan, .pair) == nil && entry(plan, .startOrStop) == nil)
+    }
+
+    @Test func theFirstOpenBeforeAnyReadClaimsNothing() {
+        let plan = HubMenuPlan.make(HubSnapshot(), refreshing: true, now: now)
+        #expect(titles(plan).first == "Checking the hub…")
+        #expect(entry(plan, .setUp) == nil && entry(plan, .startOrStop) == nil)
+        #expect(entry(plan, .pair)?.enabled == false)
+    }
+
+    // MARK: Refresh gate
+
+    @Test func oneReadRunsAtATimeAndAnActionSupersedesAnOldOne() {
+        var gate = HubRefreshGate()
+        let first = gate.begin()
+        #expect(first != nil && gate.isRefreshing)
+        #expect(gate.begin() == nil, "opening the menu again does not start another read")
+        gate.supersede()
+        #expect(gate.begin() == nil, "a superseded read still holds the slot until it ends")
+        let published = first.map { gate.finish($0) }
+        #expect(published == false, "its answer is older than the action")
+        #expect(!gate.isRefreshing)
+        let second = gate.begin()
+        #expect(second != nil)
+        #expect(second.map { gate.finish($0) } == true)
+    }
+}

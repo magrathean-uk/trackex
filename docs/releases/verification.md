@@ -162,3 +162,44 @@ status: complete
 A checksum that does not match after a fresh download, a `BAD signature` from `gpg`, or a signature that macOS rejects, may be a security problem. Report it as [SECURITY.md](../../SECURITY.md) describes, not in a public issue.
 
 If an install fails for another reason, see [Troubleshooting](../guides/troubleshooting.md).
+
+## Upgrade and restore evidence, 19 December 2026
+
+Issues #276 (upgrade path) and #280 (upgrade, interruption and restore). Host only, synthetic data only. Nothing was signed, uploaded, installed over a real hub or run against a real database, and no version number was changed. What each channel shipped is in [Channel evidence](channel-evidence.md).
+
+**Revision.** Main at `fe2724f1`, with no change to `hub/`; only the Swift test support in `Sources/TrackexE2E`, `Tests/TrackexE2ETests`, the guide and the script are changed. Apps: `MARKETING_VERSION` 2027.1.0, `CURRENT_PROJECT_VERSION` 7; no app was built here, so no app, Watch or package identity was checked against an archive: that is a **gap** to close on the final build with `scripts/check-appstore-readiness.sh --archive --candidate <commit> <build>`. Candidate hub: `cargo build --release` of `hub/` (reports `trackex-hub 1.1.0`, schema 20), SHA-256 `f14adce2…8a81892`. Published hubs, from the PyPI macOS wheels: 1.0.0, 1.0.2 and 1.1.0.
+
+| Hub | Binary SHA-256 (universal macOS) | New database |
+| --- | --- | --- |
+| 1.0.0 | `9562bcd3d11642b36d1321de97720cc9ee438216656bd6bbe8629379ace7be86` | schema 10 |
+| 1.0.2 | `e2cc8390fc15cfd3a775df1a06ce83524a1b3b20b239f9d6ba950d9fbfa097d9` | schema 19 |
+| 1.1.0 | `af9b249bdf142fefad6caad096ca9fafa9a8aa0e0a030b3bedb00cb2d1054d09` | schema 19 |
+| candidate | `f14adce2c63448ec3a996b5ae3196f2913f17bfa7a8dc0e3beeef2e9c8a81892` | schema 20 |
+
+**Guide rehearsal.** `scripts/rehearse-hub-upgrade.sh <new work dir> <1.0.0> <1.0.2> <1.1.0> <candidate>`: exit 0, 548 checks passed, 0 failed. It runs the steps of [Maintenance](../hub/maintenance.md#check-the-schema-and-the-copy) for the 1.0.2, 1.1.0 and candidate binaries from disposable copies at schema 10 and 19 (made by the shipped 1.0.0 and 1.0.2 binaries) and 12 and 17 (this checkout's migrations on schema 10; no package shipped them), each with the backup setting omitted, `false` and `true`, upgraded by `migrate` and by `serve`: 72 upgrades. In each, `status` showed the starting schema, the manual `backup` opened (`integrity_check` ok, same schema, same point keys), `status` then showed the latest schema, the points were unchanged, and `pre-upgrade/` held one snapshot (opening at the old schema with the same keys) only with `true` and only when a migration was pending; omitted and `false` left none. A migration made to fail (schema 19 with a view named `store_mark`) exited 1, left schema 19 and the points, and kept the snapshot. 1.0.2 and 1.1.0 `migrate` and `serve` on a schema 20 database each exited 1 with `database schema version 20 is newer than this hub supports (19)` and left the file byte-identical.
+
+Findings the rehearsal made, each now in the guide: `setup` does not add the backup line to an existing configuration; `status` reports `running: true` once `serve` holds its address, before the migrations have run (a SIGTERM in that window left a database at schema 16, so ordinary migrations commit one at a time); and each retry takes another snapshot, so three attempts remove the first.
+
+**Phone against a hub.** `TRACKEX_TEST_HUB_BINARY=<hub> swift test --disable-sandbox --jobs 3 --scratch-path $CLEAN_DEV_BUILDS/trackex/spm --filter 'TrackexE2ETests.*(WatchMigrationTests|LateWatchPurgeHubTests|HubRestoreHostTests)'`, with a matching loopback hub:
+
+| Hub under test | `migratedCopyReplaysAndRecoversToTheHub` | `lateWatchDeliveriesAcrossAnEmptyPurge` | `aPreDeleteCopyRestoredInPlaceHasItsDeletionSentAgain` | `aSchema19CopyRestoredUnderTheNewHubGetsADifferentMark` |
+| --- | --- | --- | --- | --- |
+| candidate (schema 20, with `TRACKEX_TEST_OLD_HUB_BINARY` = 1.0.2) | passed | passed | passed | passed |
+| 1.1.0 | passed | passed | passed | skipped (no old hub given; a skip is not proof) |
+| 1.0.2 | passed | passed | passed | failed its precondition: given 1.0.2 as both hubs, there is no schema 20 |
+| 1.0.0 | passed | failed: the phone holds the Watch gap batch (`pendingPoints` stays above 0) because 1.0.0 has no `/v1/ingest/watch-gaps` route | passed | skipped |
+
+The first run of `migratedCopyReplaysAndRecoversToTheHub` failed because the test needed `$TMPDIR`, which a plain shell lacks, and said nothing about the hub; it now uses the temporary directory the system names. The restore test with the candidate failed in four places when its repair flush was removed, then passed once restored. With a hub that sends no store mark (1.0.0, 1.0.2, 1.1.0) it checks what the guide says of an older hub: nothing is repaired and the deleted day comes back on the restored hub.
+
+What the two restore cases prove, on a real loopback hub with the real phone store and outbox: a pre-delete copy put back in place of the live database brings the deleted day back and lacks the later input; the phone sees the lower count (same binary) or the new instance (schema 19 copy migrated by the candidate after an in-place 1.0.2 to candidate upgrade), queues the deletion again, and one flush removes the day from the hub, `GET /v1/days` and the day's track lines while the kept day stays. Input recorded after the copy is **not** recovered on the hub, as the guide says; it stays on the phone. New input after the restore is accepted, survives a restart, and a freshly paired phone reads the same counts. The original database was left untouched beside it.
+
+**Hub tests.** `CARGO_TARGET_DIR=$HOME/dev/cache/clean-dev-builds/b4c-hub cargo test --manifest-path hub/Cargo.toml -j 4 --test <name>`: `store_mark` 2 passed, `backup` 6 passed, `cli_commands` 40 passed, exit 0 each. These ran on macOS, not on the Linux worker.
+
+**Not done, so not proved.**
+- Linux `cargo test --manifest-path hub/Cargo.toml` with the shared fixtures, and the full Swift suites, are for the lead's final run; none was run here.
+- Day, both map paths, cached reads and export were not exercised after a restore; only `GET /v1/days`, day lines from `/v1/tracks` and the hub database were. Managed hold, interrupted managed migration and activation, and verified managed recovery are not covered.
+- Phone-side migrations from 0021 to 0028 against a hub: the existing interrupted-0021 test (see `.plan/STATE.md`) is the only interruption proof; no 0022 to 0028 interruption or schema 12 and 17 hub transition ran against the phone.
+- The 1.0.1 hub was not run (only its schema 12 was built, from this checkout's migrations). Linux, Debian, Docker and the Mac app packages were not run.
+- No physical process kill was timed inside a migration on purpose; the schema 16 state above came from stopping a starting hub.
+- The App Store 1.0.2 build number and source, and a `v1.0.2` tag, do not exist as receipts.
+- The candidate reports hub version 1.1.0, which is already published to PyPI with different source (schema 19). It must not ship under that number. This run did not change it.

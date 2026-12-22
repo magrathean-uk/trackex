@@ -17,10 +17,11 @@ extension EnvironmentValues {
 }
 
 struct ImportView: View {
-    @State private var model: ImportModel
+    @State var model: ImportModel
     @State private var picking = false
     @State private var focused = false
     @Environment(\.importFocus) private var focus
+    @Environment(\.scenePhase) private var scenePhase
 
     init(model: ImportModel) {
         _model = State(initialValue: model)
@@ -28,52 +29,91 @@ struct ImportView: View {
 
     private static let types: [UTType] = [UTType(filenameExtension: "gpx")].compactMap { $0 }
 
+    /// The task the screen was opened for, if any.
+    private var wantedTask: ImportScreenPlan.Task? {
+        switch focus {
+        case .health?: .health
+        case .files?: .files
+        case nil: nil
+        }
+    }
+
+    static let gateID = "import.zoneGate"
+
+    private func scroll(_ proxy: ScrollViewProxy, to target: ImportScreenPlan.Target?) {
+        guard let target else { return }
+        let id: String = switch target {
+        case .zoneGate: Self.gateID
+        case .health: ImportFocus.health.rawValue
+        case .files: ImportFocus.files.rawValue
+        }
+        // One turn later, once the list has laid out its sections.
+        Task { @MainActor in proxy.scrollTo(id, anchor: .top) }
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             list
                 .onAppear {
-                    guard let focus, !focused else { return }
+                    guard focus != nil, !focused else { return }
                     focused = true
-                    // One turn later, once the list has laid out its sections.
-                    Task { @MainActor in proxy.scrollTo(focus, anchor: .top) }
+                    // A blocked task shows its reason first; the task itself is shown once the block clears.
+                    scroll(proxy, to: ImportScreenPlan.scrollTarget(wants: wantedTask, zonesSettled: model.zonesSettled))
+                }
+                .onChange(of: model.zonesSettled) { was, now in
+                    // Back from the zone editor with the zones settled: the task the screen was opened for.
+                    scroll(proxy, to: ImportScreenPlan.returnTarget(wants: wantedTask, wasSettled: was, nowSettled: now))
                 }
         }
     }
 
+    /// What restarts the refresh loop: the scene, and whether an import or a preview is running (so a finished
+    /// run is read at once and the loop settles to its slow pace).
+    private struct RefreshKey: Hashable {
+        var active: Bool
+        var importActive: Bool
+    }
+
+    private var refreshKey: RefreshKey {
+        RefreshKey(
+            active: scenePhase == .active,
+            importActive: model.healthRunning || model.fileRunning || model.previews.healthBusy || model.previews.filesBusy)
+    }
+
     private var list: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                if !model.zonesSettled { zoneGateSection }
-                healthSection.id(ImportFocus.health)
-                previewSections
-                filesSection.id(ImportFocus.files)
-                filePreviewSections
-                runningSections
-                errorsAndNotes
-                ForEach(model.report) { line in
-                    MagraSection(line.title) { reportContent(line) }
-                }
-                if !model.runs.isEmpty || model.undoNote != nil {
-                    ImportRunsSection(model: model)
-                }
+        List {
+            if !model.zonesSettled { zoneGateSection.id(Self.gateID) }
+            // The work in hand first: progress with its Cancel, then what a run ended with.
+            runningSections
+            previewSections
+            errorsAndNotes
+            latestResultSection
+            healthSection
+            filesSection
+            filePreviewSections
+            if !model.runs.isEmpty {
+                ImportRunsSection(model: model)
             }
-            .magraTabPage()
+            earlierResultsSection
         }
-        .background(MagraColor.ground)
         .onAppear {
             // Also on the way back from the zone editor, so zones added there open the gate.
             Task { await model.refreshZoneGate() }
         }
-        .task {
-            // Recent imports and where each undo stands with the hub; a cheap read of the store.
+        .task(id: refreshKey) {
+            // Recent imports and where each undo stands with the hub; a cheap read of the store. Quick while
+            // something can change under the screen, a slow look otherwise (so a change made elsewhere still
+            // shows), and none while the app is not active.
+            guard refreshKey.active else { return }
             while !Task.isCancelled {
                 await model.refreshRuns()
                 await model.refreshZoneGate()
-                try? await Task.sleep(for: .seconds(5))
+                let seconds = ImportRefreshPolicy.seconds(
+                    importActive: refreshKey.importActive, runs: model.runs, zonesSettled: model.zonesSettled)
+                try? await Task.sleep(for: .seconds(seconds))
             }
         }
         .navigationTitle("Import")
-        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.types, allowsMultipleSelection: true) { result in
             model.startFileSelection(result)
         }
@@ -81,19 +121,15 @@ struct ImportView: View {
 
     @ViewBuilder private var previewSections: some View {
         if model.previews.healthChecking {
-            MagraCard {
+            Section {
                 checkingRow("Checking Health routes", fraction: healthCheckFraction) { model.cancelHealthPreview() }
             }
         }
         if let plan = model.previews.health {
-            MagraSection("Health import preview") {
+            Section("Health import preview") {
                 if plan.routeIDs.isEmpty {
-                    MagraCard {
-                        Text("No workout routes yet.")
-                            .font(MagraType.body)
-                            .foregroundStyle(MagraColor.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                    Text("No workout routes yet.")
+                        .foregroundStyle(MagraColor.text)
                     confirmRow(
                         title: "Turn On", importHint: "Adds new workout routes automatically from now on.",
                         confirm: { Task { await model.confirmHealthPreview() } },
@@ -111,27 +147,29 @@ struct ImportView: View {
 
     @ViewBuilder private var filePreviewSections: some View {
         if let text = model.previews.fileChecking {
-            MagraCard { checkingRow(text, fraction: nil) { model.cancelFilePreview() } }
+            Section { checkingRow(text, fraction: nil) { model.cancelFilePreview() } }
         }
         if !model.previews.files.isEmpty {
             ForEach(model.previews.files) { file in
-                MagraSection("Preview: \(file.title)") {
+                Section("Preview: \(file.title)") {
                     ledger(Self.previewLines(file.preview, unit: "Tracks"))
                 }
             }
             if model.previews.fileChecking == nil {
-                confirmRow(
-                    importHint: model.previews.files.count == 1
-                        ? "Imports this file." : "Imports these \(model.previews.files.count) files.",
-                    confirm: { model.confirmFilePreview() },
-                    cancel: { model.cancelFilePreview() })
+                Section {
+                    confirmRow(
+                        importHint: model.previews.files.count == 1
+                            ? "Imports this file." : "Imports these \(model.previews.files.count) files.",
+                        confirm: { model.confirmFilePreview() },
+                        cancel: { model.cancelFilePreview() })
+                }
             }
         }
     }
 
     @ViewBuilder private var runningSections: some View {
         if model.healthRunning {
-            MagraCard {
+            Section {
                 runningRow(
                     "Importing Health routes", fraction: healthFraction, cancelling: model.healthCancelling,
                     copy: (
@@ -142,7 +180,7 @@ struct ImportView: View {
             }
         }
         if let text = model.fileText {
-            MagraCard {
+            Section {
                 runningRow(
                     text, fraction: fileFraction, cancelling: model.fileCancelling,
                     copy: (
@@ -155,16 +193,15 @@ struct ImportView: View {
     }
 
     @ViewBuilder private var errorsAndNotes: some View {
-        ForEach(model.errors.indices, id: \.self) { index in
-            MagraCard {
-                Label(model.errors[index], magra: .triangleAlert)
-                    .font(MagraType.bodyEmphasized)
-                    .foregroundStyle(MagraColor.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        if !model.errors.isEmpty || model.fileNote != nil {
+            Section {
+                ForEach(model.errors.indices, id: \.self) { index in
+                    Label(model.errors[index], systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(MagraColor.danger)
+                }
+            } footer: {
+                if let note = model.fileNote { Text(note) }
             }
-        }
-        if let note = model.fileNote {
-            Text(note).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
         }
     }
 
@@ -202,40 +239,29 @@ struct ImportView: View {
             cancelHint: copy.cancelHint, cancel: cancel)
     }
 
-    fileprivate var zoneGateSection: some View {
-        MagraSection("Zones not restored") {
-            MagraCard {
-                VStack(alignment: .leading, spacing: MagraSpace.m) {
-                    if model.zoneState == .restoring {
-                        Text(ZoneRestoreText.title).font(MagraType.body).foregroundStyle(MagraColor.text)
-                    } else {
-                        zoneGateChoices
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+    var zoneGateSection: some View {
+        Section("Zones not restored") {
+            if model.zoneState == .restoring {
+                Text(ZoneRestoreText.title).foregroundStyle(MagraColor.text)
+            } else {
+                zoneGateChoices
             }
         }
     }
 
     @ViewBuilder private var zoneGateChoices: some View {
         Text("An import now could add points from inside them.")
-            .font(MagraType.body)
             .foregroundStyle(MagraColor.text)
-        NavigationLink {
+        NavigationLink(ZoneRestoreText.addZones) {
             FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
-        } label: {
-            Text(ZoneRestoreText.addZones).font(MagraType.bodyEmphasized)
         }
-        .buttonStyle(MagraLinkButtonStyle())
-        .frame(minHeight: MagraLayout.minimumTapTarget)
         Button(ZoneRestoreText.startWithoutZones) { Task { await model.startWithoutZones() } }
-            .buttonStyle(MagraSecondaryButtonStyle())
             .accessibilityHint("Tracking, watch zones and imports go on without zones. Zones that arrive later still apply.")
     }
 }
 
 /// One line of a count ledger: a label and its figure.
-private struct CountLine: Identifiable {
+struct CountLine: Identifiable {
     let title: String
     let value: String
     var id: String { title }
@@ -269,49 +295,39 @@ extension ImportView {
         return lines
     }
 
-    fileprivate func ledger(_ lines: [CountLine]) -> some View {
-        MagraRows(lines) { MagraRow($0.title, value: $0.value) }
-    }
-
-    /// Import (or `title`) and Cancel: secondary like the screen's other actions; the screen has no filled primary (N8).
-    func confirmRow(
-        title: String = "Import", importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void
-    ) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: MagraSpace.m) { confirmButtons(title, importHint, confirm, cancel) }
-            VStack(alignment: .leading, spacing: MagraSpace.s) { confirmButtons(title, importHint, confirm, cancel) }
+    @ViewBuilder func ledger(_ lines: [CountLine]) -> some View {
+        ForEach(lines) { line in
+            LabeledContent(line.title) { Text(line.value).monospacedDigit() }
         }
     }
 
+    /// Import (or `title`) and Cancel as list button rows; the screen has no filled primary (N8).
     @ViewBuilder
-    private func confirmButtons(
-        _ title: String, _ hint: String, _ confirm: @escaping () -> Void, _ cancel: @escaping () -> Void
+    func confirmRow(
+        title: String = "Import", importHint: String, confirm: @escaping () -> Void, cancel: @escaping () -> Void
     ) -> some View {
         Button(title, action: confirm)
-            .buttonStyle(MagraSecondaryButtonStyle())
-            .accessibilityHint(hint)
-        Button("Cancel", action: cancel)
-            .buttonStyle(MagraLinkButtonStyle())
-            .font(MagraType.bodyEmphasized)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
+            .accessibilityHint(importHint)
+        Button("Cancel", role: .cancel, action: cancel)
             .accessibilityHint("Nothing is imported.")
     }
 }
 
 extension ImportView {
     private var healthSection: some View {
-        MagraSection("Apple Health") {
-            MagraCard {
-                VStack(alignment: .leading, spacing: MagraSpace.m) {
-                    HealthOfferContent(model: model)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if model.healthAvailable, model.healthAsked {
+        Section {
+            // The scroll target is a row: a list scrolls to rows, not to sections.
+            HealthOfferContent(model: model).id(ImportFocus.health)
+        } header: {
+            Text("Apple Health")
+        } footer: {
+            if let note = ImportScreenPlan.blockedNote(for: .health, zonesSettled: model.zonesSettled) {
+                Text(note).accessibilityIdentifier("import.health.blocked")
+            } else if model.healthAvailable, model.healthAsked {
                 if model.healthWorked {
-                    footnote("New workout routes are added automatically in the background.")
+                    Text("New workout routes are added automatically in the background.")
                 } else {
-                    footnote("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
+                    Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
                         + "Settings > Health > Data Access & Devices > Trackex.")
                 }
             }
@@ -321,43 +337,18 @@ extension ImportView {
     private var filesSection: some View {
         // N8: Files has the same shape and action style as Apple Health above it (an explanation, then one
         // secondary action), so the screen reads top to bottom with no competing primary.
-        MagraSection("Files") {
-            MagraCard {
-                VStack(alignment: .leading, spacing: MagraSpace.m) {
-                    Text("Importing the same file twice adds nothing.")
-                        .font(MagraType.body)
-                        .foregroundStyle(MagraColor.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Choose GPX Files") { picking = true }
-                        .buttonStyle(MagraSecondaryButtonStyle())
-                        .disabled(model.filesBlocked || !model.zonesSettled)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Section {
+            Button("Choose GPX Files") { picking = true }
+                .disabled(model.filesBlocked || !model.zonesSettled)
+                .id(ImportFocus.files)
+        } header: {
+            Text("Files")
+        } footer: {
+            if let note = ImportScreenPlan.blockedNote(for: .files, zonesSettled: model.zonesSettled) {
+                Text(note).accessibilityIdentifier("import.files.blocked")
+            } else {
+                Text("Importing the same file twice adds nothing.")
             }
         }
-    }
-
-    private func footnote(_ text: String) -> some View {
-        Text(text).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
-    }
-
-    @ViewBuilder
-    private func reportContent(_ line: ImportReportLine) -> some View {
-        if let note = line.cancelledNote {
-            footnote(note)
-        }
-        ledger(reportLines(line))
-    }
-
-    private func reportLines(_ line: ImportReportLine) -> [CountLine] {
-        var lines = [
-            CountLine(title: "Read (\(line.readUnit))", value: line.read.formatted()),
-            CountLine(title: "Kept", value: line.kept.formatted()),
-            CountLine(title: "Dropped in zones", value: line.droppedInZone.formatted()),
-            CountLine(title: "Dropped by deletions", value: line.droppedByTombstone.formatted()),
-            CountLine(title: "Duplicates", value: line.duplicates.formatted())
-        ]
-        if line.skipped > 0 { lines.append(CountLine(title: "Skipped (unusable or inaccurate)", value: line.skipped.formatted())) }
-        return lines
     }
 }

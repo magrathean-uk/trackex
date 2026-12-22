@@ -8,7 +8,11 @@ targets=()
 filter=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --filter) [ $# -ge 2 ] || fail "--filter needs a pattern"; filter="$2"; shift 2 ;;
+    --filter)
+      [ $# -ge 2 ] && [ -n "$2" ] || fail "--filter needs a nonempty pattern"
+      [ -z "$filter" ] || fail "use --filter only once"
+      filter="$2"
+      shift 2 ;;
     -*) fail "unknown option $1" ;;
     *) targets+=("$1"); shift ;;
   esac
@@ -34,4 +38,14 @@ products="$BUILD_DIR/spm/out/Products"
 if [ -d "$products" ]; then
   find "$products" -path '*.xctest/Contents/Resources/*.bundle' -prune -exec rm -rf {} +
 fi
-swift "${args[@]}"
+# SwiftPM can exit zero when a filter matched nothing. Keep output live and
+# preserve Swift's failure status through pipefail.
+if [ -n "$filter" ] || [ ${#targets[@]} -gt 0 ]; then
+  log="$(mktemp "$BUILD_DIR/selection.XXXXXX")"
+  trap 'rm "$log"' EXIT
+  swift "${args[@]}" 2>&1 | tee "$log"
+  # Swift Testing includes skipped cases in the run total. Require a completed case.
+  grep -v "Test run with " "$log" | grep -E 'Test .* passed after |Executed [1-9][0-9]* tests?,' >/dev/null || fail "no tests executed"
+else
+  swift "${args[@]}"
+fi

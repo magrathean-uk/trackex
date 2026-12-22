@@ -65,6 +65,21 @@ import TrackexCore
         #expect(throttle.retryAfterFailure(seq: nil, now: start) == nil, "not a batch")
     }
 
+    /// What the retry sends when its timer fires: batch 4 failed and is due, batch 5 went out meanwhile and is
+    /// still inside its own window, so the retry leaves it and asks for another at the end of that window.
+    @Test func theRetrySendsOnlyTheBatchesWhoseWindowHasEnded() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4], unacknowledged: [4], now: start)
+        let delay = throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10))
+        #expect(delay == 50)
+        throttle.noteSent([5], unacknowledged: [4, 5], now: start.addingTimeInterval(30))
+        let fires = start.addingTimeInterval(60)
+        throttle.retryRan()
+        let four = WatchBatch(installID: id, seq: 4, points: []), five = WatchBatch(installID: id, seq: 5, points: [])
+        #expect(throttle.resendable([four, five], ackDeleted: false, now: fires).map(\.seq) == [4])
+        #expect(throttle.retryAfterFailure(seq: 5, now: fires) == 30, "batch 5 is retried when its window ends")
+    }
+
     /// Issue 50: the phone shows Armed, the watch's Stopped context is refused by WatchConnectivity, and the next
     /// phone context's ack is caught up. The refused context is still due then; once accepted, an unchanged context
     /// follows the usual rules again.

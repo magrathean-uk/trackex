@@ -25,7 +25,8 @@ struct ImportReportLine: Identifiable, Equatable {
 @MainActor
 @Observable
 final class ImportModel {
-    private(set) var report: [ImportReportLine] = []
+    /// Newest first, and bounded (`ImportReportWindow`): the screen never holds more than its window of results.
+    var report: [ImportReportLine] = []
     /// One line per failure of the latest action; a later file never clears an earlier file's error.
     private(set) var errors: [String] = []
     private(set) var healthAsked: Bool
@@ -77,8 +78,9 @@ final class ImportModel {
     var undoCount = 0
     /// Whether imports may run (DEC-055); read when the screen opens and after every gate answer.
     var zoneState: ZoneImportGate.State = .restoring
-    /// What the latest undo did, or why it waited.
-    var undoNote: String?
+    /// Which runs are being undone now, and why an undo of one run failed or waited (#309). Held per run, so a
+    /// note never shows on another run and a second tap cannot start a competing undo.
+    var undoGuard = ImportUndoGuard()
 
     private var healthTracker = HealthProgressTracker()
     /// The Health run on screen when Cancel was tapped; 0 when none had started (first-time setup).
@@ -110,14 +112,15 @@ final class ImportModel {
         // A cancelled run gets its report line here, whatever started it; the screen's own runs that
         // were not cancelled are reported by `importHealth`.
         if case let .imported(r) = update.outcome, r.cancelled {
-            report.insert(healthLine(r), at: 0)
+            addReport(healthLine(r))
         }
     }
 
     /// Keeps the screen awake while the screen's own import runs, because a locked phone suspends it.
     private func updateIdleTimer() {
-        UIApplication.shared.isIdleTimerDisabled = healthManual || fileRunning || previews.healthChecking
-            || previews.fileChecking != nil
+        UIApplication.shared.isIdleTimerDisabled = ImportWakePolicy.keepsAwake(
+            healthImporting: healthManual, filesImporting: fileRunning, healthChecking: previews.healthChecking,
+            filesChecking: previews.fileChecking != nil)
     }
 
     /// Stops the Health import after its current route. What is already imported stays, and the report
@@ -236,6 +239,11 @@ final class ImportModel {
             updateIdleTimer()
         }
         await attachProgress()
+        // Cancel can be tapped while the progress hook is attached, before the coordinator has a run to stop.
+        if healthCancelTarget != nil {
+            healthNote = "Cancelled before any workout routes were read."
+            return
+        }
         let coordinator = runtime.coordinator
         let confirmation = runtime.confirmation
         let outcome = await coordinator.run(confirmed: plan) {
@@ -249,30 +257,17 @@ final class ImportModel {
             healthNote = r.routesSeen == 0 ? "Cancelled before any workout routes were read." : nil
         case let .imported(r):
             if r.routesImported > 0 {
-                report.insert(healthLine(r), at: 0)
+                addReport(healthLine(r))
                 runtime.defaults.set(true, forKey: DefaultsHealthState.workedKey)
             }
             healthNote = Self.healthNote(after: r)
         case let .deferred(r):
             healthNote = "Health is locked or already importing. It will import when the phone is unlocked."
-            if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
+            if r.routesImported > 0 { addReport(healthLine(r)) }
         case let .failed(message, r):
             errors.append("Health import failed: \(message)")
-            if r.routesImported > 0 { report.insert(healthLine(r), at: 0) }
+            if r.routesImported > 0 { addReport(healthLine(r)) }
         }
-    }
-
-    private func healthLine(_ r: HealthImportReport) -> ImportReportLine {
-        var line = ImportReportLine(
-            title: "Health", read: r.routesImported, readUnit: "routes", kept: r.stored,
-            droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
-            skipped: r.skipped)
-        if r.cancelled {
-            let total = r.routesSeen - r.routesAlreadyImported
-            line.cancelledNote = "Cancelled: \(r.routesImported) of \(total) routes were imported first. "
-                + "The rest is imported next time."
-        }
-        return line
     }
 }
 
@@ -322,6 +317,7 @@ extension ImportModel {
     /// committed under counts the owner did not see; after a failure the files after it are not started.
     private func startImport(_ plans: [GPXImportPlan], previewer: any ImportPreviewing) {
         guard !fileRunning else { return }
+        if !runtime.sampleOn { TrackexTelemetry.noteGPXImportUsed() }
         fileCancelling = false
         fileText = "Importing files"
         updateIdleTimer()
@@ -384,7 +380,7 @@ extension ImportModel {
                     line.cancelledNote = "Stopped: \(s.tracksImported) of \(s.tracks) tracks were imported first, "
                         + "before the zones or deletions changed."
                 }
-                report.insert(line, at: 0)
+                addReport(line)
             }
         } catch {
             errors.append("\(plan.fileID): \(error.localizedDescription)")

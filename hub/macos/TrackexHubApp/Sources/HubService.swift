@@ -1,16 +1,6 @@
 import Foundation
 import SystemConfiguration
 
-/// What `trackex-hub status` reports (one JSON line; unknown keys are ignored).
-struct HubStatus: Decodable {
-    let version: String
-    let hubUrl: String
-    let lan: Bool
-    let running: Bool
-    let devicesActive: Int?
-    let tlsPin: String?
-}
-
 /// One pairing invitation: the exact JSON line the phone's scanner reads, and its expiry.
 struct HubInvitation {
     let line: String

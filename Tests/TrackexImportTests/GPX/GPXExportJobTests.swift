@@ -89,4 +89,25 @@ private actor Hold {
         #expect(job.file == nil && !exists(file.url))
         #expect(!job.busy)
     }
+
+    /// A file handed in by URL is removed alone: its folder may hold other things.
+    @Test func removingAFileMadeFromAnyURLLeavesItsFolderAndNeighbours() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-tempfile-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let mine = folder.appendingPathComponent("mine.gpx"), other = folder.appendingPathComponent("other.txt")
+        try Data("x".utf8).write(to: mine)
+        try Data("y".utf8).write(to: other)
+        GPXTempFile(url: mine).remove()
+        #expect(!FileManager.default.fileExists(atPath: mine.path))
+        #expect(FileManager.default.fileExists(atPath: other.path), "the neighbour in the same folder is untouched")
+    }
+
+    @Test func aFileMadeByWriteTakesItsOwnFolderWithIt() throws {
+        let file = try #require(GPXTempFile.write(Data("x".utf8), day: day))
+        let folder = file.url.deletingLastPathComponent()
+        #expect(FileManager.default.fileExists(atPath: file.url.path))
+        file.remove()
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
 }

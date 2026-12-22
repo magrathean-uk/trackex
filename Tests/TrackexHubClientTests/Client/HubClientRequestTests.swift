@@ -216,10 +216,35 @@ struct HubClientRequestTests {
         #expect(try await client.deleteArea(circle) == 2)
         let request = try #require(stub.requests.last)
         #expect(request.path == "/v1/points/delete-area")
+        #expect(request.method == "POST", "the hub route is POST /v1/points/delete-area")
         let sent = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Double])
         let expected = try #require(JSONSerialization.jsonObject(
             with: Data(contentsOf: fixture("history/valid/delete-area--detour-circle.json"))) as? [String: Double])
         #expect(sent == expected)
+    }
+
+    /// #216: a re-sent deletion names its cutoff as the contract's `before_ms`; the plain request has no body member.
+    @Test func aResentDeletionCarriesTheCutoffAsBeforeMs() async throws {
+        let (client, stub) = try await paired { _ in .file(200, fixture("history/valid/deleted--detour-circle.json")) }
+        let cutoff = Date(timeIntervalSince1970: 1_781_434_900)
+        #expect(try await client.deleteDay(june14, before: cutoff) == 2)
+        var request = try #require(stub.requests.last)
+        #expect(request.path == "/v1/days/2026-06-14")
+        var sent = try JSONSerialization.jsonObject(with: request.body) as? NSDictionary
+        var expected = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("hub/valid/delete-day--cutoff.json"))) as? NSDictionary
+        #expect(sent == expected)
+
+        let circle = ZoneCircle(centre: Coordinate(latitude: 50, longitude: 10), radiusMetres: 500)
+        #expect(try await client.deleteArea(circle, before: cutoff) == 2)
+        request = try #require(stub.requests.last)
+        sent = try JSONSerialization.jsonObject(with: request.body) as? NSDictionary
+        expected = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: fixture("hub/valid/delete-area--cutoff.json"))) as? NSDictionary
+        #expect(sent == expected)
+
+        _ = try await client.deleteDay(june14, before: nil)
+        #expect(try #require(stub.requests.last).body.isEmpty)
     }
 
     @Test func deleteKeysSendsTheContractBodyWithoutCoordinates() async throws {
@@ -277,7 +302,9 @@ struct HubClientRequestTests {
         }
         #expect(stub.requests.last?.path == "/v1/points/delete-keys")
     }
+}
 
+extension HubClientRequestTests {
     @Test func uploadsCarryTheRunTokenOfImportPointsOnly() throws {
         func point(_ source: PointSource, run: String?) -> Point {
             Point(
@@ -296,9 +323,6 @@ struct HubClientRequestTests {
         }
     }
 
-}
-
-extension HubClientRequestTests {
     @Test func errorRepliesMapToHubErrors() async throws {
         let (client, stub) = try await paired { request in
             switch request.path {

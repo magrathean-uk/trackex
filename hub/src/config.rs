@@ -2,8 +2,8 @@
 //!
 //! Unknown keys are refused. Two shapes are accepted:
 //!
-//! - The private-network shape (G's VPS, the default): the bind address must be loopback or a
-//!   private address (the WireGuard address only), and every peer that reaches it is served.
+//! - The private-network shape (the default): the bind address must be loopback or a
+//!   private address (a VPN address, for example), and every peer that reaches it is served.
 //!
 //!   ```toml
 //!   bind = "10.8.0.1:8443"
@@ -93,6 +93,8 @@ pub enum ConfigError {
     UnreachableAdvertiseHost { host: IpAddr, bind: SocketAddr },
     /// Recovery roots must be independently named absolute paths.
     InvalidRecoveryRoots,
+    /// Port zero cannot be advertised as the pairing destination.
+    ZeroPort,
 }
 
 impl fmt::Display for ConfigError {
@@ -133,6 +135,7 @@ impl fmt::Display for ConfigError {
                 f,
                 "recovery authority, journal and deltas must be distinct, non-nested absolute paths"
             ),
+            Self::ZeroPort => write!(f, "refusing port 0: give a port from 1 to 65535"),
         }
     }
 }
@@ -155,6 +158,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if self.bind.port() == 0 {
+            return Err(ConfigError::ZeroPort);
+        }
         if self.recovery.as_ref().is_some_and(|recovery| {
             let roots = [&recovery.authority, &recovery.journal, &recovery.deltas];
             roots.iter().any(|root| !root.is_absolute())
@@ -168,7 +174,7 @@ impl Config {
         }
         let ip = self.bind.ip();
         if let Some(host) = &self.advertise_host
-            && !is_valid_host(host)
+            && (!is_valid_host(host) || host.ends_with('.'))
         {
             return Err(ConfigError::InvalidAdvertiseHost(host.clone()));
         }
@@ -252,7 +258,10 @@ fn advertised_ip(host: &str) -> Option<IpAddr> {
 /// all-interfaces listener of the same family (dual stack is not assumed, since it depends on
 /// the host's settings).
 fn listener_reaches(bind: IpAddr, host: IpAddr) -> bool {
-    if bind.is_unspecified() {
+    if host.is_unspecified() {
+        // An unspecified address is where a listener binds, not somewhere a device connects.
+        false
+    } else if bind.is_unspecified() {
         bind.is_ipv4() == host.is_ipv4()
     } else {
         bind.to_canonical() == host

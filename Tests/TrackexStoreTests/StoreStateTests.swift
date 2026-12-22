@@ -97,6 +97,23 @@ import TrackexCore
         #expect(try await store.formBatch(limit: 4, liveScanWindow: 3) == nil)
     }
 
+    /// An unbounded scan would find the live row behind the older imported ones and put it in a batch of two;
+    /// the bounded one never sees it (it lies outside the newest three rows), so the batch is the two oldest rows.
+    @Test func aLiveRowOutsideTheWindowDoesNotJumpTheQueue() async throws {
+        let store = try PhoneStore.inMemory()
+        let older = track(from: 0, count: 3, source: .gpx)
+        let live = track(from: 1000, count: 1, source: .phone)
+        let newer = track(from: 2000, count: 6, source: .gpx)
+        _ = try await store.pointSink.commit(older, origin: .gpx(routeID: "a"), endOfStream: true)
+        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.commit(newer, origin: .gpx(routeID: "b"), endOfStream: true)
+
+        let first = try #require(try await store.formBatch(limit: 2, liveScanWindow: 3))
+        #expect(try await store.batchPoints(first.id) == Array(older[0..<2]))
+        let second = try #require(try await store.formBatch(limit: 2, liveScanWindow: 3))
+        #expect(try await store.batchPoints(second.id) == [older[2]] + live)
+    }
+
     @Test func aLiveRowInsideTheWindowLeadsTheBatch() async throws {
         let store = try PhoneStore.inMemory()
         let imported = track(from: 0, count: 4, source: .gpx)

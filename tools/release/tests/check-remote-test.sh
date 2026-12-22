@@ -39,7 +39,7 @@ run_case() {
   (
     cd "$repo" || exit 99
     export PATH="$work/bin:$PATH" STUB_LOG="$work/log"
-    export STUB_VISIBILITY=PUBLIC STUB_ACTIONS=false STUB_HOOKS=0 STUB_KEYS=0 STUB_COMPARE=identical
+    export STUB_VISIBILITY=PUBLIC STUB_HOOKS=0 STUB_KEYS=0 STUB_COMPARE=identical
     for e in "${envs[@]+"${envs[@]}"}"; do export "${e?}"; done
     "$script" "$@"
   ) > "$out" 2>&1
@@ -72,7 +72,6 @@ expect_logged "--commit sha reaches compare" "compare/main...$tracked_sha"
 
 run_case "private repository fails" 1 "visibility is 'PRIVATE'" STUB_VISIBILITY=PRIVATE
 run_case "internal repository fails" 1 "visibility is 'INTERNAL'" STUB_VISIBILITY=INTERNAL
-run_case "actions enabled fails" 1 "actions enabled is 'true'" STUB_ACTIONS=true
 run_case "webhook present fails" 1 "webhook count is '1'" STUB_HOOKS=1
 run_case "deploy key present fails" 1 "deploy key count is '2'" STUB_KEYS=2
 run_case "commit ahead of main fails" 1 "compare status 'ahead'" STUB_COMPARE=ahead
@@ -80,11 +79,10 @@ run_case "diverged commit fails" 1 "compare status 'diverged'" STUB_COMPARE=dive
 run_case "commit unknown to GitHub fails despite tracking ref" 1 "not on GitHub's main: gh failed" \
   STUB_COMPARE=FAIL -- --commit "$tracked_sha"
 run_case "gh error on visibility fails" 1 "visibility: gh failed" STUB_VISIBILITY=FAIL
-run_case "gh error on actions fails" 1 "actions enabled: gh failed" STUB_ACTIONS=FAIL
 run_case "gh error on hooks fails" 1 "webhook count: gh failed" STUB_HOOKS=FAIL
 run_case "gh error on keys fails" 1 "deploy key count: gh failed" STUB_KEYS=FAIL
-run_case "every failure is reported" 1 "5 check(s) failed" \
-  STUB_VISIBILITY=PRIVATE STUB_ACTIONS=true STUB_HOOKS=1 STUB_KEYS=1 STUB_COMPARE=ahead
+run_case "every failure is reported" 1 "4 check(s) failed" \
+  STUB_VISIBILITY=PRIVATE STUB_HOOKS=1 STUB_KEYS=1 STUB_COMPARE=ahead
 original="$(git -C "$repo" remote get-url origin)"
 for rejected in "unrecognised-origin" "$original/unrecognised-origin"; do
   git -C "$repo" remote set-url origin "$rejected"

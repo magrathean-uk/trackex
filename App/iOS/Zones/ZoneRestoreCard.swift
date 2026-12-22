@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-/// Shown on Home and in onboarding while a fresh install waits for its zones (DEC-062): tracking, the watch zone
+/// Shown in Settings > Tracking while a fresh install waits for its zones (DEC-062): tracking, the watch zone
 /// list and imports wait until the zone backup arrives from iCloud Keychain or the owner chooses: "Start without
 /// zones", "No zones to restore", or "Done adding zones" once at least one zone exists. Saving a zone alone does
 /// not settle (N22 fix 3). Every choice is kept.
@@ -15,25 +15,24 @@ struct ZoneRestoreCard: View {
     let doneAdding: () -> Void
     @State private var zoneCount = 0
 
+    /// One list row: the words, then the choices as bordered system buttons, each its own target.
     var body: some View {
-        MagraCard {
-            VStack(alignment: .leading, spacing: MagraSpace.m) {
-                Text(ZoneRestoreText.title)
-                    .font(MagraType.cardTitle)
-                    .foregroundStyle(MagraColor.text)
-                Text(ZoneRestoreText.detail)
-                    .font(MagraType.body)
-                    .foregroundStyle(MagraColor.text2)
-                    .fixedSize(horizontal: false, vertical: true)
-                action(ZoneRestoreText.addZones, id: "zones.restoring.add", addZones)
-                if zoneCount > 0 {
-                    action(ZoneRestoreText.doneAddingZones, id: "zones.restoring.done", doneAdding)
-                }
-                // "No zones to restore" is not offered beside it: both go on at once and adopt zones that arrive
-                // later, so the card offers that choice once.
-                action(ZoneRestoreText.startWithoutZones, id: "zones.restoring.start") { choose(true) }
+        VStack(alignment: .leading, spacing: MagraSpace.m) {
+            Text(ZoneRestoreText.title)
+                .font(MagraType.cardTitle)
+                .foregroundStyle(MagraColor.text)
+            Text(ZoneRestoreText.detail)
+                .foregroundStyle(MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+            action(ZoneRestoreText.addZones, id: "zones.restoring.add", addZones)
+            if zoneCount > 0 {
+                action(ZoneRestoreText.doneAddingZones, id: "zones.restoring.done", doneAdding)
             }
+            // "No zones to restore" is not offered beside it: both go on at once and adopt zones that arrive
+            // later, so the card offers that choice once.
+            action(ZoneRestoreText.startWithoutZones, id: "zones.restoring.start") { choose(true) }
         }
+        .padding(.vertical, MagraSpace.xs)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("zones.restoring")
         .task {
@@ -42,8 +41,8 @@ struct ZoneRestoreCard: View {
     }
 
     private func action(_ title: String, id: String, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { Text(title).frame(maxWidth: .infinity) }
-            .buttonStyle(MagraSecondaryButtonStyle())
+        Button(title, action: run)
+            .trackexSecondaryAction(fullWidth: true)
             .accessibilityIdentifier(id)
     }
 }

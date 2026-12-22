@@ -49,7 +49,27 @@ pub(crate) async fn read_body(
                 "request body did not arrive in time",
             )
         })?
-        .map_err(|_| read_failed())
+        .map_err(|e| {
+            if exceeded_limit(&e) {
+                read_failed()
+            } else {
+                // A dropped connection or a malformed chunk is not a size refusal, and the phone
+                // should retry it rather than treat the body as permanently too large.
+                ApiError::invalid_body("the request body could not be read")
+            }
+        })
+}
+
+/// Whether a body read failed because it went past the limit, as opposed to the stream failing.
+pub(crate) fn exceeded_limit(error: &axum::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(e) = source {
+        if e.to_string() == "length limit exceeded" {
+            return true;
+        }
+        source = e.source();
+    }
+    false
 }
 
 async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Response, ApiError> {
@@ -190,7 +210,10 @@ impl ApiState {
             // A cheap look first: a hub that has rewritten (or created) its file takes no lock.
             let pending = tokio::task::spawn_blocking(move || {
                 open_reader(&database)
-                    .and_then(|conn| Ok(crate::store::scrub_pending(&conn)?))
+                    .and_then(|conn| {
+                        crate::store::resume_wal_cleanup(&conn);
+                        Ok(crate::store::scrub_pending(&conn)?)
+                    })
                     .unwrap_or(true)
             })
             .await
@@ -466,12 +489,26 @@ struct Detail<'a> {
     message: &'a str,
 }
 
+/// Longest message the error schema allows, in characters.
+const MAX_MESSAGE_CHARS: usize = 1024;
+
+/// `message` cut to the schema's limit (ending in `...` when cut), so the phone always gets the
+/// envelope and its code.
+fn bounded_message(message: &str) -> std::borrow::Cow<'_, str> {
+    if message.chars().nth(MAX_MESSAGE_CHARS).is_none() {
+        return message.into();
+    }
+    let mut cut: String = message.chars().take(MAX_MESSAGE_CHARS - 3).collect();
+    cut.push_str("...");
+    cut.into()
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let body = Envelope {
             error: Detail {
                 code: self.code,
-                message: &self.message,
+                message: &bounded_message(&self.message),
             },
         };
         let mut response = (self.status, Json(body)).into_response();
@@ -588,6 +625,60 @@ async fn log_request(request: Request, next: Next) -> Response {
     response
 }
 
+/// Response header carrying [`StoreMark`]: `<instance>.<deletions>`.
+pub const STORE_MARK_HEADER: &str = "trackex-store-mark";
+
+/// Whether a reply to this request carries the store mark: the history reads and the deletes, the replies a
+/// phone judges its confirmed deletions by (issue #216).
+fn carries_store_mark(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::GET => {
+            path == "/v1/days"
+                || path == "/v1/tracks"
+                || (path.starts_with("/v1/days/") && !path[9..].contains('/'))
+        }
+        Method::DELETE => path.starts_with("/v1/days/"),
+        Method::POST => path == "/v1/points/delete-area",
+        _ => false,
+    }
+}
+
+/// Middleware (a hub without managed recovery): adds `Trackex-Store-Mark: <instance>.<deletions>` to a
+/// successful or 304 history read and to a successful delete. The mark is the `store_mark` row, which a
+/// restart keeps and an older copy of the database lacks or holds a lower count in. A failed read leaves the
+/// header out, which a phone treats as an older hub. One indexed single-row read; no write.
+async fn add_store_mark(State(state): State<ApiState>, request: Request, next: Next) -> Response {
+    let wanted = carries_store_mark(request.method(), request.uri().path());
+    let mut response = next.run(request).await;
+    if !wanted || !(response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED)
+    {
+        return response;
+    }
+    let mark = state
+        .with_reader(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT instance, deletions FROM store_mark WHERE singleton = 1",
+                    [],
+                    |row| {
+                        Ok(format!(
+                            "{}.{}",
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?
+                        ))
+                    },
+                )
+                .ok())
+        })
+        .await;
+    if let Ok(Some(mark)) = mark
+        && let Ok(value) = header::HeaderValue::from_str(&mark)
+    {
+        response.headers_mut().insert(STORE_MARK_HEADER, value);
+    }
+    response
+}
+
 async fn not_found() -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "not_found", "unknown route")
 }
@@ -634,7 +725,12 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
     let routes = if include_recovery_status {
         routes
     } else {
-        routes.layer(middleware::from_fn(limit_legacy_mutation_body))
+        routes
+            .layer(middleware::from_fn(limit_legacy_mutation_body))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                add_store_mark,
+            ))
     };
     routes
         .layer(middleware::from_fn_with_state(
@@ -754,6 +850,23 @@ pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review residual: an error message over the schema's 1,024 characters is cut, not dropped.
+    #[tokio::test]
+    async fn error_messages_are_cut_to_the_schema_limit() {
+        let long = "\u{e9}".repeat(5000);
+        let response = ApiError::invalid_body(long).into_response();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let message = value["error"]["message"].as_str().unwrap();
+        assert_eq!(message.chars().count(), 1024);
+        assert!(message.ends_with("..."));
+        assert_eq!(value["error"]["code"], "invalid_body");
+        let exact = "a".repeat(1024);
+        assert_eq!(bounded_message(&exact), exact);
+    }
 
     /// Issue #271: the one-off rewrite runs on its own connection, so a store request does not
     /// wait for it, here while another writer holds the rewrite back; once that writer lets go

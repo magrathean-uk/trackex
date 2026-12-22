@@ -218,7 +218,11 @@ actor ZoneExitMonitor {
         if let continuation { continuation.resume(throwing: failure ?? CancellationError()) }
     }
 
+    /// Condition events the monitor has finished with, ignored ones included (for tests to wait on).
+    private(set) var eventsHandled = 0
+
     private func handle(_ event: ZoneConditionEvent) {
+        defer { eventsHandled += 1 }
         guard let token = owners[event.identifier], var wait = waits[token], !wait.retired else { return }
         switch event.state {
         case .unknown:

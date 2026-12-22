@@ -102,15 +102,18 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 }
 
-private final class FakeZones: ZoneStoring, @unchecked Sendable {
+final class FakeZones: ZoneStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [Zone]
     private(set) var removed: [UUID] = []
+    /// While true a save throws, as a failed write does.
+    var failSaves = false
 
     init(_ zones: [Zone] = []) { stored = zones }
 
     func zones() async throws -> [Zone] { lock.withLock { stored } }
     func save(_ zone: Zone) async throws {
+        if failSaves { throw HubError.unreachable }
         lock.withLock {
             stored.removeAll { $0.id == zone.id }
             stored.append(zone)
@@ -162,7 +165,7 @@ private final class HeldZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
-private struct NoDeletions: DeletionCoordinator {
+struct NoDeletions: DeletionCoordinator {
     func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
     func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
     func updates(for id: DeletionID) -> AsyncStream<DeletionState> { AsyncStream { $0.finish() } }
@@ -269,17 +272,21 @@ private struct NoDeletions: DeletionCoordinator {
         #expect(model.offer?.id == saved.id && model.offer?.outcome == .offered)
     }
 
-    @Test func aZoneIsRemovedOnlyAfterConfirming() async {
+    /// The production path (#64): the dialog is shown for `pendingDelete`; Cancel and a dismissal clear it through
+    /// `cancelDelete`, and Delete Zone hands the zone the dialog was shown for to `delete(_:)`, after the dismissal
+    /// has already cleared `pendingDelete`.
+    @Test func aZoneIsRemovedOnlyAfterConfirming() async throws {
         let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
         let store = FakeZones([zone])
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.askDelete(zone)
         #expect(model.pendingDelete == zone && store.removed.isEmpty)
         model.cancelDelete()
-        await model.confirmDelete()
-        #expect(store.removed.isEmpty)
+        #expect(model.pendingDelete == nil && store.removed.isEmpty, "Cancel removes nothing")
         model.askDelete(zone)
-        await model.confirmDelete()
+        let shown = try #require(model.pendingDelete)
+        model.cancelDelete()
+        await model.delete(shown)
         #expect(store.removed == [zone.id] && model.pendingDelete == nil)
     }
 }

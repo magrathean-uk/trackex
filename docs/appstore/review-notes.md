@@ -5,7 +5,7 @@ Paste the section below into App Store Connect, App Review Information, Notes. S
 ## Notes for the reviewer
 
 ```text
-Trackex records the owner's location history and shows it as an all-time map. History is stored on a small server the user installs and runs themselves (the Trackex hub); the app has no accounts and sends nothing to us. You do not need a hub to review the app.
+Trackex records the owner's location history and shows it as an all-time map. History is stored on a small server the user installs and runs themselves (the Trackex hub); the app has no accounts. It sends only anonymous usage counts and crash reports to our own server, and no location or history. You do not need a hub to review the app.
 
 To review without a hub (recommended):
 1. Install and open the app on a fresh device. The first page is "Welcome to Trackex".
@@ -27,7 +27,7 @@ Completing setup needs a running hub; the steps stop at the hub setup page witho
 Apple Watch: the watch app records when the iPhone is left behind and passes its points to the iPhone. It needs the paired iPhone app. While tracking is armed, the watch keeps a low-accuracy background location session open (100 m accuracy, no workout session) so that it notices when the iPhone is left behind and can take over recording at once; it records full-accuracy points only then. watchOS therefore shows its own indicator for an app using location in the background (the Trackex icon at the top of the watch face) while tracking is armed, and the session ends when tracking is stopped. This is the app's core purpose (guideline 2.5.4), not a hidden use of location.
 
 Encryption: the app uses only HTTPS through Apple's networking (ITSAppUsesNonExemptEncryption is false).
-Privacy: no data is collected by the developer; location and Health data go only to the user's own hub. Privacy policy: https://magrathean.uk/solutions/trackex/app/privacy/
+Privacy: the developer collects only anonymous usage counts and crash reports from the iPhone app, always on, not linked to the user and not used for tracking; location and Health data go only to the user's own hub. Privacy policy: https://magrathean.uk/solutions/trackex/app/privacy/
 ```
 
 ## Guidelines this answers

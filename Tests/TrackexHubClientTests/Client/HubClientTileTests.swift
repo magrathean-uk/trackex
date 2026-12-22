@@ -63,6 +63,21 @@ struct HubClientTileTests {
         await #expect(throws: HubError.malformedReply) { try await client.tile(key, ifNoneMatch: nil) }
     }
 
+    /// No `Content-Length`, so only the streaming limit can stop it: the early length check never sees a number.
+    @Test func aBodyOfUnannouncedLengthIsStoppedAtTheLimitAsItArrives() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { request in
+            var response = StubResponse(status: 200, body: Data(repeating: 7, count: request.path == "/big" ? 20_000 : 500))
+            response.announcesLength = false
+            return response
+        }
+        let transport = HubTransport(tlsPin: certificate.pin, requestTimeout: 5)
+        func request(_ path: String) -> URLRequest { URLRequest(url: stub.url.appendingPathComponent(path)) }
+        let small = try await transport.send(request("small"), maxBodyBytes: 1_000)
+        #expect(small.body.count == 500)
+        await #expect(throws: HubError.malformedReply) { try await transport.send(request("big"), maxBodyBytes: 1_000) }
+    }
+
     @Test func aBodyCollectorKeepsAtMostItsLimit() throws {
         #expect(throws: HubError.malformedReply) { try BodyCollector(limit: 3, expected: 4) }
         var collector = try BodyCollector(limit: 3, expected: -1)

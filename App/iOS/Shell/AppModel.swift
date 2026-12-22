@@ -39,6 +39,11 @@ final class AppModel {
     var settingsPagePending: SettingsPage?
     /// The engine's healthy zone sleep, followed through its activity; the tracking card reads it.
     var zoneSleeping = false
+    /// What the engine has actually delivered since it started: fixes, saved points and a restart's progress.
+    /// Settings shows its live state, so "Recording" needs a saved point (#286).
+    var trackingEvidence = TrackingEvidence()
+    /// The last Send Again in Upload details: idle, in progress, or its one result.
+    var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     /// Looks at the hub's reach again when the notice would first show, if nothing changes before.
     @ObservationIgnored private var reachCheck: Task<Void, Never>?
@@ -92,7 +97,20 @@ final class AppModel {
         let engineActivity = services.engine.onActivity
         services.engine.onActivity = { [weak self] activity in
             engineActivity?(activity)
-            self?.refreshRuntimeStop()
+            guard let self else { return }
+            if !self.services.engine.isRunning { self.trackingEvidence.engineStopped(at: .now) }
+            self.refreshRuntimeStop()
+        }
+        // Fixes and saved points are the evidence the tracking card's live state stands on.
+        let usableFix = services.engine.onUsableFix
+        services.engine.onUsableFix = { [weak self] in
+            usableFix?()
+            self?.trackingEvidence.usableFix(at: .now)
+        }
+        let recorded = services.engine.onRecorded
+        services.engine.onRecorded = { [weak self] fix, current in
+            recorded?(fix, current)
+            if current { self?.trackingEvidence.pointSaved(at: .now) }
         }
         refreshRuntimeStop()
     }
@@ -224,48 +242,19 @@ final class AppModel {
 
     /// "Send again": the held back point batches go back to the outbox once and are flushed; one the
     /// hub refuses again is held back again. Held back deletions stay held.
+    /// One tap gives one visible result: in progress, then what happened (`SendAgainState`). A second tap while
+    /// one runs is ignored. Requeueing is not the hub's acceptance; only the queue afterwards says that.
     func sendHeldBackAgain() async {
-        _ = try? await services.outbox.sendQuarantinedAgain()
+        guard !sendAgain.isSending else { return }
+        sendAgain = .sending
+        let moved = try? await services.outbox.sendQuarantinedAgain()
+        let after = try? await services.outbox.status()
+        sendAgain = .finished(SendAgainState.result(moved: moved, after: after))
     }
 
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }
 
-    /// Redeems the invitation; nil on success, else the message to show. Waits for a bearer refresh in
-    /// flight, so its reply cannot replace the new pairing.
-    func pair(_ invitation: HubInvitation) async -> String? {
-        await pairFailure(invitation).map(Self.message(for:))
-    }
-
-    /// `pair(_:)` with the error itself (nil on success), for a page that words some failures on its own.
-    func pairFailure(_ invitation: HubInvitation) async -> (any Error)? {
-        changingPairing = true
-        defer { changingPairing = false }
-        await rotation?.value
-        do {
-            _ = try await services.hub.pair(invitation, deviceName: UIDevice.current.name)
-        } catch {
-            return error
-        }
-        await didPair()
-        return nil
-    }
-
-    /// "Retry save" after `HubPairingNotSaved`: stores the pairing the hub already granted, whatever the
-    /// invitation's expiry, since the grant no longer needs it. Nil on success, else the error.
-    func retryPairingSave() async -> (any Error)? {
-        changingPairing = true
-        defer { changingPairing = false }
-        await rotation?.value
-        do {
-            _ = try await services.hub.retryUnsavedPairing()
-        } catch {
-            return error
-        }
-        await didPair()
-        return nil
-    }
-
-    private func didPair() async {
+    func didPair() async {
         guard !resetting else { return }
         BearerRotation(defaults: .standard).notePaired(at: Date())
         router.clearCertificateChanged()
@@ -273,28 +262,6 @@ final class AppModel {
         guard !resetting else { return }
         Task { await resumeUploads() }
         ImportFeature.hubPaired(environment)
-    }
-
-    /// "Pair again": removes the pairing from this phone only, without contacting the hub. The app stays
-    /// on the map with `router.pairingLoss == .notPaired`. Nil on success, else the message to show.
-    func forgetPairing() async -> String? {
-        changingPairing = true
-        defer { changingPairing = false }
-        await rotation?.value
-        do {
-            let source: String = if case .rePairRequired? = router.connection { "re_pair_required" } else { "settings" }
-            try await services.hub.forgetPairing(source: source)
-        } catch {
-            return "The pairing could not be removed from this iPhone. Try again."
-        }
-        BearerRotation(defaults: .standard).forget()
-        router.clearCertificateChanged()
-        await router.refresh()
-        return nil
-    }
-
-    static func message(for error: any Error) -> String {
-        PairingMessage.text(for: error)
     }
 
     // MARK: Diagnostics

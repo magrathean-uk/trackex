@@ -75,69 +75,57 @@ struct WatchStatusScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
+        // The minute tick lets a silent tracking watch turn into a last known one while the page stays open.
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            List {
                 if let status {
-                    readings(status)
-                    if let line = status.staleLine() {
+                    readings(status, now: timeline.date)
+                    if let line = status.staleLine(now: timeline.date) {
                         notice(line, symbol: "clock.badge.exclamationmark", tint: MagraColor.warning)
                     }
                     if status.needsReArm {
                         notice(WatchPhoneStatus.needsReArmLine, symbol: status.glyph, tint: MagraColor.danger)
                     }
                 } else {
-                    MagraCard {
-                        Text(WatchPhoneStatus.noContact)
-                            .font(MagraType.body)
-                            .foregroundStyle(MagraColor.text2)
-                    }
+                    Text(WatchPhoneStatus.noContact)
+                        .foregroundStyle(MagraColor.text2)
                 }
             }
-            .magraTabPage()
         }
-        .background(MagraColor.ground)
         .navigationTitle("Watch")
-        .toolbarBackground(MagraColor.ground, for: .navigationBar)
         .task { await reload() }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             Task { @MainActor in await reload() }
         }
+        // A committed batch moves the acknowledged sequence without a new watch context.
+        .onReceive(NotificationCenter.default.publisher(for: PhoneWatchReceiver.didAcknowledge)) { _ in
+            Task { @MainActor in await reload() }
+        }
     }
 
-    private func readings(_ status: WatchPhoneStatus) -> some View {
-        VStack(alignment: .leading, spacing: MagraSpace.s) {
-            // No "Watch" header under the screen's own "Watch" title.
-            SettingsSection("") {
-                StatusValueRow(title: "State", value: status.stateText())
-                SettingsDivider()
-                StatusValueRow(title: WatchPhoneStatus.reportTitle, value: status.reportText())
-                SettingsDivider()
-                StatusValueRow(title: WatchPhoneStatus.heardTitle, value: status.heardText())
-                SettingsDivider()
-                StatusValueRow(title: WatchPhoneStatus.batchesTitle, value: status.batchesText)
+    private func readings(_ status: WatchPhoneStatus, now: Date) -> some View {
+        // No "Watch" header under the screen's own "Watch" title.
+        Section {
+            StatusValueRow(title: "State", value: status.stateText(now: now))
+            StatusValueRow(title: WatchPhoneStatus.reportTitle, value: status.reportText())
+            StatusValueRow(title: WatchPhoneStatus.heardTitle, value: status.heardText())
+            StatusValueRow(title: WatchPhoneStatus.batchesTitle, value: status.batchesText)
+        } footer: {
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                Text(WatchPhoneStatus.batchesNote)
+                // A5: the page always says what the watch does and why its icon shows on the watch face while armed.
+                Text(WatchPhoneStatus.about)
             }
-            Text(WatchPhoneStatus.batchesNote)
-                .font(MagraType.footnote)
-                .foregroundStyle(MagraColor.text2)
-                .fixedSize(horizontal: false, vertical: true)
-            // A5: the page always says what the watch does and why its icon shows on the watch face while armed.
-            Text(WatchPhoneStatus.about)
-                .font(MagraType.footnote)
-                .foregroundStyle(MagraColor.text2)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private func notice(_ text: String, symbol: String, tint: Color) -> some View {
-        MagraCard {
-            Label {
-                Text(text)
-                    .font(MagraType.body)
-                    .foregroundStyle(MagraColor.text)
-                    .fixedSize(horizontal: false, vertical: true)
-            } icon: {
-                Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
-            }
+        Label {
+            Text(text)
+                .foregroundStyle(MagraColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
         }
     }
 

@@ -12,6 +12,16 @@ import TrackexImport
 struct OnboardingReadiness: Equatable, Sendable {
     enum StageID: Int, CaseIterable, Sendable {
         case history, health, outbox, tiles
+
+        /// The step as the failure and long-wait words name it.
+        var kind: SetupStageKind {
+            switch self {
+            case .history: .history
+            case .health: .health
+            case .outbox: .outbox
+            case .tiles: .tiles
+            }
+        }
     }
 
     enum StageState: Equatable, Sendable {
@@ -324,17 +334,21 @@ final class OnboardingReadinessRunner {
         return true
     }
 
+    /// Done only when the queue read afterwards is genuinely empty: an unreadable queue and one holding refused
+    /// points each fail with their own cause, so neither reads as "nothing was waiting".
     private func drain() async throws -> Bool {
+        let before = OutboxReadiness(source.outboxStatus)
         let waiting = Self.waitingPoints(source.outboxStatus)
         outboxTotal = waiting > 0 ? waiting : nil
         await source.drainOutbox()
         try Task.checkCancellation()
-        let status = source.outboxStatus
-        if Self.waitingPoints(status) > 0 || (status?.queuedOperations ?? 0) > 0 {
-            readiness.fail(.outbox, cause: "The hub did not take them yet")
+        let after = OutboxReadiness(await source.readOutboxStatus())
+        if let cause = after.failureCause {
+            readiness.fail(.outbox, cause: cause)
             return false
         }
-        readiness.finish(.outbox, note: waiting > 0 ? "\(waiting) points sent" : "Nothing was waiting")
+        let note = waiting > 0 ? "\(waiting) points sent" : (before == .unknown ? "Queue is empty" : "Nothing was waiting")
+        readiness.finish(.outbox, note: note)
         return true
     }
 

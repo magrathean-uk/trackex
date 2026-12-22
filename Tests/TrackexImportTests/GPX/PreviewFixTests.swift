@@ -310,3 +310,26 @@ final class HeldPreviewer: ImportPreviewing, @unchecked Sendable {
 @MainActor final class MessageBox {
     var messages: [String] = []
 }
+
+@MainActor @Suite struct CancelFilesTests {
+    /// Cancel on a read in progress says so at once, before the read in hand has finished, and ends with `cancelled`.
+    @Test func cancelWhileReadingShowsStoppingAndFinishesCancelled() async throws {
+        let store = try PhoneStore.inMemory()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-cancel-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("a.gpx")
+        try syntheticGPX([(march1, 8)]).write(to: file)
+
+        let previews = ImportPreviews()
+        var outcome: Bool?
+        previews.startFiles([file], sink: store.pointSink, previewer: store.pointSink, failed: { _ in },
+                            finished: { outcome = $0 })
+        #expect(previews.fileChecking == "Checking files")
+        _ = previews.cancelFiles()
+        #expect(previews.fileChecking == "Stopping", "Cancel is acknowledged before the read finishes")
+        for _ in 0..<1000 where outcome == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(outcome == true)
+        #expect(previews.fileChecking == nil && previews.files.isEmpty)
+    }
+}

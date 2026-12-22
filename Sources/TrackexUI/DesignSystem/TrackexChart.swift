@@ -24,12 +24,6 @@ public enum TrackexChart {
 
     public static var gridColor: Color { TrackexInk.grid }
 
-    /// The plot rectangle behind the marks.
-    ///
-    /// `.primary`-derived so light mode is correct. A `Color.white.opacity(…)` plot fill is a
-    /// light-mode bug — white on white — that survives only where the lint cannot see it.
-    public static var plotFill: Color { .primary.opacity(TrackexOpacity.subtle) }
-
     /// A background band annotating a plot region — heater segments, confidence intervals.
     ///
     /// Bands are washes, not data. This is the one place a hue is legally drawn below full alpha;
@@ -47,75 +41,4 @@ public enum TrackexChart {
     /// The reference rule behind a trend — the 100% line, the target, the prior-period baseline.
     /// An annotation, not a series: heavier than the grid, lighter than any data mark.
     public static var referenceRuleColor: Color { .secondary.opacity(TrackexOpacity.reference) }
-}
-
-/// A legend entry.
-///
-/// Three channels, not two. The one-off this replaces encoded a colour swatch and a dash pattern;
-/// it could not explain a hollow mark, and hollow-versus-filled is how charts encode
-/// subordination now that alpha is banned for data. A legend that shows only a colour cannot
-/// describe the thing it is a legend for.
-public struct TrackexChartLegendChip: View {
-    public enum Symbol {
-        /// A series drawn at full strength.
-        case filled
-        /// A series the chart is showing but not trusting: excluded, degraded or
-        /// estimated. Full alpha with an open centre, so it survives greyscale.
-        case hollow
-    }
-
-    public let role: TrackexSeriesRole
-    public let text: String
-    public var symbol: Symbol = .filled
-    public var dashed: Bool = false
-
-    public init(role: TrackexSeriesRole, text: String, symbol: Symbol = .filled, dashed: Bool = false) {
-        self.role = role
-        self.text = text
-        self.symbol = symbol
-        self.dashed = dashed
-    }
-
-    private var swatchWidth: CGFloat { dashed ? 14 : 10 }
-
-    public var body: some View {
-        HStack(spacing: MagraSpace.xs) {
-            swatch
-                .frame(width: swatchWidth, height: 10)
-
-            Text(text)
-                .font(TrackexType.caption)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    @ViewBuilder
-    private var swatch: some View {
-        switch symbol {
-        case .filled:
-            if dashed {
-                dashedRule
-            } else {
-                Circle().fill(role.color)
-            }
-        case .hollow:
-            // Full alpha, open centre: the distinction survives greyscale and low vision, which an
-            // alpha-faded swatch does not.
-            Circle().strokeBorder(role.color, lineWidth: 1.5)
-        }
-    }
-
-    private var dashedRule: some View {
-        Rectangle()
-            .fill(role.color)
-            .frame(height: 1.5)
-            .mask(
-                HStack(spacing: 2) {
-                    ForEach(0 ..< 3, id: \.self) { _ in
-                        Rectangle()
-                    }
-                }
-            )
-    }
 }

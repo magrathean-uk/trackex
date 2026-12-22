@@ -2,12 +2,22 @@ import Foundation
 import Observation
 import TrackexCore
 
-/// A GPX file written to its own temporary directory, removed by `remove()`.
+/// A GPX file removed by `remove()`. One made by `write(_:day:)` sits in a temporary directory of its own, which
+/// goes with it; one made from any other URL is removed alone, never its folder.
 public struct GPXTempFile: Identifiable, Sendable {
     public let id = UUID()
     public let url: URL
+    private let ownsFolder: Bool
 
-    public init(url: URL) { self.url = url }
+    public init(url: URL) {
+        self.url = url
+        ownsFolder = false
+    }
+
+    private init(ownedFolderFile url: URL) {
+        self.url = url
+        ownsFolder = true
+    }
 
     /// The day's GPX bytes, built off the calling actor; nil when there is nothing to export.
     public static func bytes(
@@ -21,11 +31,11 @@ public struct GPXTempFile: Identifiable, Sendable {
     /// `data` written to its own temporary directory; nil when the write fails.
     public static func write(_ data: Data, day: LocalDay) -> GPXTempFile? {
         let base = FileManager.default.temporaryDirectory
-        return (try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base)).map(GPXTempFile.init)
+        return (try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base)).map { GPXTempFile(ownedFolderFile: $0) }
     }
 
     public func remove() {
-        try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        try? FileManager.default.removeItem(at: ownsFolder ? url.deletingLastPathComponent() : url)
     }
 }
 
@@ -63,9 +73,17 @@ public final class GPXExportJob {
     /// Runs under rules that keep changing give up after this many, rather than loop.
     static let maxAttempts = 3
 
+    /// Why an export produced no file (#303): the day has nothing the rules let through, or something went wrong.
+    public enum Failure: Sendable, Equatable { case noEligibleGeometry, couldNotMake }
+
     public private(set) var busy = false
     public var file: GPXTempFile?
-    public var failed = false
+    public var failure: Failure?
+    /// Either failure; the alert's binding. Setting it false dismisses the message.
+    public var failed: Bool {
+        get { failure != nil }
+        set { if !newValue { failure = nil } }
+    }
     /// The rules revision the open file was cut by.
     @ObservationIgnored private var fileRevision: Int64?
     @ObservationIgnored private var generation = 0
@@ -97,15 +115,20 @@ public final class GPXExportJob {
     ) {
         guard allowed(), !busy else { return }
         busy = true
+        failure = nil
         generation += 1
         let mine = generation
         let maker = maker
         task = Task {
             var published: (file: GPXTempFile, revision: Int64?)?
+            var why = Failure.couldNotMake
             for _ in 0..<Self.maxAttempts {
-                guard let read = try? await rules(), generation == mine,
-                      let bytes = await maker(day, points, read.clipCircles, read.purgedAreas)
-                else { break }
+                guard let read = try? await rules(), generation == mine else { break }
+                guard let bytes = await maker(day, points, read.clipCircles, read.purgedAreas) else {
+                    // The maker gives nil only when the rules leave nothing to write.
+                    why = .noEligibleGeometry
+                    break
+                }
                 guard generation == mine else { return }
                 // From here to the end of the task nothing awaits: a rule written after this check reaches the
                 // screen as a notification and closes the share.
@@ -120,7 +143,7 @@ public final class GPXExportJob {
             }
             busy = false
             guard let published else {
-                failed = allowed()
+                failure = allowed() ? why : nil
                 return
             }
             file = published.file
@@ -145,7 +168,7 @@ public final class GPXExportJob {
     public func cancel() {
         generation += 1
         busy = false
-        failed = false
+        failure = nil
         task?.cancel()
         close()
     }

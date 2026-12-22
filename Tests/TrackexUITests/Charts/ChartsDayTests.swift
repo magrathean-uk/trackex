@@ -134,33 +134,6 @@ struct ChartsDayStatsTests {
     }
 }
 
-@Suite("Charts route projection")
-struct ChartsProjectionTests {
-    @Test("A route fits inside the rectangle and north is up")
-    func fits() throws {
-        let coordinates = ChartsFixture.steady.map(\.coordinate)
-        let size = CGSize(width: 300, height: 200)
-        let projection = try #require(DayRouteProjection(fitting: coordinates, in: size))
-        let points = coordinates.map(projection.point(for:))
-        #expect(points.allSatisfy { $0.x >= 0 && $0.x <= 300 && $0.y >= 0 && $0.y <= 200 })
-        #expect(points.first!.x < points.last!.x)
-        let north = projection.point(for: Coordinate(latitude: 51.001, longitude: 0))
-        let south = projection.point(for: Coordinate(latitude: 51, longitude: 0))
-        #expect(north.y < south.y)
-    }
-
-    @Test("A single place and an empty route do not divide by zero")
-    func degenerate() throws {
-        let one = Coordinate(latitude: 51, longitude: 0)
-        let projection = try #require(DayRouteProjection(fitting: [one], in: CGSize(width: 100, height: 100)))
-        let p = projection.point(for: one)
-        #expect(p.x.isFinite && p.y.isFinite)
-        #expect(projection.unitsPerMetre(at: one) > 0)
-        #expect(DayRouteProjection(fitting: [], in: CGSize(width: 100, height: 100)) == nil)
-        #expect(DayRouteProjection(fitting: [one], in: .zero) == nil)
-    }
-}
-
 @Suite("Charts speed chart")
 struct ChartsSpeedChartTests {
     private let metric = Locale(identifier: "en_IE")
@@ -212,6 +185,16 @@ struct ChartsSpeedChartTests {
         let model = try #require(SpeedChartModel.make(points: points, locale: metric))
         #expect(model.primaryDomain == 0...50)
         #expect(model.series[0].runs.map(\.count) == [1, 1])
+    }
+
+    @Test("A speed whose km/h and mph round to different ceilings labels each axis in its own unit")
+    func axisCeilingFollowsTheUnit() throws {
+        // 7 m/s is 25 km/h (ceiling 50) but 15.7 mph (ceiling 20): a metric ordinate under an mph label would show.
+        let points = (0...10).map { ChartsFixture.point(Double($0) * 10, east: Double($0) * 70, speed: 7) }
+        let metricChart = try #require(SpeedChartModel.make(points: points, locale: metric))
+        let milesChart = try #require(SpeedChartModel.make(points: points, locale: british))
+        #expect(metricChart.yLabels == ["0", "25", "50"])
+        #expect(milesChart.yLabels == ["0", "10", "20"])
     }
 
     @Test("The axis is labelled in the locale's unit and in clock time at the point's own offset")
@@ -269,7 +252,25 @@ struct ChartsSpeedChartTests {
         #expect(early.hasPrefix(DayFormat.clock(ChartsFixture.start, offsetMinutes: 0, locale: metric)))
     }
 
-    @Test("Inside a break between two drawn runs a scrub reads nothing; on or next to a line it reads a sample")
+    @Test("At an autumn clock change the same wall-clock time is told apart in the readout and kept as an end label")
+    func repeatedWallClockAfterTheClocksGoBack() throws {
+        // One hour after the start the clocks go back an hour: the end reads the same time on the clock as the start.
+        let points = (0...6).map { index -> Point in
+            var point = ChartsFixture.point(Double(index) * 600, east: Double(index) * 20)
+            point.utcOffsetMinutes = index < 6 ? 60 : 0
+            return point
+        }
+        let model = try #require(SpeedChartModel.make(points: points, locale: metric))
+        let first = try #require(model.xLabels.first), last = try #require(model.xLabels.last)
+        #expect(first.text == last.text, "the same wall-clock time at both ends")
+        #expect(model.xLabels.count >= 2 && last.position > first.position, "the end label is not dropped as a repeat")
+        let readout = try #require(model.readout)
+        let early = try #require(readout(0)), late = try #require(readout(3600.0 / 3600))
+        #expect(early != late, "the two readings of one wall-clock time differ: \(early) | \(late)")
+        #expect(early.contains("UTC+1") && late.contains("UTC"), "\(early) | \(late)")
+    }
+
+    @Test("Inside a break between two drawn runs a scrub reads nothing; on a line, to its very end, it reads a sample (#305)")
     func noReadingInsideAGap() throws {
         let first = (0...10).map { ChartsFixture.point(Double($0) * 10, east: Double($0) * 10) }
         let second = (0...10).map { ChartsFixture.point(1000 + Double($0) * 10, east: 500 + Double($0) * 10) }
@@ -279,7 +280,9 @@ struct ChartsSpeedChartTests {
         #expect(readout(300.0 / 3600) == nil)
         #expect(readout(500.0 / 3600) == nil)
         #expect(readout(50.0 / 3600) != nil)
-        #expect(readout(105.0 / 3600) != nil)
+        #expect(readout(100.0 / 3600) != nil)
+        // Just past the end of a run is already the gap: no reach beyond the drawn line.
+        #expect(readout(105.0 / 3600) == nil)
         #expect(readout(1050.0 / 3600) != nil)
     }
 

@@ -1,0 +1,114 @@
+//! Recovery receipt and status parsing: the witness journal (with its input, deletion and
+//! import-undo receipts), the trusted head and the private input delta. Never panics. When the
+//! input parses as a journal, the head is taken from its last record so verification runs deep.
+//!
+//! Properties checked on top of "never panics":
+//! * parsing then serialising a record keeps its hash, and an `InputDelta` serialises stably;
+//! * a journal that verifies against the head of its last record is returned whole;
+//! * truncation never loses a committed record silently: every shorter prefix of a verified
+//!   journal is refused against the full journal's head, and is accepted against its own last
+//!   record's head exactly when that record is settled (a commit or an abort);
+//! * a byte-level truncation of the input is refused against the full head, unless the cut
+//!   removed nothing the parser needs (trailing whitespace).
+
+use hub::api::ingest::InputDelta;
+use hub::recovery::{Held, Journal, Record, TrustedHead, record_hash, verify_journal};
+
+const ZERO: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Longest journal whose prefixes are all re-verified (the check is quadratic).
+const MAX_PREFIX_CHECK: usize = 64;
+
+pub fn head_of(last: &Record) -> TrustedHead {
+    let hash = record_hash(last);
+    TrustedHead {
+        identity: last.identity.clone(),
+        generation: last.generation,
+        revision: last.revision,
+        committed_hash: hash.clone(),
+        journal_tip: hash,
+    }
+}
+
+fn encode(records: &[Record]) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "version": 1, "records": records })).unwrap()
+}
+
+/// Truncation properties of a journal that verifies against the head of its last record.
+pub fn check_prefixes(records: &[Record], full_head: &TrustedHead) {
+    if records.len() > MAX_PREFIX_CHECK {
+        return;
+    }
+    for k in 1..records.len() {
+        let bytes = encode(&records[..k]);
+        assert!(
+            verify_journal(Some(full_head), Some(&bytes)).is_err(),
+            "a journal cut to {k} of {} records verified against the full head",
+            records.len()
+        );
+        let own = head_of(&records[k - 1]);
+        let verdict = verify_journal(Some(&own), Some(&bytes));
+        if records[k - 1].state.is_settled() {
+            let j =
+                verdict.unwrap_or_else(|e| panic!("settled prefix of {k} records refused: {e:?}"));
+            assert_eq!(j.records.len(), k, "settled prefix lost records");
+        } else {
+            assert_eq!(
+                verdict.err(),
+                Some(Held::UnresolvedTail),
+                "a prefix ending in a prepare must be an unresolved tail"
+            );
+        }
+    }
+}
+
+pub fn recovery_journal(data: &[u8]) {
+    let _ = serde_json::from_slice::<TrustedHead>(data);
+    if let Ok(delta) = serde_json::from_slice::<InputDelta>(data) {
+        // A delta that parses must serialise again (the witness hashes and stores it), and a
+        // second pass must reproduce the first byte for byte.
+        let first = serde_json::to_vec(&delta).unwrap();
+        let again: InputDelta = serde_json::from_slice(&first).expect("delta reparse");
+        assert_eq!(serde_json::to_vec(&again).unwrap(), first);
+    }
+    let parsed = serde_json::from_slice::<Journal>(data).ok();
+    let head = match &parsed {
+        Some(j) if !j.records.is_empty() => {
+            for record in &j.records {
+                let reparsed: Record =
+                    serde_json::from_slice(&serde_json::to_vec(record).unwrap()).unwrap();
+                assert_eq!(record_hash(&reparsed), record_hash(record));
+            }
+            head_of(j.records.last().unwrap())
+        }
+        _ => TrustedHead {
+            identity: "fuzz".into(),
+            generation: 0,
+            revision: 0,
+            committed_hash: ZERO.into(),
+            journal_tip: ZERO.into(),
+        },
+    };
+    let verdict = verify_journal(Some(&head), Some(data));
+    if let (Ok(verified), Some(parsed)) = (&verdict, &parsed) {
+        assert_eq!(verified.records.len(), parsed.records.len());
+        check_prefixes(&parsed.records, &head);
+    }
+    if let Some(parsed) = parsed.filter(|j| !j.records.is_empty()) {
+        for cut in [
+            data.len() / 4,
+            data.len() / 2,
+            data.len() * 7 / 8,
+            data.len() - 1,
+        ] {
+            if let Ok(j) = verify_journal(Some(&head), Some(&data[..cut])) {
+                assert_eq!(
+                    j.records.len(),
+                    parsed.records.len(),
+                    "a byte-truncated journal ({cut} of {} bytes) verified with fewer records",
+                    data.len()
+                );
+            }
+        }
+    }
+}

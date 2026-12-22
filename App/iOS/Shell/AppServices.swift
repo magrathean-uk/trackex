@@ -76,7 +76,8 @@ struct BearerRotation {
     }
 }
 
-/// Stands in for `GlowRenderCore` until the map module ships it (M05): draws nothing.
+/// Kept on purpose: the tracking engine takes a `GlowRendering` seam, but the phone never draws from it. The map
+/// (`MapRoot`) creates `GlowRenderCore` itself, so the engine is given this renderer, which draws nothing.
 struct NoGlowRenderer: GlowRendering {
     func draw(
         _ tracks: [DayTrack], in context: CGContext, projection: some GlowProjection, clipCircles: [ZoneCircle],

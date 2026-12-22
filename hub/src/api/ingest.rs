@@ -56,12 +56,18 @@ pub async fn overland(
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<IngestOk>, ApiError> {
-    let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|_| {
-        ApiError::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "payload_too_large",
-            format!("body above {BODY_LIMIT} bytes"),
-        )
+    let bytes = axum::body::to_bytes(body, BODY_LIMIT).await.map_err(|e| {
+        if crate::api::exceeded_limit(&e) {
+            ApiError::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                format!("body above {BODY_LIMIT} bytes"),
+            )
+        } else {
+            // A dropped connection or a malformed chunk is not a size refusal, and the phone
+            // should retry it rather than treat the batch as permanently too large.
+            ApiError::invalid_body("the request body could not be read")
+        }
     })?;
     let (batch, gaps) = parse_batch_for_route(&bytes, uri.path() == WATCH_GAPS_PATH)?;
     let received = batch.len();
@@ -155,9 +161,9 @@ fn parse_batch_for_route(
     let Json(NoDuplicates) = Json::<NoDuplicates>::from_bytes(bytes)
         .map_err(|e| ApiError::invalid_body(e.body_text()))?;
     // Pass 2: the feature count, before any feature is looked at.
-    let shape =
-        Json::<Shape>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
-    match shape.0.locations {
+    let shape = Json::<Object<Shape>>::from_bytes(bytes)
+        .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    match shape.0.0.locations {
         None => return Err(ApiError::invalid_body("missing locations")),
         Some(list) if list.is_empty() => return Err(ApiError::invalid_body("empty locations")),
         Some(list) if list.len() > MAX_FEATURES => {
@@ -170,17 +176,19 @@ fn parse_batch_for_route(
         Some(_) => {}
     }
     // Pass 3: types, then the value rules.
-    let batch =
-        Json::<Batch>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    let batch = Json::<Object<Batch>>::from_bytes(bytes)
+        .map_err(|e| ApiError::invalid_body(e.body_text()))?;
     let Batch {
         locations,
         watch_privacy_gaps,
-    } = batch.0;
+    } = batch.0.0;
+    let watch_privacy_gaps: Vec<WatchPrivacyGap> =
+        watch_privacy_gaps.into_iter().map(|gap| gap.0).collect();
     let locations = locations
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
-            feature_point(f).map_err(|m| ApiError::invalid_body(format!("locations[{i}]: {m}")))
+            feature_point(f.0).map_err(|m| ApiError::invalid_body(format!("locations[{i}]: {m}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
     if accepts_gaps == watch_privacy_gaps.is_empty() || watch_privacy_gaps.len() > MAX_FEATURES {
@@ -214,11 +222,10 @@ pub fn is_deleted(
     source: Source,
 ) -> Result<bool, StoreError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT 1 FROM deleted_keys WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3",
-            params![device_id, ts_ms, source.as_str()],
-            |_| Ok(()),
-        )
+        )?
+        .query_row(params![device_id, ts_ms, source.as_str()], |_| Ok(()))
         .optional()?
         .is_some())
 }
@@ -299,11 +306,13 @@ pub(crate) fn store_batch_tx(
         } else if p.break_before
             && let Some(day) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
-            let keep: bool = conn.query_row(
-                "SELECT keep FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
-                params![p.device_id, p.ts_ms, p.source.as_str()],
-                |r| r.get(0),
-            )?;
+            let keep: bool = conn
+                .prepare_cached(
+                    "SELECT keep FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
+                )?
+                .query_row(params![p.device_id, p.ts_ms, p.source.as_str()], |r| {
+                    r.get(0)
+                })?;
             delta.flags.push(crate::recovery::UndoFlag {
                 device_id: p.device_id.clone(),
                 ts_ms: p.ts_ms,
@@ -397,17 +406,41 @@ struct Shape {
 
 #[derive(Deserialize)]
 struct Batch {
-    locations: Vec<Feature>,
+    locations: Vec<Object<Feature>>,
     #[serde(default)]
-    watch_privacy_gaps: Vec<WatchPrivacyGap>,
+    watch_privacy_gaps: Vec<Object<WatchPrivacyGap>>,
+}
+
+/// A value that must be a JSON object. Serde's derived struct visitors also take a JSON array
+/// and fill the fields by position; the request schemas allow objects only.
+struct Object<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct ObjectVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
+            type Value = Object<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Object<T>, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+
+        d.deserialize_map(ObjectVisitor(std::marker::PhantomData))
+    }
 }
 
 #[derive(Deserialize)]
 struct Feature {
     #[serde(rename = "type")]
     kind: String,
-    geometry: Geometry,
-    properties: Properties,
+    geometry: Object<Geometry>,
+    properties: Object<Properties>,
 }
 
 #[derive(Deserialize)]
@@ -458,14 +491,33 @@ fn unknown_as_minus_one(v: Option<f64>) -> f64 {
     }
 }
 
+/// Longest stretch of request text a validation message repeats.
+const ECHO_CHARS: usize = 64;
+
+/// `text` as a quoted, escaped literal for a validation message, cut to [`ECHO_CHARS`]
+/// characters: the error envelope's message holds at most 1,024.
+fn echo(text: &str) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(ECHO_CHARS).collect();
+    if chars.next().is_none() {
+        format!("{head:?}")
+    } else {
+        format!("{head:?}...")
+    }
+}
+
 fn feature_point(f: Feature) -> Result<NewPoint, String> {
+    let (geometry, p) = (f.geometry.0, f.properties.0);
     if f.kind != "Feature" {
-        return Err(format!("type {:?} is not Feature", f.kind));
+        return Err(format!("type {} is not Feature", echo(&f.kind)));
     }
-    if f.geometry.kind != "Point" {
-        return Err(format!("geometry type {:?} is not Point", f.geometry.kind));
+    if geometry.kind != "Point" {
+        return Err(format!(
+            "geometry type {} is not Point",
+            echo(&geometry.kind)
+        ));
     }
-    let c = &f.geometry.coordinates;
+    let c = &geometry.coordinates;
     if !(2..=3).contains(&c.len()) {
         return Err(format!("{} coordinates; expected 2 or 3", c.len()));
     }
@@ -476,7 +528,6 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
     if !(-90.0..=90.0).contains(&lat) {
         return Err(format!("latitude {lat} out of range"));
     }
-    let p = f.properties;
     let (ts_ms, utc_offset_min) = parse_timestamp(&p.timestamp)?;
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
@@ -492,7 +543,7 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         Some("health") => Source::Health,
         Some("gpx") => Source::Gpx,
         Some("timeline") => Source::Timeline,
-        Some(other) => return Err(format!("unknown trackex_source {other:?}")),
+        Some(other) => return Err(format!("unknown trackex_source {}", echo(other))),
     };
     // Imports are keyed under one install-independent id (DEC-054), before the deleted-key check.
     let device_id = if source.is_import() {
@@ -514,7 +565,7 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         None => None,
         Some("arrived") => Some(Event::Arrived),
         Some("left") => Some(Event::Left),
-        Some(other) => return Err(format!("unknown trackex_event {other:?}")),
+        Some(other) => return Err(format!("unknown trackex_event {}", echo(other))),
     };
     Ok(NewPoint {
         device_id,
@@ -542,7 +593,12 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
 /// be lower case. The date must exist, hours 00-23, minutes and seconds 00-59, and the offset
 /// at most 14:00 either way.
 pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
-    let bad = || format!("timestamp {s:?} is not an ISO 8601 date-time with an offset");
+    let bad = || {
+        format!(
+            "timestamp {} is not an ISO 8601 date-time with an offset",
+            echo(s)
+        )
+    };
     let b = s.as_bytes();
     if b.len() < 20
         || b[4] != b'-'
@@ -597,10 +653,10 @@ pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
         _ => return Err(bad()),
     };
     if !(1..=12).contains(&month) || day < 1 || day > days_in_month(year, month) {
-        return Err(format!("timestamp {s:?} names an impossible date"));
+        return Err(format!("timestamp {} names an impossible date", echo(s)));
     }
     if hour > 23 || minute > 59 || second > 59 {
-        return Err(format!("timestamp {s:?} names an impossible time"));
+        return Err(format!("timestamp {} names an impossible time", echo(s)));
     }
     let local_ms = days_from_civil(year, month, day) * 86_400_000
         + (hour * 3600 + minute * 60 + second) * 1000
@@ -613,7 +669,8 @@ pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
     const MAX_MS: i64 = 253_402_300_799_999;
     if !(MIN_MS..=MAX_MS).contains(&ts_ms) {
         return Err(format!(
-            "timestamp {s:?} falls outside years 0000 to 9999 UTC"
+            "timestamp {} falls outside years 0000 to 9999 UTC",
+            echo(s)
         ));
     }
     Ok((ts_ms, offset_min))

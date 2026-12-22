@@ -105,6 +105,22 @@ import TrackexWatchSync
         #expect(try Data(contentsOf: history) == Data([1]))
     }
 
+    @Test func offlineResetsKeepTheSupersededCommandsAcrossRelaunch() throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("watch-erase.json")
+        let first = WatchErase()
+        let second = WatchErase(requestedAt: first.requestedAt.addingTimeInterval(-30))
+        try WatchEraseJournal(url: url).queue(first)
+        try WatchEraseJournal(url: url).queue(second)
+        let journal = WatchEraseJournal(url: url)
+        try journal.queue(first)
+        #expect(journal.pending() == second.superseding(first))
+        try Data([1]).write(to: url)
+        #expect(throws: (any Error).self) { try journal.queue(WatchErase()) }
+        #expect(try Data(contentsOf: url) == Data([1]))
+    }
+
     @Test func aWatchRefusalKeepsTheCommandPendingAndAllowsTheResetToFinish() async throws {
         let directory = try LaunchMigrationTests.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

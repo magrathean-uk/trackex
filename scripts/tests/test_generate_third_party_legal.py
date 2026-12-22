@@ -44,6 +44,10 @@ class AppInventoryTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.spm = self.root / "spm"
+        # The Xcode-only packages come from the machine's build folder; these cases use only their own pins.
+        patcher = mock.patch.object(legal, "xcode_pins", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -88,6 +92,18 @@ class HubInventoryTests(unittest.TestCase):
             node("a", ("b", None)), node("b"), node("devonly", ("c", None)), node("buildonly"), node("c"),
         ]}}
         self.assertEqual(legal.normal_closure(metadata), {"a", "b"})
+
+    def test_the_walk_stops_at_a_proc_macro_edge(self):
+        """A library only a proc macro needs (syn, here) is not in the binary; one the binary also needs stays."""
+        metadata = {
+            "packages": [{"id": "derive", "targets": [{"kind": ["proc-macro"]}]}, {"id": "a", "targets": [{"kind": ["lib"]}]}],
+            "resolve": {"root": "root", "nodes": [
+                node("root", ("derive", None), ("a", None)),
+                node("derive", ("syn", None), ("shared", None)), node("syn", ("quote", None)), node("quote"),
+                node("a", ("shared", None)), node("shared"),
+            ]},
+        }
+        self.assertEqual(legal.normal_closure(metadata), {"derive", "a", "shared"})
 
     def test_proc_macro_crates_are_recognised(self):
         self.assertTrue(legal.is_proc_macro({"targets": [{"kind": ["proc-macro"]}]}))
@@ -148,6 +164,35 @@ class RenderAndCheckTests(unittest.TestCase):
         self.assertEqual((with_text["bomFormat"], with_text["specVersion"]), ("CycloneDX", "1.5"))
         self.assertEqual(with_text["components"][0]["licenses"][0]["license"]["text"]["content"], MIT.rstrip("\n"))
         self.assertNotIn("text", without["components"][0]["licenses"][0]["license"])
+
+    def test_compound_licences_are_expressions_and_relationships_are_listed(self):
+        for declared, want in (("MIT OR Apache-2.0", "MIT OR Apache-2.0"), ("MIT/Apache-2.0", "MIT OR Apache-2.0"),
+                               ("Apache-2.0 / MIT", "Apache-2.0 OR MIT"), ("ISC AND (Apache-2.0 OR ISC)", "ISC AND (Apache-2.0 OR ISC)")):
+            self.assertEqual(legal.spdx_expression(declared), want)
+        self.assertIsNone(legal.spdx_expression("MIT"))
+        a, b = self.component("a", MIT), self.component("b", MIT)
+        a = legal.Component(**{**a.__dict__, "licence": "MIT/Apache-2.0", "depends_on": (b.purl,),
+                               "properties": (("trackex:bundled-sqlite-version", "3.0.0"),)})
+        b = legal.Component(**{**b.__dict__, "depends_on": ()})
+        hub = json.loads(legal.render_sbom("P", "s", "lock", "0" * 64, [a, b], include_text=False))
+        self.assertEqual(hub["components"][0]["licenses"], [{"expression": "MIT OR Apache-2.0"}])
+        self.assertEqual(hub["components"][1]["licenses"], [{"license": {"name": "MIT"}}])
+        self.assertIn({"name": "trackex:bundled-sqlite-version", "value": "3.0.0"}, hub["components"][0]["properties"])
+        self.assertEqual(hub["dependencies"], [{"ref": a.purl, "dependsOn": [b.purl]}, {"ref": b.purl, "dependsOn": []}])
+        # The inventory that carries licence texts keeps the name, and records no relationships.
+        app = json.loads(legal.render_sbom("P", "s", "lock", "0" * 64, [self.component("c", MIT)], include_text=True))
+        self.assertNotIn("dependencies", app)
+
+    def test_bundled_sqlite_version_is_read_from_the_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            crate = Path(tmp) / "libsqlite3-sys-1.0.0"
+            (crate / "sqlite3").mkdir(parents=True)
+            (crate / "Cargo.toml").write_text("[package]\n")
+            package = {"name": "libsqlite3-sys", "manifest_path": str(crate / "Cargo.toml")}
+            with self.assertRaises(legal.LegalGenerationError):
+                legal.bundled_sqlite_version(package)
+            (crate / "sqlite3" / "sqlite3.h").write_text('#define SQLITE_VERSION        "3.54.1"\n#define SQLITE_VERSION_NUMBER 3054001\n')
+            self.assertEqual(legal.bundled_sqlite_version(package), "3.54.1")
 
     def test_check_reports_stale_and_missing_files_and_write_fixes_them(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -39,8 +39,15 @@ private struct DayGPXExportHost: ViewModifier {
             .sheet(item: $export.file) { file in
                 DayGPXShareSheet(file: file) { export.close() }
             }
-            .alert("No GPX file could be made for this day", isPresented: $export.failed) {
+            .alert(
+                export.failure == .noEligibleGeometry ? "Nothing to export" : "No GPX file could be made",
+                isPresented: $export.failed
+            ) {
                 Button("OK", role: .cancel) {}
+            } message: {
+                Text(export.failure == .noEligibleGeometry
+                    ? "Your zones and deleted areas leave no route points to share for this day. The day itself is unchanged."
+                    : "Something went wrong making the file. Nothing was shared. You can try again.")
             }
     }
 }

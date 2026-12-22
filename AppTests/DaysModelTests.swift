@@ -31,7 +31,7 @@ import TrackexUI
         DaysModel(history: history, zones: zones, deletions: deletions, isOffline: { false }, today: { today })
     }
 
-    /// Waits for `condition` for up to two seconds of wall time.
+    /// Waits for `condition` for up to ten seconds of wall time.
     private func until(_ what: String, _ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(10)
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }

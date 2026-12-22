@@ -198,6 +198,18 @@ async fn credential_record_failures_and_cancellation() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(retired(&fixture), 4);
 
+    // A rotation whose record cannot be raised is not acknowledged either: the new bearer is not
+    // handed out. A retry with the replaced bearer raises the record and gets the successor.
+    set_hook(Some(failing));
+    let (status, body) = send(&hub, "POST", "/v1/device/rotate", auth(&first), "").await;
+    set_hook(None);
+    assert!(!status.is_success(), "{status} {body}");
+    assert!(body.get("token").is_none(), "{body}");
+    let (status, body) = send(&hub, "POST", "/v1/device/rotate", auth(&first), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first = body["token"].as_str().unwrap().to_owned();
+    assert_eq!(retired(&fixture), 4);
+
     // A revocation cancelled while its record write is pending keeps the witness lock until
     // that write ends, so no other writer runs beside it.
     set_hook(Some(paused));
@@ -239,6 +251,62 @@ async fn credential_record_failures_and_cancellation() {
     set_hook(None);
     assert_eq!(retired(&fixture), 5);
     drop(witness);
+
+    // A record write that hangs is bounded: the request fails with the error envelope, the
+    // request serial and the witness lock are released, and the abandoned write never lands.
+    let code = token::new_secret();
+    invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), NOW, NOW + 3_600_000)
+        .unwrap();
+    let (status, body) = pair(&hub, &code).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let sixth = body["token"].as_str().unwrap().to_owned();
+    let code = token::new_secret();
+    invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), NOW, NOW + 3_600_000)
+        .unwrap();
+    let (status, body) = pair(&hub, &code).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let seventh = body["token"].as_str().unwrap().to_owned();
+    let before = retired(&fixture);
+    let bounded = hub::api::managed_router(
+        ApiState::with_clock(fixture.database.clone(), Arc::new(|| NOW)),
+        RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone())
+            .with_credential_write_limit(Duration::from_millis(300)),
+    );
+    PAUSED.store(false, Ordering::SeqCst);
+    RELEASED.store(false, Ordering::SeqCst);
+    set_hook(Some(paused));
+    let (status, body) = tokio::time::timeout(
+        Duration::from_secs(20),
+        send(&bounded, "POST", "/v1/device/revoke", auth(&sixth), ""),
+    )
+    .await
+    .expect("the hung record write was not bounded");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert!(
+        body.get("error").is_some() || body.get("code").is_some(),
+        "{body}"
+    );
+    assert!(
+        PAUSED.load(Ordering::SeqCst),
+        "the record write never started"
+    );
+    // The locks are free while the write is still hung.
+    drop(
+        Witness::lock(
+            &fixture.recovery.authority,
+            &fixture.recovery.journal,
+            &conn,
+        )
+        .unwrap(),
+    );
+    RELEASED.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    set_hook(None);
+    assert_eq!(retired(&fixture), before, "an abandoned write landed");
+    // The next admission raises the record the abandoned write would have.
+    let (status, _) = send(&bounded, "GET", "/v1/history/status", auth(&seventh), "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(retired(&fixture), before + 1);
     drop(hub);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }

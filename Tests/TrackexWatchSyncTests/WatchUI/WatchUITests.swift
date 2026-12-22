@@ -44,16 +44,15 @@ import TrackexWatchSync
         #expect(status(.full, blocked: .preciseOff).label == "Precise off")
         #expect(blocked.blocked?.fix == "Allow location in Settings")
         #expect(status(.full, blocked: .preciseOff).blocked?.fix == "Turn on Precise Location")
-        #expect(blocked.complicationText == "Location off")
     }
 
     @Test func blockedIsNotShownWhenNothingIsPromised() {
-        #expect(status(.idle, blocked: .locationOff).label == "Not armed")
+        #expect(status(.idle, blocked: .locationOff).label == "Tracking off")
         #expect(status(.stopped, blocked: .locationOff).label == "Stopped")
         #expect(status(.needsReArm, blocked: .locationOff).label == "Paused")
-        // The screen's title does not repeat its Re-arm button; the complication, with no button, still says it.
+        // The screen's title does not repeat its Re-arm button; the complication, with no button, says it
+        // (`everyFamilyCarriesTheStateWordsTheWatchScreenUses` checks the widget's own mapping).
         #expect(status(.needsReArm).label != status(.needsReArm).controlTitle)
-        #expect(status(.needsReArm).complicationText == "Re-arm")
     }
 
     @Test func theCaptionNamesTheFixInsteadOfThePhoneLine() {
@@ -77,7 +76,7 @@ import TrackexWatchSync
     // MARK: State word
 
     @Test func aStateTooWideForOneLineBreaksAtTheMiddleSpace() {
-        #expect(status(.idle).labelLines == ["Not", "armed"])
+        #expect(status(.idle).labelLines == ["Tracking", "off"])
         #expect(status(.full, blocked: .locationOff).labelLines == ["Location", "off"])
         #expect(status(.full, blocked: .whileUsing).labelLines == ["Location", "limited"])
         #expect(status(.zoneSleep).labelLines == ["In a", "zone"])
@@ -128,6 +127,22 @@ import TrackexWatchSync
         #expect(WatchCaption.handover(waiting: 73, last: last, now: now)?.hasPrefix("73 waiting · last ") == true)
         #expect(WatchCaption.handover(waiting: 0, last: last, now: now)?.hasPrefix("All handed over · ") == true)
         #expect(WatchCaption.handover(waiting: 4, last: nil, now: now) == "4 waiting · none handed over")
+    }
+
+    /// The caption follows the acknowledgement transition itself: the ledger's time moves only when the phone's
+    /// acknowledgement deleted batches, and the caption is read from that time and the waiting count.
+    @Test func theHandoverCaptionFollowsTheAcknowledgementTransition() {
+        var ledger = HandoverLedger()
+        #expect(WatchCaption.handover(waiting: 5, last: ledger.last, now: now) == "5 waiting · none handed over")
+        ledger.confirm(deleted: 0, at: now)
+        #expect(WatchCaption.handover(waiting: 5, last: ledger.last, now: now) == "5 waiting · none handed over",
+                "a context that deleted nothing is no handover")
+        ledger.confirm(deleted: 2, at: now)
+        #expect(ledger.last == now)
+        #expect(WatchCaption.handover(waiting: 3, last: ledger.last, now: now)?.hasPrefix("3 waiting · last ") == true)
+        #expect(WatchCaption.handover(waiting: 0, last: ledger.last, now: now)?.hasPrefix("All handed over · ") == true)
+        ledger.reset()
+        #expect(WatchCaption.handover(waiting: 0, last: ledger.last, now: now) == nil, "a reset forgets the handover")
     }
 
     /// B10: with nothing waiting and no hand-over yet there is nothing to report, so there is no line. "Never
@@ -257,12 +272,12 @@ import TrackexWatchSync
         #expect(status.reportText(now: later, calendar: calendar) != status.heardText(now: later, calendar: calendar))
     }
 
-    /// The Settings row value is the state alone, so it fits on one line (item 1B); the times are on the page.
+    /// The Settings row value is the state, qualified like the page's State row (item 1B); the times are on the page.
     @Test func theSettingsRowSaysTheStateAlone() {
         let later = now.addingTimeInterval(14 * 3_600 + 60)
-        #expect(WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: nil).rowText == "Armed")
+        #expect(WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: nil).rowText(now: later) == "Armed")
         let silent = WatchPhoneStatus(received(.full, lastSeq: 1), ackedSeq: nil)
-        #expect(silent.rowText == "Tracking" && silent.stateText(now: later) == "Tracking, last known")
+        #expect(silent.rowText(now: now) == "Tracking" && silent.rowText(now: later) == "Tracking, last known")
     }
 
     @Test func thePhoneScreenFlagsARestartedWatch() {

@@ -81,7 +81,7 @@ import TrackexCore
         first.circle.radiusMetres = 150
         later.circle.radiusMetres = 250
         let slow = Task { try await store.zoneStore.save(first) }
-        for _ in 0..<1000 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+        try await requireEvent("the first save reached the stalled vault read") { entered.withLock { $0 } }
         let quick = Task { try await store.zoneStore.save(later) }
         try await Task.sleep(for: .milliseconds(100))
         release.signal()
@@ -138,25 +138,53 @@ import TrackexCore
         #expect(seen.value == [home])
     }
 
+    /// What a store write attempted from inside a stalled vault read did.
+    private enum ProbeOutcome: Sendable, Equatable {
+        /// The worker thread never ran: the machine was too busy, which says nothing about the writer.
+        case neverStarted
+        /// The worker ran and its write did not complete: it waited on the writer, which the stalled read holds.
+        case blockedOnWriter
+        case completed
+    }
+
+    /// Runs a store write on its own thread while the caller (the vault read) is stalled, and tells apart a
+    /// worker that never started from one waiting on the writer. Both waits are bounds on a lost event, not
+    /// budgets: a loaded machine delays "started", never turns it into "blocked".
+    private static func probeWrite(_ store: PhoneStore, seconds: Double = 60) -> ProbeOutcome {
+        let started = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            started.signal()
+            try? store.writer.write { db in try db.execute(sql: "SELECT 1") }
+            done.signal()
+        }
+        thread.start()
+        guard started.wait(timeout: .now() + seconds) == .success else { return .neverStarted }
+        return done.wait(timeout: .now() + seconds) == .success ? .completed : .blockedOnWriter
+    }
+
     /// DEC-062 item 4: the Keychain is read and written outside the store's write transaction, so a Keychain
-    /// stall never holds tracking writes.
+    /// stall never holds tracking writes. Ordering, not elapsed time: a write started while the read is stalled
+    /// completes before the read is let go.
     @Test func keychainCallsRunOutsideTheStoreTransaction() async throws {
         let vault = MemoryVault()
         let (store, backup) = try phone(vault)
-        let free = Mutex<[Bool]>([])
+        let outcomes = Mutex<[ProbeOutcome]>([])
         let probe: @Sendable () -> Void = {
-            let done = DispatchSemaphore(value: 0)
-            DispatchQueue.global().async {
-                try? store.writer.write { db in try db.execute(sql: "SELECT 1") }
-                done.signal()
-            }
-            let ok = done.wait(timeout: .now() + 2) == .success
-            free.withLock { $0.append(ok) }
+            let outcome = Self.probeWrite(store)
+            outcomes.withLock { $0.append(outcome) }
         }
         vault.afterNextLoad(probe)
         try await store.zoneStore.save(backupZone("A"))
+        #expect(outcomes.withLock { $0 } == [.completed], "save: a write completes while the vault read is stalled")
         vault.afterNextLoad(probe)
         backup.sync()
-        #expect(free.withLock { $0 } == [true, true])
+        #expect(outcomes.withLock { $0 } == [.completed, .completed], "sync: a write completes while the vault read is stalled")
     }
+}
+
+/// Waits for an event, not a time: the bound only turns a lost event into a failure that says what was missing.
+private nonisolated(nonsending) func requireEvent(_ what: String, seconds: Double = 60, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(condition(), "never happened: \(what)")
 }

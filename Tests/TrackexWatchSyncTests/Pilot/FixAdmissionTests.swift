@@ -29,7 +29,7 @@ private final class Run {
         let now = point.timestamp
         let decision = FixAdmission.decide(
             transition, takenUnder: takenUnder, accuracy: point.horizontalAccuracy,
-            policy: { self.policy }, apply: { self.apply($0, at: now) })
+            policy: { self.policy }, at: now, apply: { self.apply($0, at: now) })
         if decision.admitted, FixAdmission.keep(point, exitTakeover: decision.exitTakeover, spacing: &spacing) != nil {
             kept.append(now)
             keptPoints.append(point)
@@ -81,6 +81,24 @@ private final class Run {
         #expect(run.persisted(zones: [zone]).first?.timestamp == at(60), "the exit fix is the outing's first stored point")
     }
 
+    /// The exit fix arrives after the presence deadline (30 s) but before its timer callback has run: the policy is
+    /// still dormant with the wait pending. The fix is still the outing's first point, not decided against a dormant
+    /// policy and dropped.
+    @Test func anExitFixAfterTheDeadlineButBeforeTheTimerStartsTheOuting() throws {
+        let run = Run()
+        _ = run.policy.handle(.launched(bootID: "boot-1"), at: at(-300))
+        _ = run.policy.handle(.heartbeat, at: at(-300))
+        _ = run.policy.handle(.arm, at: at(-300))
+        _ = run.policy.handle(.enteredZone, at: at(-290))
+        _ = run.policy.handle(.tick, at: at(-1))
+        _ = run.policy.handle(.moving, at: at(0))
+        #expect(run.policy.isTakeoverPending && run.policy.heldInZoneSince == nil)
+
+        run.receive(fix(31, north: 150), takenUnder: .dormant, .exit(zone))
+        #expect(run.policy.state == .full)
+        #expect(run.kept == [at(31)], "the exit fix is the outing's first point")
+    }
+
     /// Review of round 3: the same timeline with a 60 m-accuracy exit fix. Admission takes up to 65 m and spacing
     /// would drop anything over 50 m, but the exit fix is the outing's anchor, so it is kept.
     @Test func aCoarseExitFixOfAHeldTakeoverIsStillTheAnchor() throws {
@@ -105,13 +123,14 @@ private final class Run {
         _ = policy.handle(.launched(bootID: "boot-1"), at: at(-300))
         _ = policy.handle(.heartbeat, at: at(-300))
         _ = policy.handle(.arm, at: at(-300))
-        #expect(!FixAdmission.appliesFirst(.exit(zone), policy: policy))
+        #expect(!FixAdmission.appliesFirst(.exit(zone), policy: policy, at: at(60)))
         _ = policy.handle(.enteredZone, at: at(-290))
         _ = policy.handle(.tick, at: at(-1))
         _ = policy.handle(.moving, at: at(0))
         _ = policy.handle(.presenceTimeout, at: at(30))
-        #expect(FixAdmission.appliesFirst(.exit(zone), policy: policy))
-        #expect(!FixAdmission.appliesFirst(.enter(zone), policy: policy) && !FixAdmission.appliesFirst(nil, policy: policy))
+        #expect(FixAdmission.appliesFirst(.exit(zone), policy: policy, at: at(60)))
+        #expect(!FixAdmission.appliesFirst(.enter(zone), policy: policy, at: at(60)))
+        #expect(!FixAdmission.appliesFirst(nil, policy: policy, at: at(60)))
         _ = policy.handle(.leftZone, at: at(60))
         for (accuracy, admitted) in [(10.0, true), (WatchTrackingPolicy.usableAccuracy, true), (80, false), (-1, false)] {
             #expect(FixAdmission.admits(takenUnder: .dormant, exitTakeover: true, policy: policy, transition: .exit(zone),

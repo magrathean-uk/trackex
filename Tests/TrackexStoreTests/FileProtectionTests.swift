@@ -4,7 +4,9 @@ import Testing
 
 /// The store's explicit data-protection class (item 10C): background writes happen while the phone is locked.
 @Suite struct FileProtectionTests {
-    @Test func theStoreIsReadableAfterFirstUnlockNotOnlyWhileUnlocked() {
+    /// Only the chosen class is checked here: the host build does not write the attribute (it is applied on iOS only,
+    /// see `PhoneStore.protect(directoryOf:)`), so whether a locked phone really opens the store needs a device check.
+    @Test func theChosenProtectionClassIsAfterFirstUnlockNotOnlyWhileUnlocked() {
         #expect(PhoneStore.fileProtection == .completeUntilFirstUserAuthentication)
         #expect(PhoneStore.fileProtection != .complete)
     }

@@ -20,6 +20,14 @@ struct StrictJSONError: Error, Equatable, CustomStringConvertible {
     var description: String
 }
 
+/// For decoders built on `JSONDecoder`, which keeps one value of a repeated member and hides the rest.
+public enum JSONMemberCheck {
+    /// Throws when `data` is not well-formed JSON or any object in it names a member twice.
+    public static func requireUnique(_ data: Data) throws {
+        _ = try StrictJSON.parse(data)
+    }
+}
+
 enum StrictJSON {
     static let maxDepth = 64
 
@@ -68,6 +76,9 @@ enum StrictJSON {
         mutating func object(depth: Int) throws -> JSONValue {
             i += 1
             var result: [String: JSONValue] = [:]
+            // Names seen, by decoded scalars: `String` equality would also join distinct canonically
+            // equivalent spellings, which are different member names.
+            var seen = Set<[UInt32]>()
             skipSpace()
             if i < bytes.count, bytes[i] == UInt8(ascii: "}") { i += 1; return .object(result) }
             while true {
@@ -79,7 +90,9 @@ enum StrictJSON {
                 i += 1
                 skipSpace()
                 let v = try value(depth: depth + 1)
-                guard result.updateValue(v, forKey: key) == nil else { throw fail("duplicate member \"\(key)\"") }
+                guard seen.insert(key.unicodeScalars.map(\.value)).inserted else { throw fail("duplicate member \"\(key)\"") }
+                // A canonically equivalent name that is not a duplicate keeps the first value.
+                if result[key] == nil { result[key] = v }
                 skipSpace()
                 guard i < bytes.count else { throw fail("unexpected end") }
                 if bytes[i] == UInt8(ascii: ",") { i += 1; continue }

@@ -214,7 +214,8 @@ struct ChartsDayModelTests {
         model.askToDelete()
         await model.confirmDelete()?.value
         #expect(model.deletion == .pending)
-        #expect(model.deletionBanner == "Deletion pending on hub")
+        #expect(model.deletionBanner
+            == "Deletion pending on hub. The hub removes it when next reachable, so keep Trackex installed until then.")
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)
     }

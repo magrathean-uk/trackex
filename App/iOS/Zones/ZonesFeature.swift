@@ -7,7 +7,8 @@ enum ZonesFeature: FeatureEntry {
     @MainActor static func entry(_ environment: AppEnvironment) -> some View {
         let history = environment.history
         return ZoneEditorView(
-            model: ZoneEditorModel(store: environment.zones, deletions: environment.deletions),
+            model: ZoneEditorModel(
+                store: environment.zones, deletions: environment.deletions, keeper: .shared),
             start: ShellLauncher.shared.model?.lastFix,
             fallbackStart: { await Self.fallbackStart(history: history) })
     }

@@ -33,6 +33,8 @@ extension WatchConnectivityLink {
         }
         let delivery = WatchEraseDelivery(queue: eraseJournal.queue) { request in
             if self.eraseJournal.completed(request) { return .erased }
+            // Use the journalled envelope for immediate delivery as well as both queued routes.
+            guard let pending = self.eraseJournal.pending(), pending.id == request.id else { return nil }
             let session = WCSession.default
             let active = self.lock.withLock {
                 guard session.activationState == .activated else { return false }
@@ -42,7 +44,7 @@ extension WatchConnectivityLink {
             guard active else { return nil }
             guard Self.hasWatchApp(session) else { return .noWatch }
             guard session.isReachable else { return nil }
-            return await self.requestImmediateErase(request, session: session)
+            return await self.requestImmediateErase(pending, session: session)
         }
         return try await delivery.send(request)
     }

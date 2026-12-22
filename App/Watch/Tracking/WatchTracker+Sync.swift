@@ -75,6 +75,7 @@ extension WatchTracker {
             deleted = try await queue.acknowledge(ack)
             if deleted > 0 {
                 record(.transfer, ["direction": .string("acked"), "acked_seq": .int(ack.ackedSeq), "batches_deleted": .int(deleted)])
+                onReceipt?(deleted)
             }
         } catch {
             record(.transfer, ["direction": .string("ack_failed"), "error": .string("\(error)")])
@@ -101,9 +102,10 @@ extension WatchTracker {
         await publishWatchContext(after: reply)
     }
 
-    /// Sends again each unacknowledged batch WatchConnectivity no longer holds; after a phone context, only those
-    /// the throttle allows.
-    func resend(reason: String = "resend", after reply: PhoneContextAck? = nil) async {
+    /// Sends again each unacknowledged batch WatchConnectivity no longer holds; after a phone context or for a
+    /// retry (`throttled`), only those the throttle allows. A retry that holds a batch back schedules the next one
+    /// for the end of that batch's window.
+    func resend(reason: String = "resend", after reply: PhoneContextAck? = nil, throttled: Bool = false) async {
         guard let queue = openedQueue() else { return }
         // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build, or
         // under zones a context brought while this waited on the queue (round 3 blocker 4): the zones are checked
@@ -122,7 +124,15 @@ extension WatchTracker {
             return
         }
         let now = Date()
-        if let reply { batches = syncThrottle.resendable(batches, ackDeleted: reply.deleted, now: now) }
+        if reply != nil || throttled {
+            let allowed = syncThrottle.resendable(batches, ackDeleted: reply?.deleted ?? false, now: now)
+            let allowedSeqs = Set(allowed.map(\.seq))
+            if throttled, let held = batches.first(where: { !allowedSeqs.contains($0.seq) }),
+               let delay = syncThrottle.retryAfterFailure(seq: held.seq, now: now) {
+                scheduleRetry(after: delay)
+            }
+            batches = allowed
+        }
         let sent = Set(link.send(batches))
         syncThrottle.noteSent(Array(sent), unacknowledged: await queue.unacknowledgedSeqs, now: now)
         for batch in batches where sent.contains(batch.seq) {
@@ -141,11 +151,17 @@ extension WatchTracker {
         if let error { fields["error"] = .string(error) }
         record(.transfer, fields)
         guard error != nil, let delay = syncThrottle.retryAfterFailure(seq: seq, now: Date()) else { return }
+        scheduleRetry(after: delay)
+    }
+
+    /// The one pending retry. It resends under the throttle: another batch sent since the failure keeps its own
+    /// window, and a batch still inside its window gets a retry of its own when that ends.
+    private func scheduleRetry(after delay: TimeInterval) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             self?.enqueue { tracker in
                 tracker.syncThrottle.retryRan()
-                await tracker.resend(reason: "retry")
+                await tracker.resend(reason: "retry", throttled: true)
             }
         }
     }

@@ -4,7 +4,7 @@ Route (the one the lead uses by hand): ssh to the VPS and run sqlite3 in read-on
     ssh -- vps "sudo -n sqlite3 -init /dev/null -readonly 'file:<path>?mode=ro' -separator <US> -newline <RS>"
 It needs no credential and writes nothing. A local copy of the database can be read instead (TRACKEX_HUB_DB=<file>),
 opened with mode=ro and immutable=1 (no -wal or -shm file is created; the copy must be a checkpointed, closed
-database). Environment: TRACKEX_HUB_SSH_HOST (default vps), TRACKEX_HUB_DB_PATH (path on the VPS), TRACKEX_HUB_SSH
+database). Environment: TRACKEX_HUB_SSH_HOST (default vps), TRACKEX_HUB_DB_PATH (path on the VPS, no default), TRACKEX_HUB_SSH
 (the ssh command, default ssh). Rows come back with an explicit row terminator, so empty values survive. Errors are
 fixed messages: neither ssh nor sqlite output is ever echoed. Callers print counts and pass/fail only, never coordinates.
 """
@@ -21,7 +21,6 @@ from pathlib import Path
 sys.dont_write_bytecode = True  # a tool run must not leave __pycache__ in the checkout
 
 DEFAULT_HOST = "vps"
-DEFAULT_REMOTE_DB = "/var/lib/bolyki/trackex/db/trackex.sqlite"
 FIELD = "\x1f"  # unit separator: no text column of the hub schema holds it (geojson has none)
 ROW = "\x1e"  # record separator: ends every row, so a row of empty values is still a row
 
@@ -74,7 +73,9 @@ def rows(sql, db=None):
     host = os.environ.get("TRACKEX_HUB_SSH_HOST", DEFAULT_HOST)
     if not host or host.startswith("-") or re.search(r"\s", host):
         raise HubDBError("TRACKEX_HUB_SSH_HOST is not a usable host name")
-    path = os.environ.get("TRACKEX_HUB_DB_PATH", DEFAULT_REMOTE_DB)
+    path = os.environ.get("TRACKEX_HUB_DB_PATH")
+    if not path:
+        raise HubDBError("set TRACKEX_HUB_DB_PATH to the database path on the hub's machine")
     command = shlex.split(os.environ.get("TRACKEX_HUB_SSH", "ssh")) + ["--", host, remote_command(path)]
     try:
         result = subprocess.run(command, input=sql, capture_output=True, text=True, timeout=300, check=False)

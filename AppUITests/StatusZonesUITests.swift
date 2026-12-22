@@ -75,9 +75,9 @@ extension TrackexAppUITests {
         XCTAssertTrue(app.descendants(matching: .any)["zoneRadiusSlider"].exists, "the editor has the radius slider")
         XCTAssertFalse(add.exists, "the add control hides while editing")
         app.buttons["zones.save"].tap()
-        let offer = app.alerts["Remove points inside this zone?"]
+        let offer = app.alerts["Delete or keep the points inside this zone?"]
         XCTAssertTrue(offer.waitForExistence(timeout: 10), "saving a new zone offers to remove the points inside it")
-        offer.buttons["Keep"].tap()
+        offer.buttons["Keep Points"].tap()
         XCTAssertTrue(app.navigationBars["Zones"].waitForExistence(timeout: 10), "Save returns to the list")
         let zoneRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Zone 1")).firstMatch
         XCTAssertTrue(zoneRow.waitForExistence(timeout: 10), "the list shows the new zone")

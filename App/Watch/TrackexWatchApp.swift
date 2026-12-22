@@ -15,7 +15,7 @@ struct TrackexWatchApp: App {
                 .task { if ComplicationShots.requested { ComplicationShots.renderAll() } }
                 #endif
                 .onOpenURL { url in
-                    if WatchLinkTarget.isPress(url) { WatchStatusModel.shared.pressFromComplication() }
+                    if WatchLinkTarget.isPress(url) { WatchStatusModel.shared.pressFromComplication(url) }
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .active { WatchTracker.shared.becameActive() }

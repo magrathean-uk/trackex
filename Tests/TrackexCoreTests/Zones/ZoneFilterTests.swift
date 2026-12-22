@@ -95,10 +95,10 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(run(input, []) == input)
     }
 
-    @Test func crossingLeavesAndReentersWithEdgePoints() {
+    @Test func crossingLeavesAndReentersWithEdgePoints() throws {
         // out, out(near), in, in, out: exit rim point, then re-entry rim point with a break.
         let out = run([pt(0, east: -400), pt(10, east: -250), pt(20, east: -50), pt(30, east: 50), pt(40, east: 150)], [zone])
-        #expect(out.count == 5)
+        try #require(out.count == 5, "the indexing below needs every point")
         #expect(out.map(\.synthetic) == [false, false, true, true, false])
         #expect(out.map(\.breakBefore) == [false, false, false, true, false])
         #expect(out[2].timestamp.timeIntervalSince1970 - 1_800_000_000 > 10 && out[2].timestamp.timeIntervalSince1970 - 1_800_000_000 < 20)
@@ -150,6 +150,14 @@ private struct SplitMix: RandomNumberGenerator {
         let out = run([pt(0, east: -300, north: 20), hidden, pt(60, east: 300, north: 20)], [zone])
         #expect(out.first?.breakBefore == false)
         #expect(out.count >= 2 && out[1].breakBefore, "the first point after the hidden break starts a segment")
+    }
+
+    /// A gap of exactly `Contract.segmentGapSeconds` is not over the limit: the chord is clipped as usual, and
+    /// one second more is a break (`zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap`).
+    @Test func aGapOfExactlyTheLimitIsClippedNotBroken() {
+        let out = run([pt(0, east: -300, north: 20), pt(Int(Contract.segmentGapSeconds), east: 300, north: 20)], [zone])
+        #expect(out.map(\.synthetic) == [false, true, true, false], "rim points are made across the chord")
+        #expect(out.map(\.breakBefore) == [false, false, true, false])
     }
 
     @Test func farAwayChordIsNotSplitNorKept() {

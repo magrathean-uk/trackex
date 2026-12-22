@@ -857,3 +857,18 @@ fn resume_without_a_journal_holds_on_newer_replay_records() {
     fs::remove_file(&journal).unwrap();
     resume_leaves_the_database(&f, &deltas, &live);
 }
+
+/// Issue 272: a working journal that extends beyond the reserved prepare with a record that is
+/// not its commit must hold before the active image is replaced, not after.
+#[test]
+fn resume_checks_the_journal_tail_before_replacing_the_database() {
+    let mut f = Fixture::new();
+    let (deltas, live, journal) = interrupted_activation(&mut f);
+    let mut parsed: Journal = serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+    let mut beyond: Record = parsed.records.last().unwrap().clone();
+    beyond.revision += 1;
+    beyond.state = RecordState::Committed;
+    parsed.records.push(beyond);
+    write(journal, &parsed);
+    resume_leaves_the_database(&f, &deltas, &live);
+}

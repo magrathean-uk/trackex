@@ -29,7 +29,16 @@ final class DaysModel {
     /// day, so a fresh route is never clipped by a purge an older saved route predates.
     private var trackReadAt: [LocalDay: Date] = [:]
     /// Each day's clipped thumbnail, built off the main thread once per change of tracks, circles or areas.
-    private(set) var thumbnails: [LocalDay: [ThumbnailFragment]] = [:]
+    private(set) var thumbnailContent: [LocalDay: DayThumbnailContent] = [:]
+    var thumbnails: [LocalDay: [ThumbnailFragment]] {  // Days with fragments to draw; rows read `thumbnailContent`.
+        thumbnailContent.compactMapValues { $0.fragments.isEmpty ? nil : $0.fragments }
+    }
+    /// Routes still being read or prepared: a tile without content is then waiting, not empty (#302).
+    var geometryPending: Bool { tracksPending || thumbnailsPending }
+    private(set) var tracksPending = false
+    private(set) var thumbnailsPending = false
+    /// The months of `days`, grouped once per index and not per thumbnail that arrives (#302).
+    let monthsCache = MonthsCache()
     /// Where the shown snapshot came from; `.cache` means the saved days.
     private(set) var origin: HistoryOrigin?
     private(set) var fetchedAt: Date?
@@ -42,7 +51,7 @@ final class DaysModel {
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
-    private let deletions: (any DeletionCoordinator)?
+    let deletions: (any DeletionCoordinator)?
     private let isOffline: @MainActor () -> Bool
     private let indexReader: DaysIndexReader
     private let log: (any DiagnosticsLog)?
@@ -180,9 +189,7 @@ final class DaysModel {
         } else if recoveryHeld {
             holdRecoveredDays()
         } else {
-            remove(gone)
-            if areaPending { days = days.map(Self.updating) }
-            if phase != .ready { phase = .failed }
+            keepRowsAfterFailedRead(gone: gone, areaPending: areaPending)
         }
         // The thumbnails already known stay, for the days still listed.
         let shown = Set(days.map(\.date))
@@ -198,6 +205,18 @@ final class DaysModel {
             "index_from": .string(source), "saved_first": .bool(saved != nil), "windows": .bool(read.windows),
             "list_only": .bool(listOnly)
         ]))
+    }
+
+    /// Nothing could be read: the rows kept on screen are old, so they show the saved-copy notice, not the last hub read.
+    private func keepRowsAfterFailedRead(gone: Set<LocalDay>, areaPending: Bool) {
+        remove(gone)
+        if areaPending { days = days.map(Self.updating) }
+        if phase != .ready {
+            phase = .failed
+        } else {
+            origin = .cache
+            cacheCause = .unreachable
+        }
     }
 
     private func holdRecoveredDays() {
@@ -219,26 +238,6 @@ final class DaysModel {
         phase = .ready
     }
 
-    /// Days with a deletion not yet confirmed, and whether any area deletion is unconfirmed.
-    private func pendingDeletions() async -> (days: Set<LocalDay>, area: Bool) {
-        guard let deletions, let pending = try? await deletions.pending() else { return ([], false) }
-        var days = Set<LocalDay>()
-        var area = false
-        for ticket in pending {
-            switch ticket.target {
-            case let .day(date): days.insert(date)
-            case .area: area = true
-            }
-        }
-        return (days, area)
-    }
-
-    private static func updating(_ day: DaySummary) -> DaySummary {
-        var day = day
-        day.figuresPending = true
-        return day
-    }
-
     private func remove(_ dates: Set<LocalDay>) {
         guard !dates.isEmpty else { return }
         days.removeAll { dates.contains($0.date) }
@@ -250,13 +249,13 @@ final class DaysModel {
     private func setTracks(_ next: [LocalDay: DayTrack]) {
         guard next != tracks else { return }
         tracks = next
-        thumbnails = thumbnails.filter { next[$0.key] != nil }
+        thumbnailContent = thumbnailContent.filter { next[$0.key] != nil }
         rebuildThumbnails()
     }
 
     /// A privacy change: nothing drawn before it is shown again, and everything is drawn anew.
     private func dropThumbnails() {
-        thumbnails = [:]
+        thumbnailContent = [:]
         builtFrom = nil
         rebuildThumbnails()
     }
@@ -267,22 +266,12 @@ final class DaysModel {
         thumbnailGeneration += 1
         let generation = thumbnailGeneration
         let previous = thumbnailTask
+        thumbnailsPending = !tracks.isEmpty
         thumbnailTask = Task { [weak self] in
             await previous?.value
             await self?.drawThumbnails(generation)
+            if let self, generation == self.thumbnailGeneration { thumbnailsPending = false }
         }
-    }
-
-    /// The zone circles and the deleted areas the thumbnails are clipped with.
-    private struct Clip: Equatable, Sendable {
-        var circles: [ZoneCircle]
-        var areas: [PurgedArea]
-    }
-
-    private struct Built: Equatable {
-        var tracks: [LocalDay: DayTrack]
-        var readAt: [LocalDay: Date]
-        var clip: Clip
     }
 
     /// Clips the tracks with the zone circles and deleted areas read now, not with any queued event, and
@@ -294,7 +283,7 @@ final class DaysModel {
             guard generation == thumbnailGeneration else { return }
             guard let clip else {
                 clipCircles = nil
-                thumbnails = [:]
+                thumbnailContent = [:]
                 builtFrom = nil
                 return
             }
@@ -302,7 +291,7 @@ final class DaysModel {
                 // A privacy change: no thumbnail clipped by the old circles or areas is shown again.
                 clipCircles = clip.circles
                 clipAreas = clip.areas
-                thumbnails = [:]
+                thumbnailContent = [:]
             }
             let tracks = tracks
             let readAt = trackReadAt
@@ -310,7 +299,7 @@ final class DaysModel {
             if builtFrom == source { return }
             // A day without a read time is treated as read before every deletion, so every area cuts it.
             let built = await Task.detached(priority: .utility) {
-                ThumbnailFragment.build(
+                ThumbnailFragment.buildContent(
                     tracks, fetchedAt: .distantPast, dayFetchedAt: readAt, clipCircles: clip.circles, purgedAreas: clip.areas)
             }.value
             guard generation == thumbnailGeneration else { return }
@@ -318,7 +307,7 @@ final class DaysModel {
             guard await currentClip() == clip, generation == thumbnailGeneration, self.tracks == tracks,
                   trackReadAt == readAt
             else { continue }
-            thumbnails = built
+            thumbnailContent = built
             builtFrom = source
             return
         }
@@ -351,10 +340,12 @@ extension DaysModel {
         let generation = trackGeneration
         // The summaries the routes will stand for: read now, before the requests go out.
         let summaries = Dictionary(days.map { ($0.date, $0) }, uniquingKeysWith: { _, last in last })
+        tracksPending = true
         let previous = trackTask
         trackTask = Task { [weak self] in
             await previous?.value
             guard let self, generation == self.trackGeneration else { return }
+            defer { if generation == self.trackGeneration { self.tracksPending = false } }
             let clock = ContinuousClock()
             let started = clock.now
             var read: [LocalDay: DayTrack] = [:]

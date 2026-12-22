@@ -7,6 +7,12 @@ you can redistribute and modify it under the terms of the GNU Affero General
 Public License, version 3 only, as published by the Free Software Foundation.
 It is distributed WITHOUT ANY WARRANTY; see the licence in LICENSE.
 
+Additional permission
+LICENSE-EXCEPTION adds a permission under section 7 of the AGPL to link or
+combine Trackex with sentry-cocoa, including its parts under the Apple
+Public Source License 2.0, and to convey the result. The licence identifier
+stays AGPL-3.0-only.
+
 Source code
 The complete corresponding source of the app and the hub is published in the
 public repository https://github.com/magrathean-uk/trackex; each release names
@@ -49,3 +55,14 @@ release with it.
 
 Names
 The licence grants no right to use the names Trackex or Magrathean.
+
+sentry-cocoa (https://github.com/getsentry/sentry-cocoa), used for crash reports by the iPhone app through
+Magrathean's magrathean-telemetry package - MIT License - Copyright (c) 2015 Sentry. It includes SentryCrash
+(a modified KSCrash, MIT, Copyright (c) 2012 Karl Stenerud), code derived from YANDEX LLC (MIT) and
+facebook/fishhook (BSD 3-Clause), and portions under the Apple Public Source License 2.0. The licence and notice
+texts are in Sources/TrackexUI/Resources/ThirdPartyNotices.md, shown in the app under Settings > Licences. Source
+code for the Apple Public Source License portions is available at https://github.com/getsentry/sentry-cocoa.
+
+magrathean-telemetry (Packages/magrathean-telemetry), Magrathean's crash-report and anonymous usage-statistics
+package, is vendored in this repository under the MIT License, Copyright (c) 2026 MAGRATHEAN UK LTD; its licence
+text is Packages/magrathean-telemetry/LICENSE.

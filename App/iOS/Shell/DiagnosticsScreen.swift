@@ -1,13 +1,9 @@
 import SwiftUI
 import TrackexCore
+import TrackexDiagnostics
 import TrackexUI
 import TrackexWatchSync
 import UIKit
-
-private struct ExportItems: Identifiable {
-    let id = UUID()
-    let urls: [URL]
-}
 
 private struct ActivityView: UIViewControllerRepresentable {
     let items: [URL]
@@ -25,32 +21,37 @@ private struct ActivityView: UIViewControllerRepresentable {
 /// `tools/e2e/day-check.sh`.
 struct DiagnosticsScreen: View {
     let model: AppModel
-    @State private var export: ExportItems?
-    @State private var exportError: String?
-    @State private var exportWarning: String?
+    /// One preparation state for the current export (#312).
+    @State private var flow = DiagnosticsExportFlow()
     @State private var confirmStop = false
-    @State private var exporting = false
     @State private var zoneBackupText = ZoneRestore.diagnosticsText
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                buildSection
-                zonesSection
-                watchSection
-                toolsSection
-            }
-            .magraTabPage()
+        List {
+            buildSection
+            zonesSection
+            watchSection
+            toolsSection
         }
-        .background(MagraColor.ground)
         .navigationTitle("Diagnostics")
-        .sheet(item: $export) { items in ActivityView(items: items.urls) }
+        .sheet(isPresented: Binding(get: { flow.shareURLs != nil }, set: { if !$0 { flow.sharingEnded() } })) {
+            ActivityView(items: flow.shareURLs ?? [])
+        }
+        .confirmationDialog(
+            "Share incomplete logs?", isPresented: Binding(get: { flow.reviewWarning != nil }, set: { if !$0 { flow.cancelReview() } }),
+            titleVisibility: .visible
+        ) {
+            Button("Share Anyway") { flow.continueSharing() }
+            Button("Try Again") { retryExport() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text((flow.reviewWarning ?? "") + " Sharing now includes the phone log and whatever the watch sent.")
+        }
     }
 
     private var buildSection: some View {
         SettingsSection("Build") {
             StatusValueRow(title: "Build", value: model.identity.buildNumber)
-            SettingsDivider()
             StatusValueRow(title: "Commit", value: model.identity.commit)
         }
     }
@@ -61,18 +62,15 @@ struct DiagnosticsScreen: View {
             note(zoneBackupText)
             // An unreadable backup is replaced from the Zones page (item 6).
             if !model.zonesSettled {
-                SettingsDivider()
-                action(ZoneRestoreText.startWithoutZones) {
+                    action(ZoneRestoreText.startWithoutZones) {
                     model.chooseWithoutZones(startWithoutZones: true)
                     zoneBackupText = ZoneRestore.diagnosticsText
                 }
-                SettingsDivider()
-                action(ZoneRestoreText.noZonesToRestore) {
+                    action(ZoneRestoreText.noZonesToRestore) {
                     model.chooseWithoutZones(startWithoutZones: false)
                     zoneBackupText = ZoneRestore.diagnosticsText
                 }
             }
-            SettingsDivider()
             action("Check Zone Backup Now") {
                 ZoneRestore.backup?.sync()
                 zoneBackupText = ZoneRestore.diagnosticsText
@@ -88,37 +86,23 @@ struct DiagnosticsScreen: View {
                     get: { model.settings.staleAfterSeconds },
                     set: { value in model.update { $0.staleAfterSeconds = value } }),
                 in: PilotSettings.staleRange, step: 30)
-                .font(MagraType.bodyEmphasized)
-                .foregroundStyle(MagraColor.text)
-                .padding(.horizontal, MagraSpace.cardPadding)
-                .frame(minHeight: MagraLayout.rowMinHeight)
         }
     }
 
     private var toolsSection: some View {
         SettingsSection("Tools") {
             exitRows
-            SettingsDivider()
             stopRows
-            SettingsDivider()
-            action(exporting ? "Waiting for watch logs" : "Export Logs", enabled: !exporting) { exportLogs() }
-            SettingsDivider()
-            action("Export Zones") { exportZones() }
-            if let exportWarning {
-                SettingsDivider()
-                note(exportWarning)
-            }
-            if let exportError {
-                SettingsDivider()
-                note(exportError)
-            }
+            action(flow.preparing == .logs ? "Waiting for watch logs" : "Export Logs", enabled: flow.canStart) { exportLogs() }
+            if let message = flow.failure(for: .logs) { note(message) }
+            action(flow.preparing == .zones ? "Preparing zones" : "Export Zones", enabled: flow.canStart) { exportZones() }
+            if let message = flow.failure(for: .zones) { note(message) }
         }
     }
 
     @ViewBuilder private var exitRows: some View {
         if model.exitArmed {
             note("Armed: send the app to the background and it ends itself.")
-            SettingsDivider()
             action("Disarm") { model.disarmExitInBackground() }
         } else {
             action("Exit in Background") { model.armExitInBackground() }
@@ -128,12 +112,7 @@ struct DiagnosticsScreen: View {
     @ViewBuilder private var stopRows: some View {
         if confirmStop {
             note("Tracking and its relaunch services stop and the app exits. Open the app to start them again.")
-            SettingsDivider()
-            Button(role: .destructive) { model.stopRelaunchServicesAndExit() } label: {
-                StatusActionLabel(title: "Stop and Exit", destructive: true)
-            }
-            .buttonStyle(MagraPlainButtonStyle())
-            SettingsDivider()
+            Button("Stop and Exit", role: .destructive) { model.stopRelaunchServicesAndExit() }
             action("Cancel") { confirmStop = false }
         } else {
             action("Stop Relaunch Services and Exit") { confirmStop = true }
@@ -142,40 +121,43 @@ struct DiagnosticsScreen: View {
 
     private func note(_ text: String) -> some View {
         Text(text)
-            .font(MagraType.body)
             .foregroundStyle(MagraColor.text2)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: MagraLayout.rowMinHeight, alignment: .leading)
-            .padding(.horizontal, MagraSpace.cardPadding)
-            .padding(.vertical, MagraSpace.s)
     }
 
     private func action(_ title: String, enabled: Bool = true, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) { StatusActionLabel(title: title, enabled: enabled) }
-            .buttonStyle(MagraPlainButtonStyle())
+        Button(title, action: run)
             .disabled(!enabled)
     }
 
     private func exportLogs() {
-        exporting = true
-        exportError = nil
-        exportWarning = nil
+        guard let ticket = flow.begin(.logs) else { return }
+        runLogExport(ticket)
+    }
+
+    private func retryExport() {
+        guard let started = flow.retry() else { return }
+        runLogExport(started.ticket)
+    }
+
+    private func runLogExport(_ ticket: Int) {
         Task {
-            defer { exporting = false }
             do {
                 let result = try await model.exportLogs()
-                exportWarning = result.watchIncomplete ? "Watch logs are missing or partial." : nil
-                export = ExportItems(urls: result.urls)
+                flow.finish(ticket, urls: result.urls, warning: result.watchIncomplete ? "Watch logs are missing or partial." : nil)
             } catch {
-                exportError = error.localizedDescription
+                flow.fail(ticket, message: error.localizedDescription)
             }
         }
     }
 
     private func exportZones() {
+        guard let ticket = flow.begin(.zones) else { return }
         Task {
-            do { export = ExportItems(urls: [try await model.exportZones()]); exportError = nil } catch {
-                exportError = "\(error)"
+            do {
+                flow.finish(ticket, urls: [try await model.exportZones()], warning: nil)
+            } catch {
+                flow.fail(ticket, message: "Zones could not be exported: \(error.localizedDescription)")
             }
         }
     }

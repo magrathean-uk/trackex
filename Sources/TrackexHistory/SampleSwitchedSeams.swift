@@ -48,7 +48,9 @@ public struct SampleSwitchedHistory: HistoryReading {
     public func dayDeletions() async throws -> [LocalDay: Int64] { try await read { try await $0.dayDeletions() } }
     public func purgedAreas() async throws -> [PurgedArea] { try await read { try await $0.purgedAreas() } }
     public func clipRules() async throws -> ClipRules { try await read { try await $0.clipRules() } }
-    public func clipRuleChanges() -> AsyncStream<Int64> { real.clipRuleChanges() }
+    public func clipRuleChanges() -> AsyncStream<Int64> {
+        sampleData.isOn ? sample.clipRuleChanges() : real.clipRuleChanges()
+    }
     public func rulesRevisionNow() -> Int64? { sampleData.isOn ? nil : real.rulesRevisionNow() }
     public func invalidate(after target: DeletionTarget) async {
         guard !sampleData.isOn else { return }

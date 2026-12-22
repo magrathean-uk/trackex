@@ -5,14 +5,17 @@ import TrackexCore
 extension GRDBPointSink {
     /// The points no tombstone covers and whose key no import undo removed, and the last point of each run of
     /// points of one source that an area tombstone dropped (`breakAfter`). Reads only.
-    static func tombstoneFiltered(_ points: [Point], _ db: Database) throws -> (kept: [Point], areaGaps: [Point]) {
-        let tombstones = try Tombstone.fetchAll(db)
+    static func tombstoneFiltered(
+        _ points: [Point], tombstones: [Tombstone], _ db: Database
+    ) throws -> (kept: [Point], areaGaps: [Point]) {
         let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
         var kept: [Point] = []
         var open: [PointSource: Point] = [:]
         var gaps: [Point] = []
+        // Each area's geometry is built once here, not once per point and tombstone.
+        let coverage = tombstones.map(\.coverage)
         for p in points {
-            let covering = tombstones.filter { $0.covers(p) }
+            let covering = coverage.filter { $0.covers(p) }
             if !covering.isEmpty {
                 if covering.contains(where: \.isArea) { open[p.source] = p }
                 continue
@@ -23,6 +26,32 @@ extension GRDBPointSink {
             kept.append(p)
         }
         return (kept, gaps + open.values)
+    }
+
+    /// Finish a covered Watch tail now, so an unfinished delivery retains only
+    /// the gap and the timestamp. Leave ordinary day filtering in stream order.
+    static func includingPurgedTail(
+        _ points: [Point], watch: Bool, state: inout ZoneFilterState, tombstones: [Tombstone]
+    ) -> [Point] {
+        guard watch, let held = state.held, tombstones.contains(where: { $0.isArea && $0.covers(held) }) else {
+            return points
+        }
+        state.held = nil
+        return points + [held]
+    }
+
+    /// Retain the timestamp watermark separately from an erased raw coordinate.
+    static func guardAfterPurge(
+        _ points: [Point], install: String, tombstones: [Tombstone], state: inout ZoneFilterState, _ db: Database
+    ) throws {
+        // An unfinished stream releases its held point on the next edge.
+        // Its raw reference must survive until then or the point is lost.
+        if state.held == nil, let raw = state.previousRaw, tombstones.contains(where: { $0.covers(raw) }) {
+            state.previousRaw = nil
+        }
+        if !points.isEmpty, let edges = PurgedWatchEdges(tombstones) {
+            try edges.repairSuccessors(points, install: install, db)
+        }
     }
 
     static func applyAreaGaps(

@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        TrackexTelemetry.start()
         let reason = LaunchReason(launchOptions: launchOptions, applicationState: application.applicationState)
         ShellLauncher.shared.start(reason: reason)
         return true
@@ -224,6 +225,11 @@ final class ShellLauncher {
         if case .failed = reset, eraser == nil { retryReset(); return }
         build()
         model?.sceneBecameActive()
+        TrackexTelemetry.sceneBecameActive()
+        if let model {
+            TrackexTelemetry.recordSetup(hubPaired: model.router.isPaired, demo: model.services.demo.isOn,
+                                         history: model.environment.history)
+        }
     }
 
     /// The build-failed screen's button.

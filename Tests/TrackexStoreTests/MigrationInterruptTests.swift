@@ -55,6 +55,88 @@ import TrackexCore
         #expect(try reopened.rowCount("point") == 1)
     }
 
+    /// An empty store from build 10 is cut off before each migration commit in turn; whichever commit it reached,
+    /// the reopened store is an upgrade, never a fresh install waiting for its zones.
+    @Test func anEmptyUpgradedStoreCutOffAtAnyMigrationIsNeverFresh() throws {
+        for cutoff in 0..<Schema.migrationIdentifiers.count {
+            let temporary = try TempDatabase()
+            do {
+                let queue = try DatabaseQueue(path: temporary.path)
+                try Schema.migrator.migrate(queue, upTo: "0010-watch-held")
+            }
+            let interrupted = (try? PhoneStore(path: temporary.path, migrationCommit: { index in
+                if index == cutoff { throw Interrupted() }
+            })) == nil
+            let store = try temporary.open()
+            #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+            #expect(try !store.isFreshInstall(), "cut off before commit \(cutoff), interrupted: \(interrupted)")
+        }
+    }
+
+    @Test func interruptedPointIdentityUpgradePreservesReferencesAndRetriesOnReopen() throws {
+        let temporary = try TempDatabase()
+        try Self.olderStore(at: temporary.path)
+        do {
+            let queue = try DatabaseQueue(path: temporary.path)
+            try queue.write { db in
+                try db.execute(sql: """
+                    UPDATE point SET event = 'arrived' WHERE id = 1;
+                    INSERT INTO import_run (id, token, source, title, created_ms, first_day, last_day, point_count)
+                    VALUES (12, 'fixture', 'health', 'Fixture', 4, '2026-01-01', '2026-01-01', 1);
+                    INSERT INTO point (id, t_ms, utc_offset_min, day, lat, lon, horizontal_accuracy, speed, course,
+                        source, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn)
+                    VALUES (8, 2, 0, '2026-01-01', 11, -31, 5, 1, 0, 'health', 0, 0, 0, 12, NULL, 1);
+                    INSERT INTO marker (point_id, event) VALUES (1, 'arrived');
+                    INSERT INTO outbox_operation (id, kind, created_ms, state) VALUES (3, 'batch', 4, 'queued');
+                    INSERT INTO pending_upload (point_id, batch_id) VALUES (1, 3);
+                    INSERT INTO watch_ack (install_id, acked_seq, committed_seq) VALUES ('fixture-watch', 8, 6);
+                    """)
+            }
+        }
+        let before = try Self.schema(at: temporary.path)
+        let reached = Mutex<[Int]>([])
+        #expect(throws: Interrupted.self) {
+            try PhoneStore(path: temporary.path, migrationCommit: { index in
+                reached.withLock { $0.append(index) }
+                throw Interrupted()
+            })
+        }
+        #expect(reached.withLock { $0 } == [0])
+        let after = try Self.schema(at: temporary.path)
+        #expect(after.sql == before.sql)
+        #expect(after.applied == before.applied)
+
+        for _ in 0..<2 {
+            let store = try temporary.open()
+            #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+            try verifyReferences(store)
+        }
+    }
+
+    private func verifyReferences(_ store: PhoneStore) throws {
+        try store.writer.read { db in
+            let point = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM point JOIN marker ON marker.point_id = point.id
+                JOIN pending_upload ON pending_upload.point_id = point.id
+                JOIN outbox_operation op ON op.id = pending_upload.batch_id
+                WHERE point.id = 1 AND point.t_ms = 1 AND marker.event = 'arrived'
+                    AND op.id = 3 AND op.state = 'queued'
+                """)
+            let imported = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM point JOIN import_run ON import_run.id = point.import_id
+                WHERE point.id = 8 AND import_run.token = 'fixture' AND upload_withdrawn = 1
+                """)
+            let ack = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM watch_ack WHERE install_id = 'fixture-watch' AND acked_seq = 8 AND committed_seq = 6
+                """)
+            let violations = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pragma_foreign_key_check")
+            #expect(point == 1)
+            #expect(imported == 1)
+            #expect(ack == 1)
+            #expect(violations == 0)
+        }
+    }
+
     /// Leaves a hot rollback journal at `path`: what a process killed while a migration commits (the system
     /// ended the launch) leaves behind. An open transaction's file and journal are copied from `scratch`, so the
     /// copy holds no lock, and the journal header is completed as SQLite completes it once synced, just before

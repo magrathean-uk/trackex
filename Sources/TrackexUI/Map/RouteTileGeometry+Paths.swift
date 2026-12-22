@@ -12,7 +12,8 @@ extension RouteTileGeometry {
     /// `budget` is reduced by those added. Every segment is its own two-point subpath, and each stroke's
     /// segments come in paths of at most `maxSegmentsPerPath`, stroked one by one.
     static func paths(
-        of tile: RouteTile, within mapRect: MKMapRect, origin: MKMapPoint, byBand: Bool, budget: inout Int
+        of tile: RouteTile, within mapRect: MKMapRect, origin: MKMapPoint, byBand: Bool, budget: inout Int,
+        hiding: Set<LocalDay> = []
     ) -> [RouteTileStroke: [CGMutablePath]] {
         var paths: [RouteTileStroke: [CGMutablePath]] = [:]
         var filled: [RouteTileStroke: Int] = [:]
@@ -34,6 +35,7 @@ extension RouteTileGeometry {
             let s = tile.segment(index)
             let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
             if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
+            if !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) { continue }
             let stroke = split
                 ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), bucket: TrackexRoute.visitBucket(tile.weight(index)))
                 : RouteTileStroke(band: nil, bucket: 0)
@@ -47,6 +49,26 @@ extension RouteTileGeometry {
             if budget <= 0 { break }
         }
         return paths
+    }
+
+    /// How many segments `paths` would add for `mapRect` without a budget: the segments whose pixel box meets it,
+    /// less those of `hiding` days. The same test as `paths`, so a share is counted on what is drawn.
+    static func segmentCount(of tile: RouteTile, within mapRect: MKMapRect, hiding: Set<LocalDay> = []) -> Int {
+        let span = tileSpan(zoom: tile.key.z)
+        let perPixel = span / tilePixels
+        let minPx = ((mapRect.minX - Double(tile.key.x) * span) / perPixel).rounded(.down)
+        let maxPx = ((mapRect.maxX - Double(tile.key.x) * span) / perPixel).rounded(.up)
+        let minPy = ((mapRect.minY - Double(tile.key.y) * span) / perPixel).rounded(.down)
+        let maxPy = ((mapRect.maxY - Double(tile.key.y) * span) / perPixel).rounded(.up)
+        var count = 0
+        for index in 0..<tile.segmentCount {
+            let s = tile.segment(index)
+            let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
+            if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
+            if !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) { continue }
+            count += 1
+        }
+        return count
     }
 }
 #endif

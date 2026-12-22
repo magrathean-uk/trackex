@@ -76,5 +76,4 @@ public enum TrackexSeriesRole: CaseIterable, Sendable {
 }
 
 // Exclusion is encoded by form, not by another hue: an excluded sample is a
-// hollow mark in the series' own hue (`TrackexChartLegendChip.Symbol.hollow`), which
-// stays legible in greyscale.
+// hollow mark in the series' own hue, which stays legible in greyscale.

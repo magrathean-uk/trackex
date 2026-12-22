@@ -38,22 +38,35 @@ extension AppModel {
                 location: PermissionRequester.currentLocationSetting(), runtimeStopped: false)
             let restarted = outcome.map { $0 != .blocked } ?? false
             if !Self.rearmSucceeded(restarted: restarted, permissionCause: permissionCause) {
+                trackingEvidence.recoveryRefused(at: .now)
                 settingsFocusPending = true
             } else {
                 // Not awaited here: the tap's handler returns at once. A stream that reopened but gave no
                 // usable fix is not a success, so Settings opens at Fix.
-                let watchdog = services.watchdog
-                Task { [weak self] in
-                    guard await !watchdog.usableFix(since: fixesBefore, within: Self.rearmFixWait), let self else { return }
-                    self.settingsFocusPending = true
-                    self.refreshRuntimeStop()
-                }
+                watchRestart(fixesBefore: fixesBefore) { [weak self] in self?.settingsFocusPending = true }
             }
         case .openLocationSettings:
             settingsFocusPending = true
             PermissionRequester.openSystemSettings()
         }
         refreshRuntimeStop()
+    }
+
+    /// Records a restart in progress and waits `rearmFixWait` for its first usable fix. The wait ending with no
+    /// fix marks the restart stalled (Settings then says so and keeps Fix); a fix that arrives first clears it.
+    /// Shared by the notification tap and Fix, so both show the same progress and outcome (#286).
+    private func watchRestart(fixesBefore: Int, onStall: @escaping @MainActor () -> Void = {}) {
+        trackingEvidence.recoveryBegan(at: .now)
+        let watchdog = services.watchdog
+        Task { [weak self] in
+            let arrived = await watchdog.usableFix(since: fixesBefore, within: Self.rearmFixWait)
+            guard let self else { return }
+            if !arrived {
+                self.trackingEvidence.recoveryWaitEnded()
+                onStall()
+            }
+            self.refreshRuntimeStop()
+        }
     }
 
     /// How long a tap's re-arm has to deliver its first usable fix before it counts as failed.
@@ -76,8 +89,13 @@ extension AppModel {
     /// stopped alerts back and the engine restarts (only once Location was answered). Only a recorded point
     /// closes the episode, which then clears the badge.
     func rearmTracking() async {
+        let fixesBefore = services.watchdog.usableFixes
         _ = await services.watchdog.handleTap(.notRunningWhileMoving)
-        if permissions.locationAnswer() != .notAsked { services.engine.restart(.tap) }
+        if permissions.locationAnswer() != .notAsked, services.engine.restart(.tap) != .blocked {
+            watchRestart(fixesBefore: fixesBefore)
+        } else {
+            trackingEvidence.recoveryRefused(at: .now)
+        }
         refreshRuntimeStop()
     }
 

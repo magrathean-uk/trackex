@@ -54,7 +54,8 @@ def check_format(fmt, value):
             return "date-time out of range"
         if off != "Z":
             digits = off[1:].replace(":", "")
-            if int(digits[:2]) > 18 or int(digits[2:]) > 59:
+            # The hub refuses an offset past 14:00 (840 minutes) or with minutes above 59.
+            if int(digits[2:]) > 59 or int(digits[:2]) * 60 + int(digits[2:]) > 840:
                 return "offset out of range"
         return None
     if fmt == "date":

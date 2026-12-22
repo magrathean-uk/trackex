@@ -22,8 +22,15 @@ extension TrackexAppUITests {
         designShot(app, "design-welcome-large-text-reduce-motion")
 
         primary.tap()
-        let allowLocation = NSPredicate(format: "label == %@", "Allow Location")
-        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: allowLocation, evaluatedWith: primary)], timeout: 10), .completed)
+        // Privacy comes first, so the notice is read before Location is asked.
+        let privacyContinue = NSPredicate(format: "label == %@", "Continue")
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: privacyContinue, evaluatedWith: primary)], timeout: 10), .completed)
+        primary.tap()
+        // The app's button is Continue; the permission choice is the system prompt that follows (#289).
+        let locationTitle = NSPredicate(format: "label == %@", "Location access")
+        let heading = app.staticTexts.matching(identifier: "onboarding.title").firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation(for: locationTitle, evaluatedWith: heading)], timeout: 10), .completed)
+        XCTAssertEqual(primary.label, "Continue")
         primary.tap()
         let denied = app.staticTexts.matching(identifier: "onboarding.title").firstMatch
         let deniedTitle = NSPredicate(format: "label == %@", "Allow background tracking")
@@ -35,6 +42,8 @@ extension TrackexAppUITests {
 
         let back = app.buttons["onboarding.back"]
         XCTAssertTrue(back.isHittable)
+        back.tap()
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
         back.tap()
         XCTAssertTrue(sample.waitForExistence(timeout: 10), "The following first-run tests start at Welcome")
     }
@@ -91,7 +100,7 @@ extension TrackexAppUITests {
             XCTAssertEqual(primary.label, "Get Started")
             XCTAssertGreaterThanOrEqual(primary.frame.height, 48)
             if primary.exists, primary.isEnabled { primary.tap() }
-        case 2:
+        case 3:
             // "Continue Anyway": the system Location prompt never shows.
             if secondary.exists { secondary.tap() }
         case 5 where !typed:

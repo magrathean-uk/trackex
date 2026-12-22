@@ -15,6 +15,17 @@ import TrackexCore
         #expect(try await store.holdsNothingRecorded() == false)
     }
 
+    /// Only a Watch batch above a gap: held, nothing committed, no queued upload. It is still recorded data.
+    @Test func aHeldWatchBatchAloneCounts() async throws {
+        let store = try PhoneStore.inMemory()
+        let batch = track(from: 200, count: 3, startMetres: 200, source: .watch)
+        _ = try await store.pointSink.commit(batch, origin: watchOrigin(2), endOfStream: true)
+        #expect(try store.rowCount("watch_held") == 1)
+        #expect(try store.rowCount("point") == 0)
+        #expect(try store.rowCount("pending_upload") == 0)
+        #expect(try await store.holdsNothingRecorded() == false)
+    }
+
     @Test func aZoneCounts() async throws {
         let store = try PhoneStore.inMemory()
         let centre = Coordinate(latitude: baseLat, longitude: baseLon)

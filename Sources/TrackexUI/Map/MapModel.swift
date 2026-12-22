@@ -7,6 +7,16 @@ import TrackexCore
 @MainActor
 @Observable
 public final class MapModel {
+    /// Whether the exclusion rules (zones and deleted areas) are confirmed. Until they are, no route is drawn, tapped
+    /// or framed: the base map stays usable and `unavailable` shows one retry notice (the Day map's `settledRules`).
+    public enum RulesState: Equatable, Sendable {
+        /// Not read yet, or a change was announced and the answer is awaited.
+        case unread
+        case confirmed
+        /// The last read failed or the observation ended.
+        case unavailable
+    }
+
     public enum Phase: Equatable, Sendable {
         case loading
         case ready
@@ -31,6 +41,13 @@ public final class MapModel {
     /// Where the level on screen came from and when, for the map's Status cell and the Status sheet. It follows
     /// `displayedLevel`, so a restored saved level brings its own origin and cause back.
     public internal(set) var displayedFreshness: HistoryFreshness?
+    /// When the hub last gave a complete answer for the history on screen. A failed or partial attempt leaves it
+    /// as it was, so the time Settings shows is never a time the map was not confirmed (#292).
+    public internal(set) var lastConfirmedAt: Date?
+    /// A refresh failed while geometry from an earlier read stays on screen; cleared by the next hub answer.
+    public internal(set) var refreshFailedOverContent = false
+    /// A tile is still missing after loading, as the tile layer reports it (`noteTileCoverage`).
+    public internal(set) var tilesMissing = false
     /// Bumped on every change of what is drawn.
     public internal(set) var contentRevision = 0
     /// A2: no route in view (`MapRoutesReturn`); a raised `framingRequest` frames the history (`showMyRoutes`).
@@ -63,9 +80,9 @@ public final class MapModel {
     /// change. The tile summary overrides it (`historyIsLarge`).
     @ObservationIgnored var coarsestIsLarge = false
     /// Deletion checks that refused tiles; a tile refresh that waited across one does not turn them back on.
-    @ObservationIgnored private var tilesRefused = 0
+    @ObservationIgnored var tilesRefused = 0
     @ObservationIgnored var recoveryEpoch = 0
-    private var inFlight: Set<Int> = []
+    var inFlight: Set<Int> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
     private var refreshQueued = false
@@ -74,13 +91,28 @@ public final class MapModel {
     /// Locally deleted days with the sequence of their latest deletion (`HistoryReading.dayDeletions`).
     var dayDeletions: [LocalDay: Int64] = [:]
     private var zoneCircles: [ZoneCircle] = []
-    private var historyCircles: [ZoneCircle] = []
+    var historyCircles: [ZoneCircle] = []
     var purgedAreas: [PurgedArea] = []
+    /// Whether the zones and deleted areas that clip every route are known (`RulesState`).
+    public internal(set) var rules = RulesState.unread
+    /// The rules revision `historyCircles` and `purgedAreas` were read at; nil without a store.
+    @ObservationIgnored var confirmedRulesRevision: Int64?
+    /// The newest rules revision announced or returned by a read (as `DayModel.latestRulesRevision`).
+    @ObservationIgnored var latestRulesRevision: Int64?
+    /// Each rules read takes the next number; only the newest read's answer is applied.
+    @ObservationIgnored var rulesReadToken = 0
+    /// Zone emissions fully applied, for the tests.
+    @ObservationIgnored var zoneUpdatesApplied = 0
+    @ObservationIgnored var rulesRetry: Task<Void, Never>?
+    @ObservationIgnored var rulesRetries = 0
+    static let rulesRetryLimit = 5
+    /// How long `followZones` waits before it observes again after the stream ended or a read failed.
+    static let rulesRetryDelay: Duration = .seconds(5)
 
     let history: any HistoryReading
     private let zones: (any ZoneStoring)?
     let now: @Sendable () -> Date
-    private let sleep: @Sendable (Duration) async throws -> Void
+    let sleep: @Sendable (Duration) async throws -> Void
     /// The one pending refresh for acknowledgements that arrived inside the throttle window.
     private var trailingRefresh: Task<Void, Never>?
 
@@ -102,14 +134,14 @@ public final class MapModel {
     /// the level was scrubbed (every drawing, with tiles or without, starts from these). Compared in store
     /// order (`deletionSequence`), so a clock set back cannot let an older read through.
     public var allDays: [DayTrack] {
-        guard let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        guard rulesConfirmed, let displayedLevel, let set = loaded[displayedLevel] else { return [] }
         return withoutLocalDeletions(drawn[displayedLevel] ?? [], readAt: set.deletionSequence)
     }
 
     /// The displayed level's days recorded on `day`, deleted days left out, without copying the rest of the
     /// history (what tile mode strokes itself: today).
     func displayedDays(on day: LocalDay?) -> [DayTrack] {
-        guard let day, let displayedLevel, let set = loaded[displayedLevel] else { return [] }
+        guard rulesConfirmed, let day, let displayedLevel, let set = loaded[displayedLevel] else { return [] }
         let matching = (drawn[displayedLevel] ?? []).filter { $0.date == day }
         return withoutLocalDeletions(matching, readAt: set.deletionSequence)
     }
@@ -121,7 +153,9 @@ public final class MapModel {
         return days.filter { day in deletions[day.date].map { $0 <= sequence } ?? true }
     }
 
-    /// Zones, each once.
+    public var rulesConfirmed: Bool { rules == .confirmed }
+
+    /// Zones, each once. Only meaningful while `rulesConfirmed`: nothing is drawn or tapped before.
     public var clipCircles: [ZoneCircle] {
         var seen = Set<ZoneCircle>()
         return (zoneCircles + historyCircles).filter { seen.insert($0).inserted }
@@ -138,7 +172,7 @@ public final class MapModel {
         }
         await loadDayDeletions()
         await checkTileDeletions()
-        if historyCircles.isEmpty { await loadHistoryCircles() }
+        if !rulesConfirmed { await loadHistoryCircles() }
         // The tile source first: its summary decides whether tiles draw, and so what to read.
         await refreshTiles()
         var tried: Slot?
@@ -205,7 +239,7 @@ public final class MapModel {
             if maxAge == 0 { await queueReload() }
             return
         }
-        if !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
+        if rulesConfirmed, !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
         await reload()
     }
 
@@ -254,14 +288,29 @@ public final class MapModel {
     }
 
     /// Follows the phone's zones for as long as the caller's task runs.
+    /// The stream ending or a failed rules read leaves the rules unknown (nothing is drawn); it then observes
+    /// again after a pause, without another edit being needed.
     public func followZones() async {
         guard let zones else { return }
-        for await current in zones.updates() {
-            let circles = current.map(\.circle)
-            guard circles != zoneCircles else { continue }
-            zoneCircles = circles
-            drawGeneration += 1
-            contentRevision += 1
+        var seenZones = false
+        while !Task.isCancelled {
+            for await current in zones.updates() {
+                let circles = current.map(\.circle)
+                guard circles != zoneCircles else { continue }
+                // A zone changed (or the first list is not in the rules already read): what is drawn follows rules
+                // that are no longer known to be the latest, so it is withheld until they are read again.
+                if seenZones || !Set(circles).isSubset(of: Set(historyCircles)) { supersedeRules() }
+                seenZones = true
+                zoneCircles = circles
+                drawGeneration += 1
+                contentRevision += 1
+                await loadHistoryCircles()
+                zoneUpdatesApplied += 1
+            }
+            guard !Task.isCancelled else { return }
+            // The stream finished (the store's observation failed): the rules may be changing unseen.
+            holdRules(.unavailable)
+            do { try await sleep(Self.rulesRetryDelay) } catch { return }
             await loadHistoryCircles()
         }
     }
@@ -286,114 +335,6 @@ public final class MapModel {
             if displayedLevel != slot.level { show(slot.level) }
         } else if slot != tried {
             await fetch(slot.level, period: slot.period)
-        }
-    }
-}
-
-// MARK: Loading
-
-extension MapModel {
-
-    private func fetch(_ level: Int, period: TrackPeriod = .all, force: Bool = false) async {
-        guard tileRefresh.recovery.hold == nil else { return }
-        guard force || !holds(Slot(level: level, period: period)), !inFlight.contains(level) else { return }
-        inFlight.insert(level)
-        defer { inFlight.remove(level) }
-        let requestedRecoveryEpoch = recoveryEpoch
-        do {
-            let value = try await history.tracks(period: period, level: level)
-            guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            if value.origin == .cache, tileRefresh.recovery.position != nil {
-                holdRecoveredHistory(.cannotVerify)
-                return
-            }
-            await noteHubDaysIfNeeded(value, period: period)
-            guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            await accept(value, at: level)
-        } catch {
-            guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            handleFetchFailure(error, period: period)
-        }
-    }
-
-    /// `redraw: false` keeps `contentRevision` when the same days are already on screen, so the map does
-    /// not repaint every tile for a read that changed nothing; the stale flag and the phase still update.
-    func show(_ level: Int, redraw: Bool = true) {
-        guard let value = loaded[level] else { return }
-        let levelChanged = displayedLevel != level
-        displayedLevel = level
-        isStale = value.origin == .cache
-        loadFailed = false
-        staleCause = isStale ? (value.cacheCause ?? .unreachable) : nil
-        displayedFreshness = HistoryFreshness(origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause)
-        phase = .ready
-        if redraw || levelChanged { contentRevision += 1 }
-    }
-
-    /// Reads the clip circles and the deleted areas; a new deleted area redraws every loaded level.
-    private func loadHistoryCircles() async {
-        let circles = try? await history.clipCircles()
-        let areas = try? await history.purgedAreas()
-        var changed = false
-        if let circles, circles != historyCircles {
-            historyCircles = circles
-            changed = true
-        }
-        if let areas, areas != purgedAreas {
-            let learnt = areas.filter { !purgedAreas.contains($0) }
-            purgedAreas = areas
-            for level in loaded.keys { redraw(level) }
-            // The pending layer was read before these areas were known (APP-06): cut them out now, not at the
-            // next tile refresh, which may still be waiting on the hub.
-            tileRefresh.pending = Self.clipPending(tileRefresh.pending, to: learnt)
-            changed = true
-        }
-        if changed {
-            drawGeneration += 1
-            contentRevision += 1
-        }
-    }
-
-    /// Asks the tile source whether the deletions still allow tiles (it drops its cache when they
-    /// changed); turns tiles off at once when not, so no draw reads a deleted day while the hub is asked.
-    private func checkTileDeletions() async {
-        guard let routeTiles, tileRefresh.tilesAllowed else { return }
-        let allowed = await routeTiles.checkDeletions()
-        guard !allowed else { return }
-        tilesRefused += 1
-        guard tileRefresh.tilesAllowed else { return }
-        tileRefresh.tilesAllowed = false
-        drawGeneration += 1
-        contentRevision += 1
-    }
-
-    /// Asks the tile source whether tiles may be drawn and what is pending upload; redraws on a change. A
-    /// deletion check that refused tiles while the source was asked wins over its answer, which may have been
-    /// decided before that deletion: tiles stay off until the reload queued for it.
-    private func refreshTiles() async {
-        guard let routeTiles else { return }
-        let refused = tilesRefused
-        let previousRecovery = tileRefresh.recovery
-        let areasBefore = purgedAreas
-        var next = await routeTiles.refresh()
-        if tilesRefused != refused { next.tilesAllowed = false }
-        // An area learnt while the source was asked may postdate its pending read (APP-06).
-        next.pending = Self.clipPending(next.pending, to: purgedAreas.filter { !areasBefore.contains($0) })
-        guard next != tileRefresh else { return }
-        var samePending = next
-        samePending.pending = tileRefresh.pending
-        if samePending != tileRefresh { drawGeneration += 1 }
-        tileRefresh = next
-        if recoveryBoundaryChanged(from: previousRecovery, to: next.recovery) {
-            clearHistoryGeometry()
-            if let reason = next.recovery.hold {
-                phase = .failed(reason.mapCaption)
-            } else {
-                phase = .loading
-            }
-        } else {
-            contentRevision += 1
-            if let reason = next.recovery.hold { phase = .failed(reason.mapCaption) }
         }
     }
 }

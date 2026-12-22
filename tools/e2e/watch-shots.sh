@@ -32,6 +32,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/scripts/package-resolved-guard.sh"
 [ "$#" -eq 1 ] && [ -n "$1" ] || { echo "usage: tools/e2e/watch-shots.sh <output directory>" >&2; exit 2; }
 if [ -z "${CLEAN_DEV_BUILDS:-}" ]; then
   echo "error: CLEAN_DEV_BUILDS is not set; build output must go under \$CLEAN_DEV_BUILDS/trackex" >&2
@@ -82,6 +83,7 @@ cleanup() {
     wait "$child_pid" 2>/dev/null
   fi
   [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
+  trackex_restore_package_resolved
   if [ "$status" -eq 0 ] && [ "$ok" = 1 ]; then
     rm -rf "$work"
     echo "watch-shots: pass"
@@ -117,6 +119,7 @@ run_logged() {
 }
 
 # 1. Build the Watch app for the watchOS simulator before any device boots.
+trackex_guard_package_resolved
 (cd "$ROOT" && xcodegen generate --quiet)
 build_log="$work/xcodebuild-build.log"
 run_logged "$build_log" xcodebuild build \
@@ -217,7 +220,13 @@ echo "watch-shots: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 #    Both launches pass debug-only arguments (App/Watch): `-trackex-skip-permission-prompts` leaves the
 #    location and notification prompts unasked, which simctl cannot answer; `-trackex-render-complications`
 #    makes the app write design-complication-<family>.png into its Documents folder.
+# A failed render must not leave an earlier run's picture to be taken for this one: this run's outputs start empty,
+# and so does the app's Documents folder the complications are copied from.
+rm -f -- "$OUT"/design-watch.png "$OUT"/design-watch-location-off.png "$OUT"/design-watch-tracking.png \
+  "$OUT"/design-complication-{circular,corner,rectangular,inline}.png
 xcrun simctl install "$udid" "$app" || fail "could not install $app"
+old_data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data 2>/dev/null || true)"
+[ -z "$old_data" ] || rm -f -- "$old_data"/Documents/design-complication-*.png
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts >/dev/null \
   || fail "could not launch $WATCH_ID"
 pause 10

@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import Testing
 import TrackexCore
@@ -56,6 +57,44 @@ import TrackexHubClient
     @Test func theHubSetupPageSendsTheComputerTheGuideAndNamesTheOneCommand() {
         let text = HubSetupCopy.allText.joined(separator: " ")
         #expect(text.contains("pipx install trackex-hub") && text.contains("trackex-hub setup"))
-        #expect(HubSetupCopy.setupLink.absoluteString == "https://magrathean.uk/solutions/trackex/hub")
+        #expect(HubSetupCopy.setupLink.absoluteString == "https://magrathean.uk/solutions/trackex/docs/getting-started/")
+    }
+
+    // MARK: One candidate rule for photos (#291)
+
+    /// A picture holding each synthetic code side by side, with a quiet margin round every code.
+    private func picture(holding messages: [String]) throws -> Data {
+        var canvas = CIImage(color: CIColor.white).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        var x: CGFloat = 40
+        var height: CGFloat = 0
+        for message in messages {
+            let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
+            filter.setValue(Data(message.utf8), forKey: "inputMessage")
+            let code = try #require(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 6, y: 6))
+            canvas = code.transformed(by: CGAffineTransform(translationX: x - code.extent.minX, y: 40)).composited(over: canvas)
+            x += code.extent.width + 80
+            height = max(height, code.extent.height)
+        }
+        let area = CGRect(x: 0, y: 0, width: x, height: height + 80)
+        canvas = canvas.composited(over: CIImage(color: CIColor.white)).cropped(to: area)
+        return try #require(CIContext().pngRepresentation(
+            of: canvas, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
+    }
+
+    @Test func aPhotoWithOneInvitationAmongUnrelatedCodesSelectsTheInvitation() throws {
+        let png = try picture(holding: ["https://example.test/menu", line])
+        #expect(try InvitationInput.qrText(in: png) == line)
+    }
+
+    @Test func aPhotoWithTwoInvitationsAsksForAChoiceInsteadOfPickingOne() throws {
+        let other = line.replacingOccurrences(of: "192.0.2.7", with: "192.0.2.8")
+        let png = try picture(holding: [line, other])
+        #expect(throws: InvitationInput.Failure.severalInvitations) { try InvitationInput.qrText(in: png) }
+    }
+
+    @Test func aPhotoOfOnlyUnrelatedCodesSaysSoAndCanBeRetried() throws {
+        let png = try picture(holding: ["https://example.test/menu"])
+        #expect(throws: InvitationInput.Failure.noInvitation) { try InvitationInput.qrText(in: png) }
+        #expect(InvitationInput.Failure.noInvitation.description.contains("Choose the right photo or paste"))
     }
 }

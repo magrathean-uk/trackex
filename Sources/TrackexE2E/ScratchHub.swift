@@ -4,11 +4,14 @@ import TrackexCore
 
 /// A `trackex-hub serve` on a loopback port with its database, certificate and logs in a scratch directory.
 final class ScratchHub: @unchecked Sendable {
-    let binary: URL
+    /// The hub program; `switchBinary(to:)` upgrades or downgrades it in place, as a package upgrade does.
+    private(set) var binary: URL
     let directory: URL
     let port: Int
     private var process: Process?
     private var starts = 0
+    /// How long `start()` waits for the hub to report listening.
+    var readinessTimeout: TimeInterval = 20
 
     var config: URL { directory.appendingPathComponent("hub.toml") }
     var database: URL { directory.appendingPathComponent("data/trackex.sqlite") }
@@ -21,14 +24,34 @@ final class ScratchHub: @unchecked Sendable {
         self.directory = directory
         port = try freeLoopbackPort()
         try FileManager.default.createDirectory(
-            at: directory.appendingPathComponent("data"), withIntermediateDirectories: true)
+            at: directory.appendingPathComponent("data"), withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
         let toml = "bind = \"127.0.0.1:\(port)\"\ndatabase = \"\(database.path)\"\n"
         try Data(toml.utf8).write(to: config)
     }
 
     var isRunning: Bool { process != nil }
 
-    /// Starts the server and returns once it listens; fails if it exits or stays silent.
+    /// Runs a different hub build over the same data directory, certificate and port. The hub must be stopped.
+    func switchBinary(to other: URL) {
+        precondition(!isRunning, "stop the hub before switching its binary")
+        binary = other
+    }
+
+    /// Puts `copy` in place of the database, as a restore does: the live file and its `-wal` and `-shm` sidecars
+    /// are removed first, so no log from the replaced database stays beside the copy. The hub must be stopped.
+    func replaceDatabase(with copy: URL) throws {
+        precondition(!isRunning, "stop the hub before replacing its database")
+        let files = FileManager.default
+        for suffix in ["", "-wal", "-shm"] {
+            let sidecar = URL(fileURLWithPath: database.path + suffix)
+            if files.fileExists(atPath: sidecar.path) { try files.removeItem(at: sidecar) }
+        }
+        try files.copyItem(at: copy, to: database)
+    }
+
+    /// Starts the server and returns once it listens; fails if it exits or stays silent, and then leaves no child
+    /// running, so callers need no cleanup for a start that threw.
     func start() throws {
         precondition(!isRunning, "hub already running")
         starts += 1
@@ -42,14 +65,18 @@ final class ScratchHub: @unchecked Sendable {
         process.standardError = handle
         try process.run()
         self.process = process
-        let deadline = Date().addingTimeInterval(20)
+        let deadline = Date().addingTimeInterval(readinessTimeout)
         while Date() < deadline {
             let text = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
             if text.contains("listening on") { return }
-            if !process.isRunning { throw E2EFailure("hub exited at start: \(text)") }
+            if !process.isRunning {
+                stop()
+                throw E2EFailure("hub exited at start: \(text)")
+            }
             usleep(50_000)
         }
-        throw E2EFailure("hub did not report listening within 20 s")
+        stop()
+        throw E2EFailure("hub did not report listening within \(Int(readinessTimeout)) s")
     }
 
     func stop() {

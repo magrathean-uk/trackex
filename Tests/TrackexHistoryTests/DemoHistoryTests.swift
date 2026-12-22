@@ -100,6 +100,8 @@ import TrackexCore
         #expect(try await history.days(from: all.0, to: all.1).value.count == DemoHistory.dayCount)
         #expect(try await history.tracks(period: .all, level: 0).value.days.count == DemoHistory.dayCount)
         #expect(real.reads == 1)
+        var updates = history.clipRuleChanges().makeAsyncIterator()
+        #expect(await updates.next() == nil)
         sampleData.set(false)
         // Back to the owner's history only: no sample day remains.
         #expect(try await history.days(from: all.0, to: all.1).value.isEmpty)
@@ -280,6 +282,12 @@ private struct StubHistory: HistoryReading {
         return HistoryValue(value: TrackSet(period: period, level: level, days: []), origin: .hub, fetchedAt: Date())
     }
 
+    func clipRuleChanges() -> AsyncStream<Int64> {
+        AsyncStream { continuation in
+            continuation.yield(5)
+            continuation.finish()
+        }
+    }
     func clipCircles() async throws -> [ZoneCircle] { [] }
     func invalidate(after target: DeletionTarget) async {}
     func dayDeletions() async throws -> [LocalDay: Int64] { [LocalDay("2026-11-20")!: 4] }

@@ -93,3 +93,33 @@ let march1 = 1_772_366_400.0
         #expect(report.duplicates == preview.receipt.duplicates)
     }
 }
+
+private actor FailSecondTrack: PointSink {
+    let sink: any PointSink
+    var attempts = 0
+    init(_ sink: any PointSink) { self.sink = sink }
+    func ackedSeq(installID: UUID) async throws -> Int { 0 }
+    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
+        attempts += 1
+        if attempts == 2 { throw CocoaError(.fileWriteOutOfSpace) }
+        return try await sink.commit(points, origin: origin, endOfStream: endOfStream)
+    }
+}
+
+extension ImportPreviewTests {
+    @Test func failureAfterOneTrackReportsOnlyCommittedPoints() async throws {
+        let store = try PhoneStore.inMemory()
+        let importer = GPXImporter(sink: FailSecondTrack(store.pointSink))
+        let data = syntheticGPX([(march1, 5), (march1 + 600, 7), (march1 + 1200, 3)])
+        let plan = try await importer.prepare(data, fileID: "routes.gpx", previewer: store.pointSink)
+        do {
+            _ = try await importer.importPlan(plan, checkingWith: store.pointSink)
+            Issue.record("Expected the second track to fail")
+        } catch let error as GPXPartialFailure {
+            #expect(error.tracksImported == 1 && error.tracks == 3)
+            #expect(error.receipt.stored == 5)
+            #expect(error.localizedDescription.contains("1 of 3 tracks"))
+            #expect(try await store.pendingPoints().count == 5)
+        }
+    }
+}

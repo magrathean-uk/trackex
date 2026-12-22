@@ -154,7 +154,10 @@ import Testing
         var data = Data()
         func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
         for v: UInt32 in [2, 1, UInt32(Self.fixtureKey.z), UInt32(Self.fixtureKey.x), UInt32(Self.fixtureKey.y), 65_535] { u32(v) }
-        for _ in 0..<65_535 { data.append(contentsOf: Array("2026-06-14".utf8)) }
+        // Every entry its own date, so a day index cut short (to 8 bits, say) reads another day, not the same one.
+        let first = LocalDay("1900-01-01")!.civilDayNumber
+        let dates = (0..<65_535).map { LocalDay(civilDayNumber: first + $0)! }
+        for date in dates { data.append(contentsOf: Array(date.description.utf8)) }
         u32(1)
         for v: Int16 in [0, 0, 10, 10] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
         withUnsafeBytes(of: UInt16(65_534).littleEndian) { data.append(contentsOf: $0) }
@@ -162,8 +165,36 @@ import Testing
         data.append(contentsOf: [1, 1])
         let tile = try RouteTilePayload.decode(data, for: Self.fixtureKey)
         #expect(tile.days.count == 65_535)
-        #expect(tile.day(0) == LocalDay("2026-06-14"))
+        #expect(tile.days == dates)
+        #expect(tile.day(0) == dates[65_534])
+        #expect(tile.day(0) != dates[0] && tile.day(0) != dates[255] && tile.day(0) != dates[65_534 & 0xFF])
         #expect(data.count <= RouteTilePayload.maxPayloadBytes)
+    }
+
+    /// Counts the payload announces past what it carries are refused, not trapped on or multiplied into a
+    /// wrapped length (a 32-bit consumer reads them as `UInt32` and checks the bytes first).
+    @Test func announcedCountsPastThePayloadAreRefused() {
+        func payload(_ version: UInt32, _ fields: [UInt32]) -> Data {
+            var data = Data()
+            let key = Self.fixtureKey
+            for v in [version, 1, UInt32(key.z), UInt32(key.x), UInt32(key.y)] + fields {
+                withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) }
+            }
+            return data
+        }
+        // v1: a blob length of 4 GiB less one, v2: a day count then a segment count of the same size.
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(payload(1, [0xFFFF_FFFF]), for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(payload(2, [0xFFFF_FFFF]), for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(payload(2, [0, 0xFFFF_FFFF]), for: Self.fixtureKey)
+        }
+        #expect(throws: RouteTilePayloadError.truncated) {
+            try RouteTilePayload.decode(payload(2, [0, 0x2AAA_AAAB]), for: Self.fixtureKey)
+        }
     }
 
     /// The speed-to-bin contract, mirrored in hub/src/geo/tiles.rs (`SPEED_BIN_CONTRACT`): change both together.

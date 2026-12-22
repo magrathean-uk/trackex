@@ -22,18 +22,14 @@ struct HealthOfferContent: View {
     @ViewBuilder private var offer: some View {
         if !model.healthAvailable {
             Text(Self.unavailableText)
-                .font(MagraType.body)
                 .foregroundStyle(MagraColor.text2)
         } else if !model.healthAsked {
             Text(Self.explanation)
-                .font(MagraType.body)
                 .foregroundStyle(MagraColor.text)
             Button("Allow Health and Import") { Task { await model.allowHealthAndImport() } }
-                .buttonStyle(MagraSecondaryButtonStyle())
                 .disabled(model.healthBlocked || !model.zonesSettled)
         } else {
             Button("Import Health Routes Now") { Task { await model.previewHealth() } }
-                .buttonStyle(MagraSecondaryButtonStyle())
                 .disabled(model.healthBlocked || !model.zonesSettled)
         }
     }
@@ -95,7 +91,8 @@ struct ImportProgressBlock: View {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
             Text(text).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
             if let done, total > 0 {
-                MagraMeter(share: Double(done) / Double(total), label: "\(text) progress")
+                ProgressView(value: Double(done), total: Double(total))
+                    .accessibilityLabel("\(text) progress")
                     .accessibilityValue(caption)
                 Text(caption)
                     .font(MagraType.caption.monospacedDigit())
@@ -113,9 +110,8 @@ struct ImportProgressBlock: View {
             }
             if let cancel {
                 Button(cancelling ? "Cancelling" : cancelTitle, action: cancel)
-                    .buttonStyle(MagraLinkButtonStyle())
-                    .font(MagraType.bodyEmphasized)
-                    .frame(minHeight: MagraLayout.minimumTapTarget)
+                    .buttonStyle(.borderless)
+                    .controlSize(.large)
                     .disabled(cancelling)
                     .accessibilityLabel(cancelling ? "Cancelling import" : cancelTitle)
                     .accessibilityHint(cancelHint)

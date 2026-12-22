@@ -15,36 +15,6 @@ enum OnboardingHealthStep: Equatable, Sendable {
     }
 }
 
-/// "Allow Health and import" on page 7: ask and preview, then confirm the import in the background and carry on.
-/// The Loading page must never wait for a long Health import, so the confirmed import is only kicked off here;
-/// the page waits (a short, bounded time) just until it has started or the preview was taken.
-enum OnboardingHealthStart {
-    /// How long the page waits for the import to take its preview before moving on regardless.
-    static let startTimeout: Duration = .seconds(2)
-    static let pollInterval: Duration = .milliseconds(50)
-
-    /// Returns true when a preview was ready and its import was started; false (nothing started) otherwise, so the
-    /// page stays on the note or error the model set.
-    @MainActor
-    static func run(
-        prepare: @MainActor () async -> Void, previewReady: @MainActor () -> Bool,
-        confirm: @escaping @MainActor () async -> Void, importRunning: @MainActor () -> Bool,
-        timeout: Duration = startTimeout, poll: Duration = pollInterval
-    ) async -> Bool {
-        await prepare()
-        guard previewReady() else { return false }
-        Task { await confirm() }
-        // The confirm takes the preview and sets the running flag before its first suspension, but only after
-        // it has re-read the zone gate; a short run may also be over by the time this looks.
-        let clock = ContinuousClock()
-        let deadline = clock.now.advanced(by: timeout)
-        while importRunning() == false, previewReady(), clock.now < deadline {
-            try? await Task.sleep(for: poll)
-        }
-        return true
-    }
-}
-
 /// Page 7: places to leave out first (the zone gate, DEC-062), then the compact Health offer. Shown while Health
 /// is available or the zones are unsettled; the flow does not move past it until the zones are settled.
 struct OnboardingHealthPage: View {
@@ -72,7 +42,7 @@ struct OnboardingHealthPage: View {
             case .zones: zoneReview
             case .health: health
             case .done:
-                MagraLoadingSwap(isLoading: true, height: MagraLayout.heroVisualHeight) { EmptyView() }
+                ProgressView()
                     .padding(MagraSpace.xl)
                     .magraReadableColumn()
             }
@@ -141,7 +111,10 @@ struct OnboardingHealthPage: View {
             },
             secondary: OnboardingAction("Skip for Now", perform: onContinue)) {
                 HealthOfferContent(model: importer, compact: true)
-                if let startNote {
+                if !running {
+                    Text(HealthImportStart.explanation).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
+                }
+                if let startNote, !running {
                     Text(startNote).font(MagraType.footnote).foregroundStyle(MagraColor.text2)
                 }
             }
@@ -157,7 +130,7 @@ struct OnboardingHealthPage: View {
     /// model's note on the page with Skip for now still there.
     private func allow(_ importer: ImportModel) async {
         startNote = nil
-        let started = await OnboardingHealthStart.run(
+        let outcome = await HealthImportStart.run(
             prepare: {
                 guard importer.previews.health == nil else { return }
                 if importer.healthAsked { await importer.previewHealth() } else { await importer.allowHealthAndImport() }
@@ -165,9 +138,12 @@ struct OnboardingHealthPage: View {
             previewReady: { importer.previews.health != nil },
             confirm: { await importer.confirmHealthPreview() },
             importRunning: { importer.healthRunning })
-        if started {
+        if outcome.movesOn {
             await onContinue()
-        } else if importer.healthNote == nil, importer.errors.isEmpty {
+        } else if let note = HealthImportStart.note(outcome) {
+            // Slow or refused: stay here, say so, and keep Skip for Now. A slow start's Continue appears when it runs.
+            startNote = note
+        } else if outcome == .noPreview, importer.healthNote == nil, importer.errors.isEmpty {
             startNote = "The Health import did not start."
         }
     }

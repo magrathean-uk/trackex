@@ -1,6 +1,6 @@
 # App Store screenshots
 
-The screenshots are native simulator captures of the sample data a customer reaches with "Try with Sample Data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The pictures are binary output and stay out of git.
+The screenshots are native simulator captures of the sample data a customer reaches with "Try with Sample Data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The set for 2027.1.0 (the native iOS 27 design, branch `design-ios27`) is committed under `docs/appstore/screenshots/` for the release step to upload (G, 16 Dec 2026); earlier sets and every original stay out of git.
 
 ## Scenes
 
@@ -49,6 +49,20 @@ tools/appstore/frame-screenshots.sh ~/dev/records/trackex/appstore/screenshots
 
 ## Where the pictures live
 
+Committed, for 2027.1.0 (`docs/appstore/screenshots/`):
+
+```
+iphone-6.9/appstore-0N-<scene>.png   1320 x 2868, framed, captions from tools/appstore/copy.json
+watch/appstore-watch-01-status.png   422 x 514, unframed, alpha removed
+manifest.json                        framed picture to original, by SHA-256
+receipts.json                        originals: size, SHA-256, build, commit, simulator
+```
+
+`asc-screens --check docs/appstore/screenshots/iphone-6.9` validates the iPhone set. asc-screens has no Watch kind, so the Watch picture is checked by size and by having no alpha channel. The 6.3-inch copies are not committed: App Store Connect scales the 6.9-inch set. These were captured with the review extras on (`TRACKEX_APPSTORE_EXTRA=1`, `TRACKEX_APPSTORE_DARK=1`), whose `appstore-review-*` pictures are design review material, not store scenes.
+
+Working copies, outside git:
+
+
 `~/dev/records/trackex/appstore/screenshots/`:
 
 ```
@@ -96,7 +110,7 @@ A commit ending in `+changes` means the app, sources or UI tests had uncommitted
 - The trips follow real streets. On entry the app routes them with Apple Maps (`MapKitDemoRouteResolver`, in memory only, at most 8 s); any trip that cannot be routed keeps its built-in line, baked from OpenStreetMap by `tools/appstore/demo-routes.py` (ODbL, see `NOTICE`). The capture waits 12 s after entering sample data so the Apple Maps lines are drawn, and `export-screenshots.sh` writes the app's log line naming the trips Apple Maps routed to `sample-routes.txt`.
 - Settings no longer shows the red stop badge in sample data (fixed in `App/iOS/Shell/RootView.swift`): a fresh phone has no Location permission, but sample data records nothing and its tracking card shows the sample, not a stop.
 - The "Sample data" label stays visible on the map, Days and Day screens, as customers see it.
-- Trackex is dark only, so there are no light and dark variants.
+- The iPhone follows the device appearance; the store set is light. The map, a Day and the speed chart are dark in both appearances.
 - Speeds and distances follow the en-GB locale (miles and mph).
-- The Watch status screen shows the watch app's own idle state ("Not armed", "No word from phone"), launched with the Debug-only `-trackex-skip-permission-prompts` so no permission prompt covers it; the watch simulator is not paired with a phone. It is the only Watch scene: the tracking state needs Location and Motion permissions that a simulator run cannot grant without a Watch UI test, and the complication renders are not a store size.
+- The Watch status screen shows the watch app's own idle state ("Tracking off", "Not heard from phone"), launched with the Debug-only `-trackex-skip-permission-prompts` so no permission prompt covers it; the watch simulator is not paired with a phone. It is the only Watch scene: the tracking state needs Location and Motion permissions that a simulator run cannot grant without a Watch UI test, and the complication renders are not a store size.
 - A failed run stops with `FAIL` and leaves the previous pictures and receipts in place; check `receipts.json` (`exported_at`, `commit`) before framing.

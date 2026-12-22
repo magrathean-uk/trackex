@@ -8,8 +8,9 @@ import TrackexCore
 public enum SpeedChartModel {
     public static let metresPerSecondToKmh = 3.6
 
-    /// Off a drawn line, a scrub still reads a sample this close (a lone point is a sample but draws no line).
-    private static let readoutReachHours = 1.0 / 60
+    /// A lone sample (a run of one, drawn as a dot) is read only this close to it. Anywhere else off a drawn line
+    /// a scrub reads nothing: a gap is a gap however short.
+    private static let loneReachHours = 10.0 / 3600
 
     private struct Sample: Sendable {
         let hours: Double
@@ -24,19 +25,14 @@ public enum SpeedChartModel {
         guard let first = ordered.first else { return nil }
         let start = first.timestamp
         let plot = plotted(ordered, start: start, locale: locale)
-        let runs = plot.runs, colours = plot.colours, samples = plot.samples
+        let runs = plot.runs, colours = plot.colours, runSamples = plot.runSamples
         let known = runs.flatMap { $0 }
         guard let maxY = known.map(\.y).max(), let maxX = known.map(\.x).max() else { return nil }
         let top = niceCeiling(maxY)
         let xTop = max(maxX, 1.0 / 60)
-        let readable = samples
-        // Where a line is drawn (a run of two or more samples) the scrub reads the nearest sample;
-        // inside a gap between runs it reads nothing.
-        let drawn: [ClosedRange<Double>] = runs.compactMap { run in
-            guard run.count > 1, let low = run.first?.x, let high = run.last?.x, low <= high else { return nil }
-            return low...high
-        }
+        let readable = runSamples.flatMap { $0 }
         let fallbackOffset = first.utcOffsetMinutes
+        let changesOffset = Set(readable.map(\.utcOffsetMinutes)).count > 1
         return TrackexSeriesCanvas.Model(
             series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion, segmentColours: colours)],
             xDomain: 0...xTop,
@@ -49,30 +45,36 @@ public enum SpeedChartModel {
             xLabels: xLabels(
                 domainEnd: xTop, start: start, samples: readable, fallbackOffset: fallbackOffset, locale: locale),
             readout: { hours in
-                guard let near = nearest(to: hours, in: readable),
-                      drawn.contains(where: { $0.contains(hours) }) || abs(near.hours - hours) <= readoutReachHours
-                else { return nil }
-                let time = DayFormat.clock(
+                // Only inside a drawn run, snapped to that run's own samples; a lone sample reads only beside itself.
+                guard let near = reading(at: hours, in: runSamples) else { return nil }
+                var time = DayFormat.clock(
                     start.addingTimeInterval(near.hours * 3600), offsetMinutes: near.utcOffsetMinutes, locale: locale)
+                // A day with a clock change can read one wall-clock time twice: name the offset then.
+                if changesOffset { time += " " + DayFormat.offsetName(minutes: near.utcOffsetMinutes) }
                 return "\(time), \(DayFormat.speed(near.metresPerSecond, locale: locale))"
             })
     }
 
-    /// The day's runs in chart units, each stretch's band colour and the readable samples. Segments and unknown
-    /// or implausible speeds end a run.
+    /// The day's runs in chart units, each stretch's band colour and each run's readable samples. Segments and
+    /// unknown or implausible speeds end a run.
     private static func plotted(
         _ ordered: [Point], start: Date, locale: Locale
     ) -> Plotted {
         var runs: [[CGPoint]] = []
         var colours: [[Color]] = []
-        var samples: [Sample] = []
+        var runSamples: [[Sample]] = []
         for segment in DayRoute.segments(of: ordered) {
             var run: [CGPoint] = []
             var runColours: [Color] = []
+            var samples: [Sample] = []
             var previous: Double?
+            func close() {
+                if !run.isEmpty { runs.append(run); colours.append(runColours); runSamples.append(samples) }
+                run = []; runColours = []; samples = []
+            }
             for point in segment {
                 guard let speed = DisplayedPoints.plausibleSpeed(of: point) else {
-                    if !run.isEmpty { runs.append(run); colours.append(runColours); run = []; runColours = [] }
+                    close()
                     previous = nil
                     continue
                 }
@@ -83,15 +85,36 @@ public enum SpeedChartModel {
                 run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
                 samples.append(Sample(hours: hours, metresPerSecond: speed, utcOffsetMinutes: point.utcOffsetMinutes))
             }
-            if !run.isEmpty { runs.append(run); colours.append(runColours) }
+            close()
         }
-        return Plotted(runs: runs, colours: colours, samples: samples)
+        return Plotted(runs: runs, colours: colours, runSamples: runSamples)
     }
 
     private struct Plotted {
         let runs: [[CGPoint]]
         let colours: [[Color]]
-        let samples: [Sample]
+        let runSamples: [[Sample]]
+    }
+
+    /// The sample a scrub at `hours` reads: the nearest of the run that holds `hours` (a drawn run of two or more
+    /// samples), or a lone sample the scrub is beside. Nil in a gap, so a reading never comes from another run.
+    private static func reading(at hours: Double, in runs: [[Sample]]) -> Sample? {
+        // The last run starting at or before `hours`, and the one after it for a lone sample just ahead.
+        var low = 0, high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            if let first = runs[mid].first, first.hours <= hours { low = mid + 1 } else { high = mid }
+        }
+        for index in [low - 1, low] where runs.indices.contains(index) {
+            let run = runs[index]
+            guard let first = run.first, let last = run.last else { continue }
+            if run.count > 1 {
+                if first.hours...last.hours ~= hours { return nearest(to: hours, in: run) }
+            } else if abs(first.hours - hours) <= loneReachHours {
+                return first
+            }
+        }
+        return nil
     }
 
     /// The route colour of a speed: its band, or the glow for an unknown band.
@@ -99,20 +122,28 @@ public enum SpeedChartModel {
         TrackexRoute.band(for: metresPerSecond).map { Color.speedBandColours[$0.rawValue] } ?? .routeGlow
     }
 
+    private typealias Tick = (label: TrackexSeriesCanvas.AxisLabel, offset: Int)
+
     /// Clock labels at the start, middle and end of the domain, each in the UTC offset of the sample
     /// nearest to it. On a domain so short that labels repeat, the middle one is dropped first.
     private static func xLabels(
         domainEnd: Double, start: Date, samples: [Sample], fallbackOffset: Int, locale: Locale
     ) -> [TrackexSeriesCanvas.AxisLabel] {
-        let all = [0, domainEnd / 2, domainEnd].map { position -> TrackexSeriesCanvas.AxisLabel in
-            let offset = nearest(to: position, in: samples)?.utcOffsetMinutes ?? fallbackOffset
+        let all = [0, domainEnd / 2, domainEnd].map { position -> Tick in
+            // The start label is the first point's own clock, known speed or not.
+            let offset = position <= 0 ? fallbackOffset : nearest(to: position, in: samples)?.utcOffsetMinutes ?? fallbackOffset
             let text = DayFormat.clock(start.addingTimeInterval(position * 3600), offsetMinutes: offset, locale: locale)
-            return TrackexSeriesCanvas.AxisLabel(position: position, text: text)
+            return (TrackexSeriesCanvas.AxisLabel(position: position, text: text), offset)
+        }
+        // A repeat is the same time on the clock at the same offset; after the clocks go back, the same wall-clock
+        // time at another offset is a different moment and stays.
+        func repeats(_ a: Tick, _ b: Tick) -> Bool {
+            a.label.text == b.label.text && a.offset == b.offset
         }
         let (first, middle, last) = (all[0], all[1], all[2])
-        var labels = [first]
-        if middle.text != first.text, middle.text != last.text { labels.append(middle) }
-        if last.text != first.text { labels.append(last) }
+        var labels = [first.label]
+        if !repeats(middle, first), !repeats(middle, last) { labels.append(middle.label) }
+        if !repeats(last, first) { labels.append(last.label) }
         return labels
     }
 
@@ -191,19 +222,25 @@ public enum DayFormat {
         return words(tenths(metres / metresPerMile, locale), "mile", "miles")
     }
 
+    /// One rule for every surface (Days rows, records and Day details): whole minutes rounded down, "<1 min" below
+    /// a minute, and an hour with no minutes left as "1 h".
     public static func duration(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard seconds > 0 else { return "0 min" }
+        let total = Int(seconds.rounded(.down))
         let hours = total / 3600, minutes = total % 3600 / 60
-        return hours > 0 ? "\(hours) h \(minutes) min" : "\(minutes) min"
+        if hours == 0 { return minutes == 0 ? "<1 min" : "\(minutes) min" }
+        return minutes == 0 ? "\(hours) h" : "\(hours) h \(minutes) min"
     }
 
-    /// `duration` in words, for VoiceOver: "1 hour 15 minutes", "1 minute".
+    /// `duration` in words, for VoiceOver: "1 hour 15 minutes", "1 hour", "1 minute".
     public static func durationSpoken(_ seconds: Double) -> String {
-        let total = max(0, Int(seconds.rounded()))
+        guard seconds > 0 else { return "0 minutes" }
+        let total = Int(seconds.rounded(.down))
         let hours = total / 3600, minutes = total % 3600 / 60
         let minuteWords = minutes == 1 ? "1 minute" : "\(minutes) minutes"
-        guard hours > 0 else { return minuteWords }
-        return "\(hours == 1 ? "1 hour" : "\(hours) hours") \(minuteWords)"
+        guard hours > 0 else { return minutes == 0 ? "less than a minute" : minuteWords }
+        let hourWords = hours == 1 ? "1 hour" : "\(hours) hours"
+        return minutes == 0 ? hourWords : "\(hourWords) \(minuteWords)"
     }
 
     /// A dash when no speed is known: nil, or Core Location's negative "invalid" value.
@@ -238,6 +275,14 @@ public enum DayFormat {
     public static func clock(_ date: Date, offsetMinutes: Int, locale: Locale = .autoupdatingCurrent) -> String {
         let zone = TimeZone(secondsFromGMT: offsetMinutes * 60) ?? .gmt
         return date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, timeZone: zone))
+    }
+
+    /// A UTC offset as "UTC", "UTC+1" or "UTC-3:30", to tell one wall-clock time from its repeat at a clock change.
+    public static func offsetName(minutes: Int) -> String {
+        guard minutes != 0 else { return "UTC" }
+        let sign = minutes < 0 ? "-" : "+"
+        let hours = abs(minutes) / 60, rest = abs(minutes) % 60
+        return "UTC\(sign)\(hours)" + (rest == 0 ? "" : ":" + String(format: "%02d", rest))
     }
 
     private static func whole(_ value: Double, _ locale: Locale) -> String {

@@ -22,6 +22,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/scripts/package-resolved-guard.sh"
 usage() { echo "usage: tools/appstore/export-screenshots.sh <output directory> [iphone|watch|all]" >&2; exit 2; }
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] && [ -n "$1" ] || usage
 WHAT="${2:-all}"
@@ -55,6 +56,7 @@ cleanup() {
   local status=$? u
   set +e
   trap '' INT TERM HUP
+  trackex_restore_package_resolved
   for u in ${created[@]+"${created[@]}"}; do
     xcrun simctl shutdown "$u" >/dev/null 2>&1
     xcrun simctl delete "$u" >/dev/null 2>&1 && say "deleted simulator $u"
@@ -66,6 +68,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+trackex_guard_package_resolved
 
 # newest_runtime <platform prefix, e.g. iOS- or watchOS->
 newest_runtime() {

@@ -199,9 +199,12 @@ public enum RouteTilePayload {
             guard count == 1, raw.count >= headerBytes + directoryBytes else { throw RouteTilePayloadError.truncated }
             guard uint32(raw, 8) == UInt32(key.z), uint32(raw, 12) == UInt32(key.x), uint32(raw, 16) == UInt32(key.y)
             else { throw RouteTilePayloadError.wrongTile }
-            let length = Int(uint32(raw, 20))
+            // UInt64 throughout: `Int` is 32 bits on the watch, and an announced length past it must be refused, not trapped on.
+            let length = UInt64(uint32(raw, 20))
             let start = headerBytes + directoryBytes
-            guard length % segmentBytes == 0, raw.count - start == length else { throw RouteTilePayloadError.truncated }
+            guard length % UInt64(segmentBytes) == 0, UInt64(raw.count - start) == length else {
+                throw RouteTilePayloadError.truncated
+            }
             return RouteTile(key: key, segments: Data(UnsafeRawBufferPointer(rebasing: raw[start...])))
         }
     }
@@ -217,9 +220,13 @@ public enum RouteTilePayload {
         guard count == 1, raw.count >= headerBytes + 16 else { throw RouteTilePayloadError.truncated }
         guard uint32(raw, 8) == UInt32(key.z), uint32(raw, 12) == UInt32(key.x), uint32(raw, 16) == UInt32(key.y)
         else { throw RouteTilePayloadError.wrongTile }
-        let dayCount = Int(uint32(raw, 20))
-        // At most 65,535 days: indices 0 to FFFE, with FFFF for none.
-        guard dayCount <= Int(noDay), raw.count >= 24 + dayCount * dayBytes + 4 else { throw RouteTilePayloadError.truncated }
+        let announcedDays = UInt64(uint32(raw, 20))
+        // At most 65,535 days: indices 0 to FFFE, with FFFF for none. Checked as UInt64 before any `Int`, so a count
+        // past the platform's `Int` (32 bits on the watch) is refused, never trapped on.
+        guard announcedDays <= UInt64(noDay), raw.count >= 24 + Int(announcedDays) * dayBytes + 4 else {
+            throw RouteTilePayloadError.truncated
+        }
+        let dayCount = Int(announcedDays)
         var days: [LocalDay] = []
         days.reserveCapacity(dayCount)
         var offset = 24
@@ -229,9 +236,11 @@ public enum RouteTilePayload {
             days.append(day)
             offset += dayBytes
         }
-        let segmentCount = Int(uint32(raw, offset))
+        let announcedSegments = UInt64(uint32(raw, offset))
         offset += 4
-        guard raw.count - offset == segmentCount * segmentBytesV2 else { throw RouteTilePayloadError.truncated }
+        // The product of a 32-bit count and 12 fits UInt64; once it equals the bytes left the count fits `Int`.
+        guard UInt64(raw.count - offset) == announcedSegments * UInt64(segmentBytesV2) else { throw RouteTilePayloadError.truncated }
+        let segmentCount = Int(announcedSegments)
         for index in 0..<segmentCount {
             let at = offset + index * segmentBytesV2
             let day = UInt16(raw[at + 8]) | UInt16(raw[at + 9]) << 8

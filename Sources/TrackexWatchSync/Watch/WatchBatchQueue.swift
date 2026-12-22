@@ -17,7 +17,7 @@ public protocol WatchSyncPersistence: Sendable {
 /// On the watch they stay readable after first unlock, so background launches can append points while the watch
 /// is locked.
 public struct FileWatchSyncPersistence: WatchSyncPersistence {
-    public let url: URL
+    private let url: URL
 
     public init(url: URL) { self.url = url }
 
@@ -205,7 +205,7 @@ public actor WatchBatchQueue {
 
     public var installID: UUID { snapshot.installID }
     /// The highest sequence assigned so far; 0 before the first batch.
-    public var lastSeq: Int { snapshot.lastSeq }
+    var lastSeq: Int { snapshot.lastSeq }
     /// Points not yet sealed into a batch.
     public var pendingPointCount: Int { snapshot.pending.count }
     /// Sequences sealed but not yet acknowledged, ascending.

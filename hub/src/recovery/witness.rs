@@ -1388,21 +1388,10 @@ impl Witness {
         let prefix_bytes = serde_json::to_vec(&prefix).map_err(err)?;
         verify_journal(Some(&activation.previous), Some(&prefix_bytes))
             .map_err(|held| err(format!("activation predecessor held: {held:?}")))?;
-        if journal.records[prepare_index + 1..].iter().any(|record| {
-            record.revision >= prepare.revision
-                && record_hash(record) != record_hash(&committed(&prepare))
-        }) {
-            return Err(err("unexpected records after activation prepare"));
-        }
+        check_activation_tail(&journal, prepare_index, &prepare)?;
         let commit = committed(&prepare);
         if journal.records.get(prepare_index + 1).is_none() {
             journal.records.push(commit.clone());
-        } else if journal
-            .records
-            .get(prepare_index + 1)
-            .is_none_or(|record| record_hash(record) != record_hash(&commit))
-        {
-            return Err(err("activation journal tail mismatch"));
         }
         let settled_head = settled(&commit);
         let bytes = serde_json::to_vec(&journal).map_err(err)?;
@@ -1447,6 +1436,8 @@ impl Witness {
             .map_err(err)?;
             verify_journal(Some(&activation.previous), Some(&prefix))
                 .map_err(|held| err(format!("activation predecessor held: {held:?}")))?;
+            // Likewise its tail, which may hold only the prepare's own commit.
+            check_activation_tail(&journal, index, prepare)?;
             self.check_activation_store(activation, prepare, &journal.records[..=index])?;
             return Ok((journal, index));
         }
@@ -2751,6 +2742,61 @@ fn settled(c: &Record) -> TrustedHead {
         journal_tip: hash,
     }
 }
+/// The lock a serving managed hub holds on its own authority root for as long as it serves (the
+/// witness lock is taken per request, so it cannot show which authority a hub uses). The
+/// operator's `revoke` finds it held there, or refuses: a copy of the authority proves the
+/// database as well as the original, but a copy cannot hold the lock the hub holds.
+#[derive(Debug)]
+pub struct ServingLock {
+    _file: File,
+}
+
+const SERVING_LOCK: &str = "serving.lock";
+
+fn serving_file(authority: &Path, create: bool) -> Result<Option<File>> {
+    let root = private_root(authority)?;
+    match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(create)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(root.join(SERVING_LOCK))
+    {
+        Ok(file) => {
+            if !file.metadata().map_err(err)?.is_file()
+                || file.metadata().map_err(err)?.permissions().mode() & 0o077 != 0
+            {
+                return Err(err("unsafe serving lock"));
+            }
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
+
+/// Take the serving lock of `authority`; an error when another process holds it.
+pub fn hold_serving(authority: &Path) -> Result<ServingLock> {
+    let file = serving_file(authority, true)?.ok_or_else(|| err("serving lock missing"))?;
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(err("another hub is serving this authority"));
+    }
+    Ok(ServingLock { _file: file })
+}
+
+/// Whether another process holds the serving lock of `authority`. Creates nothing: a root that
+/// never had a serving hub (or a copy of one) has no lock to find held.
+pub fn serving_held(authority: &Path) -> Result<bool> {
+    let Some(file) = serving_file(authority, false)? else {
+        return Ok(false);
+    };
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 fn private_root(path: &Path) -> Result<PathBuf> {
     let canonical = fs::canonicalize(path).map_err(err)?;
     if canonical != path
@@ -2883,7 +2929,34 @@ pub(super) fn read_private(path: &Path) -> Result<Vec<u8>> {
     f.read_to_end(&mut bytes).map_err(err)?;
     Ok(bytes)
 }
+/// Lets a caller that stopped waiting for a write (it timed out) stop that write from landing
+/// later, once its slow fsync returns. The write checks it under its lock, just before the
+/// rename; [`Abandon::set`] takes the same lock, so a write is either wholly abandoned or
+/// already visible.
+#[derive(Clone, Debug, Default)]
+pub struct Abandon(Arc<std::sync::Mutex<bool>>);
+
+impl Abandon {
+    /// Stop the write if it has not been renamed into place yet.
+    pub fn set(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+}
+
 pub(super) fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    publish_unless(root, name, bytes, None)
+}
+
+/// [`publish`] that gives up, leaving `name` as it was, when `abandon` was set before the rename.
+pub(super) fn publish_unless(
+    root: &Path,
+    name: &str,
+    bytes: &[u8],
+    abandon: Option<&Abandon>,
+) -> Result<()> {
     let temp = root.join(format!(".{}-{}", name, crate::auth::token::new_uuid()));
     let mut f = OpenOptions::new()
         .write(true)
@@ -2895,13 +2968,40 @@ pub(super) fn publish(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let result = (|| {
         f.write_all(bytes).map_err(err)?;
         f.sync_all().map_err(err)?;
+        let gate = abandon.map(|a| {
+            a.0.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        if gate.as_deref().copied().unwrap_or(false) {
+            return Err(err("the write was abandoned"));
+        }
         fs::rename(&temp, root.join(name)).map_err(err)?;
+        drop(gate);
         File::open(root).and_then(|d| d.sync_all()).map_err(err)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// The working journal after the reserved activation `prepare` may hold only that prepare's own
+/// commit. Checked before the active image is replaced, not after.
+fn check_activation_tail(journal: &Journal, prepare_index: usize, prepare: &Record) -> Result<()> {
+    let commit = committed(prepare);
+    let tail = &journal.records[prepare_index + 1..];
+    if tail.iter().any(|record| {
+        record.revision >= prepare.revision && record_hash(record) != record_hash(&commit)
+    }) {
+        return Err(err("unexpected records after activation prepare"));
+    }
+    if tail
+        .first()
+        .is_some_and(|record| record_hash(record) != record_hash(&commit))
+    {
+        return Err(err("activation journal tail mismatch"));
+    }
+    Ok(())
 }
 
 fn has_artifacts(root: &Path, name: &str) -> Result<bool> {

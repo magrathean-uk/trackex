@@ -2,7 +2,7 @@
 
 The hub is the small server your Trackex app sends its history to. It runs on a computer you own on your home network, keeps everything in one SQLite database and serves your map back to your phone over HTTPS with a certificate the phone pins when it pairs. Nothing else talks to it, and there is no Trackex cloud.
 
-A new hub accepts connections from devices on your LAN by default, and from no one else. You install it once, pair each phone with a QR code, and after that it needs no attention beyond a backup. This is hub version 1.0.2; the app and the hub share one version number.
+A new hub accepts connections from devices on your LAN by default, and from no one else. You install it once, pair each phone with a QR code, and after that it needs no attention beyond a backup. This is hub version 1.2.0. The hub has its own version number; the apps use calendar versions (see [Versioning](../releases/versioning.md)).
 
 New to this? Start with [getting-started.md](../guides/getting-started.md), which takes you from nothing to a recorded day.
 

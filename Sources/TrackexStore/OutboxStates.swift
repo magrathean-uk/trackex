@@ -250,19 +250,22 @@ extension PhoneStore {
                         WHERE o.state = 'quarantined') AS quarantined_points,
                     (SELECT COUNT(*) FROM outbox_operation
                         WHERE kind = 'delete' AND state IN ('queued', 'in_flight')) AS pending_deletions,
-                    (SELECT MAX(acked_ms) FROM outbox_operation) AS last_ack_ms
+                    (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'batch') AS last_ack_ms,
+                    (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'delete') AS last_delete_ack_ms
                 """)
             guard let row else { return OutboxStatus() }
             let reasons = try String.fetchAll(db, sql: """
                 SELECT error_code FROM outbox_operation WHERE state = 'quarantined' AND error_code IS NOT NULL
                 GROUP BY error_code ORDER BY MIN(id)
                 """)
+            // A deletion's acknowledgement is not a point upload (#287); it has its own time.
             let lastAckMs: Int64? = row["last_ack_ms"]
+            let lastDeleteAckMs: Int64? = row["last_delete_ack_ms"]
             return OutboxStatus(
                 pendingPoints: row["pending_points"], queuedOperations: row["queued"],
                 quarantinedOperations: row["quarantined"], quarantinedPoints: row["quarantined_points"],
                 pendingDeletions: row["pending_deletions"], lastUploadAt: lastAckMs.map(Date.init(storeMilliseconds:)),
-                quarantineReasons: reasons)
+                lastDeletionAcknowledgedAt: lastDeleteAckMs.map(Date.init(storeMilliseconds:)), quarantineReasons: reasons)
         }
     }
 }

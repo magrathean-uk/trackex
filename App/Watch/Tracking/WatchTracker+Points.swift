@@ -31,7 +31,7 @@ extension WatchTracker {
         if transition != nil { snapshot.zoneSleep = zoneSleep }
         // Leaving the zone a takeover waited in takes over at this fix, which then starts the outing.
         let decision = FixAdmission.decide(
-            transition, takenUnder: takenUnder, accuracy: fix.horizontalAccuracy, policy: { policy }, apply: { apply($0) })
+            transition, takenUnder: takenUnder, accuracy: fix.horizontalAccuracy, policy: { policy }, at: now, apply: { apply($0) })
         let exitTakeover = decision.exitTakeover
         var keep: PointSpacing.Keep?
         if decision.admitted {

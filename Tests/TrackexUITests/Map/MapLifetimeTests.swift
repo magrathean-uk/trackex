@@ -21,6 +21,9 @@ final class PartialTiles: RouteTileProviding, Sendable {
 
 /// APP-10: work started by the all-time map ends with it, or when superseded.
 @Suite struct MapLifetimeTests {
+    /// The retry is scheduled and still asleep when the map goes away: stopping cancels it, and it ends without
+    /// invalidating anything. Ordered by events (the retry registered, then stop, then the retry finished); had
+    /// stop left it running, awaiting it would run into the repaint and fail here.
     @Test func aPartialTileRetryScheduledBeforeTheMapWentAwayDoesNotRepaintIt() async throws {
         let tiles = PartialTiles()
         let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
@@ -33,11 +36,13 @@ final class PartialTiles: RouteTileProviding, Sendable {
             data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
-        await waitUntil { tiles.retryAsks.withLock { $0 } > 1 }
-        #expect(tiles.retryAsks.withLock { $0 } > 1, "the load scheduled a retry")
+        try await requireEvent("the load scheduled a retry") { !renderer.pendingRetries.isEmpty }
+        #expect(invalidated.withLock { $0 }.isEmpty, "the retry is still waiting out its minimum delay")
 
+        let pending = renderer.pendingRetries
         renderer.stopLoading()
-        try await Task.sleep(for: .seconds(RouteTileOverlayRenderer.minimumRetryDelay + 0.5))
+        for retry in pending { await retry.value }
+        #expect(renderer.pendingRetries.isEmpty, "stopping empties the retry registry")
         #expect(invalidated.withLock { $0 }.isEmpty, "a stopped renderer is not drawn again")
     }
 
@@ -75,13 +80,22 @@ final class PartialTiles: RouteTileProviding, Sendable {
         let context = try #require(CGContext(
             data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let awake = Mutex(false)
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        defer { continuation.finish() }
+        renderer.retryWoke.withLock { hook in
+            hook = {
+                awake.withLock { $0 = true }
+                for await _ in release { break }
+            }
+        }
         renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
-        for _ in 0..<500 where tiles.retryAsks.withLock({ $0 }) <= 1 { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(tiles.retryAsks.withLock { $0 } > 1, "the load scheduled a retry")
-        // Hold the main actor past the retry's sleep: the woken retry waits for it while the map goes away.
-        usleep(UInt32((RouteTileOverlayRenderer.minimumRetryDelay + 0.5) * 1_000_000))
+        try await requireEvent("the retry reached the main actor handoff") { awake.withLock { $0 } }
+        let pending = renderer.pendingRetries
+        try #require(!pending.isEmpty)
         renderer.stopLoading()
-        try await Task.sleep(for: .seconds(0.5))
+        continuation.finish()
+        for retry in pending { await retry.value }
         #expect(invalidated.withLock { $0 }.isEmpty, "a retry left waiting at teardown does not repaint the map")
     }
 

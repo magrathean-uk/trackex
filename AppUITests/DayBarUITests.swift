@@ -10,12 +10,13 @@ func dayBack(_ app: XCUIApplication) -> XCUIElement {
 
 /// The day bar, Day details and Zones at the largest accessibility text size.
 extension TrackexAppUITests {
-    /// The day bar wraps the date in full, keeps the day steps in 44 pt cells, and lists the three
-    /// readings; Day details opens large and reaches all four readings, Export GPX and Delete this day.
+    /// The navigation bar shows the date in full and at least the distance under it, the bottom toolbar keeps the
+    /// day steps in 44 pt cells; Day details opens large and reaches all four readings, Export GPX and Delete this
+    /// day.
     func checkDayBarAtLargestTextSize(_ app: XCUIApplication, title: String) {
         let date = app.staticTexts["day.pill"]
         XCTAssertTrue(date.waitForExistence(timeout: 15), "tapping the route opens its day")
-        XCTAssertEqual(date.label, title, "the day bar shows the date")
+        XCTAssertEqual(date.label, title, "the navigation bar shows the date")
         XCTAssertTrue(dayBack(app).exists, "the system Back shows")
         for identifier in ["day.previous", "day.next"] {
             let button = app.buttons[identifier]
@@ -24,11 +25,10 @@ extension TrackexAppUITests {
             XCTAssertGreaterThanOrEqual(button.frame.width, minimumTargetSide, "\(identifier) is at least 44 pt wide")
         }
         let screen = app.windows.firstMatch.frame
-        for reading in ["Distance", "Duration", "Max speed"] {
-            let element = app.staticTexts.matching(NSPredicate(format: "label == %@", reading)).firstMatch
-            XCTAssertTrue(element.waitForExistence(timeout: 5), "the bar reads \(reading)")
-            XCTAssertTrue(screen.contains(element.frame), "\(reading) is on screen")
-        }
+        // The bar's subtitle drops whole readings where the line does not fit; Day details has all of them.
+        let distance = app.staticTexts.matching(NSPredicate(format: "label == %@", "Distance")).firstMatch
+        XCTAssertTrue(distance.waitForExistence(timeout: 5), "the bar reads Distance")
+        XCTAssertTrue(screen.contains(distance.frame), "Distance is on screen")
         designShot(app, "design-day-large-text")
 
         openDayDetails(app)

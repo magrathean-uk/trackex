@@ -20,6 +20,8 @@ fail() { echo "not ok - $*" >&2; bad=1; }
 pass() { echo "ok - $*"; }
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/trackex-release-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
+# Compare the paths passed to the build stubs in the same physical form as release-hub.sh.
+tmp="$(cd "$tmp" && pwd -P)"
 version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$hub_dir/Cargo.toml" | head -n 1)"
 
 # 1. Scripts parse and pass shellcheck.

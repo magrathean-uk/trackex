@@ -1,5 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "POST /v1/points/delete-area request (interface 5)",
-  "$ref": "defs.schema.json#/$defs/circle"
+  "type": "object",
+  "properties": {
+    "lat": { "$ref": "defs.schema.json#/$defs/latitude" },
+    "lon": { "$ref": "defs.schema.json#/$defs/longitude" },
+    "radius_m": { "$ref": "defs.schema.json#/$defs/radius_m" },
+    "before_ms": { "$ref": "defs.schema.json#/$defs/before_ms" }
+  },
+  "required": ["lat", "lon", "radius_m"],
+  "additionalProperties": false
 }

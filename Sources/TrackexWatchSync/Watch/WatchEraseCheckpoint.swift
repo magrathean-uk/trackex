@@ -5,6 +5,7 @@ import Foundation
 public struct WatchEraseCheckpoint: Codable, Sendable {
     public enum Decision: Equatable, Sendable {
         case erase
+        case superseded
         case reply(WatchErase.Receipt)
     }
 
@@ -13,8 +14,14 @@ public struct WatchEraseCheckpoint: Codable, Sendable {
     // Optional so checkpoints written before receipt history was added still decode.
     private var previousReceipts: [UUID: WatchErase.Receipt]?
 
+    private var supersededIDs: Set<UUID>?
+
     public init(request: WatchErase, after previous: Self? = nil) {
         self.request = request
+        var retired = previous?.supersededIDs ?? []
+        retired.formUnion(request.supersededIDs ?? [])
+        if let pending = previous?.pending, pending.id != request.id { retired.insert(pending.id) }
+        supersededIDs = retired.isEmpty ? nil : retired
         previousReceipts = previous?.previousReceipts
         if let receipt = previous?.receipt {
             var receipts = previousReceipts ?? [:]
@@ -29,6 +36,7 @@ public struct WatchEraseCheckpoint: Codable, Sendable {
     public func decision(for command: WatchErase) -> Decision {
         if request.id == command.id, let receipt { return .reply(receipt) }
         if let receipt = previousReceipts?[command.id] { return .reply(receipt) }
+        if supersededIDs?.contains(command.id) == true { return .superseded }
         return .erase
     }
 

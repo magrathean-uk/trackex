@@ -136,17 +136,94 @@ import TrackexCore
         #expect(DemoRoute.filledIn([]).isEmpty && DemoRoute.filledIn([start]) == [start])
     }
 
-    @Test func theWaitIsBoundedAndALateAnswerIsDropped() async throws {
+    /// Answers only once the test opens the gate, ignoring cancellation, like a request already on the wire.
+    /// The test's own events replace the clock: `asked` and `answered` say where each request is.
+    private final class Gated: DemoRouteResolving, Sendable {
+        private let state = Mutex(GatedState())
+        var asked: Int { state.withLock { $0.asked } }
+        var answered: Int { state.withLock { $0.answered } }
+
+        func open() {
+            let waiting = state.withLock { state in
+                state.open = true
+                defer { state.waiting = [] }
+                return state.waiting
+            }
+            waiting.forEach { $0.resume() }
+        }
+
+        func route(through waypoints: [Coordinate], travel: DemoRoute.Travel) async throws -> [Coordinate] {
+            state.withLock { $0.asked += 1 }
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let passes = state.withLock { state in
+                    if !state.open { state.waiting.append(continuation) }
+                    return state.open
+                }
+                if passes { continuation.resume() }
+            }
+            let line = try await Shifted().route(through: waypoints, travel: travel)
+            state.withLock { $0.answered += 1 }
+            return line
+        }
+    }
+
+    /// The fallback stays responsive: `resolve` gives control back while every request is still unanswered, so
+    /// the baked lines are what the first screen draws. Ordered by events, with no elapsed-time threshold; the
+    /// budget only has to be shorter than the gate stays shut, and the gate stays shut until `resolve` returns.
+    @Test func theCallReturnsWhileTheResolverIsStillStalled() async throws {
+        let routes = DemoRouteBook()
+        let gate = Gated()
+        #expect(await routes.resolve(with: gate, budget: .milliseconds(50), stagger: .zero) == 0)
+        #expect(gate.answered == 0, "returned before any answer: the wait is bounded by the budget, not the resolver")
+        #expect(routes.resolvedNames.isEmpty && routes.generation == 0, "the baked lines are still what is drawn")
+        gate.open()
+    }
+
+    /// An answer that comes after the budget has expired never changes a route, however late it is.
+    @Test func anExpiredAnswerNeverChangesTheRoute() async throws {
+        let routes = DemoRouteBook()
+        let gate = Gated()
+        #expect(await routes.resolve(with: gate, budget: .milliseconds(50), stagger: .zero) == 0)
+        #expect(gate.answered == 0)
+        gate.open()
+        // Every request the run made is answered after the run has closed.
+        let asked = gate.asked
+        try await requireEvent("the expired requests were answered", asked > 0 ? { gate.answered == asked } : { false })
+        // The answer is handed over a few instructions after the resolver returns; give those a turn.
+        for _ in 0..<50 { await Task.yield() }
+        #expect(routes.resolvedNames.isEmpty && routes.generation == 0, "an expired result does not change the route")
+        // A later call is not blocked by the expired run and its fresh answers land.
+        let open = Gated()
+        open.open()
+        #expect(await routes.resolve(with: open, budget: .seconds(60), stagger: .zero) == DemoHistory.legs.count)
+    }
+
+    /// The responsiveness measurement, kept apart from the ordering checks above: the call returns within about
+    /// its budget when the answer comes much later. Wall time, so it belongs on an idle machine.
+    @Test func theBudgetIsKeptOnTheClock() async throws {
         let routes = DemoRouteBook()
         let started = ContinuousClock.now
         #expect(await routes.resolve(with: Slow(delay: 1), budget: .milliseconds(200), stagger: .zero) == 0)
         #expect(ContinuousClock.now - started < .milliseconds(900))
-        try await Task.sleep(for: .seconds(1.5))
-        #expect(routes.resolvedNames.isEmpty && routes.generation == 0)
         // Answers inside the budget land.
         #expect(await routes.resolve(with: Slow(delay: 0.05), budget: .seconds(5), stagger: .zero)
             == DemoHistory.legs.count)
     }
+}
+
+/// What `DemoRouteBookTests.Gated` shares between the requests and the test.
+private struct GatedState {
+    var open = false
+    var waiting: [CheckedContinuation<Void, Never>] = []
+    var asked = 0
+    var answered = 0
+}
+
+/// Waits for an event, not a time: the bound only turns a lost event into a failure that says what was missing.
+private nonisolated(nonsending) func requireEvent(_ what: String, seconds: Double = 60, _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(condition(), "never happened: \(what)")
 }
 
 extension DemoRoute {

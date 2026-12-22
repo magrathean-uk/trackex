@@ -10,15 +10,9 @@ import SwiftUI
 /// construct an `Animation` — it calls one of these accessors. Reduce Motion
 /// resolves every state change to the same short opacity-safe fade.
 public enum TrackexMotion {
-    // Existing constant names, re-pointed onto the ladder. Names are kept because
-    // call sites reference them; only the values collapse.
     /// Deliberately shorter than any ladder rung: this is the minimal fade
     /// substituted for users who asked for less motion, not a "fast" option.
     public static let reduceMotionFadeDuration: Double = MagraDuration.reducedFade
-    public static let loadingStepDuration: Double = MagraDuration.acknowledge
-    public static let contentSwapDuration: Double = MagraDuration.swap
-    public static let flyoverEntryDuration: Double = MagraDuration.swap
-    public static let valueChangeDuration: Double = MagraDuration.value
 
     // The curve constants. These are the only bare `Animation` values in
     // the app; feature code routes through the policy methods below.
@@ -56,14 +50,6 @@ public enum TrackexMotion {
         animation(acknowledgeCurve, reduceMotion: reduceMotion)
     }
 
-    public static func flyoverEntry(reduceMotion: Bool) -> Animation? {
-        fadeSafeAnimation(swapCurve, reduceMotion: reduceMotion)
-    }
-
-    public static func loadingStep(reduceMotion: Bool) -> Animation? {
-        animation(acknowledgeCurve, reduceMotion: reduceMotion)
-    }
-
     /// Crossfade between a loading placeholder and its resolved content.
     /// Opacity-only, so Reduce Motion keeps a shortened fade rather than snapping.
     public static func contentSwap(reduceMotion: Bool) -> Animation? {
@@ -80,12 +66,5 @@ public enum TrackexMotion {
     /// Numeric/text value changes use the same Reduce Motion fade contract.
     public static func valueChange(reduceMotion: Bool) -> Animation? {
         animation(valueCurve, reduceMotion: reduceMotion)
-    }
-
-    /// Continuous replay is movement, not a state transition. It is disabled
-    /// under Reduce Motion; users can still inspect a flyover by scrubbing its
-    /// timeline without an autonomous camera or vehicle animation.
-    public static func allowsContinuousFlyoverPlayback(reduceMotion: Bool) -> Bool {
-        !reduceMotion
     }
 }

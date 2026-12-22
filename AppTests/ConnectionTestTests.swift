@@ -183,4 +183,43 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
         await task.value
         #expect(run.states == [.pending, .pending, .pending] && run.phase == .idle)
     }
+
+    /// #162: a cancel while a check is being revealed (the pace's sleep running) puts every check back to waiting
+    /// and leaves the run idle, so a late reveal never shows a result for a run that was stopped.
+    @Test func aCancelDuringTheRevealPutsTheChecksBackToWaiting() async {
+        let gate = RevealGate()
+        let run = ConnectionTest(
+            hub: ReadScriptHub([nil]), retry: .init(attempts: 1, delay: .zero), pace: .milliseconds(1),
+            localNetworkDenied: { false }, sleep: { _ in await gate.enter() })
+        let task = Task { await run.run() }
+        await gate.entered()
+        task.cancel()
+        await gate.release()
+        await task.value
+        #expect(run.states == [.pending, .pending, .pending] && run.phase == .idle)
+    }
+}
+
+/// A sleep that waits in the reveal until the test cancels the run, then returns.
+private actor RevealGate {
+    private var inside: CheckedContinuation<Void, Never>?
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var hasEntered = false
+
+    func enter() async {
+        hasEntered = true
+        inside?.resume()
+        inside = nil
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func entered() async {
+        if hasEntered { return }
+        await withCheckedContinuation { inside = $0 }
+    }
+
+    func release() {
+        waiting?.resume()
+        waiting = nil
+    }
 }

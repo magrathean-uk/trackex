@@ -75,6 +75,9 @@ struct StubResponse: Sendable {
     var body: Data
     var headers: [String: String] = [:]
     var cut: Cut?
+    /// False leaves out `Content-Length`: the body then ends where the connection closes, so a client cannot
+    /// refuse it from the announced length and can only stop it as it reads.
+    var announcesLength = true
 
     /// Closes the connection without sending anything back.
     static let dropped = StubResponse(status: 0, body: Data(), cut: .beforeHead)
@@ -191,8 +194,9 @@ final class TLSStub: @unchecked Sendable {
         }
         let persistence = keepAlive ? "keep-alive" : "close"
         // A cut reply is chunked and stops inside its only chunk, so the client cannot take the close as its end.
-        let framing = response.cut == .inBody ? "Transfer-Encoding: chunked" : "Content-Length: \(response.body.count)"
-        var head = "HTTP/1.1 \(response.status) Stub\r\n\(framing)\r\nConnection: \(persistence)\r\n"
+        let framing = (response.cut == .inBody ? "Transfer-Encoding: chunked" : "Content-Length: \(response.body.count)") + "\r\n"
+        var head = "HTTP/1.1 \(response.status) Stub\r\n" + (response.announcesLength || response.cut != nil ? framing : "")
+            + "Connection: \(persistence)\r\n"
         for (name, value) in response.headers { head += "\(name): \(value)\r\n" }
         var bytes = Data((head + "\r\n").utf8)
         if response.cut == .inBody {

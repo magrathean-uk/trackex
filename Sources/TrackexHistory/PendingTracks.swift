@@ -2,7 +2,7 @@ import Foundation
 import TrackexCore
 
 /// Pending points as day tracks for the map. Runs break at stored segment starts, source changes,
-/// gaps over five minutes, jumps over 5 km and edges that cross an area purged after both points.
+/// visit points, gaps over five minutes, jumps over 5 km and edges that cross an area purged after both points.
 enum PendingTracks {
     static let maxGapSeconds: TimeInterval = 300
     static let maxJumpMetres: Double = 5_000
@@ -23,6 +23,11 @@ enum PendingTracks {
                 run = []
             }
             for point in sorted {
+                // A visit point ends the run and is never drawn (`RouteSegments`); visits alone make no line.
+                if RouteSegments.isVisitMarker(point) {
+                    close()
+                    continue
+                }
                 if let last = run.last,
                    point.breakBefore || last.source != point.source
                     || point.timestamp.timeIntervalSince(last.timestamp) > maxGapSeconds

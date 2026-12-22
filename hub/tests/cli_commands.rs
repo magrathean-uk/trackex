@@ -36,7 +36,8 @@ impl Hub {
         // `serve` and `migrate` refuse a state directory other users can open.
         set_mode(&dir, 0o700);
         let config = format!(
-            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n",
+            "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\n",
+            free_port(),
             dir.join("hub.sqlite").display()
         );
         std::fs::write(dir.join("hub.toml"), config).unwrap();
@@ -63,6 +64,16 @@ impl Drop for Hub {
     }
 }
 
+/// A free loopback port: a configuration cannot name port 0, so tests that need "any port" take
+/// one here and release it before the hub binds it.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -75,7 +86,7 @@ fn add_device(db: &Path, id: &str) {
     let conn = Connection::open(db).unwrap();
     conn.execute(
         "INSERT INTO devices (device_id, name, bearer_hash, created_ms, expires_ms, max_expires_ms)
-         VALUES (?1, 'Test phone', ?2, 1781420570000, 1789196570000, 1812956570000)",
+         VALUES (?1, 'Test phone', ?2, 1781420570000, 4102444800000, 4133980800000)",
         params![id, id.as_bytes()],
     )
     .unwrap();
@@ -272,6 +283,62 @@ fn cli_backup_writes_a_snapshot_and_refuses_a_missing_database() {
     assert_eq!(devices, 1);
 }
 
+/// Review residual: a pairing whose bearer validity has ended is not listed as active.
+#[test]
+fn cli_devices_labels_a_pairing_with_no_valid_bearer_expired() {
+    let hub = Hub::new("devices-expired");
+    drop(Store::open(&hub.db()).unwrap());
+    add_device(&hub.db(), "phone-live");
+    let conn = Connection::open(hub.db()).unwrap();
+    for (id, expires, max, grace) in [
+        // The current bearer has lapsed and nothing else is valid.
+        (
+            "phone-idle",
+            1_700_000_100_000_i64,
+            4_133_980_800_000_i64,
+            None,
+        ),
+        // The pairing's maximum lifetime is over.
+        ("phone-max", 4_102_444_800_000, 1_700_000_200_000, None),
+        // The current bearer has lapsed but the previous one is still in its grace period.
+        (
+            "phone-grace",
+            1_700_000_300_000,
+            4_133_980_800_000,
+            Some(4_102_444_800_000_i64),
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO devices (device_id, name, bearer_hash, created_ms, expires_ms,
+                                  max_expires_ms, previous_bearer_hash, previous_valid_until_ms)
+             VALUES (?1, 'Test phone', ?2, 1781420570000, ?3, ?4, ?5, ?6)",
+            params![
+                id,
+                id.as_bytes(),
+                expires,
+                max,
+                grace.map(|_| format!("{id}-old").into_bytes()),
+                grace
+            ],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let listed = text(&hub.run(&["devices"]).stdout);
+    let status = |id: &str| {
+        listed
+            .lines()
+            .find(|line| line.starts_with(id))
+            .and_then(|line| line.rsplit('\t').next())
+            .unwrap_or_else(|| panic!("{id} missing: {listed}"))
+            .to_owned()
+    };
+    assert_eq!(status("phone-live"), "active");
+    assert_eq!(status("phone-idle"), "expired");
+    assert_eq!(status("phone-max"), "expired");
+    assert_eq!(status("phone-grace"), "active");
+}
+
 #[test]
 fn cli_devices_lists_and_revoke_revokes() {
     let hub = Hub::new("devices");
@@ -288,7 +355,7 @@ fn cli_devices_lists_and_revoke_revokes() {
     assert!(list.status.success(), "{}", text(&list.stderr));
     let listed = text(&list.stdout);
     assert!(
-        listed.contains("phone-1\tTest phone\t2026-06-14T07:02:50Z\t2026-09-12T07:02:50Z\tactive"),
+        listed.contains("phone-1\tTest phone\t2026-06-14T07:02:50Z\t2100-01-01T00:00:00Z\tactive"),
         "{listed}"
     );
 
@@ -538,7 +605,8 @@ fn cli_remove_data_is_refused_while_a_hub_holds_the_database() {
     std::fs::write(
         other.dir.join("hub.toml"),
         format!(
-            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\n",
+            "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\n",
+            free_port(),
             elsewhere.display()
         ),
     )
@@ -829,7 +897,10 @@ fn cli_version_prints_the_package_version_without_a_config() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", text(&out.stderr));
-    assert_eq!(text(&out.stdout), "trackex-hub 1.0.2\n");
+    assert_eq!(
+        text(&out.stdout),
+        concat!("trackex-hub ", env!("CARGO_PKG_VERSION"), "\n")
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -935,7 +1006,7 @@ fn cli_status_reports_one_json_line_without_changing_anything() {
     let line = text(&fresh.stdout);
     assert_eq!(line.lines().count(), 1, "{line}");
     let value: serde_json::Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(value["version"], "1.0.2");
+    assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(value["lan"], false);
     assert_eq!(value["schema_version"], serde_json::Value::Null);
     assert_eq!(value["tls_pin"], serde_json::Value::Null);
@@ -1008,18 +1079,23 @@ fn pre_upgrade_snapshots(hub: &Hub) -> usize {
 
 #[test]
 fn cli_migrate_snapshots_an_older_database_only_when_configured() {
-    for (flag, expected) in [(false, 0), (true, 1)] {
-        let hub = Hub::new(&format!("pre-upgrade-{flag}"));
+    for (flag, expected) in [(None, 0), (Some(false), 0), (Some(true), 1)] {
+        let hub = Hub::new(&format!("pre-upgrade-{flag:?}"));
+        let setting = flag.map_or(String::new(), |value| {
+            format!("backup_before_upgrade = {value}\n")
+        });
         let config = format!(
-            "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = {flag}\n",
+            "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\n{setting}",
+            free_port(),
             hub.db().display()
         );
         std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
         let previous = previous_schema(&hub.db());
+        add_device(&hub.db(), "synthetic-phone");
         let out = hub.run(&["migrate"]);
         assert!(out.status.success(), "{}", text(&out.stderr));
-        assert_eq!(pre_upgrade_snapshots(&hub), expected, "flag {flag}");
-        if flag {
+        assert_eq!(pre_upgrade_snapshots(&hub), expected, "flag {flag:?}");
+        if flag == Some(true) {
             let snapshot = std::fs::read_dir(hub.dir.join("pre-upgrade"))
                 .unwrap()
                 .next()
@@ -1027,6 +1103,37 @@ fn cli_migrate_snapshots_an_older_database_only_when_configured() {
                 .unwrap()
                 .path();
             assert_eq!(schema_version(&snapshot), previous);
+            let conn = Connection::open(&snapshot).unwrap();
+            let integrity: String = conn
+                .pragma_query_value(None, "integrity_check", |r| r.get(0))
+                .unwrap();
+            assert_eq!(integrity, "ok");
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM devices WHERE device_id = 'synthetic-phone'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
+            drop(conn);
+            let restored = Hub::new("pre-upgrade-restored");
+            std::fs::copy(&snapshot, restored.db()).unwrap();
+            let result = restored.run(&["migrate"]);
+            assert!(result.status.success(), "{}", text(&result.stderr));
+            assert_eq!(
+                schema_version(&restored.db()),
+                hub::store::migrations::LATEST
+            );
+            let conn = Connection::open(restored.db()).unwrap();
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM devices WHERE device_id = 'synthetic-phone'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1);
             assert!(text(&out.stderr).contains("snapshot at"));
         }
         assert_eq!(schema_version(&hub.db()), hub::store::migrations::LATEST);
@@ -1037,7 +1144,8 @@ fn cli_migrate_snapshots_an_older_database_only_when_configured() {
     // A database created from nothing is not an upgrade either.
     let fresh = Hub::new("pre-upgrade-fresh");
     let config = format!(
-        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        free_port(),
         fresh.db().display()
     );
     std::fs::write(fresh.dir.join("hub.toml"), config).unwrap();
@@ -1230,7 +1338,8 @@ fn cli_init_strips_a_trailing_dot_from_the_advertised_host() {
 fn cli_pre_upgrade_keeps_at_most_three_snapshots() {
     let hub = Hub::new("pre-upgrade-keep");
     let config = format!(
-        "bind = \"127.0.0.1:0\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        free_port(),
         hub.db().display()
     );
     std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
@@ -1256,4 +1365,97 @@ fn cli_pre_upgrade_keeps_at_most_three_snapshots() {
     assert_eq!(names[0], "trackex-20260103T000000Z.sqlite");
     assert_eq!(names[1], "trackex-20260104T000000Z.sqlite");
     assert_ne!(std::fs::read(dir.join(&names[2])).unwrap(), b"old");
+}
+
+/// Runs `status` and parses its one JSON line.
+fn status_json(hub: &Hub) -> serde_json::Value {
+    let out = hub.run(&["status"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    serde_json::from_str(text(&out.stdout).trim()).unwrap()
+}
+
+#[test]
+fn status_is_not_ready_while_serve_migrates_and_a_stop_there_reopens() {
+    let hub = Hub::new("status-migrating");
+    // A database one step behind, with its write lock held elsewhere: `serve` binds its port,
+    // then waits for the lock in the migration, which is the window the issue describes.
+    let mut old = Connection::open(hub.db()).unwrap();
+    old.pragma_update(None, "journal_mode", "WAL").unwrap();
+    hub::store::migrations::migrate_to(&mut old, 16).unwrap();
+    // Private like a real hub's file, whatever the test process's umask.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hub.db(), std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    old.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .arg("--config")
+        .arg(hub.dir.join("hub.toml"))
+        .arg("serve")
+        .stderr(std::fs::File::create(hub.dir.join("serve.err")).unwrap())
+        .spawn()
+        .unwrap();
+    // The write lock stays held until status has seen `migrating`; serve waits for it.
+    let mut seen = None;
+    for _ in 0..600 {
+        let status = status_json(&hub);
+        if status["state"] != "stopped" && status["running"] != serde_json::Value::Null {
+            seen = Some(status);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let seen = seen.unwrap_or_else(|| {
+        panic!(
+            "status never saw the listener: {}",
+            std::fs::read_to_string(hub.dir.join("serve.err")).unwrap_or_default()
+        )
+    });
+    assert_eq!(seen["running"], false, "{seen}");
+    assert_eq!(seen["state"], "migrating", "{seen}");
+    assert_eq!(seen["schema_version"], 16, "{seen}");
+
+    // Stopped mid-migration: still at 16, reported as stopped, and a reopen finishes the job.
+    serve.kill().unwrap();
+    serve.wait().unwrap();
+    old.execute_batch("ROLLBACK").unwrap();
+    drop(old);
+    let stopped = status_json(&hub);
+    assert_eq!(stopped["running"], false, "{stopped}");
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+    assert_eq!(stopped["schema_version"], 16, "{stopped}");
+    let store = Store::open(&hub.db()).unwrap();
+    assert_eq!(
+        hub::store::migrations::version(store.conn()).unwrap(),
+        hub::store::migrations::LATEST
+    );
+}
+
+#[test]
+fn status_says_running_only_once_the_listener_holds_a_current_schema() {
+    let hub = Hub::new("status-ready");
+    drop(Store::open(&hub.db()).unwrap());
+    // Hold a listener first, then point the config at it: a port taken from free_port() and
+    // bound later can be claimed by a parallel test in between.
+    let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = _listener.local_addr().unwrap().port();
+    let config = hub.dir.join("hub.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    let old = text
+        .split("127.0.0.1:")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    std::fs::write(
+        &config,
+        text.replace(&format!("127.0.0.1:{old}"), &format!("127.0.0.1:{port}")),
+    )
+    .unwrap();
+    let ready = status_json(&hub);
+    assert_eq!(ready["running"], true, "{ready}");
+    assert_eq!(ready["state"], "running", "{ready}");
 }

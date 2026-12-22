@@ -19,6 +19,10 @@ struct MapRoot: View {
     @Environment(\.reportHistoryFreshness) private var reportFreshness
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.mapPairCardInset) private var pairCardInset
+    /// What the controls measured, for the fit padding (`GlowMapView.occupiedInsets`).
+    @State private var measure = MapMeasure()
+    private static let space = NamedCoordinateSpace.named("map.controls")
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -29,22 +33,28 @@ struct MapRoot: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            GlowMapView(model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue)
+            GlowMapView(
+                model: model, renderer: GlowRenderCore(), spokenState: accessibilityValue,
+                occupiedInsets: measure.occupied, awaitsInsets: true)
                 .ignoresSafeArea()
-            MapSpeedLegend()
-                .padding(.horizontal, TrackexLayout.mapEdgeInset)
-                .padding(.top, TrackexLayout.mapEdgeInset)
-                .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-            if showsRoutesReturn {
-                ShowMyRoutesButton { model.showMyRoutes() }
-                    .padding(.horizontal, TrackexLayout.mapEdgeInset)
-                    .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .transition(.opacity)
+            // The key and "Show My Routes" are one measured arrangement: a row, or stacked where they would collide.
+            MapBottomControlsLayout {
+                MapSpeedLegend()
+                if showsRoutesReturn {
+                    ShowMyRoutesButton { model.showMyRoutes() }
+                        .transition(.opacity)
+                }
             }
+            .measuredAs(.bottomControls, in: Self.space)
+            .padding(.horizontal, TrackexLayout.mapEdgeInset)
+            .padding(.top, TrackexLayout.mapEdgeInset)
+            .padding(.bottom, TrackexLayout.mapAttributionClearance + MagraSpace.xs + pairCardInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         }
         .animation(TrackexMotion.contentSwap(reduceMotion: reduceMotion), value: showsRoutesReturn)
+        .coordinateSpace(Self.space)
+        .measuringSpace()
+        .onPreferenceChange(MapMeasureKey.self) { measure = $0 }
         .overlay(alignment: .topLeading) {
             if DemoMode.isOnNow {
                 SampleDataChip()
@@ -59,6 +69,7 @@ struct MapRoot: View {
                                identifier: "map.recordingHeld")
                     }
                 }
+                .measuredAs(.notices, in: Self.space)
                 .padding(.horizontal, MagraSpace.screenPadding)
                 .padding(.top, MagraSpace.s)
             }
@@ -95,6 +106,12 @@ struct MapRoot: View {
             guard scenePhase == .active else { return }
             Task { await model.refreshAfterUpload() }
         }
+        .onChange(of: shellStatus.outbox?.pendingPoints) {
+            // A point committed on this phone (the hub may be offline, so no upload follows): draw it on the
+            // pending layer. Shares the upload refresh's one-a-minute throttle and trailing refresh.
+            guard scenePhase == .active else { return }
+            Task { await model.refreshAfterUpload() }
+        }
         .onChange(of: ImportRuntime.shared(for: environment).model.finishedRuns) {
             // Any finished import run (Health from launch, background delivery or the button, or a file)
             // reads the history once; its upload ticks are coalesced above.
@@ -105,12 +122,21 @@ struct MapRoot: View {
 
     /// A2: no route in view of a history that has some, while nothing more pressing is shown.
     private var showsRoutesReturn: Bool {
-        guard model.routesOutOfView, model.recoveryHold == nil, model.recordedDayCount > 0 else { return false }
+        guard model.routesOutOfView, model.recoveryHold == nil, model.rulesConfirmed, model.visibleDayCount > 0 else { return false }
         if case .ready = model.phase { return true }
         return false
     }
 
     @ViewBuilder private var historyNotice: some View {
+        if model.rules == .unavailable, model.recoveryHold == nil {
+            // The zones and deleted areas could not be read, so no route is drawn (Try Again reads them again).
+            notice("Routes are hidden until your privacy rules can be checked.", identifier: "map.rulesUnavailable", retry: true)
+        } else {
+            historyPhaseNotice
+        }
+    }
+
+    @ViewBuilder private var historyPhaseNotice: some View {
         switch model.phase {
         case .loading:
             EmptyView()
@@ -126,7 +152,13 @@ struct MapRoot: View {
             // M1: above the local budget the history is drawn from tiles only; while they are held back (a
             // deletion the hub has not confirmed) the map says so instead of stroking every line itself.
             notice("Your routes come back once the hub confirms the latest change.", identifier: "map.routesHeld")
-        case .ready where model.recordedDayCount == 0:
+        case .ready where model.coverageNotice != nil:
+            // A refresh failed over the lines shown, the reply was partial or a tile is missing: one compact
+            // sentence with Try Again, never an empty-history message (#292).
+            if let coverage = model.coverageNotice {
+                notice(coverage.caption, identifier: "map.historyIncomplete", retry: coverage.retry)
+            }
+        case .ready where model.isConfirmedEmpty:
             notice("No recorded days yet.", identifier: "map.historyEmpty")
         case .ready:
             EmptyView()
@@ -141,7 +173,7 @@ struct MapRoot: View {
                 .fixedSize(horizontal: false, vertical: true)
             if retry {
                 Button("Try Again") { Task { await model.reload() } }
-                    .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
+                    .trackexSecondaryAction(tint: MagraColor.danger)
                     .accessibilityLabel("Try loading map history again")
                     .accessibilityIdentifier("map.historyRetry")
             }
@@ -163,11 +195,13 @@ struct MapRoot: View {
             if let reason = model.recoveryHold { return "History held. \(reason.mapCaption)" }
             return "History could not be loaded"
         case .ready:
+            if model.rules == .unavailable { return "Routes hidden, privacy rules unavailable" }
             if model.loadFailed { return String(model.staleNotice.caption.dropLast()) }
-            let count = model.recordedDayCount
-            if count == 0 { return "No recorded days" }
+            let count = model.visibleDayCount
+            if count == 0 { return model.isConfirmedEmpty ? "No recorded days" : "History not confirmed" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
-            return model.isStale ? "\(days), saved history" : days
+            if model.isStale { return "\(days), saved history" }
+            return model.coverageNotice == nil ? days : "\(days), may be incomplete"
         }
     }
 }
@@ -213,9 +247,9 @@ struct BroadcastingDeletions: DeletionCoordinator {
 }
 
 /// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js
-/// "sample"): the map, Days and a Day. One style: the same caption in a capsule. On the always-dark map and
-/// a Day's map it floats on its own dark surface (`onMap`); on Days it is a plain toolbar label, because the
-/// toolbar already draws the capsule (a second one would be a pill inside a pill).
+/// "sample"): the map, Days and a Day. On the always-dark map and a Day's map it floats on its own dark glass
+/// (`onMap`); on Days it is a plain toolbar label, because the toolbar already draws the glass (a second one
+/// would be a pill inside a pill).
 struct SampleDataLabel: View {
     var onMap = true
 
@@ -224,7 +258,7 @@ struct SampleDataLabel: View {
             label
                 .padding(.vertical, MagraSpace.s)
                 .padding(.horizontal, MagraSpace.m)
-                .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+                .trackexFloatingSurface(Capsule())
                 .environment(\.colorScheme, .dark)
         } else {
             label
@@ -271,11 +305,8 @@ struct ShowMyRoutesButton: View {
             Label("Show My Routes", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                 .font(TrackexType.mapPill)
                 .foregroundStyle(MagraColor.text)
-                .padding(.horizontal, MagraSpace.m)
-                .frame(minHeight: MagraLayout.minimumTapTarget)
-                .trackexFloatingSurface(Capsule())
         }
-        .buttonStyle(.plain)
+        .trackexFloatingAction()
         // The map is always dark, so the control floating on it is too.
         .environment(\.colorScheme, .dark)
         .accessibilityHint("Shows all routes")

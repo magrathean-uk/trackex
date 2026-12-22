@@ -78,7 +78,8 @@ public actor StoreOutbox: Outbox {
     /// that races a task that was about to land is harmless: ingest is idempotent and the batch is
     /// acknowledged once, then the task cancelled.
     static let staleUploadAge: TimeInterval = 30
-    var attached = false
+    /// The one attachment of the uploader: its session inventory and sweep of unused bodies. Every flush waits for it.
+    var attachment: Task<Void, Never>?
     var stopped = false
     /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
     /// and background completion waits for it before handing anything off.
@@ -94,6 +95,8 @@ public actor StoreOutbox: Outbox {
     var unreachableSince: Date?
     var retryAt: Date?
     var retryTask: Task<Void, Never>?
+    /// Which timer is current; UInt64, never Int (arm64_32 watch). A timer that wakes after a newer one replaced it does nothing.
+    private var retryGeneration: UInt64 = 0
 
     /// - Parameters:
     ///   - deviceID: the app install's stable identifier (`AppEnvironment.installID`), part of the
@@ -171,7 +174,11 @@ public actor StoreOutbox: Outbox {
             await running.value
             return
         }
-        if let retryAt, now() < retryAt { return }
+        if let retryAt, now() < retryAt {
+            // Nothing is sent while backing off, but what was committed meanwhile (an import) changes the counts shown.
+            signals.send()
+            return
+        }
         let task = Task { await self.drain() }
         running = task
         await task.value
@@ -325,6 +332,7 @@ public actor StoreOutbox: Outbox {
     func clearBackoff() {
         failures = 0
         retryAt = nil
+        retryGeneration &+= 1
         retryTask?.cancel()
         retryTask = nil
     }
@@ -338,16 +346,20 @@ public actor StoreOutbox: Outbox {
         diagnostics.record("backoff_scheduled", fields: fields)
         retryAt = now().addingTimeInterval(delay)
         retryTask?.cancel()
+        retryGeneration &+= 1
+        let generation = retryGeneration
         let sleep = sleep
         retryTask = Task { [weak self] in
             do { try await sleep(delay) } catch { return }
-            await self?.retryDue()
+            await self?.retryDue(generation)
         }
     }
 
     /// The automatic retry waited its delay on the continuous clock; a wall clock that stepped back
     /// meanwhile must not make it return early, so it drops `retryAt` before flushing.
-    private func retryDue() async {
+    /// A timer that finished sleeping after it was replaced or cleared must not drop the new deadline.
+    private func retryDue(_ generation: UInt64) async {
+        guard generation == retryGeneration else { return }
         retryAt = nil
         await flush()
     }

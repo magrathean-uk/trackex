@@ -61,7 +61,7 @@ public struct RouteTileSummary: Sendable, Hashable {
     /// day bitmap that does not match its span or day count, a negative count or a box outside the globe.
     public static func decode(_ data: Data) throws -> RouteTileSummary {
         let wire = try JSONDecoder().decode(RouteTileSummaryWire.self, from: data)
-        let days = try wire.days.map(Self.days(from:)) ?? []
+        let days = try wire.days.map { try Self.days(from: $0, expecting: wire.dayCount) } ?? []
         guard wire.vertices >= 0, wire.points >= 0, wire.cold >= 0, wire.deletions >= 0, !wire.revision.isEmpty,
               wire.dayCount == Int64(days.count)
         else { throw RouteTileSummaryError.malformed }
@@ -79,12 +79,15 @@ public struct RouteTileSummary: Sendable, Hashable {
     }
 
     /// The days of a bitmap: bit i (byte i / 8, least significant bit first) is day `first` + i.
-    private static func days(from bitmap: RouteTileSummaryWire.DayBits) throws -> [LocalDay] {
+    /// The set bits are counted first, so a reply whose `day_count` disagrees is refused before any day is built.
+    private static func days(from bitmap: RouteTileSummaryWire.DayBits, expecting count: Int64) throws -> [LocalDay] {
         guard let first = LocalDay(bitmap.first), let bytes = Data(base64Encoded: bitmap.bits),
-              (1...maxSpan).contains(bitmap.span), bytes.count == (bitmap.span + 7) / 8
+              (1...maxSpan).contains(bitmap.span), bytes.count == (bitmap.span + 7) / 8,
+              bytes.reduce(0, { $0 + $1.nonzeroBitCount }) == count
         else { throw RouteTileSummaryError.malformed }
         let start = first.civilDayNumber
         var days: [LocalDay] = []
+        days.reserveCapacity(Int(count))
         for (index, byte) in bytes.enumerated() where byte != 0 {
             for bit in 0..<8 where byte & (1 << bit) != 0 {
                 let offset = index * 8 + bit

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TrackexCore
 @testable import Trackex
 
 /// Page 7 of first run: the zones settle before the Health offer, the Health import is only kicked off (never
@@ -46,8 +47,10 @@ import Testing
         }
     }
 
-    private func start(_ fake: FakeImport, makesPreview: Bool, timeout: Duration = .seconds(2)) async -> Bool {
-        await OnboardingHealthStart.run(
+    private func start(
+        _ fake: FakeImport, makesPreview: Bool, timeout: Duration = .seconds(2)
+    ) async -> HealthImportStartOutcome {
+        await HealthImportStart.run(
             prepare: { await fake.prepare(makesPreview: makesPreview) }, previewReady: { fake.preview },
             confirm: { await fake.confirm() }, importRunning: { fake.running }, timeout: timeout,
             poll: .milliseconds(5))
@@ -57,7 +60,7 @@ import Testing
         let fake = FakeImport()
         fake.confirmDelay = .milliseconds(40)
         let started = await start(fake, makesPreview: true)
-        #expect(started)
+        #expect(started == .started)
         #expect(fake.confirmed == 1)
         #expect(fake.running)
     }
@@ -65,18 +68,18 @@ import Testing
     @Test func noPreviewStartsNothingAndTheNoteStaysOnThePage() async {
         let fake = FakeImport()
         let started = await start(fake, makesPreview: false)
-        #expect(!started)
+        #expect(started == .noPreview)
         #expect(fake.confirmed == 0)
         #expect(fake.prepared == 1)
     }
 
-    @Test func aLongImportIsNeverWaitedFor() async {
+    @Test func aLongImportIsNeverWaitedForButASlowStartDoesNotCountAsStarted() async {
         let fake = FakeImport()
-        // The import never reports running within the timeout: the page still moves on, after the timeout only.
+        // The import never reports running within the timeout: the page stops waiting but does not move on.
         fake.confirmDelay = .seconds(3)
         let began = ContinuousClock.now
         let started = await start(fake, makesPreview: true, timeout: .milliseconds(150))
-        #expect(started)
+        #expect(started == .slowStart && !started.movesOn)
         #expect(ContinuousClock.now - began < .seconds(5))
     }
 

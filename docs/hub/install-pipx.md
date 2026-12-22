@@ -75,7 +75,7 @@ pipx install trackex-hub
 trackex-hub --version
 ```
 
-You should see `trackex-hub` and a version number such as `trackex-hub 1.0.2`. If the shell says `command not found`, open a new terminal (step 2's `ensurepath` has not taken effect yet).
+You should see `trackex-hub` and a version number such as `trackex-hub 1.2.0`. If the shell says `command not found`, open a new terminal (step 2's `ensurepath` has not taken effect yet).
 
 ## Step 4: set it up
 

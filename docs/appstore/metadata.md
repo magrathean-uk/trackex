@@ -1,6 +1,6 @@
 # App Store metadata
 
-Locale: English (U.K.), the primary language. Each `##` section is one App Store Connect field; the text in its fenced block is the exact value. `scripts/check-appstore-readiness.sh` checks the lengths and URLs. Subtitle and promotional text are drafts until the design track signs them off with the screenshots.
+Locale: English (U.K.), the primary language. Each `##` section is one App Store Connect field; the text in its fenced block is the exact value. `scripts/check-appstore-readiness.sh` checks the lengths and URLs. Set in App Store Connect on 10 December 2026.
 
 ## Name
 
@@ -8,7 +8,7 @@ Locale: English (U.K.), the primary language. Each `##` section is one App Store
 Trackex
 ```
 
-<!-- 30 characters. Not yet reserved: no app record exists for com.magrathean.trackex. If "Trackex" is taken when the record is created, use "Trackex: Location History". -->
+<!-- Reserved: app record 6842465010. -->
 
 ## Subtitle
 
@@ -49,7 +49,7 @@ SAMPLE DATA
 "Try with Sample Data" on the first screen shows a fictional history without a hub.
 
 PRIVACY
-No accounts, analytics or advertising. Location and Health data go only to the hub you run.
+No accounts or advertising. Location and Health data go only to the hub you run. Anonymous crash reports and usage counts go to Magrathean, never your location or routes.
 
 Continued use of GPS running in the background can decrease battery life.
 ```
@@ -57,7 +57,7 @@ Continued use of GPS running in the background can decrease battery life.
 ## Keywords
 
 ```text
-location history,GPS,map,travel,route,speed,self-hosted,diary,journey,places,tracker,trip,logger
+GPS,map,travel,route,speed,diary,journey,places,tracker,trip,visited,commute,walking,cycling,driving
 ```
 
 ## Support URL
@@ -81,7 +81,7 @@ https://magrathean.uk/solutions/trackex/
 ## Copyright
 
 ```text
-2026 Magrathean UK Ltd
+© 2026 Magrathean UK
 ```
 
 ## Primary category
@@ -128,10 +128,10 @@ Result: 4+.
 | Field | Value |
 |---|---|
 | Bundle id | com.magrathean.trackex (registered; the Watch app and widget ids are registered too) |
-| SKU | trackex |
+| SKU | TRACKEX |
 | Price | Free, with no in-app purchases |
 | Availability | iPhone only; the Watch app ships inside the iPhone app; not on Mac or Vision Pro |
 | Licence agreement | Apple's standard EULA |
 | Content rights | No third-party content |
 | Export compliance | `ITSAppUsesNonExemptEncryption` false in the Info.plist (HTTPS only) |
-| Version | 1.0 (`Config/Version.xcconfig`) |
+| Version | 1.0 in App Store Connect; the build's `MARKETING_VERSION` (`Config/Version.xcconfig`) must match it at upload |

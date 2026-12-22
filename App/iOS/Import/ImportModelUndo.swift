@@ -15,11 +15,14 @@ extension ImportModel {
     }
 
     /// Removes the import's points from the phone at once and queues the hub delete of their keys behind
-    /// every upload already queued; tracking and other imports are never touched.
+    /// every upload already queued; tracking and other imports are never touched. The row then shows the
+    /// stored state (pending, kept, refused), which is also what it shows after the screen is reopened.
     func undo(_ run: ImportRun) async {
         guard let recorder = runtime.recorder else { return }
-        guard !undoBlocked else {
-            undoNote = "An import is running. Undo it when the import has finished."
+        guard undoGuard.begin(run.id) else { return }
+        var note: String?
+        if undoBlocked {
+            undoGuard.finish(run.id, note: ImportUndoText.blockedByImport)
             return
         }
         do {
@@ -29,20 +32,19 @@ extension ImportModel {
             } else {
                 position = nil
             }
-            guard !undoBlocked else {
-                undoNote = "An import is running. Undo it when the import has finished."
-                return
+            if undoBlocked {
+                note = ImportUndoText.blockedByImport
+            } else {
+                _ = try await ImportUndoRecovery.$position.withValue(position) {
+                    try await recorder.undoImport(run.id)
+                }
+                undoCount += 1
+                runtime.requestUpload()
             }
-            let removed = try await ImportUndoRecovery.$position.withValue(position) {
-                try await recorder.undoImport(run.id)
-            }
-            undoCount += 1
-            runtime.requestUpload()
-            undoNote = "Removed \(removed.formatted()) point\(removed == 1 ? "" : "s") of \(run.title) from this iPhone. "
-                + "The hub removes them when Trackex next reaches it."
         } catch {
-            undoNote = "The import could not be undone: \(error.localizedDescription)"
+            note = ImportUndoText.failure(run, "\(error.localizedDescription).")
         }
         await refreshRuns()
+        undoGuard.finish(run.id, note: note)
     }
 }

@@ -35,9 +35,7 @@ final class TrackexWatchDelegate: NSObject, WKApplicationDelegate {
     }
 }
 
-/// The complication's link (`trackex://press`).
+/// The complication's link (`trackex://press?shown=<state>`, `ComplicationPress`).
 enum WatchLinkTarget {
-    static let scheme = "trackex"
-
-    static func isPress(_ url: URL) -> Bool { url.scheme == scheme && url.host() == "press" }
+    static func isPress(_ url: URL) -> Bool { url.scheme == ComplicationPress.scheme && url.host() == ComplicationPress.host }
 }

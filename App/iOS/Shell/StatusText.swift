@@ -33,6 +33,8 @@ struct StatusHeadline: Equatable {
         case heldBack
         case pairingLost
         case savedHistory
+        /// The map shows routes it cannot vouch for: a failed refresh, a partial reply or a missing tile (#292).
+        case historyUncertain
         case waiting
         case notificationsOff
         case unknown
@@ -123,6 +125,12 @@ struct StatusHeadline: Equatable {
         if !trackingKnown { return StatusHeadline(checking, "Checking tracking", "Checking", .neutral, .unknown) }
         // Nothing to send, but the map has not heard from the hub, so do not claim it is all there.
         if history == nil { return StatusHeadline(checking, "Nothing waiting to upload", "Checking", .neutral, .unknown) }
+        // An empty queue says nothing about the map: a failed refresh, a partial reply or a missing tile still counts.
+        if let title = history?.headline {
+            return StatusHeadline("exclamationmark.triangle", title, "Check map", .pending, .historyUncertain)
+        }
+        // Up to date needs the hub's complete answer; a hub reading with no confirmed time is still being checked.
+        if history?.isConfirmedComplete != true { return StatusHeadline(checking, "Checking history", "Checking", .neutral, .unknown) }
         return StatusHeadline("checkmark.circle.fill", "Up to date", "Up to date", .ok, .ok)
     }
 
@@ -164,6 +172,10 @@ enum SyncText {
     /// The headline while the watch holds points this phone has not saved, and the Upload details note.
     static let watchWaiting = "Points waiting from the watch"
 
+    /// The recovery step under that headline. After a reset this phone lost its record of what it saved, and only
+    /// a Watch app that reports its floor (schema 2) can restore it, on its next report.
+    static let watchWaitingNote = "If this does not clear, update Trackex on your Apple Watch, then use Stop and Turn On Tracking there."
+
     /// Shown under the headline when tracking cannot start because Location was never answered.
     static let notSetUp = "Location is not set up"
 
@@ -196,20 +208,30 @@ enum SyncText {
 
     static func history(_ history: HistoryFreshness?, now: Date = .now, calendar: Calendar = .current) -> String {
         guard let history else { return "Not loaded" }
-        if history.isSavedCopy { return "Saved copy" }
-        return "Updated \(moment(history.fetchedAt, now: now, calendar: calendar))"
+        return history.reading { moment($0, now: now, calendar: calendar) }
+    }
+
+    /// The line under the History reading: what was last confirmed and what is uncertain; nil when complete.
+    static func historyDetail(_ history: HistoryFreshness?, now: Date = .now, calendar: Calendar = .current) -> String? {
+        history?.detail { moment($0, now: now, calendar: calendar) }
     }
 
     /// The Upload details disclosure's short summary.
     static func uploadSummary(_ status: OutboxStatus?, history: HistoryFreshness?) -> String {
         if hasHeldBack(status) { return "Not sent" }
         guard let history else { return "History not loaded" }
-        if history.isSavedCopy { return "Saved copy" }
-        return "History updated \(moment(history.fetchedAt, now: .now, calendar: .current))"
+        let reading = history.reading { moment($0, now: .now, calendar: .current) }
+        return history.uncertainty == nil && history.lastConfirmedAt != nil ? "History \(reading.lowercased())" : reading
     }
 
-    /// Shown while `AppModel.hubUnreachable`: the pilot's long failures were a VPN that was off.
-    static let hubUnreachable = "Cannot reach your hub. Check your VPN."
+    /// Shown while `AppModel.hubUnreachable`. The VPN is mentioned only where the hub is not on a local network.
+    static func hubUnreachable(pairing: PairingState?) -> String {
+        var local: Bool?
+        if case let .paired(credential)? = pairing, let host = credential.hubURL.host() {
+            local = ConnectionTest.isLocalNetworkHost(host)
+        }
+        return UploadBreakdown.unreachableNote(hubIsLocal: local)
+    }
 
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
@@ -270,7 +292,8 @@ enum SyncText {
     }
 
     static func mapNote(history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
-        guard let history, history.isSavedCopy else { return nil }
+        guard let history else { return nil }
+        if !history.isSavedCopy { return historyDetail(history) }
         if pairingLoss != nil || history.cause?.needsPairing == true { return "Showing saved history." }
         return history.hubIsCatchingUp ? "Showing saved history while the hub catches up." : "Showing saved history, hub unreachable."
     }

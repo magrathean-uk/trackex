@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import MagraUI
+import TrackexUI
 import SwiftUI
 import TrackexCore
 import TrackexDiagnostics
@@ -40,7 +40,7 @@ private struct LaunchGate: View {
 
     var body: some View {
         if case .erasing = launcher.reset {
-            gate { ProgressView("Resetting Trackex…").accessibilityIdentifier("reset.progress") }
+            gate { ProgressView("Resetting Trackex").accessibilityIdentifier("reset.progress") }
         } else if case .failed(let failures) = launcher.reset {
             gate { ResetFailureView(failures: failures) { launcher.retryReset() } }
         } else if let model = launcher.model {
@@ -55,19 +55,23 @@ private struct LaunchGate: View {
                 )) {
                     Button("OK", role: .cancel) { launcher.dismissWatchEraseNotice() }
                 } message: {
-                    Text("Your Apple Watch will be erased the next time it connects to Trackex on this iPhone.")
+                    Text(ResetPreflight.watchQueuedNotice)
                 }
         } else if launcher.updatingHistory {
             gate {
-                VStack(spacing: MagraSpace.m) {
-                    MagraEmptyState(
-                        LaunchGateText.updatingTitle, message: LaunchGateText.updatingDetail, icon: .history)
+                ContentUnavailableView {
+                    Label(LaunchGateText.updatingTitle, systemImage: "clock.arrow.circlepath")
+                } description: { Text(LaunchGateText.updatingDetail) } actions: {
                     ProgressView().accessibilityLabel("Updating your history")
                 }
             }
         } else if launcher.buildFailed {
             gate {
-                MagraErrorState(LaunchGateText.title, message: LaunchGateText.detail) { launcher.tryAgain() }
+                ContentUnavailableView {
+                    Label(LaunchGateText.title, systemImage: "exclamationmark.triangle")
+                } description: { Text(LaunchGateText.detail) } actions: {
+                    Button("Try Again") { launcher.tryAgain() }.trackexSecondaryAction()
+                }
             }
         } else {
             MagraColor.ground.ignoresSafeArea().overlay { ProgressView().accessibilityLabel("Loading Trackex") }
@@ -282,17 +286,12 @@ struct AppServices {
         let history = HistoryStore(
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
-                ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)))
+                ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)),
+            outbox: outbox)
         let managedSink = store.pointSink(managedInputAcceptance: { await hub.inputAcceptance() })
         let sink = FlushingPointSink(base: managedSink, outbox: outbox), zones = store.zoneStore
         let tracking = WatchdogTrackingState(defaults: defaults), regionMonitor = CoreLocationWatchdogRegionMonitor()
-        let watchdog = PhoneWatchdog(
-            centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
-            regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
-            engineState: { tracking.engineState }, restart: { tracking.restart($0) }, restoreSleep: tracking.restoreProbedSleep(probe:),
-            noteOutside: { tracking.noteOutside(at: $0) }, settled: tracking.settled,
-            currentAuthorization: { location.authorization() }, log: log,
-            holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.watchdog", body) })
+        let watchdog = makeWatchdog(tracking: tracking, regionMonitor: regionMonitor, location: location, defaults: defaults, log: log)
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
         // UserDefaults serialises reads while onboarding updates the flag on the main actor.
         nonisolated(unsafe) let recordingDefaults = defaults
@@ -319,19 +318,6 @@ struct AppServices {
                 return await location.lastKnownPoint()
             }, hasLiveFix: { await tracking.lastFix != nil },
             demo: .shell(defaults: defaults, sampleData: sampleData, isFresh: sampleEntryAllowed(store: store, hub: hub, engine: engine)))
-    }
-
-    private static func followTracking(
-        _ engine: PhoneTrackingEngine, with tracking: WatchdogTrackingState, watchdog: PhoneWatchdog,
-        lastFix: @escaping @Sendable (Coordinate) async -> Void
-    ) {
-        tracking.engine = engine
-        engine.onRecorded = tracking.receipts(watchdog: watchdog, lastFix: lastFix)
-        // The pre-armed silent-tracking alert follows the engine: armed while it records movement, taken back
-        // when it pauses, sleeps in a zone or is stopped.
-        engine.onActivity = { [weak watchdog] activity in watchdog?.trackingActivityChanged(activity) }
-        // Every usable fix pushes it, stored or not (an open stay stores nothing within its radius).
-        engine.onUsableFix = { [weak watchdog] in watchdog?.usableFixReceived() }
     }
 }
 

@@ -108,13 +108,16 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 /// Inserts a point unless its idempotency key is already stored (the first write wins and
 /// nothing is updated; see [`set_break`]). Returns whether a row was added.
 pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError> {
-    let added = conn.execute(
-        "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
-             horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep,
-             import_run)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
-         ON CONFLICT (device_id, ts_ms, source) DO NOTHING",
-        params![
+    // Cached: a batch inserts up to a thousand points under the store lock, one statement.
+    let added = conn
+        .prepare_cached(
+            "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon, altitude,
+                 horizontal_accuracy, speed, course, source, event, synthetic, break_before, keep,
+                 import_run)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT (device_id, ts_ms, source) DO NOTHING",
+        )?
+        .execute(params![
             p.device_id,
             p.ts_ms,
             p.utc_offset_min,
@@ -131,8 +134,7 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
             p.break_before,
             p.keep,
             p.import_run,
-        ],
-    )?;
+        ])?;
     Ok(added == 1)
 }
 
@@ -146,13 +148,12 @@ pub fn set_break(
     source: Source,
 ) -> Result<Option<String>, StoreError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "UPDATE points SET break_before = 1
              WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3 AND break_before = 0
              RETURNING day",
-            params![device_id, ts_ms, source.as_str()],
-            |row| row.get(0),
-        )
+        )?
+        .query_row(params![device_id, ts_ms, source.as_str()], |row| row.get(0))
         .optional()?)
 }
 

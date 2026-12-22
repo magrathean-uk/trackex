@@ -22,8 +22,10 @@ public actor HistoryStore: HistoryReading {
     let hub: any HubAPI
     let store: PhoneStore
     let cache: HistoryDiskCache
-    private let clock: @Sendable () -> Date
+    let clock: @Sendable () -> Date
     private let cacheDeadline: Duration
+    /// Asked to flush once when a read found a restored hub and queued the deletions again (issue #216).
+    private let outbox: (any Outbox)?
     private var readOrder = HistoryCacheReadOrder()
     private var stopped = false
 
@@ -40,8 +42,9 @@ public actor HistoryStore: HistoryReading {
 
     public init(
         hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
-        cacheDeadline: Duration = .seconds(8)
+        cacheDeadline: Duration = .seconds(8), outbox: (any Outbox)? = nil
     ) {
+        self.outbox = outbox
         self.cacheDeadline = cacheDeadline
         self.hub = hub
         self.store = store
@@ -198,14 +201,18 @@ public actor HistoryStore: HistoryReading {
     ) async throws -> (CacheEntry<Item>, Served) {
         try await read(key, scrubAll: { scrubber, pages in pages.map { scrub(scrubber, $0) } }, fetch: fetch)
     }
-    private func readLegacy<Item>(
-        _ key: CacheKey, undoneOn day: LocalDay?, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
-        fetch: @escaping PageFetch<Item>
-    ) async throws -> (CacheEntry<Item>, Served) {
-        let readSequence = readOrder.begin(key)
-        defer { readOrder.finish(key) }
-        let cached: CacheEntry<Item>? = await hub.managedHistoryKnown() ? nil : cache.load(key)
-        var entry: CacheEntry<Item>
+    private struct LegacyFetch<Item: Codable & Sendable> {
+        let entry: CacheEntry<Item>
+        let origin: HistoryOrigin
+        let cause: HistoryCacheCause?
+        let incomplete: Bool
+    }
+
+    /// The fetch of a legacy read: the hub's pages, or the cached ones when the hub cannot be reached in time.
+    private func fetchLegacy<Item>(
+        _ key: CacheKey, cached: CacheEntry<Item>?, storeMarks: HubStoreMarks, fetch: @escaping PageFetch<Item>
+    ) async throws -> LegacyFetch<Item> {
+        let entry: CacheEntry<Item>
         let origin: HistoryOrigin
         var cause: HistoryCacheCause?
         var incomplete = false
@@ -213,8 +220,10 @@ public actor HistoryStore: HistoryReading {
             if let cached {
                 // Task-local, so it follows this read's requests only: an upload's connection never marks it.
                 let reach = HubReach()
-                let fetched = try await HubReach.$current.withValue(reach) {
-                    try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline)
+                let fetched = try await HubStoreMarks.$current.withValue(storeMarks) {
+                    try await HubReach.$current.withValue(reach) {
+                        try await fetchAllRacing(cached: cached.pages, fetch: fetch, within: cacheDeadline)
+                    }
                 }
                 if let fetched {
                     entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
@@ -228,7 +237,9 @@ public actor HistoryStore: HistoryReading {
                     cause = reach.hasReached ? .slow : .unreachable
                 }
             } else {
-                let fetched = try await fetchAll(cached: [], fetch: fetch)
+                let fetched = try await HubStoreMarks.$current.withValue(storeMarks) {
+                    try await fetchAll(cached: [], fetch: fetch)
+                }
                 entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
                 origin = .hub
                 incomplete = fetched.partial
@@ -240,7 +251,30 @@ public actor HistoryStore: HistoryReading {
             origin = .cache
             cause = Self.cacheCause(error)
         }
+        return LegacyFetch(entry: entry, origin: origin, cause: cause, incomplete: incomplete)
+    }
+
+    private func readLegacy<Item>(
+        _ key: CacheKey, undoneOn day: LocalDay?, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
+        fetch: @escaping PageFetch<Item>
+    ) async throws -> (CacheEntry<Item>, Served) {
+        let readSequence = readOrder.begin(key)
+        defer { readOrder.finish(key) }
+        let cached: CacheEntry<Item>? = await hub.managedHistoryKnown() ? nil : cache.load(key)
+        // DEC-064: the hub's database mark, from this read's own replies, checked before tombstones are applied.
+        let storeMarks = HubStoreMarks()
+        let startedAt = clock()
+        let fetched = try await fetchLegacy(key, cached: cached, storeMarks: storeMarks, fetch: fetch)
+        var entry = fetched.entry
+        let (origin, cause, incomplete) = (fetched.origin, fetched.cause, fetched.incomplete)
         lastCacheCause = cause
+        // A hub restored from an older copy no longer vouches for the deletions it confirmed: they apply again
+        // (and go to the hub again) before this read is scrubbed. Older hubs send no mark.
+        if let mark = storeMarks.latest, try await store.observeHubStore(mark, requestedAt: startedAt), let outbox {
+            // The restored hub is repaired now, not at the next unrelated upload. Not awaited: a flush can wait on
+            // the network and this read must not.
+            Task { await outbox.flush() }
+        }
         // Read after the reply arrived, so a deletion made while the request was out still applies.
         let tombstones = try await store.historyTombstones()
         guard !stopped else { throw CancellationError() }
@@ -259,81 +293,6 @@ public actor HistoryStore: HistoryReading {
         let deletionSequence = tombstones.map(\.sequence).max() ?? 0
         return (entry, Served(origin: origin, cause: cause, deletionSequence: deletionSequence, incomplete: incomplete))
     }
-
-    /// `fetchAll` with `deadline` bounding only the wait for the first reply: nil when it passes with
-    /// nothing received, after cancelling the request, so no fetch outlives the call. Once a page has
-    /// arrived the deadline no longer applies and the rest is awaited. Cancelling the caller cancels both.
-    private func fetchAllRacing<Item>(
-        cached: [PageRecord<Item>], fetch: @escaping PageFetch<Item>, within deadline: Duration
-    ) async throws -> FetchedPages<Item>? {
-        let reply = FirstReply()
-        return try await withThrowingTaskGroup(of: FetchedPages<Item>?.self) { group in
-            group.addTask { try await self.fetchAll(cached: cached, fetch: fetch, reply: reply) }
-            group.addTask {
-                try await Task.sleep(for: deadline)
-                return nil
-            }
-            defer { group.cancelAll() }
-            guard let first = try await group.next() else { return nil }
-            if let pages = first { return pages }
-            // The deadline passed: give up only while nothing has been received.
-            guard await reply.arrived, let rest = try await group.next() else { return nil }
-            return rest
-        }
-    }
-
-    /// Set once the first page of a read has arrived.
-    private actor FirstReply {
-        private(set) var arrived = false
-        func mark() { arrived = true }
-    }
-
-    /// Requests every page in cursor order. A 400 `invalid_cursor` after the first page (the hub's
-    /// data changed between pages) restarts once from the first page without cached tags. A managed read also
-    /// restarts, up to `continuationRestarts` times, when the hub refuses a cursor because its revision moved on.
-    private func fetchAll<Item>(
-        cached: [PageRecord<Item>], fetch: PageFetch<Item>, mayRestart: Bool = true, reply: FirstReply? = nil,
-        continuationRestarts: Int = 0
-    ) async throws -> FetchedPages<Item> {
-        var pages: [PageRecord<Item>] = []
-        var partial = false
-        var cursor: String?
-        repeat {
-            guard pages.count < Self.maxPages else { throw HubError.malformedReply }
-            let index = pages.count
-            let prior = index < cached.count && cached[index].cursor == cursor ? cached[index] : nil
-            let requestedAt = clock()
-            let result: HubResult<Fetched<Item>>
-            do {
-                result = try await fetch(cursor, prior?.etag)
-            } catch HubError.rejected(status: 400, code: "invalid_cursor", message: _) where cursor != nil && mayRestart {
-                return try await fetchAll(
-                    cached: [], fetch: fetch, mayRestart: false, reply: reply, continuationRestarts: continuationRestarts)
-            } catch HubError.rejected(status: 409, code: "history_recovery_changed", message: _)
-                where cursor != nil && continuationRestarts > 0 {
-                // The cursor was issued at a revision an upload has moved on since. The fresh first page checks the
-                // identity and generation again, so a real recovery still fails there.
-                return try await fetchAll(
-                    cached: [], fetch: fetch, mayRestart: mayRestart, reply: reply,
-                    continuationRestarts: continuationRestarts - 1)
-            }
-            switch result {
-            case .notModified:
-                // A 304 to a request without a tag is not a valid reply.
-                guard var page = prior, page.etag != nil else { throw HubError.malformedReply }
-                // The hub confirmed the cached page is its current state at this request.
-                page.requestedAt = requestedAt
-                pages.append(page)
-            case let .fresh(fetched, etag):
-                pages.append(PageRecord(cursor: cursor, etag: etag, requestedAt: requestedAt, items: fetched.items, next: fetched.next))
-                partial = partial || fetched.partial
-            }
-            if index == 0 { await reply?.mark() }
-            cursor = pages[index].next
-        } while cursor != nil
-        return FetchedPages(pages: pages, partial: partial)
-    }
-
 }
 
 extension HistoryStore {

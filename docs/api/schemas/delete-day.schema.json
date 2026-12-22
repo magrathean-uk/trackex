@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DELETE /v1/days/{date} request body on a plain hub (optional; an empty body deletes the whole day)",
+  "type": "object",
+  "properties": {
+    "before_ms": { "$ref": "defs.schema.json#/$defs/before_ms" }
+  },
+  "additionalProperties": false
+}

@@ -17,6 +17,27 @@ import TrackexCore
         steps.flatMap(\.diagnostics).filter { $0.fields["state"] == .string("stay_closed_early") }
     }
 
+    /// #259. Both the wall clock and fresh samples move back together. The delayed
+    /// fix test below covers the opposite case where only a sample is older.
+    @Test(arguments: [false, true])
+    func freshMovementFollowingAClockRollback(restoringStay: Bool) throws {
+        var pipeline = TrackingPipeline()
+        let first = pipeline.handle(Fix.event(at: 3600, north: 0), now: Fix.time(3600))
+        try #require(first.points.count == 1)
+        if restoringStay {
+            _ = pipeline.handle(.stationary(true), now: Fix.time(3610))
+            let stay = try #require(pipeline.stay)
+            pipeline = TrackingPipeline(stay: stay)
+        }
+        let points = (1...5).flatMap { index in
+            let seconds = Double(index * 60)
+            return pipeline.handle(Fix.event(at: seconds, north: seconds * 2, speed: 2), now: Fix.time(seconds)).points
+        }
+        withKnownIssue("Trackex #259 loses fresh movement until the wall clock catches up") {
+            #expect(points.contains { $0.event == nil })
+        }
+    }
+
     @Test func aDelayedFixCannotMoveTheNextArrival() {
         let recent = Fix.sample(at: 10, north: 0)
         let (steps, _) = run([

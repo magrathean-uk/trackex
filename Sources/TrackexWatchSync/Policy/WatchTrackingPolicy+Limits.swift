@@ -61,7 +61,20 @@ extension WatchTrackingPolicy {
     /// Whether an answer to `id` arriving now is matched to the latest ping.
     public func acceptsAnswer(to id: UUID, at now: Date) -> Bool {
         guard let activePing, activePing.id == id else { return false }
-        return now.timeIntervalSince(activePing.sentAt) <= Self.answerWindow
+        // A watch clock set back after the ping makes its age negative: only a small step back is slack.
+        let age = now.timeIntervalSince(activePing.sentAt)
+        return age >= -Self.clockSlack && age <= Self.answerWindow
+    }
+
+    /// The presence wait has run out at `now`, whether or not its timeout has been handled yet.
+    func presenceWaitExpired(at now: Date) -> Bool {
+        pendingTakeoverSince.map { now.timeIntervalSince($0) >= Self.presenceWait } ?? false
+    }
+
+    /// A zone exit at `now` takes over at the exit fix: the dormant watch is held in the zone, or its presence wait
+    /// has run out and only its timeout callback is still to come.
+    public func exitTakesOver(at now: Date) -> Bool {
+        state == .dormant && (heldInZoneSince != nil || presenceWaitExpired(at: now))
     }
 
     /// Whether a takeover at a held zone exit still waits on its ping's answer, so no heartbeat ends it.

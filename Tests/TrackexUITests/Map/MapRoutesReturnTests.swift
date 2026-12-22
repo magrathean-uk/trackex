@@ -87,8 +87,10 @@ import TrackexCore
             data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
-        await waitUntil { asked.withLock { $0 } > 0 }
-        #expect(asked.withLock { $0 } > 0)
+        // The order that matters: the empty tile arrives, then the map is told. No elapsed time is asserted.
+        try await requireEvent("the map was asked to judge the routes in view after an empty tile arrived") {
+            asked.withLock { $0 } > 0
+        }
         renderer.stopLoading()
     }
 }
@@ -155,6 +157,8 @@ final class ArrivingTiles: RouteTileProviding, Sendable {
         await model.load()
         let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
         driver.refresh(model, wantsBounds: false)
+        // A new base is prepared off the main actor (#301): wait for it to land.
+        for _ in 0..<300 where driver.currentContent.bounds.isNull { try await Task.sleep(for: .milliseconds(10)) }
         func point(_ east: Double, _ north: Double) -> MKMapPoint {
             let c = MapFixture.coordinate(east, north)
             return MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude, longitude: c.longitude))

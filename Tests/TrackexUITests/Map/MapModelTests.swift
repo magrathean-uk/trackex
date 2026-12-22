@@ -108,7 +108,7 @@ struct MapModelTests {
             [Zone(id: UUID(), name: "Home", circle: zone), Zone(id: UUID(), name: "Work", circle: moved)]
         ])
         let (model, history) = await loadedModel(circles: [zone, area], zones: zones)
-        await model.followZones()
+        await model.followZones(untilApplied: 2)
         #expect(model.clipCircles == [zone, moved, area])
         // Each zone change reads the history clip circles again (load, then two emissions).
         #expect(await history.clipCalls == 3)
@@ -179,7 +179,7 @@ struct MapModelTests {
 
         await history.holdNextTracks()
         let foreground = Task { await model.reloadIfStale() }
-        while await !history.isHolding { await Task.yield() }
+        #expect(await history.waitUntilHolding(), "the read was held")
         // The read in flight started before the upload; the upload's ack asks for a refresh meanwhile.
         await history.setDays(MapFixture.days(dates + ["2026-11-14"]), level: 3)
         await model.reloadIfStale(maxAge: 0)

@@ -7,122 +7,6 @@ import MapKit
 import Synchronization
 import TrackexCore
 
-/// Web Mercator tile geometry in MapKit map points (the world is 2^28 points wide).
-enum RouteTileGeometry {
-    static let tilePixels: Double = RouteTilePayload.tilePixels
-    /// Above this zoom a tile the hub filled to its segment budget is drawn from its ancestor here
-    /// (level 1 geometry): near home a thousand days of one commute fill a z13 tile, and the budget
-    /// then leaves lighter routes out, while the z12 tile still holds every segment.
-    static let saturatedFallbackZoom = RouteTileHitTest.saturatedFallbackZoom
-    /// Zooms up a missing tile looks for a cached ancestor to show meanwhile; further up the pixel
-    /// rounding shows as steps.
-    static let placeholderLevels = RouteTileHitTest.placeholderLevels
-    /// Most tiles one draw call asks for.
-    static let maxTilesPerDraw = 64
-    /// Most segments one draw call strokes (9C): with butt caps a dense tile of the hub's whole budget
-    /// strokes in a fraction of this, so the cap only bounds a pile of placeholders and saturated tiles.
-    /// Each draw starts with a fresh budget. Segments past the cap are omitted.
-    static let maxSegmentsPerDraw = 120_000
-
-    static var worldMapPoints: Double { MKMapRect.world.size.width }
-
-    /// The hub zoom whose 512-pixel tiles are shown closest to one pixel per screen point.
-    static func dataZoom(for zoomScale: MKZoomScale) -> Int32 {
-        guard zoomScale > 0 else { return RouteTileKey.maxZoom }
-        let raw = log2(Double(zoomScale) * worldMapPoints / tilePixels)
-        guard raw.isFinite else { return RouteTileKey.maxZoom }
-        return min(RouteTileKey.maxZoom, max(RouteTileKey.minZoom, Int32(raw.rounded())))
-    }
-
-    static func tileSpan(zoom: Int32) -> Double { worldMapPoints / Double(Int64(1) << zoom) }
-
-    static func mapRect(_ key: RouteTileKey) -> MKMapRect {
-        let span = tileSpan(zoom: key.z)
-        return MKMapRect(x: Double(key.x) * span, y: Double(key.y) * span, width: span, height: span)
-    }
-
-    /// The tiles at `zoom` that meet `mapRect`, row by row; empty when that is more than `maxTilesPerDraw`.
-    static func keys(in mapRect: MKMapRect, zoom: Int32) -> [RouteTileKey] {
-        let span = tileSpan(zoom: zoom)
-        let last = Double((Int64(1) << zoom) - 1)
-        func index(_ value: Double) -> Int32 { Int32(min(last, max(0, (value / span).rounded(.down)))) }
-        let minX = index(mapRect.minX), maxX = index(mapRect.maxX - 1)
-        let minY = index(mapRect.minY), maxY = index(mapRect.maxY - 1)
-        guard minX <= maxX, minY <= maxY,
-              Int(maxX - minX + 1) * Int(maxY - minY + 1) <= maxTilesPerDraw else { return [] }
-        return (minY...maxY).flatMap { y in (minX...maxX).compactMap { x in RouteTileKey(z: zoom, x: x, y: y) } }
-    }
-
-    /// The tiles to draw for `wanted`: each wanted tile in memory (or its z12 ancestor when it is
-    /// saturated), and for a missing one its nearest cached ancestor or, without one, its four children
-    /// when all are cached (the last good drawing after zooming out), each tile once.
-    static func drawable(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTile] {
-        RouteTileHitTest.drawable(wanted, from: cache)
-    }
-
-    /// The keys to load for `wanted`: each wanted tile, plus the z12 ancestor of a saturated one, then the
-    /// parents of the wanted tiles not in memory (prefetch: a quarter as many, and the placeholder for
-    /// the next zoom in or out).
-    static func toLoad(_ wanted: [RouteTileKey], from cache: (RouteTileKey) -> RouteTile?) -> [RouteTileKey] {
-        var parents: [RouteTileKey] = []
-        var seen = Set(wanted)
-        for key in wanted {
-            if let parent = key.ancestor(levels: 1), cache(parent) == nil, seen.insert(parent).inserted {
-                parents.append(parent)
-            }
-        }
-        return parents + wanted + wanted.compactMap { key in
-            guard key.z > saturatedFallbackZoom, cache(key)?.isSaturated == true else { return nil }
-            return key.ancestor(levels: key.z - saturatedFallbackZoom)
-        }
-    }
-
-    /// Whether a tile arriving at `key` can change what is drawn at data zoom `zoom` (M2): a tile of that zoom,
-    /// the z12 stand-in for saturated tiles, an ancestor up to `placeholderLevels` up over a tile of `zoom` not in
-    /// memory, or a child whose parent at `zoom` is not in memory. A prefetched tile of another zoom repaints
-    /// nothing; without a zoom yet, everything counts.
-    static func changesDrawing(_ key: RouteTileKey, atZoom zoom: Int32?, cache: (RouteTileKey) -> RouteTile?) -> Bool {
-        guard let zoom, key.z != zoom, key.z != saturatedFallbackZoom else { return true }
-        if key.z == zoom + 1 { return key.ancestor(levels: 1).map { cache($0) == nil } ?? true }
-        guard key.z < zoom, zoom - key.z <= placeholderLevels else { return false }
-        var level = [key]
-        for _ in 0..<(zoom - key.z) { level = level.flatMap(\.children) }
-        return level.contains { cache($0) == nil }
-    }
-
-    /// The segments of `tile` that reach `mapRect` (padded by `padding` map points), as one path in map
-    /// points relative to `origin`. Culling happens in tile pixels, so a z12 tile drawn at z16 walks
-    /// its segments once per draw tile without building points it does not need.
-    static func path(of tile: RouteTile, within mapRect: MKMapRect, padding: Double, origin: MKMapPoint) -> CGMutablePath {
-        var budget = Int.max
-        let merged = CGMutablePath()
-        let batches = paths(of: tile, within: mapRect.insetBy(dx: -padding, dy: -padding), origin: origin, byBand: false, budget: &budget)
-        for batch in batches[RouteTileStroke(band: nil, bucket: 0)] ?? [] { merged.addPath(batch) }
-        return merged
-    }
-
-    /// Most segments in one stroked path (9C, M5). Quartz fills a stroke with every outline edge of the path
-    /// live on a scanline, so on the 20M bench (no merging of repeats) a thousand days of one commute stacked in
-    /// one path cost seconds a tile, and batches of 8 bounded that. With repeats merged into weights (payload v2)
-    /// a path holds few stacked segments, and the map smoothness bench (docs/perf/map-smooth-bench.md) measured
-    /// fewer, larger paths as cheaper; `defaultSegmentsPerPath` is its pick. The bench sets other values here.
-    static let segmentsPerPath = Atomic<Int>(defaultSegmentsPerPath)
-    static let defaultSegmentsPerPath = 512
-    static var maxSegmentsPerPath: Int { segmentsPerPath.load(ordering: .relaxed) }
-
-    /// The speed band (`TrackexRoute.band(for:)`) of a payload v2 speed bin's speed, nil without a speed.
-    static func band(ofBin bin: Int?) -> Int? {
-        guard let bin, let speed = RouteTilePayload.speed(ofBin: bin) else { return nil }
-        return TrackexRoute.band(for: speed)?.rawValue
-    }
-
-    /// The colour of a speed band: its stop on the speed ramp, or the glow colour without one.
-    static func colour(band: Int?) -> CGColor {
-        guard let band, TrackexRoute.speedStops.indices.contains(band) else { return TrackexRoute.glow }
-        return TrackexRoute.speedStops[band]
-    }
-}
-
 /// One overlay over the whole world for the hub route tiles, under the glow overlay.
 public final class RouteTileOverlay: NSObject, MKOverlay {
     public var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: 0, longitude: 0) }
@@ -140,6 +24,8 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         var clipCircles: [ZoneCircle] = []
         var revision = -1
         var generation = -1
+        /// Days the glow overlay strokes itself: their tile segments are left out (`MapModel.hubCopiesHidden`).
+        var hiddenDays: Set<LocalDay> = []
     }
 
     private let content = Mutex(Content())
@@ -149,6 +35,10 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     /// The sleeping partial-tile retries, cancelled with the loads when the map goes away (APP-10); nil once
     /// stopped, when no retry is scheduled any more.
     private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
+    /// Test seam for a retry that has woken but has not reached the main actor yet.
+    let retryWoke = Mutex<(@Sendable () async -> Void)?>(nil)
+    var pendingRetries: [Task<Void, Never>] { retries.withLock { $0.map { Array($0.values) } ?? [] } }
+
     /// Debounced, cancellable loading (M3).
     let scheduler: RouteTileLoadScheduler
     /// Called on the main actor after tiles arrived, empty ones included, so the map judges again whether any
@@ -158,6 +48,14 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         set { tilesArrived.withLock { $0 = newValue } }
     }
     private let tilesArrived = Mutex<(@MainActor @Sendable () -> Void)?>(nil)
+    /// Called on the main actor when a load has finished, with whether a tile is still waiting for a retry (a
+    /// partial or failed tile). Reported only at the end of a load, never while tiles are still arriving, so an
+    /// ordinary load does not raise a notice (#292).
+    public var onTileCoverage: (@MainActor @Sendable (_ missing: Bool) -> Void)? {
+        get { tileCoverage.withLock { $0 } }
+        set { tileCoverage.withLock { $0 = newValue } }
+    }
+    private let tileCoverage = Mutex<(@MainActor @Sendable (Bool) -> Void)?>(nil)
 
     public init(overlay: RouteTileOverlay, tiles: any RouteTileProviding) {
         self.tiles = tiles
@@ -203,12 +101,16 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     /// or off, the clip circles change or `generation` moved (`MapModel.drawGeneration`: deletions, zones, the
     /// tile answer, a recovery boundary); a revision alone (pending points, today's read) repaints nothing here,
     /// and an arrived tile repaints its own area.
-    public func show(enabled: Bool, clipCircles: [ZoneCircle], revision: Int, generation: Int? = nil) {
-        let next = Content(enabled: enabled, clipCircles: clipCircles, revision: revision, generation: generation ?? revision)
+    public func show(
+        enabled: Bool, clipCircles: [ZoneCircle], revision: Int, generation: Int? = nil, hiddenDays: Set<LocalDay> = []
+    ) {
+        let next = Content(
+            enabled: enabled, clipCircles: clipCircles, revision: revision, generation: generation ?? revision,
+            hiddenDays: hiddenDays)
         let repaint = content.withLock { current in
             defer { current = next }
             return current.enabled != next.enabled || current.clipCircles != next.clipCircles
-                || current.generation != next.generation
+                || current.generation != next.generation || current.hiddenDays != next.hiddenDays
         }
         if repaint { invalidate(nil) }
     }
@@ -228,7 +130,7 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         let reach = Double(max(lineWidth, haloWidth))
         let zoom = RouteTileGeometry.dataZoom(for: zoomScale)
         let padded = mapRect.insetBy(dx: -reach, dy: -reach)
-        let wanted = RouteTileGeometry.keys(in: padded, zoom: zoom)
+        let wanted = RouteTileGeometry.coveringKeys(in: padded, zoom: zoom)
         let tiles = self.tiles
         let plan = RouteTileHitTest.plan(wanted, from: tiles.cachedTile)
         request(RouteTileGeometry.toLoad(wanted, from: tiles.cachedTile), drawn: wanted)
@@ -242,30 +144,48 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         // made Quartz fill a cap per endpoint, about 300 ms a dense tile on a device.
         context.setLineCap(.butt)
         context.setLineJoin(.bevel)
-        let parts = strokeParts(plan, within: padded, reach: reach, origin: origin)
+        let parts = strokeParts(plan, within: padded, reach: reach, origin: origin, hiding: content.hiddenDays)
         strokeParts(parts, lineWidth: lineWidth, haloWidth: haloWidth, in: context)
     }
+
+    /// Tiles whose strokes stopped at their share of the segment budget, over the renderer's life (the bench reads it).
+    let truncatedDraws = Mutex<Int>(0)
 
     /// One drawn tile's strokes, with the clip of a stand-in ancestor (nil: none).
     private typealias Part = (clip: [CGRect]?, paths: [RouteTileStroke: [CGMutablePath]])
 
     /// Every drawn tile's strokes first, each with the clip of a stand-in ancestor, so the halos of all of them
     /// go into one capped layer and the cores of all of them are drawn in one band order (B4, M8).
-    private func strokeParts(_ plan: [RouteTileDrawItem], within padded: MKMapRect, reach: Double, origin: MKMapPoint) -> [Part] {
-        var budget = RouteTileGeometry.maxSegmentsPerDraw
+    private func strokeParts(
+        _ plan: [RouteTileDrawItem], within padded: MKMapRect, reach: Double, origin: MKMapPoint, hiding: Set<LocalDay>
+    ) -> [Part] {
+        // Where each item draws: all of an unclipped tile, or the area of the tiles a stand-in ancestor stands in for.
+        let drawn: [(areas: [MKMapRect], within: MKMapRect)?] = plan.map { item in
+            guard let clips = item.clips else { return ([], padded) }
+            let areas = clips.map(RouteTileGeometry.mapRect).filter { $0.intersects(padded) }
+            guard !areas.isEmpty else { return nil }
+            return (areas, areas.reduce(MKMapRect.null) { $0.union($1) }.insetBy(dx: -reach, dy: -reach).intersection(padded))
+        }
+        // A stand-in ancestor counts only the segments it draws in its footprint, not all it holds: a z12 tile drawn
+        // at z16 under sixteen footprints would otherwise take sixteen times its share of the budget (#299).
+        let counts = zip(plan, drawn).map { item, place -> Int in
+            guard item.clips != nil || !hiding.isEmpty, let place else { return item.tile.segmentCount }
+            return RouteTileGeometry.segmentCount(of: item.tile, within: place.within, hiding: hiding)
+        }
+        let shares = RouteTileGeometry.shares(counts: counts, budget: RouteTileGeometry.maxSegmentsPerDraw)
         var parts: [Part] = []
-        for item in plan where budget > 0 {
-            guard let clips = item.clips else {
-                parts.append((nil, RouteTileGeometry.paths(of: item.tile, within: padded, origin: origin, byBand: true, budget: &budget)))
+        for ((item, place), share) in zip(zip(plan, drawn), shares) where share > 0 {
+            guard let place else { continue }
+            var budget = share
+            defer { if budget <= 0 { truncatedDraws.withLock { $0 += 1 } } }
+            let paths = RouteTileGeometry.paths(
+                of: item.tile, within: place.within, origin: origin, byBand: true, budget: &budget, hiding: hiding)
+            guard item.clips != nil else {
+                parts.append((nil, paths))
                 continue
             }
-            // A stand-in ancestor: only inside the areas of the tiles it stands in for.
-            let areas = clips.map(RouteTileGeometry.mapRect).filter { $0.intersects(padded) }
-            guard !areas.isEmpty else { continue }
-            let within = areas.reduce(MKMapRect.null) { $0.union($1) }.insetBy(dx: -reach, dy: -reach).intersection(padded)
             parts.append((
-                areas.map { CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y, width: $0.width, height: $0.height) },
-                RouteTileGeometry.paths(of: item.tile, within: within, origin: origin, byBand: true, budget: &budget)))
+                place.areas.map { CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y, width: $0.width, height: $0.height) }, paths))
         }
         return parts
     }
@@ -332,12 +252,15 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
                 let relevant = changed.filter { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }
                 guard !relevant.isEmpty else { return }
-                let area = relevant.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
-                Task { @MainActor in renderer.invalidate(area) }
+                // Tiles far apart are repainted apart: one union box would redraw all the map between them (#301).
+                let areas = MapInvalidation.coalesce(relevant.map(RouteTileGeometry.mapRect))
+                Task { @MainActor in for area in areas { renderer.invalidate(area) } }
             }
         }
         guard !Task.isCancelled else { return }
         scheduleRetry(keys)
+        let missing = retrying.withLock { !$0.isEmpty }
+        if let report = onTileCoverage { Task { @MainActor in report(missing) } }
     }
 
     /// The shortest wait before a partial tile's area is drawn again, whatever its retry date says.
@@ -360,12 +283,13 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                     self.retries.withLock { _ = $0?.removeValue(forKey: id) }
                     return
                 }
-                let area = partial.map(RouteTileGeometry.mapRect).reduce(MKMapRect.null) { $0.union($1) }
+                let areas = MapInvalidation.coalesce(partial.map(RouteTileGeometry.mapRect))
+                if let woke = self.retryWoke.withLock({ $0 }) { await woke() }
                 // The retry leaves the registry only on the main actor, where the map is torn down: a stop that
                 // came while it waited there has emptied the registry, so nothing is repainted after it (APP-10).
                 await MainActor.run {
                     guard self.retries.withLock({ $0?.removeValue(forKey: id) != nil }), !Task.isCancelled else { return }
-                    self.invalidate(area)
+                    for area in areas { self.invalidate(area) }
                 }
             }
         }

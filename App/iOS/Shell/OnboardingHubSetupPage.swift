@@ -27,7 +27,7 @@ enum HubSetupCopy {
     ]
 
     /// The setup guide on the web, sent to the computer from the share sheet.
-    static let setupLink = URL(string: "https://magrathean.uk/solutions/trackex/hub")!
+    static let setupLink = URL(string: "https://magrathean.uk/solutions/trackex/docs/getting-started/")!
     static let sendLink = "Send setup link"
     static let shareSubject = "Set up Trackex Hub"
 
@@ -74,9 +74,8 @@ private struct SendSetupLinkButton: View {
             Label(HubSetupCopy.sendLink, systemImage: "square.and.arrow.up")
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(MagraSecondaryButtonStyle())
+        .trackexSecondaryAction(fullWidth: true)
         .accessibilityIdentifier("onboarding.hubsetup.sendLink")
     }
 }

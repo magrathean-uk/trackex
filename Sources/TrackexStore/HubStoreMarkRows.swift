@@ -1,0 +1,108 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+extension Schema {
+    static func registerHubStoreMarkMigration(_ m: inout DatabaseMigrator) {
+        m.registerMigration("0028-hub-store-mark") { db in
+            // The last mark of the hub's database this phone saw (`HubStoreMark`) and the phone time it saw it.
+            try db.execute(sql: """
+                CREATE TABLE hub_store_mark (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    instance TEXT NOT NULL,
+                    deletions INTEGER NOT NULL,
+                    seen_ms INTEGER NOT NULL
+                );
+                """)
+            // A delete sent again after a restore carries the tombstone's `deleted_at` as the hub's `before_ms`, so
+            // points recorded since the first deletion stay on the hub. Nil for every other delete.
+            try db.execute(sql: "ALTER TABLE outbox_operation ADD COLUMN resend_before_ms INTEGER")
+        }
+    }
+}
+
+// DEC-064: a restored hub database is noticed by its mark, and every confirmed deletion is sent again.
+extension PhoneStore {
+    /// Compares the mark a hub reply carried with the last one seen. A mark that is the same database with an equal
+    /// or higher count is simply kept. A different instance, or a lower count, means the hub's database is not the
+    /// one that confirmed our deletions (an older copy was restored): every tombstone whose delete the hub
+    /// confirmed gets a new queued delete in the outbox and points at it, so it applies again (its `confirmedAt` is
+    /// nil) until the hub confirms the new one under the new mark. Returns true when it did.
+    ///
+    /// `requestedAt` is when the request that returned `mark` began. A mark going backwards is believed only when
+    /// that is after the stored mark arrived, so two requests that overlapped cannot read as a restore.
+    @discardableResult
+    public func observeHubStore(_ mark: HubStoreMark, requestedAt: Date) async throws -> Bool {
+        let nowMs = clock().storeMilliseconds
+        let requestedMs = requestedAt.storeMilliseconds
+        return try await writer.write { db in
+            let stored = try Row.fetchOne(db, sql: "SELECT instance, deletions, seen_ms FROM hub_store_mark WHERE id = 1")
+            func save() throws {
+                try db.execute(sql: """
+                    INSERT INTO hub_store_mark (id, instance, deletions, seen_ms) VALUES (1, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET instance = excluded.instance, deletions = excluded.deletions,
+                                                  seen_ms = excluded.seen_ms
+                    """, arguments: [mark.instance, mark.deletions, nowMs])
+            }
+            guard let stored else {
+                try save()
+                return false
+            }
+            let instance: String = stored["instance"]
+            let deletions: Int64 = stored["deletions"]
+            if instance == mark.instance, mark.deletions >= deletions {
+                if mark.deletions > deletions { try save() }
+                return false
+            }
+            let seenMs: Int64 = stored["seen_ms"]
+            guard requestedMs > seenMs else { return false }
+            try save()
+            return try Self.requeueConfirmedDeletes(nowMs: nowMs, db)
+        }
+    }
+
+    /// The cutoff a re-sent delete carries (`before_ms`), only while a store mark is held: that mark is proof the hub
+    /// sends the header and so takes the member (an older hub would refuse it). Nil for any other delete.
+    public func resendCutoff(of operation: Int64) async throws -> Date? {
+        try await writer.read { db in
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true else { return nil }
+            let ms = try Int64.fetchOne(db, sql: "SELECT resend_before_ms FROM outbox_operation WHERE id = ?",
+                                        arguments: [operation])
+            return ms.map(Date.init(storeMilliseconds:))
+        }
+    }
+
+    /// The stored mark, for tests and diagnostics.
+    public func hubStoreMark() async throws -> HubStoreMark? {
+        try await writer.read { db in
+            try Row.fetchOne(db, sql: "SELECT instance, deletions FROM hub_store_mark WHERE id = 1").map {
+                HubStoreMark(instance: $0["instance"], deletions: $0["deletions"])
+            }
+        }
+    }
+
+    private static func requeueConfirmedDeletes(nowMs: Int64, _ db: Database) throws -> Bool {
+        let confirmed = try Row.fetchAll(db, sql: """
+            SELECT tombstone.id AS tombstone_id, tombstone.deleted_ms, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
+            FROM tombstone JOIN outbox_operation o ON o.id = tombstone.operation_id
+            WHERE o.kind = 'delete' AND o.state = 'acknowledged'
+            ORDER BY tombstone.id
+            """)
+        for row in confirmed {
+            // Sent again with the tombstone's `deleted_at` as the cutoff, so it removes only what the hub held when
+            // the phone first deleted: points recorded and uploaded since stay (the phone's own copy covers the same).
+            try db.execute(sql: """
+                INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
+                                              delete_radius_m, local_deleted, resend_before_ms)
+                VALUES ('delete', 'queued', ?, ?, ?, ?, ?, 0, ?)
+                """, arguments: [nowMs, row["delete_day"], row["delete_lat"], row["delete_lon"], row["delete_radius_m"],
+                                 row["deleted_ms"] as Int64])
+            try db.execute(sql: "UPDATE tombstone SET operation_id = ? WHERE id = ?",
+                           arguments: [db.lastInsertedRowID, row["tombstone_id"] as Int64])
+        }
+        guard !confirmed.isEmpty else { return false }
+        // Readers that cache what the tombstones hid refresh on this.
+        try db.execute(sql: "UPDATE rules_revision SET value = value + 1")
+        return true
+    }
+}

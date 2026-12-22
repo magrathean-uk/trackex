@@ -648,3 +648,88 @@ async fn auth_expiry_is_judged_when_the_store_work_runs() {
         hub.set_time(T0);
     }
 }
+
+fn stored_expiry(hub: &Hub, bearer: &str) -> i64 {
+    hub.db()
+        .query_row(
+            "SELECT expires_ms FROM devices WHERE bearer_hash = ?1",
+            [token::sha256(bearer.as_bytes()).as_slice()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+/// Review residual: cached reads close together are not each a synchronous expiry write.
+#[tokio::test]
+async fn auth_repeated_use_does_not_write_the_expiry_each_time() {
+    let hub = Hub::start("slide-writes").await;
+    let (_, bearer) = hub.pair().await;
+    let paired = stored_expiry(&hub, &bearer);
+    assert_eq!(paired, T0 + 30 * DAY);
+
+    // Within the step the stored expiry stays put, however many requests arrive.
+    for minute in 1..=5 {
+        hub.set_time(T0 + minute * 60_000);
+        assert_eq!(hub.probe(&bearer).await, 404);
+    }
+    assert_eq!(
+        stored_expiry(&hub, &bearer),
+        paired,
+        "a burst wrote the expiry"
+    );
+
+    // Past the step the next use slides it, to thirty days from that use.
+    let later = T0 + 2 * 3_600_000;
+    hub.set_time(later);
+    assert_eq!(hub.probe(&bearer).await, 404);
+    assert_eq!(stored_expiry(&hub, &bearer), later + 30 * DAY);
+}
+
+/// Review residual: a revoke acts only while the bearer it was called with still holds, even if
+/// a rotation ended that bearer after the middleware had admitted the request.
+#[tokio::test]
+async fn auth_revoke_rechecks_the_bearer_it_was_admitted_with() {
+    let hub = Hub::start("revoke-recheck").await;
+    let (id, b0) = hub.pair().await;
+    let h0 = token::sha256(b0.as_bytes());
+    let b1 = hub.rotate(&b0).await.field("token");
+    let b2 = hub.rotate(&b1).await.field("token");
+    let h2 = token::sha256(b2.as_bytes());
+    let revoked_ms = |hub: &Hub| -> Option<i64> {
+        hub.db()
+            .query_row(
+                "SELECT revoked_ms FROM devices WHERE device_id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // b0 is two rotations back: no longer a bearer, so it cannot revoke the pairing.
+    assert!(!hub::store::auth::revoke_bearer(&hub.db(), &id, &h0, T0).unwrap());
+    assert_eq!(revoked_ms(&hub), None);
+    // Another device's id with a valid bearer does not match either.
+    assert!(!hub::store::auth::revoke_bearer(&hub.db(), "other-device", &h2, T0).unwrap());
+    // After the bearer's expiry it cannot revoke either.
+    assert!(!hub::store::auth::revoke_bearer(&hub.db(), &id, &h2, T0 + 400 * DAY).unwrap());
+    assert_eq!(revoked_ms(&hub), None);
+    // The current bearer can.
+    assert!(hub::store::auth::revoke_bearer(&hub.db(), &id, &h2, T0).unwrap());
+    assert_eq!(revoked_ms(&hub), Some(T0));
+    assert!(!hub::store::auth::revoke_bearer(&hub.db(), &id, &h2, T0).unwrap());
+}
+
+/// Review residual: a refused pairing body is not echoed back in the diagnostic.
+#[tokio::test]
+async fn auth_pair_diagnostic_does_not_echo_the_caller() {
+    let hub = Hub::start("pair-echo").await;
+    let loud = "zzz".repeat(100);
+    for body in [
+        format!(r#"{{"code":"x","device_name":"n","{loud}":1}}"#),
+        format!(r#"{{"code":"x","device_name":{{"{loud}":1}}}}"#),
+    ] {
+        let reply = hub.send("POST", "/v1/pair", None, &body).await;
+        reply.assert_error(400, "invalid_body");
+        assert!(!reply.body.contains("zzz"), "{}", reply.body);
+        assert!(reply.body.len() < 300, "{}", reply.body.len());
+    }
+}

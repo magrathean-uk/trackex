@@ -8,9 +8,12 @@ import Foundation
 enum GPXNamespace {
     static let uris: Set<String> = ["http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0"]
 
-    /// The file with its GPX elements unprefixed, or nil when its root `gpx` element has no prefix (the
-    /// file is read as it is) or the file is not well-formed.
+    /// The file with its GPX elements unprefixed, or nil when no GPX element needs rewriting or the file
+    /// is not well-formed.
     static func unprefixed(_ data: Data) -> Data? {
+        // Do not build a second XML document for files without namespace prefixes.
+        // A zero byte may indicate UTF-16 or UTF-32, which need the XML parser.
+        guard data.prefix(4).contains(0) || data.range(of: Data("xmlns:".utf8)) != nil else { return nil }
         let writer = Writer()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
@@ -22,10 +25,11 @@ enum GPXNamespace {
 
     private final class Writer: NSObject, XMLParserDelegate {
         var out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        /// Set at the root: whether it is a prefixed GPX element.
+        /// Whether any GPX element needed rewriting.
         var rewrites = false
         private var started = false
         private var pending: [(prefix: String, uri: String)] = []
+        private var defaultNamespaces: [String] = []
 
         func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
             pending.append((prefix, namespaceURI))
@@ -37,16 +41,20 @@ enum GPXNamespace {
         ) {
             let qName = qualifiedName ?? name
             let isGPX = GPXNamespace.uris.contains(namespaceURI ?? "")
-            var tag = "<" + (isGPX ? name : qName)
+            let outputName = isGPX ? name : qName
+            var tag = "<" + outputName
             if !started {
                 started = true
-                guard isGPX, name == "gpx", qName != name else {
+                guard isGPX, name == "gpx" else {
                     parser.abortParsing()
                     return
                 }
-                rewrites = true
-                tag += " xmlns=\"\(GPXExporter.escape(namespaceURI ?? ""))\""
             }
+            if isGPX && qName != name { rewrites = true }
+            let inherited = defaultNamespaces.last ?? ""
+            let desired = outputName.contains(":") ? inherited : (namespaceURI ?? "")
+            if desired != inherited { tag += " xmlns=\"\(GPXExporter.escape(desired))\"" }
+            defaultNamespaces.append(desired)
             for (prefix, uri) in pending where !prefix.isEmpty {
                 tag += " xmlns:\(prefix)=\"\(GPXExporter.escape(uri))\""
             }
@@ -59,6 +67,7 @@ enum GPXNamespace {
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
             out += "</" + (GPXNamespace.uris.contains(namespaceURI ?? "") ? name : qualifiedName ?? name) + ">"
+            defaultNamespaces.removeLast()
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {

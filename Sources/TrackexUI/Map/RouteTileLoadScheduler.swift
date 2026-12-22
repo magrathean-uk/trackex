@@ -18,6 +18,13 @@ final class RouteTileLoadScheduler: Sendable {
     static let warmDelay: Duration = .milliseconds(50)
     /// Most keys one warm prefetch asks for; the store's queue limit bounds what is kept.
     static let maxPrefetch = 64
+    /// Most drawn keys remembered for the warm lane (#301). The newest are kept, so after a long pan at one zoom
+    /// the candidates are the places last on screen, not every place passed; storage, the sort and the cache
+    /// probes are bounded by this whatever the distance travelled. A view holds at most `maxTilesPerDraw` keys, so
+    /// this is a few screens.
+    static let maxDrawn = 192
+    /// Most keys waiting for the next batch; the oldest go first, as a pan outruns the store.
+    static let maxPending = 512
 
     typealias Load = @Sendable ([RouteTileKey]) async -> Void
 
@@ -47,13 +54,49 @@ final class RouteTileLoadScheduler: Sendable {
         var pending: [RouteTileKey] = []
         var pendingSet: Set<RouteTileKey> = []
         /// Keys drawn at `zoom` in this epoch, for the warm lane.
-        var drawn: Set<RouteTileKey> = []
+        var drawn = RecentKeys(capacity: RouteTileLoadScheduler.maxDrawn)
         var load: Load?
         var flushScheduled = false
         var warmScheduled = false
         var tasks: [Int: Running] = [:]
         var nextTask = 0
         var stopped = false
+        var stats = Stats()
+    }
+
+    /// What the scheduler held and spent, for the bench and tests (#301).
+    struct Stats: Equatable {
+        /// Most warm candidates held at once.
+        var candidateHighWater = 0
+        /// Longest time the lock was held by a warm decision or a request, nanoseconds.
+        var longestLockNanos: UInt64 = 0
+        /// Keys the warm lane asked for, in total.
+        var prefetched = 0
+        /// Warm passes dropped because the camera had moved on.
+        var obsoleteWarm = 0
+    }
+
+    /// The newest `capacity` keys, each once; the oldest go first. Eviction scans at most `capacity` entries.
+    struct RecentKeys: Sendable {
+        let capacity: Int
+        private var seen: [RouteTileKey: Int] = [:]
+        private var next = 0
+
+        init(capacity: Int) { self.capacity = capacity }
+
+        var count: Int { seen.count }
+        /// Oldest first.
+        var keys: [RouteTileKey] { seen.sorted { $0.value < $1.value }.map(\.key) }
+
+        mutating func insert(_ key: RouteTileKey) {
+            seen[key] = next
+            next += 1
+            if seen.count > capacity, let oldest = seen.min(by: { $0.value < $1.value })?.key { seen[oldest] = nil }
+        }
+
+        mutating func formUnion(_ other: [RouteTileKey]) { other.forEach { insert($0) } }
+
+        mutating func retain(_ keep: (RouteTileKey) -> Bool) { seen = seen.filter { keep($0.key) } }
     }
 
     private let state = Mutex(State())
@@ -80,7 +123,7 @@ final class RouteTileLoadScheduler: Sendable {
             let near = { (z: Int32) in abs(z - zoom) <= 1 }
             state.pending = state.pending.filter { near($0.z) }
             state.pendingSet = Set(state.pending)
-            state.drawn = state.drawn.filter { $0.z == zoom }
+            state.drawn.retain { $0.z == zoom }
             state.warmScheduled = false
             var cancelled: [Task<Void, Never>] = []
             for (id, running) in state.tasks {
@@ -103,8 +146,15 @@ final class RouteTileLoadScheduler: Sendable {
         state.withLock { state in
             guard !state.stopped else { return }
             state.load = load
+            let started = ContinuousClock.now
             state.drawn.formUnion(drawn.filter { key in state.zoom.map { $0 == key.z } ?? true })
+            state.stats.candidateHighWater = max(state.stats.candidateHighWater, state.drawn.count)
             for key in keys where state.pendingSet.insert(key).inserted { state.pending.append(key) }
+            if state.pending.count > Self.maxPending {
+                state.pending.removeFirst(state.pending.count - Self.maxPending)
+                state.pendingSet = Set(state.pending)
+            }
+            defer { Self.noteLock(&state, since: started) }
             if !state.pending.isEmpty, !state.flushScheduled {
                 state.flushScheduled = true
                 spawn(&state, kind: .gathering, priority: .userInitiated) { scheduler, id in await scheduler.flush(task: id) }
@@ -162,14 +212,34 @@ final class RouteTileLoadScheduler: Sendable {
         }
     }
 
+    private static func noteLock(_ state: inout State, since started: ContinuousClock.Instant) {
+        let elapsed = started.duration(to: .now).components
+        let nanos = UInt64(max(0, elapsed.seconds)) * 1_000_000_000 + UInt64(max(0, elapsed.attoseconds / 1_000_000_000))
+        state.stats.longestLockNanos = max(state.stats.longestLockNanos, nanos)
+    }
+
+    /// What the scheduler has held and spent so far, for tests and the bench.
+    var stats: Stats { state.withLock { $0.stats } }
+
+    /// The warm pass: only a snapshot of at most `maxDrawn` keys is taken under the lock; the sort and the cache
+    /// probes run outside it, and the result is dropped when the camera moved meanwhile (#301).
     private func warm(epoch: Int) async {
         do { try await sleep(Self.warmDelay) } catch { return }
-        let batch: ([RouteTileKey], Load)? = state.withLock { state in
+        let snapshot: ([RouteTileKey], Load)? = state.withLock { state in
+            let started = ContinuousClock.now
+            defer { Self.noteLock(&state, since: started) }
             guard state.epoch == epoch, !state.stopped, let load = state.load else { return nil }
             state.warmScheduled = false
-            return (Self.prefetch(around: state.drawn, cached: cached), load)
+            return (state.drawn.keys, load)
         }
-        guard let (keys, load) = batch, !keys.isEmpty, !Task.isCancelled else { return }
+        guard let (drawn, load) = snapshot, !Task.isCancelled else { return }
+        let keys = Self.prefetch(around: Set(drawn), cached: cached)
+        let current = state.withLock { state -> Bool in
+            let current = state.epoch == epoch && !state.stopped
+            if current { state.stats.prefetched += keys.count } else { state.stats.obsoleteWarm += 1 }
+            return current
+        }
+        guard current, !keys.isEmpty, !Task.isCancelled else { return }
         await load(keys)
     }
 

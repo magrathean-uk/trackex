@@ -168,4 +168,6 @@ enum DemoText {
     static let title = "Sample data"
     static let detail = "Fictional routes. Recording and uploads are off."
     static let connect = "Connect your own hub"
+    /// Under Connect: the way out of the sample, and that it removes nothing.
+    static let connectExplanation = "Starts setup with your own hub. The sample data goes away; nothing of yours is erased."
 }

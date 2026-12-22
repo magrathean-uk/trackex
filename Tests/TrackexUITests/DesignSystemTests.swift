@@ -17,8 +17,6 @@ import Testing
         #expect(TrackexMotion.pageSlide(reduceMotion: true) == TrackexMotion.fade)
         #expect(TrackexMotion.pageSlide(reduceMotion: false) == TrackexMotion.pageCurve)
         #expect(TrackexMotion.acknowledge(reduceMotion: false) == TrackexMotion.acknowledgeCurve)
-        #expect(!TrackexMotion.allowsContinuousFlyoverPlayback(reduceMotion: true))
-        #expect(TrackexMotion.allowsContinuousFlyoverPlayback(reduceMotion: false))
     }
 
     @Test func everySeriesRoleHasAColour() {
@@ -74,7 +72,6 @@ import Testing
         #expect(TrackexLayout.mapChromeTop == 3)
         #expect(MagraLayout.minimumTapTarget - 2 * TrackexLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
         #expect(TrackexLayout.stripBarMaxHeight == 22)
-        #expect(TrackexLayout.legendWidth == 200)
         #expect(TrackexLayout.zoneStroke == 1.5)
         #expect(TrackexLayout.zoneStrokeSelected == 3)
         #expect(MagraRadius.card == 10)
@@ -94,7 +91,7 @@ import Testing
 
     /// Speed over time at the largest text size: clock labels wider than their spacing are left out, never drawn
     /// over each other; the first stays, then the last, then a middle one only where it clears both.
-    @Test func xLabelsThatWouldCollideAreLeftOut() {
+    @Test @MainActor func xLabelsThatWouldCollideAreLeftOut() {
         let gap = TrackexSeriesCanvas.xLabelGap
         #expect(TrackexSeriesCanvas.keptLabels([], gap: gap).isEmpty)
         #expect(TrackexSeriesCanvas.keptLabels([0...40], gap: gap) == [0])
@@ -104,10 +101,6 @@ import Testing
         #expect(TrackexSeriesCanvas.keptLabels([0...90, 60...150, 120...210], gap: gap) == [0, 2])
         // Two labels closer than the gap: only the first.
         #expect(TrackexSeriesCanvas.keptLabels([0...40, 44...80], gap: gap) == [0])
-    }
-
-    @MainActor @Test func viewsConstruct() {
-        _ = TrackexChartLegendChip(role: .idle, text: "x", symbol: .hollow, dashed: true)
     }
 }
 

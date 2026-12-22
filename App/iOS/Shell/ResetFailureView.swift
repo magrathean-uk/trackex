@@ -1,4 +1,4 @@
-import MagraUI
+import TrackexUI
 import SwiftUI
 
 /// The failed reset: each step that did not finish, then its error code (domain and code, OSStatus for the
@@ -8,10 +8,13 @@ struct ResetFailureView: View {
     let retry: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MagraSpace.s) {
-            MagraErrorState("Trackex could not finish the reset",
-                            message: failures.map(\.step.rawValue).joined(separator: "\n"),
-                            retry: retry)
+        ContentUnavailableView {
+            Label("Trackex could not finish the reset", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(failures.map(\.step.rawValue).joined(separator: "\n"))
+        } actions: {
+            Button("Try Again", action: retry)
+                .trackexSecondaryAction()
             Text(failures.map { "\($0.step): \($0.code)" }.joined(separator: "\n"))
                 .font(MagraType.caption)
                 .foregroundStyle(MagraColor.text2)

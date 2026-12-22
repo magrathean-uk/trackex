@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Checks a trackex snapshot: it must open and `PRAGMA integrity_check` must return `ok`.
 #
-#   check-backup.sh              copy the newest trackex-<stamp>.sqlite under /var/backups/bolyki/trackex
+#   check-backup.sh              copy the newest trackex-<stamp>.sqlite under $TRACKEX_BACKUP_DIR
 #                                (directly in it or in a <stamp>/ subdirectory, as the nightly dump writes
-#                                it) from the box over the existing SSH path (host alias `vps`), newest by
+#                                it) from the box over SSH (host alias $TRACKEX_BACKUP_HOST, default `vps`), newest by
 #                                snapshot name, and check the copy
 #   check-backup.sh <snapshot>   check a local snapshot (copied first; the original is not opened)
 #
 # Only `ls` and `cat` run on the box (through sudo -n): nothing is written there. The copy lives in a
 # scratch directory on the internal disk ($TRACKEX_SCRATCH_ROOT, default /private/tmp) and that
 # directory, and nothing else, is deleted on exit. Prints the snapshot name and its point count.
-# Overrides: TRACKEX_BACKUP_HOST, TRACKEX_BACKUP_DIR, TRACKEX_SCRATCH_ROOT.
+# TRACKEX_BACKUP_DIR has no default. Overrides: TRACKEX_BACKUP_HOST, TRACKEX_SCRATCH_ROOT.
 set -euo pipefail
 
 host="${TRACKEX_BACKUP_HOST:-vps}"
-remote_dir="${TRACKEX_BACKUP_DIR:-/var/backups/bolyki/trackex}"
+remote_dir="${TRACKEX_BACKUP_DIR:-}"
 scratch_root="${TRACKEX_SCRATCH_ROOT:-/private/tmp}"
 [ -d "$scratch_root" ] || scratch_root=/tmp
 
@@ -34,6 +34,7 @@ if [ $# -eq 1 ]; then
 else
   # The directory goes into a remote shell command, so only plain absolute paths are accepted.
   case "$remote_dir" in
+    "") fail "set TRACKEX_BACKUP_DIR to the snapshot directory on the box" ;;
     /*) ;;
     *) fail "TRACKEX_BACKUP_DIR must be an absolute path: $remote_dir" ;;
   esac

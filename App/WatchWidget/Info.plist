@@ -8,6 +8,7 @@
 	<key>CFBundlePackageType</key><string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
 	<key>CFBundleDisplayName</key><string>Trackex</string>
 	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>TrackexCommit</key><string>$(TRACKEX_COMMIT)</string>
 	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSExtension</key>
 	<dict>

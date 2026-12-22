@@ -4,11 +4,20 @@ import TrackexCore
 // Background uploads: settling completions, the in-process rescue of a stale task and its check.
 extension StoreOutbox {
     func attachUploader() async {
-        guard let uploader, !attached, !stopped else { return }
-        attached = true
-        await uploader.attach { [weak self] operation, outcome in
-            await self?.finishBackgroundUpload(operation, outcome)
+        guard let uploader, !stopped else { return }
+        // An overlapping flush waits for the session inventory and the sweep that follows it: a body it
+        // created in between would not be in the inventory and the sweep would remove it.
+        if let attachment {
+            await attachment.value
+            return
         }
+        let task = Task {
+            await uploader.attach { [weak self] operation, outcome in
+                await self?.finishBackgroundUpload(operation, outcome)
+            }
+        }
+        attachment = task
+        await task.value
     }
 
     /// Settles a batch whose background upload task completed, then continues the flush. Completions

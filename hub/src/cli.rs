@@ -1525,7 +1525,9 @@ fn migrate(config: &Config) -> Result<(), CliError> {
 fn devices(config: &Config) -> Result<(), CliError> {
     let conn = open_existing(&config.database)?;
     let mut stmt = conn.prepare(
-        "SELECT device_id, name, created_ms, expires_ms, revoked_ms FROM devices ORDER BY created_ms",
+        "SELECT device_id, name, created_ms, expires_ms, revoked_ms, max_expires_ms,
+                previous_valid_until_ms
+         FROM devices ORDER BY created_ms",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((
@@ -1534,13 +1536,19 @@ fn devices(config: &Config) -> Result<(), CliError> {
             row.get::<_, i64>(2)?,
             row.get::<_, i64>(3)?,
             row.get::<_, Option<i64>>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, Option<i64>>(6)?,
         ))
     })?;
     println!("device_id\tname\tpaired\texpires\tstatus");
+    let now = now_ms();
     for row in rows {
-        let (id, name, created, expires, revoked) = row?;
+        let (id, name, created, expires, revoked, max_expires, grace_until) = row?;
         let status = match revoked {
             Some(ms) => format!("revoked {}", iso_utc(ms)),
+            None if bearer_validity_ended(now, expires, max_expires, grace_until) => {
+                "expired".to_owned()
+            }
             None => "active".to_owned(),
         };
         println!(
@@ -1550,6 +1558,19 @@ fn devices(config: &Config) -> Result<(), CliError> {
         );
     }
     Ok(())
+}
+
+/// Whether no bearer of a pairing is valid at `now_ms`: the pairing's maximum lifetime is over, or
+/// the current bearer has expired and no rotation grace period still honours the previous one
+/// (the same rule as `store::auth::classify`).
+fn bearer_validity_ended(
+    now_ms: i64,
+    expires_ms: i64,
+    max_expires_ms: i64,
+    grace_until_ms: Option<i64>,
+) -> bool {
+    now_ms >= max_expires_ms
+        || (now_ms >= expires_ms && grace_until_ms.is_none_or(|until| now_ms >= until))
 }
 
 /// What a managed `devices` or `revoke` holds while it runs.
@@ -1579,6 +1600,28 @@ fn lock_grants(
         LockAttempt::Locked(lock) => return Ok(GrantLock::Database { _held: lock }),
         LockAttempt::Busy(_) if !writes => return Ok(GrantLock::None),
         LockAttempt::Busy(_) => {}
+    }
+    // The database is in use. The witness lock below is the serving hub's only if the configured
+    // authority is the hub's own: a copy of it proves the database too, so the hub's lifelong
+    // serving lock must be found held there (issue 272).
+    match crate::recovery::witness::serving_held(&recovery.authority) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(CliError(format!(
+                "{} is in use, but no serving hub holds the recovery authority {}: the config \
+                 names a copy or another authority, so nothing was changed. Check that the \
+                 config names the serving hub's authority",
+                config.database.display(),
+                recovery.authority.display()
+            )));
+        }
+        Err(error) => {
+            return Err(CliError(format!(
+                "the recovery authority {} cannot be checked for a serving hub ({error}); \
+                 nothing was changed",
+                recovery.authority.display()
+            )));
+        }
     }
     let conn = open_existing(&config.database)?;
     let deadline = std::time::Instant::now() + WITNESS_WAIT;
@@ -2021,8 +2064,12 @@ struct Status {
     database: String,
     hub_url: String,
     lan: bool,
-    /// Whether something accepts connections on the configured port.
+    /// Whether something accepts connections on the configured port and the database is at the current
+    /// schema. `serve` holds its port while it migrates, so a listener alone is `state` "migrating", not
+    /// running. `setup` still waits for `/readyz`, and the Mac menu app words this as "answering".
     running: bool,
+    /// "stopped" (nothing answers), "migrating" (a listener answers but the schema is behind) or "running".
+    state: &'static str,
     schema_version: Option<u32>,
     schema_latest: u32,
     tls_pin: Option<String>,
@@ -2047,7 +2094,7 @@ pub(crate) fn probe_address(bind: SocketAddr) -> SocketAddr {
 /// Prints the hub's state as one JSON line. It takes no lock and changes nothing, so it is
 /// safe beside a running hub: `running` is a TCP connect to the configured port.
 fn status(path: &Path, config: &Config) -> Result<(), CliError> {
-    let running =
+    let listening =
         std::net::TcpStream::connect_timeout(&probe_address(config.bind), Duration::from_secs(1))
             .is_ok();
     // A managed database is opened only under the witness lock: status (the container
@@ -2075,6 +2122,17 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
     } else {
         (None, None)
     };
+    // `serve` binds before it migrates, so a listener over an older schema is still migrating. An
+    // unread schema (managed recovery, no database yet) is not held against the listener.
+    let migrating = listening && schema_version.is_some_and(|v| v < migrations::LATEST);
+    let running = listening && !migrating;
+    let state = if migrating {
+        "migrating"
+    } else if running {
+        "running"
+    } else {
+        "stopped"
+    };
     let (cert, key) = tls::paths_for(&config.database);
     let identity = cert.exists().then(|| tls::load(&cert, &key)).transpose()?;
     let report = Status {
@@ -2084,6 +2142,7 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
         hub_url: hub_url(config),
         lan: config.lan,
         running,
+        state,
         schema_version,
         schema_latest: migrations::LATEST,
         tls_pin: identity.as_ref().map(tls::Identity::pin),
@@ -2125,6 +2184,27 @@ pub fn bind_when_available(
     }
 }
 
+/// How long `serve` keeps waiting for another process to release the database before it gives up
+/// on the upgrade. SQLite's own busy timeout is 5 s; a backup tool or an operator's shell holding
+/// the write lock for longer should delay the upgrade, not end the service.
+const UPGRADE_WAIT: Duration = Duration::from_secs(120);
+
+/// Opens the store, trying again while another writer holds the database, until `limit` passes.
+fn open_waiting_for_writer(
+    database: &Path,
+    limit: Duration,
+) -> Result<Store, crate::store::StoreError> {
+    let started = std::time::Instant::now();
+    loop {
+        match Store::open(database) {
+            Err(crate::store::StoreError::Sqlite(rusqlite::Error::SqliteFailure(error, _)))
+                if error.code == rusqlite::ErrorCode::DatabaseBusy && started.elapsed() < limit => {
+            }
+            other => return other,
+        }
+    }
+}
+
 /// Takes the database, reserves the listener and checks TLS before the store is opened (and
 /// migrated), so a failed start never changes the schema under a running hub.
 fn serve(config: &Config) -> Result<(), CliError> {
@@ -2136,6 +2216,26 @@ fn serve(config: &Config) -> Result<(), CliError> {
     if config.recovery.is_none() {
         require_unenrolled_database(&config.database)?;
     }
+    // A managed hub also holds a lock in its authority root while it serves, which `revoke` looks
+    // for so it never acts under a copy of the authority. An authority the hub cannot lock is
+    // reported by the recovery proof below and holds history; only a second hub is refused here.
+    let _serving = match &config.recovery {
+        Some(recovery) => match crate::recovery::witness::hold_serving(&recovery.authority) {
+            Ok(lock) => Some(lock),
+            Err(error) if error.to_string().contains("another hub") => {
+                return Err(CliError(format!(
+                    "the recovery authority {} is already served by another trackex-hub \
+                     process",
+                    recovery.authority.display()
+                )));
+            }
+            Err(error) => {
+                eprintln!("trackex-hub: no serving lock on the recovery authority: {error}");
+                None
+            }
+        },
+        None => None,
+    };
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
@@ -2151,7 +2251,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
     }
     if config.recovery.is_none() {
         backup_before_upgrade(config)?;
-        drop(Store::open(&config.database)?);
+        drop(open_waiting_for_writer(&config.database, UPGRADE_WAIT)?);
     }
     let recovery = config
         .recovery

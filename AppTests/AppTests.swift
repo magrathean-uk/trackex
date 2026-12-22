@@ -343,6 +343,27 @@ private enum NotAFeature {}
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
+    /// #162: cached history is unreadable while the device is locked. A platform that keeps no protection class
+    /// (the simulator can report none) says nothing, so the class is checked where one is reported, and a file
+    /// made in the directory is read for the same class.
+    @Test func theCacheDirectoryHasCompleteFileProtection() throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = try AppServices.historyCacheDirectory(in: root)
+        let file = directory.appendingPathComponent("probe.json")
+        try Data("{}".utf8).write(to: file)
+        for url in [directory, file] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            if let protection = attributes[.protectionKey] as? FileProtectionType {
+                #expect(protection == .complete || protection == .completeUntilFirstUserAuthentication,
+                        "\(url.lastPathComponent) is \(protection.rawValue)")
+            }
+        }
+        if let protection = try FileManager.default.attributesOfItem(atPath: directory.path)[.protectionKey] as? FileProtectionType {
+            #expect(protection == .complete)
+        }
+    }
+
     @Test func leavesDerivedDataOutOfBackups() throws {
         let root = scratch()
         defer { try? FileManager.default.removeItem(at: root) }

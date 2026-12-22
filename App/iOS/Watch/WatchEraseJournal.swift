@@ -21,7 +21,15 @@ final class WatchEraseJournal: @unchecked Sendable {
 
     func queue(_ request: WatchErase) throws {
         try lock.withLock {
-            if (try? read()?.request.id) == request.id { return }
+            let previous = try read()
+            if let previous {
+                guard previous.request.id != request.id,
+                      previous.request.supersededIDs?.contains(request.id) != true else { return }
+                if previous.receipt == nil {
+                    try write(State(request: request.superseding(previous.request)))
+                    return
+                }
+            }
             try write(State(request: request))
         }
     }

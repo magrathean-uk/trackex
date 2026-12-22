@@ -350,6 +350,19 @@ run_case "preflight with --device is usage" 2 "usage:" -- --preflight --device x
 run_case "preflight with --build-number is usage" 2 "usage:" -- --build-number 50 --preflight
 run_case "preflight without CLEAN_DEV_BUILDS refuses" 1 "CLEAN_DEV_BUILDS is not set" CLEAN_DEV_BUILDS= -- --preflight
 
+# Overlapping runs: one holds the build root, so a second neither picks a number nor builds.
+seed_counter
+mkdir -p "$work/builds/trackex/device/install.lock"
+sleep 300 &
+holder=$!
+echo "$holder" >"$work/builds/trackex/device/install.lock/pid"
+run_case "a second run while one holds the lock refuses" 1 "another install-device.sh run (process $holder)" --
+not_logged "the refused run built nothing" "xcodebuild"
+if [ -z "$(tail -n 1 "$counter" | grep -v '^7 ')" ]; then pass "the refused run recorded no number"; else flunk "the refused run recorded a number"; fi
+kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+run_case "a lock left by a process that has gone is taken over" 0 "build: 13 commit: $sha" --
+if [ ! -e "$work/builds/trackex/device/install.lock" ]; then pass "the lock is released at exit"; else flunk "the lock is released at exit"; fi
+
 # Usage.
 run_case "missing CLEAN_DEV_BUILDS refuses" 1 "CLEAN_DEV_BUILDS is not set" CLEAN_DEV_BUILDS= --
 run_case "unknown flag is usage error" 2 "usage:" -- --testflight

@@ -73,7 +73,7 @@ extension GRDBPointSink {
         return try await store.writer.read { db in
             let (filtered, _) = try self.zoneFiltered(
                 points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, db).kept
+            let kept = try Self.tombstoneFiltered(filtered.points, tombstones: Tombstone.fetchAll(db), db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone
             result.receipt.droppedByTombstone = filtered.points.count - kept.count

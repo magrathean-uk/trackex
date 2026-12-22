@@ -328,6 +328,11 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
+    /// The same, limited to points recorded before `before` (`"before_ms"`, issue #216). Only a re-sent deletion
+    /// to a hub that sent a store mark carries it: an older hub would refuse the unknown member, and a managed hub
+    /// neither takes nor needs it. Nil is the plain request.
+    func deleteDay(_ date: LocalDay, before: Date?) async throws -> Int
+    func deleteArea(_ circle: ZoneCircle, before: Date?) async throws -> Int
     /// `POST /v1/points/delete-keys` (DEC-058, DEC-060): removes and tombstones the keys (`import`, timestamp,
     /// `source`) of an undone import that its own run (`run`, the `trackex_import_run` token) wrote or that the
     /// hub does not hold yet; 1 to 1000 timestamps of one import source, no coordinates.
@@ -377,6 +382,10 @@ public final class HubReach: Sendable {
 }
 
 extension HubAPI {
+    /// A hub that has no cutoff of its own sends the plain request, which removes the whole target.
+    public func deleteDay(_ date: LocalDay, before: Date?) async throws -> Int { try await deleteDay(date) }
+    public func deleteArea(_ circle: ZoneCircle, before: Date?) async throws -> Int { try await deleteArea(circle) }
+
     /// `ingest` from the phone install `deviceID`, with no recorded watch installs.
     public func ingest(_ points: [Point], deviceID: String) async throws {
         try await ingest(points, identity: UploadIdentity(install: deviceID))

@@ -1,8 +1,9 @@
 import XCTest
 
-/// Sample data (item 12G), reached through the Debug-only launch argument (literal equal to
-/// `DemoMode.uiTestArgument` in the app, which lasts one launch): the map's chip, Days over fictional days,
-/// Settings with only "Connect your own hub" and About, and leaving it. Nothing here records or deletes.
+/// Sample data (item 12G), reached through the production "Try with Sample Data" action on Welcome, or the
+/// Debug-only launch argument (literal equal to `DemoMode.uiTestArgument` in the app, which lasts one launch):
+/// the map's chip, Days over fictional days, Settings with only "Connect your own hub" and About, and leaving it.
+/// Nothing here records or deletes.
 extension TrackexAppUITests {
     /// "Try with Sample Data" on Welcome, on the fresh phone the run starts with (named to run before
     /// `testMapDaysSettingsAndDeletion` pairs it): sample data opens on the map, "Connect your own hub" reopens

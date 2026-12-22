@@ -511,3 +511,151 @@ async fn delete_area_leaves_no_deleted_coordinates_in_the_wal() {
     assert!(!carvable(""), "the deleted point is still in the database");
     drop(reader);
 }
+
+/// Ten phone points 20 s apart inside one circle on one local day, ingested.
+async fn cutoff_fixture(hub: &Hub) -> Vec<Point> {
+    let points: Vec<Point> = (0..10)
+        .map(|i| phone_point(T0 + i * 20_000, 50.0, 10.0 + i as f64 * 0.0001))
+        .collect();
+    let features: Vec<String> = points.iter().map(|p| feature(p, "phone-1")).collect();
+    hub.ingest(&features).await;
+    points
+}
+
+/// Issue #216: a re-sent day deletion carries `before_ms`, so points recorded after the original
+/// deletion survive; the first kept point breaks, and requests without it still remove the day.
+#[tokio::test]
+async fn delete_day_with_a_cutoff_keeps_later_points_and_breaks_the_first() {
+    let hub = Hub::start("delete-day-cutoff").await;
+    let points = cutoff_fixture(&hub).await;
+    let day = DAY;
+    assert_eq!(detail(&hub, day).await.len(), 10);
+
+    let body = format!(r#"{{"before_ms":{}}}"#, ts_ms(&points[5]));
+    let reply = send(
+        &hub,
+        "DELETE",
+        &format!("/v1/days/{day}"),
+        body.as_bytes(),
+        true,
+    )
+    .await;
+    assert_eq!(reply.json::<DeletedReply>().deleted, 5);
+
+    let left = detail(&hub, day).await;
+    assert_eq!(left.len(), 5);
+    assert!(
+        left[0].break_before,
+        "the first kept point follows a removed run"
+    );
+    assert!(left[1..].iter().all(|p| !p.break_before));
+    let conn = hub.db();
+    assert_eq!(deleted_key_count(&conn), 5);
+    assert!(has_deleted_key(&conn, "phone-1", &points[4], "phone"));
+    assert!(!has_deleted_key(&conn, "phone-1", &points[5], "phone"));
+    drop(conn);
+
+    // The same cutoff again removes nothing; an empty body then removes the rest, as before.
+    let again = send(
+        &hub,
+        "DELETE",
+        &format!("/v1/days/{day}"),
+        body.as_bytes(),
+        true,
+    )
+    .await;
+    assert_eq!(again.json::<DeletedReply>().deleted, 0);
+    assert_eq!(delete_day(&hub, day).await, 5);
+    assert!(detail(&hub, day).await.is_empty());
+}
+
+#[tokio::test]
+async fn delete_area_with_a_cutoff_keeps_later_points_and_breaks_the_first() {
+    let hub = Hub::start("delete-area-cutoff").await;
+    let points = cutoff_fixture(&hub).await;
+    let body = format!(
+        r#"{{"lat":50.0,"lon":10.0,"radius_m":500,"before_ms":{}}}"#,
+        ts_ms(&points[5])
+    );
+    let reply = send(
+        &hub,
+        "POST",
+        "/v1/points/delete-area",
+        body.as_bytes(),
+        true,
+    )
+    .await;
+    assert_eq!(reply.json::<DeletedReply>().deleted, 5);
+    let left = detail(&hub, DAY).await;
+    assert_eq!(left.len(), 5);
+    assert!(left[0].break_before);
+    // The kept points sit inside the circle, so the area rules (a raw edge entering it breaks) still apply to them.
+    assert!(left[1..].iter().all(|p| p.break_before));
+    assert_eq!(deleted_key_count(&hub.db()), 5);
+
+    // Without it every point inside goes, as before.
+    let plain = Circle {
+        lat: 50.0,
+        lon: 10.0,
+        radius_m: 500.0,
+    };
+    assert_eq!(delete_area(&hub, &plain).await, 5);
+}
+
+#[tokio::test]
+async fn a_cutoff_that_is_not_an_integer_or_has_company_is_refused() {
+    let hub = Hub::start("delete-cutoff-body").await;
+    cutoff_fixture(&hub).await;
+    for body in [
+        r#"{"before_ms":1.5}"#,
+        r#"{"before_ms":"1781434900000"}"#,
+        r#"{"before_ms":null,"extra":1}"#,
+        r#"{"extra":1}"#,
+    ] {
+        send(
+            &hub,
+            "DELETE",
+            &format!("/v1/days/{DAY}"),
+            body.as_bytes(),
+            true,
+        )
+        .await
+        .assert_error(400, "invalid_body");
+    }
+    for body in [
+        r#"{"lat":50.0,"lon":10.0,"radius_m":500,"before_ms":1.5}"#,
+        r#"{"lat":50.0,"lon":10.0,"radius_m":500,"before_ms":"x"}"#,
+    ] {
+        send(
+            &hub,
+            "POST",
+            "/v1/points/delete-area",
+            body.as_bytes(),
+            true,
+        )
+        .await
+        .assert_error(400, "invalid_body");
+    }
+    // The contract's fixtures: the invalid ones are refused, the valid one is accepted (its cutoff is
+    // 100 s after the first point, so five go).
+    let fixture_bytes = |kind: &str, name: &str| {
+        std::fs::read(repo_root().join("fixtures/hub").join(kind).join(name)).unwrap()
+    };
+    for name in [
+        "delete-day--negative-cutoff.json",
+        "delete-day--unknown-member.json",
+    ] {
+        let body = fixture_bytes("invalid", name);
+        send(&hub, "DELETE", &format!("/v1/days/{DAY}"), &body, true)
+            .await
+            .assert_error(400, "invalid_body");
+    }
+    let body = fixture_bytes("invalid", "delete-area--fractional-cutoff.json");
+    send(&hub, "POST", "/v1/points/delete-area", &body, true)
+        .await
+        .assert_error(400, "invalid_body");
+    assert_eq!(detail(&hub, DAY).await.len(), 10);
+    let body = fixture_bytes("valid", "delete-day--cutoff.json");
+    let reply = send(&hub, "DELETE", &format!("/v1/days/{DAY}"), &body, true).await;
+    assert_eq!(reply.json::<DeletedReply>().deleted, 5);
+}

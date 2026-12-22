@@ -153,8 +153,12 @@ import TrackexCore
         let rig = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0)], holdsOpen: true))
         rig.engine.start(launch: .user)
         await rig.settle { !rig.sink.points.isEmpty }
+        let fix = rig.sink.points
+        #expect(fix.count == 1)
+        #expect(rig.sink.stored.isEmpty, "the sink holds the last point until the stream is known to have ended")
         rig.engine.stop()
         await rig.engine.finished()
+        #expect(rig.sink.stored == fix, "stopping released the held point into the sink's stored output")
         #expect(!rig.engine.isRunning)
         #expect(rig.source.calls.prefix(3) == [.authorization, .beginSessions, .updates])
         #expect(rig.source.calls.dropFirst(3).sorted { "\($0)" < "\($1)" } == [.invalidate, .updatesCancelled],

@@ -102,31 +102,3 @@ enum CameraAccess: Equatable {
         }
     }
 }
-
-/// The two facts a person compares with their hub before pairing: where it is and the start of its certificate
-/// fingerprint (the invitation's `tls_pin`, a SHA-256 in lowercase hex).
-struct InvitationSummary: Equatable {
-    let host: String
-    let fingerprintPrefix: String
-
-    init(_ invitation: HubInvitation) {
-        self.init(hubURL: invitation.hubURL, tlsPin: invitation.tlsPin)
-    }
-
-    init(hubURL: URL, tlsPin: String) {
-        var host = hubURL.host(percentEncoded: false) ?? hubURL.absoluteString
-        if host.contains(":") { host = "[\(host)]" }
-        if let port = hubURL.port { host += ":\(port)" }
-        self.host = host
-        fingerprintPrefix = Self.fingerprintPrefix(of: tlsPin)
-    }
-
-    /// The first four bytes as upper-case pairs, then an ellipsis character after them.
-    static func fingerprintPrefix(of pin: String, bytes: Int = 4) -> String {
-        let digits = Array(pin.uppercased())
-        let pairs = stride(from: 0, to: min(digits.count, bytes * 2), by: 2).map { start in
-            String(digits[start..<min(start + 2, digits.count)])
-        }
-        return pairs.joined(separator: " ") + " \u{2026}"
-    }
-}

@@ -11,25 +11,19 @@ import TrackexUI
 extension ZoneEditorView {
     var panel: some View {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
-            if let offer = model.offer, offer.outcome != .offered {
-                resultLine(offer)
-            }
-            if let message = model.errorMessage {
-                Text(message)
-                    .font(MagraType.body)
-                    .foregroundStyle(MagraColor.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if model.draft != nil {
+                // The result, the error and the editor scroll together, so a long name, the keyboard or a large
+                // text size never pushes a message or Save and Cancel out of reach.
                 ViewThatFits(in: .vertical) {
-                    editor
-                    ScrollView { editor }
+                    editorWithMessages
+                    ScrollView { editorWithMessages }
                         .scrollBounceBehavior(.basedOnSize)
                         .scrollDismissesKeyboard(.interactively)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("zones.editor")
             } else {
+                messages
                 if ZoneRestore.backupUnreadable {
                     Text("Your zone backup is kept. Check that iCloud Keychain is syncing, then reopen Trackex.")
                         .font(MagraType.body)
@@ -53,6 +47,33 @@ extension ZoneEditorView {
         .accessibilityIdentifier("zones.panel")
     }
 
+    /// The purge result and the error line (a failed save reports itself beside the buttons instead).
+    @ViewBuilder private var messages: some View {
+        if let offer = model.offer, offer.outcome != .offered {
+            resultLine(offer)
+        }
+        if let message = model.errorMessage, model.saveStatus != .failed {
+            Text(message)
+                .font(MagraType.body)
+                .foregroundStyle(MagraColor.danger)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let notice = model.notice {
+            Text(notice)
+                .font(MagraType.label)
+                .foregroundStyle(MagraColor.text2)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("zones.notice")
+        }
+    }
+
+    private var editorWithMessages: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.s) {
+            messages
+            editor
+        }
+    }
+
     private func resultLine(_ offer: PurgeOffer) -> some View {
         let (symbol, colour): (String, Color) = switch offer.outcome {
         case .confirmed: ("checkmark.circle.fill", MagraColor.success)
@@ -67,12 +88,9 @@ extension ZoneEditorView {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: MagraSpace.s)
             Button("Done") { model.declinePurge() }
-                .buttonStyle(MagraLinkButtonStyle())
-                .font(MagraType.bodyEmphasized)
-                .trackexMinimumTapTarget()
+                .buttonStyle(.borderless)
+                .controlSize(.large)
         }
-        .padding(.horizontal, MagraSpace.m)
-        .background(MagraColor.well, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .accessibilityIdentifier("zonePurgeResult")
     }
 
@@ -85,11 +103,7 @@ extension ZoneEditorView {
                 set: { model.setName($0) }
             ))
             .disabled(model.editsLocked)
-            .font(MagraType.body)
-            .foregroundStyle(MagraColor.text)
-            .padding(.horizontal, MagraSpace.m)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
-            .background(MagraColor.well, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+            .textFieldStyle(.roundedBorder)
             .accessibilityIdentifier("zones.name")
             radius
             actions
@@ -104,18 +118,9 @@ extension ZoneEditorView {
 
     private var radius: some View {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    Text("Radius").font(MagraType.label).foregroundStyle(MagraColor.text)
-                    Spacer()
-                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(MagraColor.text)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Radius").font(MagraType.label).foregroundStyle(MagraColor.text)
-                    Text(radiusValue).font(MagraType.label.monospacedDigit()).foregroundStyle(MagraColor.text)
-                }
-            }
-            .accessibilityHidden(true)  // the slider reads the radius
+            LabeledContent("Radius") { Text(radiusValue).monospacedDigit() }
+                .accessibilityHidden(true)  // the slider reads the radius
+            // The system slider with its own end labels.
             Slider(
                 value: Binding(
                     get: { model.draft?.circle.radiusMetres ?? ZoneEditorModel.defaultRadiusMetres },
@@ -123,20 +128,17 @@ extension ZoneEditorView {
                 ),
                 in: ZoneEditorModel.radiusRange,
                 step: ZoneEditorModel.radiusStep
-            )
+            ) {
+                Text("Radius")
+            } minimumValueLabel: {
+                Text("\(Int(ZoneEditorModel.radiusRange.lowerBound)) m").font(MagraType.caption)
+            } maximumValueLabel: {
+                Text(rangeUpperLabel).font(MagraType.caption)
+            }
             .disabled(model.editsLocked)
-            .frame(minHeight: MagraLayout.minimumTapTarget)
             .accessibilityLabel("Radius")
             .accessibilityValue("\(Int(model.draft?.circle.radiusMetres ?? 0)) metres")
             .accessibilityIdentifier("zoneRadiusSlider")
-            HStack {
-                Text("\(Int(ZoneEditorModel.radiusRange.lowerBound)) m")
-                Spacer()
-                Text(rangeUpperLabel)
-            }
-            .font(MagraType.caption)
-            .foregroundStyle(MagraColor.text2)
-            .accessibilityHidden(true)
         }
     }
 
@@ -145,36 +147,50 @@ extension ZoneEditorView {
         return model.zones.first { $0.id == id }
     }
 
-    /// Cancel and Save with equal minimum targets, across where they fit, stacked in the same order where they do
-    /// not; then, apart and in the danger tint, Delete Zone for a saved zone only (N4).
+    /// Save progress or failure beside the buttons, then Cancel and Save with equal minimum targets (across where
+    /// they fit, stacked in the same order where they do not); then, apart and in the danger tint, Delete Zone
+    /// for a saved zone only (N4). While a write is in flight Cancel and Delete are off: neither could stop it.
     private var actions: some View {
         VStack(spacing: MagraSpace.l) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: MagraSpace.s) { actionButtons }
-                VStack(spacing: MagraSpace.s) { actionButtons }
+            VStack(alignment: .leading, spacing: MagraSpace.s) {
+                if let note = model.saveStatus.note(isNewZone: model.isNewDraft) {
+                    HStack(alignment: .firstTextBaseline, spacing: MagraSpace.s) {
+                        if model.isSaving { ProgressView() }
+                        Text(note)
+                            .font(MagraType.label)
+                            .foregroundStyle(model.saveStatus == .failed ? MagraColor.danger : MagraColor.text2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityIdentifier("zones.saveStatus")
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: MagraSpace.s) { actionButtons }
+                    VStack(spacing: MagraSpace.s) { actionButtons }
+                }
             }
             if let zone = existingZone {
                 Button(role: .destructive) { model.askDelete(zone) } label: {
-                    Label("Delete Zone", magra: .trash2).frame(maxWidth: .infinity)
+                    Label("Delete Zone", systemImage: "trash")
                 }
-                .buttonStyle(MagraSecondaryButtonStyle(tint: .danger))
-                .disabled(model.editsLocked)
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .buttonSizing(.flexible)
+                .disabled(model.editsLocked || !model.saveStatus.allowsDelete)
                 .accessibilityIdentifier("zones.delete")
             }
         }
     }
 
     @ViewBuilder private var actionButtons: some View {
-        Button { model.cancelDraft() } label: {
-            Text("Cancel").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(MagraSecondaryButtonStyle())
-        .accessibilityIdentifier("zones.cancel")
-        Button { Task { await model.saveDraft() } } label: {
-            Text("Save")
-        }
-        .buttonStyle(TrackexPrimaryButtonStyle())
-        .disabled(model.isSaving)
+        Button("Cancel") { model.cancelDraft() }
+            .buttonStyle(.glass)
+            .controlSize(.large)
+            .buttonSizing(.flexible)
+            .disabled(!model.saveStatus.allowsCancel)
+            .accessibilityIdentifier("zones.cancel")
+        Button(model.saveStatus.saveTitle) { Task { await model.saveDraft() } }
+        .trackexPrimaryAction()
+        .disabled(!model.saveStatus.allowsSave)
         .accessibilityIdentifier("zones.save")
     }
 
@@ -238,9 +254,11 @@ extension ZoneEditorView {
             model.beginEdit(zone)
             centre(on: zone.circle.centre, metres: max(zone.circle.radiusMetres * 6, 600))
         } label: {
-            MagraRow(zone.name, value: "\(Int(zone.circle.radiusMetres)) m", showsChevron: true)
+            LabeledContent(zone.name) {
+                Text("\(Int(zone.circle.radiusMetres)) m").monospacedDigit()
+            }
+            .foregroundStyle(MagraColor.text)
         }
-        .buttonStyle(MagraPlainButtonStyle())
         .accessibilityLabel("\(zone.name), \(Int(zone.circle.radiusMetres)) metres")
     }
 }

@@ -91,6 +91,8 @@ protocol OnboardingLoadingSource: AnyObject {
     func retryHealthImport() async
     /// The upload queue as last reported; nil before the first report.
     var outboxStatus: OutboxStatus? { get }
+    /// The queue read now; nil when it could not be read (unknown, never taken as empty).
+    func readOutboxStatus() async -> OutboxStatus?
     /// One flush of the upload queue; returns when it stops (empty, or the hub unreachable).
     func drainOutbox() async
     /// False on a build without the tile stage (before v1.1); the page then leaves the stage out.
@@ -100,6 +102,7 @@ protocol OnboardingLoadingSource: AnyObject {
 }
 
 extension OnboardingLoadingSource {
+    func readOutboxStatus() async -> OutboxStatus? { outboxStatus }
     var healthImportFailure: String? { nil }
     func retryHealthImport() async {}
     var tileRefreshAvailable: Bool { false }
@@ -118,7 +121,7 @@ extension AppModel: OnboardingLoadingSource {
 
     func retryHealthImport() async {
         let importer = healthImport
-        _ = await OnboardingHealthStart.run(
+        _ = await HealthImportStart.run(
             prepare: {
                 guard importer.previews.health == nil else { return }
                 await importer.previewHealth()
@@ -131,4 +134,6 @@ extension AppModel: OnboardingLoadingSource {
     func drainOutbox() async {
         await services.outbox.flush(trigger: .relaunch)
     }
+
+    func readOutboxStatus() async -> OutboxStatus? { try? await services.outbox.status() }
 }

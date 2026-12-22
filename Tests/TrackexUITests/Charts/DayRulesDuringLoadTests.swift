@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -11,6 +12,8 @@ private actor ParkedRulesHistory: HistoryReading {
     private var gate: CheckedContinuation<Void, Never>?
     private var entered: CheckedContinuation<Void, Never>?
     private var reads = 0
+    nonisolated let advances = Mutex<Int64?>(nil)
+    nonisolated func rulesRevisionNow() -> Int64? { advances.withLock { $0 } }
 
     init() { (changes, announce) = AsyncStream<Int64>.makeStream() }
 
@@ -27,6 +30,12 @@ private actor ParkedRulesHistory: HistoryReading {
                 entered?.resume()
                 entered = nil
             }
+        }
+        // Simulate a write immediately after each captured read, before publication.
+        if advances.withLock({ $0 != nil }) {
+            let next = Int64(reads + 1)
+            current = ClipRules(circles: [], purgedAreas: [], revision: next)
+            advances.withLock { $0 = next }
         }
         return seen
     }
@@ -70,5 +79,45 @@ private actor ParkedRulesHistory: HistoryReading {
         while model.clipCircles != [zone], Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.clipCircles == [zone])
         #expect(model.rulesRevision == 2)
+    }
+
+    @Test func liveAnnouncementAheadOfReadFailsClosedAndCanRetry() async throws {
+        let history = ParkedRulesHistory()
+        let model = DayModel(day: LocalDay("2026-11-13")!, history: history, deletions: ChartsDeletions(script: []))
+        let follower = Task { await model.followRules() }
+        defer { follower.cancel() }
+        let load = Task { await model.load() }
+        await history.waitUntilParked()
+        await history.release()
+        await load.value
+        await history.apply(ClipRules(circles: [], purgedAreas: [], revision: 6))
+        history.announce.yield(7)
+        let deadline = Date().addingTimeInterval(2)
+        while model.latestRulesRevision != 7, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        while model.phase == .loading, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        if case .failed = model.phase {} else { Issue.record("Superseded rules must not be shown") }
+        #expect(!model.canExport)
+        await history.apply(ClipRules(circles: [], purgedAreas: [], revision: 7))
+        await model.load()
+        #expect(model.phase == .ready)
+        #expect(model.rulesRevision == 7)
+        #expect(model.canExport)
+    }
+
+    @Test func editsAfterEverySnapshotWithdrawTheDayUntilRetry() async {
+        let history = ParkedRulesHistory()
+        history.advances.withLock { $0 = 1 }
+        let model = DayModel(day: LocalDay("2026-11-13")!, history: history, deletions: ChartsDeletions(script: []))
+        let load = Task { await model.load() }
+        await history.waitUntilParked()
+        await history.release()
+        await load.value
+        if case .failed = model.phase {} else { Issue.record("Expected retry after four superseded reads") }
+        #expect(model.latestRulesRevision == 5)
+        #expect(!model.canExport && model.lines.isEmpty && model.tripMarks.isEmpty)
+        history.advances.withLock { $0 = nil }
+        await model.load()
+        #expect(model.phase == .ready && model.rulesRevision == 5)
+        #expect(model.canExport && !model.lines.isEmpty)
     }
 }

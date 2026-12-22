@@ -246,7 +246,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         if armedAt == nil, lastHeartbeat == nil, state == .dormant || isTracking { armedAt = now }
         let restarted = bootID != nil && bootID != newBootID
         bootID = newBootID
-        return restarted ? afterRestart() : []
+        guard restarted else { return [] }
+        return afterRestart()
     }
 
     /// Back to the dormant session; presence is evaluated afresh so a phone already absent starts tracking.
@@ -313,8 +314,7 @@ extension WatchTrackingPolicy {
 
     /// Start tracking at a held zone exit. Ignore heartbeats that would end the outing while its ping can be answered.
     private mutating func leftZoneWhileHeld(at now: Date) {
-        let waitExpired = pendingTakeoverSince.map { now.timeIntervalSince($0) >= Self.presenceWait } ?? false
-        guard heldInZoneSince != nil || waitExpired else { return }
+        guard heldInZoneSince != nil || presenceWaitExpired(at: now) else { return }
         heldInZoneSince = nil
         guard state == .dormant else { return }
         takeOver(at: now)

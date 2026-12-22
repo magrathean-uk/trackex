@@ -7,29 +7,37 @@ import WidgetKit
 extension WatchEraseCheckpoint {
     private static var url: URL { PilotPaths.support.deletingLastPathComponent().appendingPathComponent("watch-erase.json") }
 
-    static func load() -> Self? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: data)
-    }
+    static func load() throws -> Self? { try load(from: url) }
 
-    func save() throws {
-        let url = Self.url
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var item = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? item.setResourceValues(values)
-    }
+    func save() throws { try save(to: Self.url) }
 }
 
 extension WatchTracker {
+    /// Keep recording and transfers idle until a pending erase can be ruled out.
+    func prepareForLaunch() -> Bool {
+        guard eraseTask == nil else { return false }
+        do {
+            eraseCheckpoint = try WatchEraseCheckpoint.load()
+            erasing = false
+            return true
+        } catch {
+            erasing = true
+            return false
+        }
+    }
+
     func erase(_ request: WatchErase) async -> WatchErase.Receipt? {
         while case let (id, task)? = eraseTask {
             let result = await task.value
             if id == request.id { return result }
         }
-        if case .reply(let receipt) = eraseCheckpoint?.decision(for: request) { return receipt }
+        // A locked or damaged checkpoint is not proof that a command is new.
+        do { eraseCheckpoint = try WatchEraseCheckpoint.load() } catch { return nil }
+        switch eraseCheckpoint?.decision(for: request) {
+        case .reply(let receipt): return receipt
+        case .superseded: return nil
+        case .erase, nil: break
+        }
         let task = Task { await performErase(request) }
         eraseTask = (request.id, task)
         return await task.value

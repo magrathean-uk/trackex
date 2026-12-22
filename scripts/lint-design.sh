@@ -3,7 +3,7 @@
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"
 
-pattern='Color\((red|white|hue|\.sRGB|\.displayP3|\.init)|Color\(\s*(red|white):|UIColor\(|NSColor\(|Color\(#colorLiteral|#colorLiteral|\.system\(size:|\.custom\(|Font\.system\(size|UIFont\(|NSFont\(|Color\.(red|green|blue|black|white|orange|yellow|pink|purple|gray|brown|cyan|mint|teal|indigo)\b|\.(foreground|background|tint|fill|stroke)Style\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\b|\.(foregroundColor|foregroundStyle|background|tint)\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\)'
+pattern='Color\((red|white|hue|\.sRGB|\.displayP3|\.init)|Color\(\s*(red|white):|UIColor\(|NSColor\(|Color\(#colorLiteral|#colorLiteral|\.system\(size:|\.custom\(|Font\.system\(size|UIFont\(|NSFont\(|Color\.(red|green|blue|black|white|orange|yellow|pink|purple|gray|brown|cyan|mint|teal|indigo)\b|\.(foreground|background|tint|fill|stroke)Style\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\b|\.(foregroundColor|foregroundStyle|background|tint|fill|stroke)\(\.(red|green|blue|black|white|orange|yellow|pink|purple|gray)\)'
 newpattern='CGColor\(|\.font\(\.(largeTitle|title|title2|title3|headline|subheadline|body|callout|footnote|caption|caption2)\b'
 found=0
 while IFS= read -r f; do

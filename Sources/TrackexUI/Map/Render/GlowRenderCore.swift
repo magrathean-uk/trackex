@@ -19,9 +19,13 @@ public struct GlowRenderCore: GlowRendering {
     /// The halo's width in drawing units for every draw (0: no halo, the all-time overview tier of
     /// `TrackexRoute.allTimeStroke`); nil draws it `TrackexRoute.haloWidthFactor` times the core's width.
     public var haloWidth: CGFloat?
+    /// A Day's lines prepared once (`DayRouteIndex`, #307): the pieces and chunk boxes come from it instead of being
+    /// found again for every tile. Used only for a single track whose lines it matches; otherwise ignored.
+    public var routeIndex: DayRouteIndex?
 
-    public init(haloWidth: CGFloat? = nil) {
+    public init(haloWidth: CGFloat? = nil, routeIndex: DayRouteIndex? = nil) {
         self.haloWidth = haloWidth
+        self.routeIndex = routeIndex
     }
 
     /// Draws `tracks` with the glow. Blending (B4, M8): the halos pile up in a layer of their own laid on the
@@ -53,11 +57,19 @@ public struct GlowRenderCore: GlowRendering {
 
         var strokes: [Stroke] = []
         for track in tracks {
-            for line in track.lines where line.coordinates.count >= 2 {
+            let prepared = tracks.count == 1 ? routeIndex.flatMap { $0.matches(track.lines) ? $0 : nil } : nil
+            for (lineIndex, line) in track.lines.enumerated() where line.coordinates.count >= 2 {
                 // An edge across the antimeridian is not drawn: projected straight it would cross the world.
                 let path = CGMutablePath()
-                for piece in Self.seamPieces(line.coordinates) where piece.count >= 2 {
-                    path.addPath(Self.path(of: piece.map(projection.point(for:)), within: visible, minimumStep: minimumStep))
+                let pieces = prepared?.pieces[lineIndex] ?? Self.seamPieces(line.coordinates).filter { $0.count >= 2 }.map {
+                    DayRouteIndex.Piece(coordinates: $0, boxes: Self.chunkBoxes(of: $0))
+                }
+                for piece in pieces {
+                    // Only the stretches whose box reaches the draw area are projected (#307).
+                    for stretch in Self.visibleStretches(
+                        of: piece.coordinates, boxes: piece.boxes, projection: projection, within: visible) {
+                        path.addPath(Self.path(of: stretch.map(projection.point(for:)), within: visible, minimumStep: minimumStep))
+                    }
                 }
                 guard !path.isEmpty else { continue }
                 let band = TrackexRoute.band(for: line.meanSpeed)
@@ -191,6 +203,66 @@ public struct GlowRenderCore: GlowRendering {
             previous = point
         }
         return path
+    }
+
+    /// Vertices per chunk of a long line whose box is tested before it is projected.
+    static let cullChunk = 256
+
+    /// The parts of `piece` that can reach `rect`, tested before any vertex is projected (#307): a long piece is
+    /// cut into chunks of `cullChunk` vertices, each sharing its last vertex with the next so no edge is lost; a chunk is
+    /// kept when the box of its coordinates, projected from the box's corners (the projection is monotonic in each
+    /// axis), meets `rect`, and neighbouring kept chunks form one stretch. A short piece is returned whole. The
+    /// padding the caller put on `rect` (stroke and halo reach) keeps the joins and halos at the draw edge.
+    static func visibleStretches(
+        of piece: [Coordinate], projection: some GlowProjection, within rect: CGRect
+    ) -> [ArraySlice<Coordinate>] {
+        visibleStretches(of: piece, boxes: chunkBoxes(of: piece), projection: projection, within: rect)
+    }
+
+    /// The boxes of `piece`'s chunks, empty for a piece short enough to be drawn whole.
+    static func chunkBoxes(of piece: [Coordinate]) -> [DayRouteIndex.ChunkBox] {
+        guard piece.count > 2 * cullChunk else { return [] }
+        var boxes: [DayRouteIndex.ChunkBox] = []
+        var start = 0
+        while start < piece.count - 1 {
+            let end = min(start + cullChunk, piece.count - 1)
+            var box = DayRouteIndex.ChunkBox(
+                south: .infinity, north: -.infinity, west: .infinity, east: -.infinity, start: start, end: end)
+            for i in start...end {
+                box.south = min(box.south, piece[i].latitude)
+                box.north = max(box.north, piece[i].latitude)
+                box.west = min(box.west, piece[i].longitude)
+                box.east = max(box.east, piece[i].longitude)
+            }
+            boxes.append(box)
+            start = end
+        }
+        return boxes
+    }
+
+    /// `visibleStretches` from chunk boxes measured earlier (`chunkBoxes(of:)`, or a `DayRouteIndex`).
+    static func visibleStretches(
+        of piece: [Coordinate], boxes: [DayRouteIndex.ChunkBox], projection: some GlowProjection, within rect: CGRect
+    ) -> [ArraySlice<Coordinate>] {
+        guard !boxes.isEmpty else { return [piece[...]] }
+        var stretches: [ArraySlice<Coordinate>] = []
+        var open: Int?
+        for chunk in boxes {
+            let corners = [(chunk.south, chunk.west), (chunk.south, chunk.east), (chunk.north, chunk.west), (chunk.north, chunk.east)]
+                .map { projection.point(for: Coordinate(latitude: $0.0, longitude: $0.1)) }
+            let box = CGRect(
+                x: corners.map(\.x).min() ?? 0, y: corners.map(\.y).min() ?? 0,
+                width: (corners.map(\.x).max() ?? 0) - (corners.map(\.x).min() ?? 0),
+                height: (corners.map(\.y).max() ?? 0) - (corners.map(\.y).min() ?? 0))
+            if box.maxX >= rect.minX, box.minX <= rect.maxX, box.maxY >= rect.minY, box.minY <= rect.maxY {
+                open = open ?? chunk.start
+            } else if let from = open {
+                stretches.append(piece[from...chunk.start])
+                open = nil
+            }
+        }
+        if let from = open { stretches.append(piece[from...]) }
+        return stretches
     }
 
     /// `coordinates` cut wherever two neighbours lie more than half the world apart in longitude.

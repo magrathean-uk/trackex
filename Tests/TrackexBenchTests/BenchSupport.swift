@@ -26,15 +26,32 @@ struct BenchSettings {
         self.level = level
     }
 
-    /// The reply pages the hub benchmark dumped for this size and level, in order.
-    func pageURLs() -> [URL] {
-        var urls: [URL] = []
+    /// A dump that cannot be read whole: a page missing in the middle, or the last page still names a next one.
+    struct IncompleteDump: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// The reply pages the hub benchmark dumped for this size and level, in order. A missing middle page, or a
+    /// last page that still carries a cursor (its tail is missing), is an error: a shorter history must never be
+    /// reported as the benchmark row for the full one.
+    func pageURLs() throws -> [URL] {
         let dump = directory.appendingPathComponent(folder)
-        while true {
-            let url = dump.appendingPathComponent("tracks-L\(level)-p\(urls.count).json")
-            guard FileManager.default.fileExists(atPath: url.path) else { return urls }
-            urls.append(url)
+        func url(_ index: Int) -> URL { dump.appendingPathComponent("tracks-L\(level)-p\(index).json") }
+        var urls: [URL] = []
+        while FileManager.default.fileExists(atPath: url(urls.count).path) { urls.append(url(urls.count)) }
+        let prefix = "tracks-L\(level)-p"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dump.path)) ?? []
+        let highest = names.compactMap { name -> Int? in
+            guard name.hasPrefix(prefix), name.hasSuffix(".json") else { return nil }
+            return Int(name.dropFirst(prefix.count).dropLast(".json".count))
+        }.max()
+        if let highest, highest >= urls.count {
+            throw IncompleteDump(description: "page \(urls.count) is missing, but page \(highest) exists in \(dump.lastPathComponent)")
         }
+        if let last = urls.last, try !Data(contentsOf: last).hasNoNextCursor {
+            throw IncompleteDump(description: "the last page \(urls.count - 1) still names a next page: the tail is missing")
+        }
+        return urls
     }
 
     /// Zones and deleted areas the benchmark world holds, which the map clips out.
@@ -198,4 +215,13 @@ struct BenchHistory: HistoryReading {
     func clipCircles() async throws -> [ZoneCircle] { circles }
 
     func invalidate(after target: DeletionTarget) async {}
+}
+
+private extension Data {
+    /// Whether the last `"cursor":` member of the reply is null, as the hub writes it on a final page.
+    var hasNoNextCursor: Bool {
+        let text = String(bytes: self, encoding: .utf8) ?? ""
+        guard let key = text.range(of: "\"cursor\":", options: .backwards) else { return true }
+        return text[key.upperBound...].hasPrefix("null")
+    }
 }

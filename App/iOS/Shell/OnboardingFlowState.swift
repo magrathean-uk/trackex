@@ -2,9 +2,9 @@ import Foundation
 
 /// The eight setup pages of first run, in order (docs/design/DESIGN.md, "First run"). The Map tab is page
 /// nine: `ShellRoute.main`, reached through `AppModel.finishOnboarding()`. Raw values are the page numbers
-/// and are stored as the saved page, so they never change.
+/// and are stored as the saved page. Privacy is page 2, before the Location request on page 3.
 enum OnboardingPageID: Int, CaseIterable, Sendable, Hashable {
-    case welcome = 1, tracking, privacy, hubSetup, connect, connectionTest, health, loading
+    case welcome = 1, privacy, tracking, hubSetup, connect, connectionTest, health, loading
 }
 
 /// The live facts the flow reconciles against on launch, on return to the foreground and after each step.
@@ -85,7 +85,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     var progress: OnboardingProgress { OnboardingProgress(index: page.rawValue, count: Self.pageCount) }
 
     /// Back is offered on pages 2 to 7: Welcome has nothing before it and Loading owns work a Back must not strand.
-    var canGoBack: Bool { (OnboardingPageID.tracking.rawValue...OnboardingPageID.health.rawValue).contains(page.rawValue) }
+    var canGoBack: Bool { (OnboardingPageID.privacy.rawValue...OnboardingPageID.health.rawValue).contains(page.rawValue) }
 
     /// "Set Up Later" is offered on Hub setup and Connect.
     var offersSetUpLater: Bool { page == .hubSetup || page == .connect }
@@ -143,10 +143,10 @@ struct OnboardingFlowState: Sendable, Equatable {
     }
 
     /// The furthest page the facts prove was reached: pairing means pages 1 to 5 were done, a definite Location
-    /// answer means page 2 was (a relaunch after While Using alone shows page 2 again).
+    /// answer means page 3 was (a relaunch after While Using alone shows page 3 again).
     static func floor(_ facts: OnboardingFacts) -> OnboardingPageID {
         if facts.paired { return .connectionTest }
-        if facts.locationAnswered { return .privacy }
+        if facts.locationAnswered { return .hubSetup }
         return .welcome
     }
 

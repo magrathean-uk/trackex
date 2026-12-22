@@ -30,7 +30,7 @@ import Testing
             state.advance()
             order.append(state.page)
         }
-        #expect(order == [.welcome, .tracking, .privacy, .hubSetup])
+        #expect(order == [.welcome, .privacy, .tracking, .hubSetup])
         state.advance()
         #expect(state.page == .connect)
         // Connect holds until the pairing exists.
@@ -79,7 +79,7 @@ import Testing
             #expect(OnboardingPageMotion.offset(.outgoing, back.direction) == 1)
             reversed.append(back.page)
         }
-        #expect(reversed == [.health, .connectionTest, .connect, .hubSetup, .privacy, .tracking, .welcome])
+        #expect(reversed == [.health, .connectionTest, .connect, .hubSetup, .tracking, .privacy, .welcome])
     }
 
     @Test func anEdgeSwipeGoesBackOnlyPastTheThresholdOrWhenFlung() {
@@ -91,6 +91,14 @@ import Testing
         #expect(!OnboardingPageMotion.swipeCompletes(translation: 200, predicted: 200, width: 0))
     }
 
+    @Test func theSwipeAndTheSlideMirrorInARightToLeftLanguage() {
+        #expect(OnboardingPageMotion.offset(.incoming, .forward, rightToLeft: true) == -1)
+        #expect(OnboardingPageMotion.offset(.outgoing, .back, rightToLeft: true) == -1)
+        // Back drags leftwards from the right (leading) edge.
+        #expect(OnboardingPageMotion.swipeCompletes(translation: -150, predicted: -150, width: 390, rightToLeft: true))
+        #expect(!OnboardingPageMotion.swipeCompletes(translation: 150, predicted: 150, width: 390, rightToLeft: true))
+    }
+
     @Test func backIsOfferedOnPagesTwoToSevenOnly() {
         let everything = OnboardingFacts(locationAnswered: true, paired: true, zonesSettled: true, healthAvailable: true)
         let offered = OnboardingPageID.allCases.filter { page in
@@ -99,7 +107,7 @@ import Testing
             while state.page != page { state.advance() }
             return state.canGoBack
         }
-        #expect(offered == [.tracking, .privacy, .hubSetup, .connect, .connectionTest, .health])
+        #expect(offered == [.privacy, .tracking, .hubSetup, .connect, .connectionTest, .health])
 
         var welcome = OnboardingFlowState(saved: nil, facts: fresh)
         welcome.goBack()
@@ -107,9 +115,9 @@ import Testing
         var loading = flow(at: .loading, facts: everything)
         loading.goBack()
         #expect(loading.page == .loading)
-        var privacy = flow(at: .privacy, facts: fresh)
-        privacy.goBack()
-        #expect(privacy.page == .tracking && privacy.direction == .back)
+        var tracking = flow(at: .tracking, facts: fresh)
+        tracking.goBack()
+        #expect(tracking.page == .privacy && tracking.direction == .back)
     }
 
     @Test func setUpLaterOnHubSetupOrConnectGoesToTheHandOffOnly() {
@@ -146,8 +154,8 @@ import Testing
         #expect(OnboardingFlowState(saved: nil, facts: paired).page == .connectionTest)
         // Location answered: past Tracking.
         let located = OnboardingFacts(locationAnswered: true, paired: false, zonesSettled: false, healthAvailable: true)
-        #expect(OnboardingFlowState(saved: nil, facts: located).page == .privacy)
-        #expect(flow(at: .tracking, facts: located).page == .privacy)
+        #expect(OnboardingFlowState(saved: nil, facts: located).page == .hubSetup)
+        #expect(flow(at: .tracking, facts: located).page == .hubSetup)
         // A later saved page stays.
         #expect(flow(at: .connect, facts: located).page == .connect)
     }
@@ -157,8 +165,8 @@ import Testing
         var state = flow(at: .welcome, facts: located)
         #expect(state.page == .welcome)
         state.advance()
-        #expect(state.page == .tracking)
-        #expect(OnboardingFlowState(saved: state.saved, facts: located).page == .privacy)
+        #expect(state.page == .privacy)
+        #expect(OnboardingFlowState(saved: state.saved, facts: located).page == .hubSetup)
     }
 
     @Test func resumeCapsTheSavedPageAtTheCeilingTheFactsAllow() {
@@ -172,7 +180,7 @@ import Testing
         running.update(fresh)
         #expect(running.page == .connect && running.direction == .back)
         // Back is not undone by the floor while running: Tracking stays reachable after a Location answer.
-        var back = flow(at: .privacy, facts: paired.with(paired: false))
+        var back = flow(at: .hubSetup, facts: paired.with(paired: false))
         back.goBack()
         back.update(paired.with(paired: false))
         #expect(back.page == .tracking)
@@ -226,7 +234,7 @@ import Testing
         for setting in [LocationSetting(authorisation: .authorizedAlways, accuracy: .reducedAccuracy),
                         LocationSetting(authorisation: .denied, accuracy: .fullAccuracy)] {
             let answered = OnboardingFacts(locationAnswered: setting.isAnsweredDefinitely)
-            #expect(flow(at: .tracking, facts: answered).page == .privacy)
+            #expect(flow(at: .tracking, facts: answered).page == .hubSetup)
         }
         let notAsked = LocationSetting(authorisation: .notDetermined, accuracy: .fullAccuracy)
         #expect(!notAsked.isAnsweredDefinitely)

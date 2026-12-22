@@ -16,14 +16,17 @@ final class WatchStatusModel {
 
     @ObservationIgnored let tracker: WatchTracker
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private var knownUnacknowledged: Set<Int>?
+    @ObservationIgnored private var ledger: HandoverLedger
 
     private(set) var lastHandover: Date?
 
     init(tracker: WatchTracker, defaults: UserDefaults = .standard) {
         self.tracker = tracker
         self.defaults = defaults
-        lastHandover = defaults.object(forKey: Self.handoverKey) as? Date
+        ledger = HandoverLedger(last: defaults.object(forKey: Self.handoverKey) as? Date)
+        lastHandover = ledger.last
+        // The handover time moves only when the tracker says the phone's acknowledgement deleted batches.
+        tracker.onReceipt = { [weak self] deleted in self?.noteReceipt(deleted: deleted) }
     }
 
     var status: WatchStatus {
@@ -92,12 +95,16 @@ final class WatchStatusModel {
         }
     }
 
-    /// The complication's tap: one press, which arms or re-arms.
-    func pressFromComplication() {
+    /// The complication's tap. The link names the state the face showed; one press (arm or re-arm) happens only
+    /// when the watch is still in the state that action belonged to, otherwise the status screen just opens.
+    func pressFromComplication(_ url: URL) {
         // The launch that opened the app may not have run its start yet; the stored state is the one from before.
         tracker.start()
         adoptShiftedBoot()
-        guard !status.isTracking, status.state != .dormant else { return }
+        let action = ComplicationPress.action(
+            shown: ComplicationPress.shownState(in: url), blockedShown: ComplicationPress.blockedShown(in: url),
+            current: status.state.rawValue)
+        guard action == .press else { return }
         tracker.onePress()
     }
 
@@ -126,13 +133,13 @@ final class WatchStatusModel {
     func refresh() {
         guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
         adoptShiftedBoot()
-        noteHandover(unacknowledged: Set(tracker.unacknowledgedSeqs))
         ComplicationMirror.write(status: status, waiting: waitingPoints)
     }
 
     func clearHandover() {
-        knownUnacknowledged = nil
+        ledger.reset()
         lastHandover = nil
+        defaults.removeObject(forKey: Self.handoverKey)
     }
 
     /// The boot time moved by more than the tolerance while this process has been running: that is a clock
@@ -148,11 +155,11 @@ final class WatchStatusModel {
         tracker.record(.session, ["event": .string("boot_time_shifted")])
     }
 
-    /// A batch that left the unacknowledged set was acknowledged by the phone: that is a handover.
-    func noteHandover(unacknowledged: Set<Int>, now: Date = Date()) {
-        defer { knownUnacknowledged = unacknowledged }
-        guard let known = knownUnacknowledged, !known.subtracting(unacknowledged).isEmpty else { return }
-        lastHandover = now
+    /// The phone's acknowledgement deleted `deleted` batches: that is a handover. Starting, restoring the
+    /// queue, a reset or a context that deleted nothing never reaches here with a count.
+    func noteReceipt(deleted: Int, now: Date = Date()) {
+        guard !tracker.erasing, ledger.confirm(deleted: deleted, at: now) else { return }
+        lastHandover = ledger.last
         defaults.set(now, forKey: Self.handoverKey)
     }
 }
@@ -170,10 +177,11 @@ enum ComplicationMirror {
     static func write(status: WatchStatus, waiting: Int = 0) {
         guard let defaults = UserDefaults(suiteName: suite) else { return }
         let blocked = status.blocked?.mirrored
-        let wasWaiting = (defaults.object(forKey: waitingKey) as? Int ?? 0) > 0
-        let changed = defaults.string(forKey: stateKey) != status.state.rawValue
-            || defaults.string(forKey: blockedKey) != blocked
-            || wasWaiting != (waiting > 0)
+        let changed = ComplicationReload.needed(
+            old: .init(
+                state: defaults.string(forKey: stateKey), blocked: defaults.string(forKey: blockedKey),
+                waiting: defaults.object(forKey: waitingKey) as? Int ?? 0),
+            new: .init(state: status.state.rawValue, blocked: blocked, waiting: waiting))
         defaults.set(status.state.rawValue, forKey: stateKey)
         defaults.removeObject(forKey: "complication.mode")
         defaults.set(waiting, forKey: waitingKey)

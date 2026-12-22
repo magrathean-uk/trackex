@@ -17,7 +17,7 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         executionTimeAllowance = 600
         XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
-        app.launchArguments = ["-AppleLanguages", "(en-GB)", "-AppleLocale", "en_GB"]
+        app.launchArguments = ["-AppleLanguages", "(en-GB)", "-AppleLocale", "en_GB", "-trackex-store-shots"]
         app.launch()
 
         // The visible entry on a fresh phone. A device that already shows the tabs is refused rather than
@@ -27,6 +27,7 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         // 7. Welcome, taken first but placed last in the store order.
         sleep(2)
         shot(app, "appstore-07-welcome")
+        if Self.reviewExtras { captureOnboardingReview(app, welcome: sample) }
         sample.tap()
         let chip = app.descendants(matching: .any)["map.sampleChip"].firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 30), "sample data opens on the map")
@@ -54,6 +55,7 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
                       "Settings offers Connect your own hub")
         sleep(1)
         shot(app, "appstore-06-settings")
+        if Self.reviewExtras { captureLicencesReview(app) }
 
         // Review captures (not store pictures): the map and a day again in dark appearance, when asked for with
         // TRACKEX_APPSTORE_DARK=1 (tools/appstore/export-screenshots.sh passes it through).
@@ -116,6 +118,35 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         dayBack(app).tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 10), "Back returns to Days")
     }
+
+    /// Review capture (not a store picture): the first page after Welcome, then back to Welcome.
+    private func captureOnboardingReview(_ app: XCUIApplication, welcome: XCUIElement) {
+        app.buttons["onboarding.primary"].tap()
+        let back = app.buttons["onboarding.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10), "Get Started opens the next first-run page")
+        sleep(2)
+        shot(app, "appstore-review-onboarding-tracking")
+        back.tap()
+        XCTAssertTrue(welcome.waitForExistence(timeout: 10), "Back returns to Welcome")
+        sleep(1)
+    }
+
+    /// Review capture (not a store picture): a pushed Settings page.
+    private func captureLicencesReview(_ app: XCUIApplication) {
+        let licences = app.descendants(matching: .any)["settings.licences"].firstMatch
+        XCTAssertTrue(licences.waitForExistence(timeout: 10), "Settings lists Licences")
+        licences.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["settings.licencesDetail"].firstMatch.waitForExistence(timeout: 10),
+                      "Licences opens")
+        sleep(2)
+        shot(app, "appstore-review-licences")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        sleep(1)
+    }
+
+    /// Review captures besides the store scenes (the design review's before and after pictures), with
+    /// TRACKEX_APPSTORE_EXTRA=1.
+    private static var reviewExtras: Bool { ProcessInfo.processInfo.environment["TRACKEX_APPSTORE_EXTRA"] == "1" }
 
     /// The routing budget (`DemoRouteBook.resolve`) plus time for the map to read and draw the new lines.
     private static let routeSettleSeconds: UInt32 = 12

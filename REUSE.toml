@@ -1,5 +1,6 @@
 # REUSE.toml: licence map for this repository (REUSE specification 3.3).
-# Trackex (the iPhone app, the Watch app and the hub) is AGPL-3.0-only.
+# Trackex (the iPhone app, the Watch app and the hub) is AGPL-3.0-only, with the
+# section 7 additional permission for sentry-cocoa in LICENSE-EXCEPTION.
 # The entries below name the exceptions; NOTICE explains each one.
 version = 1
 
@@ -15,6 +16,13 @@ path = ["hub/src/geo/tiles.rs"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "Apache-2.0"
+
+# magrathean-telemetry, Magrathean's crash-report and usage package, vendored under MIT.
+[[annotations]]
+path = ["Packages/magrathean-telemetry/**"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
+SPDX-License-Identifier = "MIT"
 
 # Sample-data route geometry derived from OpenStreetMap data.
 [[annotations]]

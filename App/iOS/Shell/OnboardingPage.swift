@@ -1,9 +1,11 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
 // The shared first-run page (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html): Back and
 // the segmented progress in the safe top inset; the hero tile, title, body and grouped content scrolling
-// together; the primary accent capsule and a secondary text action pinned above the home indicator. Every page
+// together; the system's prominent glass button and a borderless secondary action in a bar pinned above the
+// home indicator, with the scroll edge effect under them. Every page
 // file builds its screen from `OnboardingPage` and the small pieces below; the coordinator (`OnboardingView`)
 // supplies the progress and the flow's Back through `\.onboardingChrome`. In the flow, Back and the progress
 // sit in one header that stays put while the pages slide under it (`OnboardingView`); the page only reports
@@ -28,6 +30,8 @@ struct OnboardingHeaderRequest {
 extension EnvironmentValues {
     /// Set by `OnboardingView` around each page. The default (a preview) shows step 1 without Back.
     @Entry var onboardingChrome = OnboardingChrome()
+    /// Set by `OnboardingPage` around its hero: the symbol tile draws smaller on a short screen.
+    @Entry var onboardingHeroSize = SetupHeroSize.full
 }
 
 /// One pinned action: a title and its work. While `perform` runs both actions are disabled, so a double tap
@@ -71,6 +75,17 @@ struct OnboardingPage<Hero: View, Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AccessibilityFocusState private var headingFocused: Bool
     @State private var busy = false
+    /// The scroll area's height, measured: a short screen shrinks, then drops, the hero before anything else.
+    @State private var availableHeight: CGFloat = 0
+    /// Welcome keeps its logo whatever the height: it is the one spacious page.
+    private var keepsHero = false
+
+    /// This page keeps its hero at every height (Welcome's logo).
+    func keepingHero() -> Self {
+        var page = self
+        page.keepsHero = true
+        return page
+    }
 
     init(title: String, message: String? = nil, primary: OnboardingAction?, secondary: OnboardingAction? = nil,
          back: OnboardingBack = .flow, @ViewBuilder hero: () -> Hero, @ViewBuilder content: () -> Content) {
@@ -83,13 +98,31 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         self.content = content()
     }
 
+    private static var messageID: String { "onboarding.message" }
+
     var body: some View {
+        ScrollViewReader { proxy in
+            scroller
+                // A new reason (a refusal, a return from Settings) is brought into view above the pinned actions.
+                .onChange(of: message) {
+                    guard message != nil else { return }
+                    withAnimation(OnboardingPageMotion.animation(reduceMotion: reduceMotion)) {
+                        proxy.scrollTo(Self.messageID, anchor: .top)
+                    }
+                }
+        }
+    }
+
+    private var scroller: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.l) {
+            VStack(alignment: .leading, spacing: heroSize == .full ? MagraSpace.l : MagraSpace.m) {
                 // Hero, title and message are centred on every page; grouped content keeps its leading edge.
-                hero
-                    .frame(maxWidth: .infinity)
-                    .padding(.bottom, MagraSpace.xs)
+                if heroSize != .hidden {
+                    hero
+                        .environment(\.onboardingHeroSize, heroSize)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, heroSize == .full ? MagraSpace.xs : 0)
+                }
                 Text(title)
                     .font(MagraType.sheetTitle)
                     .foregroundStyle(MagraColor.text)
@@ -106,22 +139,23 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity)
+                        .id(Self.messageID)
                 }
                 content
             }
             .padding(.horizontal, MagraSpace.xl)
-            .padding(.vertical, MagraSpace.xl)
+            .padding(.vertical, heroSize == .full ? MagraSpace.xl : MagraSpace.m)
             .magraReadableColumn()
         }
         .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { availableHeight = $0 }
+        .safeAreaBar(edge: .bottom, spacing: 0) { actions }
+        .toolbar {
+            // In the flow the pager owns the bar; on its own (a preview) the page fills it.
             if chrome.reportHeader == nil {
-                OnboardingHeader(progress: chrome.progress, back: backAction, busy: busy)
+                OnboardingToolbar(progress: chrome.progress, back: backAction, busy: busy)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { actions }
-        .background(MagraColor.ground)
-        .toolbar(.hidden, for: .navigationBar)
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
             try? await Task.sleep(for: MagraDuration.confirmation)
@@ -131,6 +165,10 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         .onChange(of: headerKey, initial: true) {
             chrome.reportHeader?(OnboardingHeaderRequest(back: back, busy: busy))
         }
+    }
+
+    private var heroSize: SetupHeroSize {
+        SetupHeroSize.size(availableHeight: Double(availableHeight), keepsHero: keepsHero)
     }
 
     /// What decides the header: the sub-step (its title), the kind of Back and whether an action runs.
@@ -159,10 +197,8 @@ struct OnboardingPage<Hero: View, Content: View>: View {
                         Text(primary.title)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
-                            .padding(.horizontal, MagraSpace.l)
-                            .padding(.vertical, MagraSpace.s)
                     }
-                    .buttonStyle(TrackexPrimaryButtonStyle())
+                    .trackexPrimaryAction()
                     .disabled(!primary.isEnabled)
                     .accessibilityIdentifier(primary.identifier ?? "onboarding.primary")
                 }
@@ -174,13 +210,9 @@ struct OnboardingPage<Hero: View, Content: View>: View {
             }
             .disabled(busy)
             .padding(.horizontal, MagraSpace.xl)
-            .padding(.top, MagraSpace.m)
-            .padding(.bottom, MagraSpace.sheetBottomPadding)
+            .padding(.top, MagraSpace.s)
+            .padding(.bottom, MagraSpace.s)
             .magraReadableColumn()
-            .background(MagraColor.ground)
-            .overlay(alignment: .top) {
-                Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth).accessibilityHidden(true)
-            }
         }
     }
 
@@ -212,51 +244,43 @@ extension OnboardingPage where Hero == OnboardingHeroTile, Content == EmptyView 
     }
 }
 
-/// The eight segments; `index` of them filled. The empty track is magra's meter track (text 2 at 18%): the well
-/// colour it used is the page ground in light appearance, which hid it (design review 9 Dec B3).
-/// One accessibility element: "Step N of 8".
+/// The setup progress: the system's linear progress view, `index` of `count` steps. One accessibility element:
+/// "Step N of 8".
 struct OnboardingProgressBar: View {
     let progress: OnboardingProgress
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private static let height: CGFloat = 4
-
     var body: some View {
-        HStack(spacing: MagraSpace.xs) {
-            ForEach(1...max(1, progress.count), id: \.self) { segment in
-                Capsule()
-                    .fill(segment <= progress.index ? Color.accentColor : MagraColor.track)
-                    .frame(height: Self.height)
-            }
-        }
-        .frame(maxWidth: .infinity)
-        .animation(TrackexMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(progress.accessibilityLabel)
-        .accessibilityIdentifier("onboarding.progress")
+        ProgressView(value: Double(progress.index), total: Double(max(1, progress.count)))
+            .frame(width: OnboardingProgressBar.width)
+            .animation(TrackexMotion.acknowledge(reduceMotion: reduceMotion || UITestArguments.reducesMotion), value: progress)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(progress.accessibilityLabel)
+            .accessibilityIdentifier("onboarding.progress")
     }
+
+    /// The bar's width as the navigation bar's title.
+    static let width: CGFloat = 180
 }
 
-/// The page's hero: an SF Symbol in a soft accent tile. Decorative, so hidden from VoiceOver.
+/// The page's hero: a large SF Symbol in the accent, hierarchical, as the system's own setup screens draw it.
+/// Decorative, so hidden from VoiceOver.
 struct OnboardingHeroTile: View {
     let symbol: String
-
-    @ScaledMetric(relativeTo: .largeTitle) private var tile: CGFloat = 64
+    @Environment(\.onboardingHeroSize) private var size
 
     var body: some View {
         Image(systemName: symbol)
-            .font(TrackexType.heroSymbol)
+            .font(size == .reduced ? .largeTitle : TrackexType.heroSymbol)
+            .imageScale(.large)
+            .symbolRenderingMode(.hierarchical)
             .foregroundStyle(.tint)
-            .frame(width: tile, height: tile)
-            .background(
-                Color.accentColor.opacity(MagraOpacity.medium),
-                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
             .accessibilityHidden(true)
     }
 }
 
-/// Grouped facts: one raised card with hairlines between its rows (`OnboardingFactRow`, or any row view).
+/// Grouped facts: the system's group box with dividers between its rows (`OnboardingFactRow`, or any row view).
 struct OnboardingFactGroup<Content: View>: View {
     let content: Content
 
@@ -265,14 +289,11 @@ struct OnboardingFactGroup<Content: View>: View {
     }
 
     var body: some View {
-        MagraCard(padding: 0) {
+        GroupBox {
             VStack(spacing: 0) {
                 Group(subviews: content) { rows in
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        if index > 0 {
-                            Rectangle().fill(MagraColor.hairline).frame(height: MagraLayout.hairlineWidth)
-                                .accessibilityHidden(true)
-                        }
+                        if index > 0 { Divider() }
                         row
                     }
                 }
@@ -339,8 +360,7 @@ struct OnboardingFactRow<Accessory: View>: View {
             .accessibilityElement(children: .combine)
             accessory
         }
-        .padding(MagraSpace.m)
-        .frame(minHeight: MagraLayout.minimumTapTarget + MagraSpace.m, alignment: .leading)
+        .padding(.vertical, MagraSpace.s)
     }
 }
 
@@ -350,8 +370,8 @@ extension OnboardingFactRow where Accessory == EmptyView {
     }
 }
 
-/// A plain accent text action with a 44 pt target: the pinned secondary action, and inline actions such as
-/// "Hub setup guide" or "Paste invitation".
+/// A plain accent text action, the system's borderless button at the large size: the pinned secondary action,
+/// and inline actions such as "Paste Invitation".
 struct OnboardingTextButton: View {
     let title: String
     let identifier: String?
@@ -366,33 +386,14 @@ struct OnboardingTextButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(MagraType.label)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(MagraLinkButtonStyle())
+        .buttonStyle(.borderless)
+        .controlSize(.large)
         .accessibilityIdentifier(identifier ?? title)
     }
 }
 
-/// The large glyph in a soft accent tile on the Settings pairing sheet (`PairingView`).
-struct OnboardingGlyph: View {
-    let symbol: String
-
-    private static let tile: CGFloat = 96
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(TrackexType.heroSymbol)
-            .imageScale(.large)
-            .foregroundStyle(.tint)
-            .frame(width: Self.tile, height: Self.tile)
-            .background(
-                Color.accentColor.opacity(MagraOpacity.tint),
-                in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
-            )
-            .accessibilityHidden(true)
-    }
-}
+/// The large glyph on the Settings pairing sheet (`PairingView`): the same hero as first run.
+typealias OnboardingGlyph = OnboardingHeroTile

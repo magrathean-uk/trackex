@@ -66,7 +66,8 @@ public struct TrackexSeriesCanvas: View {
         }
     }
 
-    /// Everything the body needs, computed once off-main.
+    /// Everything the body needs, prepared by the caller before the view draws. Day builds it in `DayModel`
+    /// on the main actor today; the view itself does only the per-width reduction of each run (`reductions`).
     public struct Model: Sendable {
         public let series: [Series]
         public let bands: [Band]
@@ -81,6 +82,9 @@ public struct TrackexSeriesCanvas: View {
         public let xLabels: [AxisLabel]
         /// Words for a scrub position in x-domain units (time and value); nil when nothing is near it.
         public let readout: (@Sendable (Double) -> String?)?
+        /// The reduced runs (#307), made once per width and kept for this model only: a new model (another day,
+        /// rules or units) starts empty, so a superseded reduction is never drawn and is released with its model.
+        let reductions = ReducedRunCache()
 
         public init(
             series: [Series],
@@ -109,6 +113,11 @@ public struct TrackexSeriesCanvas: View {
         public var isEmpty: Bool {
             series.allSatisfy { $0.runs.isEmpty }
         }
+
+        /// True when a series is on the secondary axis, the only case that needs a right-hand gutter (#305).
+        public var hasSecondaryAxis: Bool {
+            series.contains { $0.axis == .secondary }
+        }
     }
 
     public let model: Model
@@ -118,7 +127,10 @@ public struct TrackexSeriesCanvas: View {
     @Binding public var scrubX: Double?
     /// Room under the plot for the x labels; it follows the label font's size, so large text is not cut.
     @ScaledMetric(relativeTo: .caption2) private var bottomInset: CGFloat = Self.baseBottomInset
-    @ScaledMetric(relativeTo: .caption2) private var leftInset: CGFloat = Self.baseLeftInset
+    /// The widest y label as drawn, measured at the current text size; nil until measured.
+    @State private var measuredLabelWidth: CGFloat?
+    /// What the drag in progress means, decided once it has travelled far enough to tell.
+    @State private var dragIntent = ChartDragIntent.undecided
 
     public init(model: Model, height: CGFloat = 200, scrubX: Binding<Double?> = .constant(nil)) {
         self.model = model
@@ -128,18 +140,21 @@ public struct TrackexSeriesCanvas: View {
 
     public var body: some View {
         GeometryReader { proxy in
+            let insets = chartInsets
             let plot = CGRect(
-                x: leftInset,
+                x: insets.left,
                 y: Self.topInset,
-                width: max(1, proxy.size.width - leftInset - Self.rightInset),
+                width: insets.plotWidth(in: proxy.size.width),
                 height: max(1, proxy.size.height - Self.topInset - bottomInset)
             )
             Canvas { context, _ in
                 draw(context: &context, plot: plot)
             }
             .contentShape(Rectangle())
-            .gesture(scrubGesture(plot: plot))
+            // Alongside the list's own scroll, not over it: only a deliberately sideways drag scrubs (#305).
+            .simultaneousGesture(scrubGesture(plot: plot))
         }
+        .background(alignment: .topLeading) { labelMeasure }
         // The extra room the larger labels need comes on top of the requested height.
         .frame(height: height + max(0, bottomInset - Self.baseBottomInset))
         // The canvas is opaque to VoiceOver; everything reaches it through the summary.
@@ -152,121 +167,37 @@ public struct TrackexSeriesCanvas: View {
         }
     }
 
-    private static let baseLeftInset: CGFloat = 44
-    private static let rightInset: CGFloat = 40
+    /// Until the labels are measured, room for three digits at the label font.
+    private static let estimatedLabelWidth: CGFloat = 24
     private static let topInset: CGFloat = 10
     private static let baseBottomInset: CGFloat = 22
 
-    // MARK: - Draw, decomposed
-    //
-    // Split per layer rather than written as one closure: a single Canvas draw handling dual
-    // y-mappings, bands and degraded data runs straight into SwiftLint's function_body_length and
-    // cyclomatic_complexity ceilings, and a new DesignSystem file cannot inherit a baseline.
-
-    private func draw(context: inout GraphicsContext, plot: CGRect) {
-        drawBands(context: &context, plot: plot)
-        drawGrid(context: &context, plot: plot)
-        drawSeries(context: &context, plot: plot)
-        drawScrub(context: &context, plot: plot)
+    private var chartInsets: ChartInsets {
+        ChartInsets.make(yLabelWidth: measuredLabelWidth ?? Self.estimatedLabelWidth, hasSecondaryAxis: model.hasSecondaryAxis)
     }
 
-    private func drawBands(context: inout GraphicsContext, plot: CGRect) {
-        for band in model.bands {
-            let startX = x(for: band.startX, plot: plot)
-            let endX = x(for: band.endX, plot: plot)
-            let rect = CGRect(
-                x: startX,
-                y: plot.minY,
-                width: max(1, endX - startX),
-                height: plot.height
-            )
-            context.fill(Path(rect), with: .color(band.color))
-        }
-    }
-
-    private func drawGrid(context: inout GraphicsContext, plot: CGRect) {
-        guard model.gridLineCount > 1 else { return }
-        var path = Path()
-        for step in 0 ..< model.gridLineCount {
-            let fraction = CGFloat(step) / CGFloat(model.gridLineCount - 1)
-            let y = plot.maxY - plot.height * fraction
-            path.move(to: CGPoint(x: plot.minX, y: y))
-            path.addLine(to: CGPoint(x: plot.maxX, y: y))
-        }
-        context.stroke(path, with: .color(TrackexChart.gridColor), style: TrackexChart.gridStroke)
-        drawAxisLabels(context: &context, plot: plot)
-    }
-
-    private func drawAxisLabels(context: inout GraphicsContext, plot: CGRect) {
-        let lines = max(model.gridLineCount - 1, 1)
-        for (index, text) in model.yLabels.enumerated() where index <= lines {
-            let y = plot.maxY - plot.height * CGFloat(index) / CGFloat(lines)
-            context.draw(label(text), at: CGPoint(x: plot.minX - 6, y: y), anchor: .trailing)
-        }
-        drawXLabels(context: &context, plot: plot)
-    }
-
-    private func label(_ text: String) -> Text {
-        Text(verbatim: text).font(TrackexType.axisLabel).foregroundStyle(TrackexInk.text2)
-    }
-
-    private func drawSeries(context: inout GraphicsContext, plot: CGRect) {
-        for series in model.series {
-            let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
-            for (index, run) in series.runs.enumerated() where run.count > 1 {
-                if let colours = series.segmentColours?[safe: index], colours.count == run.count - 1 {
-                    drawColouredRun(run, colours: colours, series: series, context: &context, plot: plot)
-                } else {
-                    context.stroke(buildPath(run: run, series: series, plot: plot), with: .color(series.role.color), style: style)
-                }
+    /// The y labels laid out unseen, for their true width at the current text size and language.
+    private var labelMeasure: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            ForEach(Array(model.yLabels.enumerated()), id: \.offset) { _, text in
+                Text(verbatim: text).font(TrackexType.axisLabel).fixedSize()
             }
         }
-    }
-
-    private func buildPath(run: [CGPoint], series: Series, plot: CGRect) -> Path {
-        var path = Path()
-        var previous: CGPoint?
-        for (index, point) in run.enumerated() {
-            let mapped = CGPoint(
-                x: x(for: Double(point.x), plot: plot),
-                y: y(for: Double(point.y), axis: series.axis, plot: plot)
-            )
-            if index == 0 {
-                path.move(to: mapped)
-            } else if series.isStepped, let previous {
-                path.addLine(to: CGPoint(x: mapped.x, y: previous.y))
-                path.addLine(to: mapped)
-            } else {
-                path.addLine(to: mapped)
-            }
-            previous = mapped
-        }
-        return path
-    }
-
-    private func drawScrub(context: inout GraphicsContext, plot: CGRect) {
-        guard let scrubX else { return }
-        let position = x(for: scrubX, plot: plot)
-        var path = Path()
-        path.move(to: CGPoint(x: position, y: plot.minY))
-        path.addLine(to: CGPoint(x: position, y: plot.maxY))
-        context.stroke(
-            path,
-            with: .color(TrackexChart.referenceRuleColor),
-            style: StrokeStyle(lineWidth: 1)
-        )
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measuredLabelWidth = $0 }
+        .hidden()
+        .accessibilityHidden(true)
     }
 
     // MARK: - Scale
 
-    private func x(for value: Double, plot: CGRect) -> CGFloat {
+    func x(for value: Double, plot: CGRect) -> CGFloat {
         let span = model.xDomain.upperBound - model.xDomain.lowerBound
         guard span > 0 else { return plot.minX }
         let fraction = (value - model.xDomain.lowerBound) / span
         return plot.minX + plot.width * CGFloat(min(max(fraction, 0), 1))
     }
 
-    private func y(for value: Double, axis: Axis, plot: CGRect) -> CGFloat {
+    func y(for value: Double, axis: Axis, plot: CGRect) -> CGFloat {
         let domain = axis == .primary ? model.primaryDomain : model.secondaryDomain
         let span = domain.upperBound - domain.lowerBound
         guard span > 0 else { return plot.maxY }
@@ -274,90 +205,19 @@ public struct TrackexSeriesCanvas: View {
         return plot.maxY - plot.height * CGFloat(min(max(fraction, 0), 1))
     }
 
+    /// Scrubs once the drag has gone clearly sideways; a drag that goes up or down is left to the sheet's list.
     private func scrubGesture(plot: CGRect) -> some Gesture {
-        DragGesture(minimumDistance: 0)
+        DragGesture(minimumDistance: ChartDragIntent.slop / 2)
             .onChanged { value in
-                guard plot.width > 0 else { return }
+                if dragIntent == .undecided { dragIntent = .resolve(value.translation) }
+                guard dragIntent == .scrub, plot.width > 0 else { return }
                 let fraction = min(max((value.location.x - plot.minX) / plot.width, 0), 1)
                 let span = model.xDomain.upperBound - model.xDomain.lowerBound
                 scrubX = model.xDomain.lowerBound + Double(fraction) * span
             }
             .onEnded { _ in
+                dragIntent = .undecided
                 scrubX = nil
             }
     }
-}
-
-extension TrackexSeriesCanvas {
-    /// One stroke per stretch of equal colour, so a run of one band is still one path.
-    func drawColouredRun(
-        _ run: [CGPoint], colours: [Color], series: Series, context: inout GraphicsContext, plot: CGRect
-    ) {
-        let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
-        var start = 0
-        while start < colours.count {
-            var end = start
-            while end + 1 < colours.count, colours[end + 1] == colours[start] { end += 1 }
-            let stretch = Array(run[start...(end + 1)])
-            context.stroke(buildPath(run: stretch, series: series, plot: plot), with: .color(colours[start]), style: style)
-            start = end + 1
-        }
-    }
-}
-
-extension TrackexSeriesCanvas {
-    /// One x label ready to draw: its text, the x it hangs from and how it hangs there.
-    struct PlacedLabel {
-        let text: GraphicsContext.ResolvedText
-        let x: CGFloat
-        let anchor: UnitPoint
-
-        /// The horizontal extent the label covers.
-        var span: ClosedRange<CGFloat> {
-            let width = text.measure(in: CGSize(width: CGFloat.infinity, height: .infinity)).width
-            let start = x - width * anchor.x
-            return start...(start + width)
-        }
-    }
-
-    /// The labels under the plot. The first and last hang inside the plot's edges, so the first never meets
-    /// the y label '0' at the corner and the last is not cut off by the canvas. At large text sizes the clock
-    /// labels are wider than their spacing: those that would collide are left out.
-    func drawXLabels(context: inout GraphicsContext, plot: CGRect) {
-        let placed = model.xLabels.map { item in
-            let anchor: UnitPoint =
-                item.position <= model.xDomain.lowerBound ? .topLeading
-                : item.position >= model.xDomain.upperBound ? .topTrailing : .top
-            return PlacedLabel(text: context.resolve(label(item.text)), x: x(for: item.position, plot: plot), anchor: anchor)
-        }
-        for index in Self.keptLabels(placed.map(\.span), gap: Self.xLabelGap) {
-            let item = placed[index]
-            context.draw(item.text, at: CGPoint(x: item.x, y: plot.maxY + 4), anchor: item.anchor)
-        }
-    }
-
-    /// The least room between two x labels.
-    static let xLabelGap: CGFloat = 8
-
-    /// Which x labels to draw, given each one's horizontal extent in order: the first always, the last when it
-    /// clears the first, and each one between when it clears the label kept before it and the last.
-    nonisolated static func keptLabels(_ spans: [ClosedRange<CGFloat>], gap: CGFloat) -> [Int] {
-        guard let first = spans.indices.first else { return [] }
-        func clear(_ left: ClosedRange<CGFloat>, _ right: ClosedRange<CGFloat>) -> Bool {
-            left.upperBound + gap <= right.lowerBound
-        }
-        let last = spans.indices.last.flatMap { $0 != first && clear(spans[first], spans[$0]) ? $0 : nil }
-        var kept = [first]
-        for index in spans.indices.dropFirst().dropLast() {
-            guard let previous = kept.last, clear(spans[previous], spans[index]) else { continue }
-            if let last, !clear(spans[index], spans[last]) { continue }
-            kept.append(index)
-        }
-        if let last { kept.append(last) }
-        return kept
-    }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

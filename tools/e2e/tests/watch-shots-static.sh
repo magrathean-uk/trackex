@@ -39,8 +39,8 @@ expect "the gate checks every 60 s and the warm-up steps at most 30 s" \
   "awk '/^wait_for_simulator\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qxF '    pause 60' && awk '/^fixed_warm_up\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qxF '    step=30'"
 expect "the fixed warm-up reads no load" "! awk '/^fixed_warm_up\\(\\)/,/^}\$/' \"\$SCRIPT\" | grep -qE 'load1|SETTLE_LOAD'"
 expect "the device is never erased" '! grep -qF "simctl erase" "$SCRIPT"'
-expect "both screenshots use simctl io screenshot" \
-  '[ "$(grep -c "simctl io \"\$udid\" screenshot \"\$OUT/design-" "$SCRIPT")" -eq 2 ]'
+expect "the three screens use simctl io screenshot" \
+  '[ "$(grep -c "simctl io \"\$udid\" screenshot \"\$OUT/design-" "$SCRIPT")" -eq 3 ]'
 
 # Stand-ins. Each run gets its own directory: calls.log records every call in order.
 UDID=11111111-2222-3333-4444-555555555555
@@ -62,10 +62,19 @@ case "$2 $3" in
       while read -r u; do echo "    Apple Watch ($u) (Booted)"; done <"$STUB/booted"
     fi ;;
   "list runtimes")
-    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2"},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2"}]}' ;;
+    # The watchOS runtime lists the device types it supports, as simctl does; the script picks from that list.
+    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}]}' ;;
   "list devicetypes")
     echo '{"devicetypes":[{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"},{"name":"Apple Watch Series 11 (46mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"name":"Apple Watch Ultra 3 (49mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}' ;;
   create*) touch "$STUB/has-device"; echo "$STUB_UDID" ;;
+  # The app's data container; the app writes its generated complication images into Documents on launch.
+  "get_app_container "*) mkdir -p "$STUB/data/Documents"; echo "$STUB/data" ;;
+  launch*)
+    case " $* " in
+      *" -trackex-render-complications "*)
+        mkdir -p "$STUB/data/Documents"
+        for family in circular corner rectangular inline; do printf 'png' >"$STUB/data/Documents/design-complication-$family.png"; done ;;
+    esac ;;
   bootstatus*) [ "${STUB_BOOTSTATUS:-ok}" != hang ] || exec /bin/sleep 300 ;;
   boot*)
     echo "$3" >>"$STUB/booted"
@@ -196,18 +205,17 @@ expect "one boot, bootstatus -b after it, no erase" '[ "$(boots)" -eq 1 ] && [ "
 expect "install and launch follow the boot" \
   '[ "$(line_of "simctl install $UDID $STUB/builds/trackex/xcode/Build/Products/Debug-watchsimulator/TrackexWatch.app")" -gt "$st" ] && [ "$(line_of "simctl launch $UDID com.magrathean.trackex.watchkitapp")" -gt "$(line_of "simctl install")" ]'
 expect "the watch screen is taken while the app runs, the face after it is closed" \
-  '[ "$(line_of "simctl io $UDID screenshot $STUB/out/design-watch.png")" -gt "$(line_of "simctl launch")" ] && [ "$(line_of "simctl terminate $UDID com.magrathean.trackex.watchkitapp")" -gt "$(line_of "design-watch.png")" ] && [ "$(line_of "simctl io $UDID screenshot $STUB/out/design-complication.png")" -gt "$(line_of "simctl terminate")" ]'
-expect "both PNGs are written to the output directory" '[ -s "$STUB/out/design-watch.png" ] && [ -s "$STUB/out/design-complication.png" ]'
-expect "the output says the complication cannot be placed without manual steps" \
-  'said "watch-shots: complication not placed: simctl cannot choose a watch face or place a complication without manual steps"'
+  '[ "$(line_of "simctl io $UDID screenshot $STUB/out/design-watch.png")" -gt "$(line_of "simctl launch")" ] && [ "$(line_of "simctl terminate $UDID com.magrathean.trackex.watchkitapp")" -gt "$(line_of "design-watch.png")" ] && [ "$(line_of "simctl launch $UDID com.magrathean.trackex.watchkitapp -trackex-skip-permission-prompts -trackex-render-complications")" -gt "$(line_of "simctl terminate")" ]'
+expect "the screens and the app's own complication images are written to the output directory" \
+  '[ -s "$STUB/out/design-watch.png" ] && [ -s "$STUB/out/design-watch-location-off.png" ] && [ -s "$STUB/out/design-watch-tracking.png" ] && [ -s "$STUB/out/design-complication-circular.png" ] && [ -s "$STUB/out/design-complication-corner.png" ] && [ -s "$STUB/out/design-complication-rectangular.png" ] && [ -s "$STUB/out/design-complication-inline.png" ]'
 expect "the device is shut down after a pass and no scratch is left" \
   'shut_down && [ -z "$(ls -A "$STUB/builds/trackex/e2e")" ]'
 
-# A missing device is created with a watchOS runtime and an Apple Watch Series type, not booted twice.
+# A missing device is created with a watchOS runtime and an newest watchOS runtime's own Ultra type (the script prefers one), not booted twice.
 setup 1.00 0
 run
 expect "a missing device is created for watchOS and booted once" \
-  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm com.apple.CoreSimulator.SimRuntime.watchOS-27-2" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
+  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm com.apple.CoreSimulator.SimRuntime.watchOS-27-2" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
 setup 1.00 1 "$UDID"
 run
 expect "its own booted device does not block the gate and is not booted again" \
@@ -269,7 +277,7 @@ expect "a failed install exits 1 and shuts the device down" '[ "$status" -eq 1 ]
 setup 1.00 1
 run STUB_SHOT=fail
 expect "a failed screenshot exits 1 and shuts the device down" \
-  '[ "$status" -eq 1 ] && said "could not take the watch screen" && shut_down && [ ! -e "$STUB/out/design-complication.png" ]'
+  '[ "$status" -eq 1 ] && said "could not take the watch screen" && shut_down && [ ! -e "$STUB/out/design-complication-circular.png" ]'
 setup 1.00 1
 started=$SECONDS
 run STUB_XCB=hang TRACKEX_WATCH_TIMEOUT=2

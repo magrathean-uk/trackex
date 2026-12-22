@@ -9,12 +9,33 @@ public struct DayOverlayContent: Sendable, Hashable {
     public var lines: [TrackLine]
     public var clipCircles: [ZoneCircle]
     public var marks: [DayTripMark]
+    /// The lines prepared for drawing (`DayModel.routeIndex`), bound to the revision they were read at. Two contents
+    /// carrying indexes of the same revision are the same content, so a SwiftUI update does not compare every vertex.
+    public var index: DayRouteIndex?
 
-    public init(day: LocalDay?, lines: [TrackLine], clipCircles: [ZoneCircle], marks: [DayTripMark] = []) {
+    public init(
+        day: LocalDay?, lines: [TrackLine], clipCircles: [ZoneCircle], marks: [DayTripMark] = [],
+        index: DayRouteIndex? = nil
+    ) {
         self.day = day
         self.lines = lines
         self.clipCircles = clipCircles
         self.marks = marks
+        self.index = index
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        guard lhs.day == rhs.day, lhs.clipCircles == rhs.clipCircles, lhs.marks == rhs.marks else { return false }
+        if let a = lhs.index, let b = rhs.index { return a.revision == b.revision && a.matches(rhs.lines) && b.matches(lhs.lines) }
+        return lhs.index == nil && rhs.index == nil && lhs.lines == rhs.lines
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(day)
+        hasher.combine(clipCircles)
+        hasher.combine(marks)
+        hasher.combine(lines.count)
+        hasher.combine(index?.revision)
     }
 
     public static let empty = DayOverlayContent(day: nil, lines: [], clipCircles: [])
@@ -25,9 +46,9 @@ public struct DayOverlayContent: Sendable, Hashable {
 public final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     // MapKit calls `draw` on background threads; the content is swapped under this lock.
     private let content = Mutex(DayOverlayContent.empty)
-    private let renderer: any GlowRendering
+    private let renderer: GlowRenderCore
 
-    public init(overlay: GlowOverlay, renderer: any GlowRendering) {
+    public init(overlay: GlowOverlay, renderer: GlowRenderCore) {
         self.renderer = renderer
         super.init(overlay: overlay)
     }
@@ -47,6 +68,8 @@ public final class DayOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         let content = self.content.withLock { $0 }
         guard let day = content.day, !content.lines.isEmpty else { return }
+        var renderer = self.renderer
+        renderer.routeIndex = content.index
         renderer.draw(
             [DayTrack(date: day, lines: content.lines)], in: context,
             projection: MapPointProjection(origin: overlay.boundingMapRect.origin),
@@ -105,7 +128,10 @@ public enum DayTripMarks {
     public static func draw(
         _ trips: [Trip], in context: CGContext, projection: some GlowProjection, clipCircles: [ZoneCircle], radius: CGFloat
     ) {
-        let marks = trips.flatMap { [DayTripMark(kind: .end, coordinate: $0.end), DayTripMark(kind: .start, coordinate: $0.start)] }
+        let marks = trips.flatMap { trip -> [DayTripMark] in
+            if DayTripMark.coincident(trip.start, trip.end) { return [DayTripMark(kind: .startAndEnd, coordinate: trip.start)] }
+            return [DayTripMark(kind: .end, coordinate: trip.end), DayTripMark(kind: .start, coordinate: trip.start)]
+        }
         draw(marks, in: context, projection: projection, clipCircles: clipCircles, radius: radius)
     }
 
@@ -123,7 +149,8 @@ public enum DayTripMarks {
         context.setLineWidth(radius * 0.45)
         for mark in marks {
             let at = projection.point(for: mark.coordinate)
-            guard clear(at, radius: radius, of: clipCircles + mark.keepClear, projection: projection) else { continue }
+            let reach = mark.kind == .startAndEnd ? radius * 1.35 : radius
+            guard clear(at, radius: reach, of: clipCircles + mark.keepClear, projection: projection) else { continue }
             switch mark.kind {
             case .end:
                 let square = CGRect(x: at.x - radius * 0.85, y: at.y - radius * 0.85, width: radius * 1.7, height: radius * 1.7)
@@ -131,6 +158,17 @@ public enum DayTripMarks {
                 context.setStrokeColor(TrackexRoute.tripMarkEdge)
                 context.addRect(square)
                 context.drawPath(using: .fillStroke)
+            case .startAndEnd:
+                // The ring of a start with the square of an end inside it, at the one place both happened.
+                let ring = radius * 1.35
+                let disc = CGRect(x: at.x - ring, y: at.y - ring, width: ring * 2, height: ring * 2)
+                context.setFillColor(TrackexRoute.tripMarkEdge)
+                context.fillEllipse(in: disc)
+                context.setStrokeColor(TrackexRoute.tripMark)
+                context.strokeEllipse(in: disc.insetBy(dx: ring * 0.3, dy: ring * 0.3))
+                let square = CGRect(x: at.x - radius * 0.55, y: at.y - radius * 0.55, width: radius * 1.1, height: radius * 1.1)
+                context.setFillColor(TrackexRoute.tripMark)
+                context.fill(square)
             case .start:
                 let disc = CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2)
                 // An open ring: dark centre, near-white rim, dark edge outside it.

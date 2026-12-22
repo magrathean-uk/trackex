@@ -17,7 +17,7 @@ public struct ZoneFilter: ZoneFiltering {
         var out: [Point] = []
         for p in points {
             if let prev = state.previousRaw,
-               p.breakBefore || p.timestamp.timeIntervalSince(prev.timestamp) > Contract.segmentGapSeconds {
+               p.breakBefore || Contract.exceedsSegmentGap(from: prev.timestamp, to: p.timestamp) {
                 // A segment break or a sampling gap: no raw edge joins the two, so no rim point or line
                 // crosses it (#12). The held point is released under the current zones and this point starts
                 // a fresh stream; a break on a point that is then hidden passes to the next one emitted.

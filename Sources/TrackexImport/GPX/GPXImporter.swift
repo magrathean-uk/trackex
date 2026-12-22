@@ -29,6 +29,19 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     }
 }
 
+/// Receipts only count completed transactions. The next track failed before committing.
+public struct GPXPartialFailure: LocalizedError {
+    public let tracksImported: Int
+    public let tracks: Int
+    public let receipt: PointSinkReceipt
+    public let underlying: any Error
+
+    public var errorDescription: String? {
+        "Imported \(tracksImported) of \(tracks) tracks and stored \(receipt.stored) points before stopping. "
+            + underlying.localizedDescription
+    }
+}
+
 /// How far a GPX import has got: points committed of the points parsed. Sent first with `done` 0, once
 /// the file is parsed and the total is known, then after every committed track.
 public struct GPXImportProgress: Sendable, Hashable {
@@ -173,15 +186,15 @@ public struct GPXImporter: Sendable {
                 cancelled = true
                 break
             }
-            if let rulesUnchanged, try await !rulesUnchanged() {
-                rulesChanged = true
-                break
-            }
-            // A task of its own, which a cancel does not reach: a track is committed whole or not started.
-            let sink = sink
-            let origin = Self.origin(fileID, index)
             let r: PointSinkReceipt
             do {
+                if let rulesUnchanged, try await !rulesUnchanged() {
+                    rulesChanged = true
+                    break
+                }
+                // A separate task lets a track finish atomically even when the caller cancels.
+                let sink = sink
+                let origin = Self.origin(fileID, index)
                 r = try await Task {
                     if let rules, let checked = sink as? any RulesCheckedSink {
                         return try await checked.commit(points, origin: origin, endOfStream: true, rules: rules)
@@ -191,6 +204,9 @@ public struct GPXImporter: Sendable {
             } catch StoreError.rulesChanged where rules != nil {
                 rulesChanged = true
                 break
+            } catch where imported > 0 {
+                throw GPXPartialFailure(tracksImported: imported, tracks: parsed.tracks.count,
+                                        receipt: total, underlying: error)
             }
             total.stored += r.stored
             total.droppedInZone += r.droppedInZone

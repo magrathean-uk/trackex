@@ -2,7 +2,9 @@
 # Generates the Xcode project and builds the iPhone app with its embedded Watch app (no signing).
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"
+. "$ROOT/scripts/package-resolved-guard.sh"
 
+trackex_guard_package_resolved
 xcodegen generate --quiet
 xcodebuild build -jobs 3 \
   -project Trackex.xcodeproj -scheme Trackex \

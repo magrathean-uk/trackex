@@ -4,7 +4,7 @@ Trackex is published by Magrathean UK Ltd. This notice covers the Trackex iPhone
 
 ## In short
 
-Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no analytics, no advertising, no crash reporting service and no third-party SDKs. Trackex uploads your history to the hub you run and pair with the app. We cannot see it.
+Magrathean UK Ltd collects no location or history from Trackex. The app has no accounts, no advertising and no tracking. The iPhone app sends crash reports and anonymous usage counts, with no identifier, to Magrathean's own servers. They are always on, they are not linked to you, and nothing goes to any other company. Trackex uploads your history to the hub you run and pair with the app. We cannot see it.
 
 ## What the app reads
 
@@ -24,6 +24,8 @@ Magrathean UK Ltd collects nothing from Trackex. The app has no accounts, no ana
 - **GPX export.** When you export a day, the file contains route points. You choose where to save or share it.
 - **Notifications** are local reminders made on the device. No notification service is used.
 - **Diagnostics.** The app keeps diagnostic logs on your devices, including location details for fixes kept by the Watch. Test installs let you view and share these logs. The app does not upload them automatically.
+- **Crash reports.** When the iPhone app crashes, hangs or is stopped for using too much memory, it sends a report to Magrathean's own crash server (the open-source sentry-cocoa SDK sending to a self-hosted GlitchTip): the stack trace, app and iOS version and device model. Reports hold no location, zone, history, name, account, user or install ID, device hash or IP address. There is no setting for this in the app; Magrathean can stop all uploads remotely. Reports are kept for 90 days.
+- **Usage counts.** Once a day, after the day ends, the iPhone app sends anonymous counts to Magrathean's own statistics server (Umami): that it was opened that day (with the app and iOS version, device class, and the language and region set on the phone), whether a watch is paired, whether a hub is paired, roughly how many days of history the phone holds (a range such as 8-30) and whether GPX import has been used. There is no identifier of any kind and no location, zone, route or hub address. There is no setting for this in the app; Magrathean can stop all uploads remotely.
 
 ## Reset Trackex
 
@@ -35,7 +37,7 @@ The hub runs on a computer you control. It keeps your points in a SQLite databas
 
 ## App Store privacy label
 
-Data Not Collected: Magrathean UK Ltd and the app collect no data as Apple defines it, because location and Health data go only to a hub the user operates.
+Data Not Linked to You. Magrathean UK Ltd collects crash reports and anonymous usage counts from the iPhone app (Diagnostics and Usage Data, used for app functionality and analytics). They are not linked to the user, and there is no tracking. Location and Health data go only to a hub the user operates, so Magrathean collects none of it.
 
 ## Children
 

@@ -1,30 +1,34 @@
 import Foundation
+import TrackexCore
 import TrackexWatchSync
 
-/// The Reset Trackex confirmation: what is erased and how many points have not reached the hub yet.
+/// The Reset Trackex confirmation: what is erased and how many points have not reached the hub yet. The
+/// figures and words are `ResetPreflight`; this reads the stores it needs.
 @MainActor
 enum ResetConfirmation {
-    /// Points in the phone's outbox plus the Watch's unacknowledged points, when its last report is still current.
-    static func waitingPoints(model: AppModel) async -> Int {
-        let watch = ReceivedWatchContextStore().load()
-        var watchPoints = 0
-        if let watch, let count = watch.waitingPoints, let floor = watch.ackedSeq,
-           let acknowledged = try? await model.environment.pointSink.ackedSeq(installID: watch.installID), acknowledged <= floor {
-            watchPoints = count
+    /// The phone's queue (read now, else the last status, else unknown) and the Watch's last report, kept apart
+    /// so an unreadable figure is never shown as zero.
+    static func preflight(model: AppModel) async -> ResetPreflight {
+        var phone = ResetPreflight.Count.unavailable
+        var refused = 0
+        if let status = try? await model.services.outbox.status() {
+            phone = .confirmed(status.pendingPoints)
+            refused = status.quarantinedPoints
+        } else if let cached = model.outboxStatus {
+            phone = .lastKnown(cached.pendingPoints)
         }
-        let phonePoints = (try? await model.services.outbox.status().pendingPoints) ?? model.outboxStatus?.pendingPoints ?? 0
-        let (total, overflow) = phonePoints.addingReportingOverflow(watchPoints)
-        return overflow ? .max : total
+        var report: (points: Int?, floor: Int?)?
+        var acknowledged: Int?
+        if let context = ReceivedWatchContextStore().load() {
+            report = (context.waitingPoints, context.ackedSeq)
+            acknowledged = try? await model.environment.pointSink.ackedSeq(installID: context.installID)
+        }
+        return ResetPreflight(
+            phone: phone, refused: refused, watch: ResetPreflight.watchCount(report: report, acknowledged: acknowledged))
     }
 
+    /// The message for a known phone queue only; kept for callers that have a count and nothing else.
     static func message(waitingPoints: Int) -> String {
-        let summary = "Erases history, zones and their iCloud Keychain copy, hub pairing and settings on this iPhone, "
-            + "and Trackex data on your Apple Watch. Other devices running Trackex can write their zones back. "
-            + "Data on your hub is kept."
-        guard waitingPoints > 0 else { return summary }
-        let warning = waitingPoints == 1
-            ? "1 point is still waiting to reach your hub and will be erased."
-            : "\(waitingPoints.formatted()) points are still waiting to reach your hub and will be erased."
-        return "\(summary)\n\n\(warning)"
+        ResetPreflight(phone: .confirmed(waitingPoints)).message
     }
 }

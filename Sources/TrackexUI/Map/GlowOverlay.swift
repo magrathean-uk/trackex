@@ -93,8 +93,9 @@ public struct GlowOverlayContent: Sendable {
     /// Lines compared between two checks for cancellation.
     static let cancellationStride = 64
 
-    /// The bounds of the lines in `self` and not in `previous` and those gone since, matched by day, vertex
-    /// count and end points (a growing pending line changes its count); nil when the clip circles differ or more
+    /// The bounds of the lines in `self` and not in `previous` and those gone since, matched by day and a digest
+    /// of every vertex, the source and the cut circles (a growing pending line changes its count; a corrected
+    /// interior vertex or a different cut changes the digest, #300); nil when the clip circles differ or more
     /// than `maxChangedAreas` lines changed. A caller uses it only while nothing that reshapes old lines (a
     /// deletion, a deleted area, a level) changed (`MapModel.drawGeneration`).
     /// Off the main actor, `cancelled` is checked every `cancellationStride` lines and ends it with nil (APP-10).
@@ -143,6 +144,9 @@ public struct GlowOverlayContent: Sendable {
         var last: Coordinate
         var speed: Double?
         var visits: Int
+        /// A 64-bit digest of every drawing input (each vertex, the source and the cut circles), so a moved
+        /// interior vertex or a different cut is a different line although its ends, count and speed match (#300).
+        var shape: UInt64
 
         init(_ entry: Entry) {
             date = entry.date
@@ -151,6 +155,27 @@ public struct GlowOverlayContent: Sendable {
             last = entry.line.coordinates[entry.line.coordinates.count - 1]
             speed = entry.line.meanSpeed
             visits = entry.line.visits
+            shape = Self.digest(entry.line)
+        }
+
+        /// FNV-1a over the bit patterns: one pass, run off the main actor with the comparison.
+        private static func digest(_ line: TrackLine) -> UInt64 {
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            func mix(_ value: UInt64) {
+                hash = (hash ^ value) &* 0x0000_0100_0000_01b3
+            }
+            for coordinate in line.coordinates {
+                mix(coordinate.latitude.bitPattern)
+                mix(coordinate.longitude.bitPattern)
+            }
+            for byte in line.source.rawValue.utf8 { mix(UInt64(byte)) }
+            mix(UInt64(line.cutAt.count))
+            for circle in line.cutAt {
+                mix(circle.centre.latitude.bitPattern)
+                mix(circle.centre.longitude.bitPattern)
+                mix(circle.radiusMetres.bitPattern)
+            }
+            return hash
         }
     }
 
@@ -159,9 +184,19 @@ public struct GlowOverlayContent: Sendable {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
     }
 
+    /// The box around what is drawn: the lines cut at the clip circles, so a stretch hidden by a zone or a deleted
+    /// area does not pull the fit or the return control towards it (#296); null when nothing is drawn.
+    public var visibleBounds: MKMapRect {
+        guard !clipCircles.isEmpty else { return bounds }
+        return DayRouteFraming.visibleBounds(of: entries.map(\.line), clipCircles: clipCircles)
+    }
+
     /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit
     /// needs when the lines themselves are drawn from tiles.
-    public static func bounds(of days: [DayTrack]) -> MKMapRect {
+    public static func bounds(of days: [DayTrack], clipCircles: [ZoneCircle] = []) -> MKMapRect {
+        if !clipCircles.isEmpty {
+            return DayRouteFraming.visibleBounds(of: days.flatMap(\.lines), clipCircles: clipCircles)
+        }
         var rect = MKMapRect.null
         for line in days.lazy.flatMap(\.lines) where line.coordinates.count >= 2 {
             rect = rect.union(Self.bounds(of: line.coordinates))
@@ -252,7 +287,7 @@ public final class GlowOverlayRenderer: MKOverlayRenderer, @unchecked Sendable {
     public func show(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?) {
         content.withLock { $0 = next }
         guard let changedAreas else { return invalidate(nil) }
-        for area in changedAreas where !area.isNull { invalidate(area) }
+        for area in MapInvalidation.coalesce(changedAreas) { invalidate(area) }
     }
 
     override public func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {

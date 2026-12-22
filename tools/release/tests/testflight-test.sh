@@ -45,7 +45,7 @@ run_case() {
   (
     cd "$repo" || exit 99
     unset ASC_PROFILE ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_PATH
-    export PATH="$work/bin:$PATH" STUB_LOG="$log" STUB_WORK="$work" TRACKEX_ROOT="$repo" \
+    export SKIP_DSYM_UPLOAD=1 PATH="$work/bin:$PATH" STUB_LOG="$log" STUB_WORK="$work" TRACKEX_ROOT="$repo" \
       CLEAN_DEV_BUILDS="$work/builds"
     for e in "${envs[@]+"${envs[@]}"}"; do export "${e?}"; done
     "$script" "$@"

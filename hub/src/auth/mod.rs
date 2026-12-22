@@ -339,8 +339,12 @@ fn parse_pair(bytes: &[u8]) -> Result<PairRequest, ApiError> {
             "pairing request must be a JSON object",
         ));
     }
-    let Json(request) = Json::<PairRequest>::from_bytes(bytes)
-        .map_err(|e| ApiError::invalid_body(format!("invalid pairing request: {e}")))?;
+    // The parser's own diagnostic would quote the caller's member names and values, unbounded.
+    let Json(request) = Json::<PairRequest>::from_bytes(bytes).map_err(|_| {
+        ApiError::invalid_body(
+            "pairing request must hold exactly a code and a device_name, both strings",
+        )
+    })?;
     if !token::is_code_shaped(&request.code) {
         return Err(ApiError::invalid_body("code has the wrong shape"));
     }
@@ -399,10 +403,13 @@ pub async fn revoke(
     body: Body,
 ) -> Result<StatusCode, ApiError> {
     require_empty_body(&headers, body, "revoke").await?;
-    let now = state.now_ms();
+    let clock = state.clock();
     let id = device.device_id;
+    let hash = token::sha256(device.token.as_bytes());
+    // The bearer is checked again with the revocation: a rotation since the middleware's check
+    // may have ended it, and this request must not act on that earlier authorisation.
     let revoked = state
-        .with_store(move |store| store_auth::revoke_device(store.conn(), &id, now))
+        .with_store(move |store| store_auth::revoke_bearer(store.conn(), &id, &hash, clock()))
         .await?;
     if revoked {
         Ok(StatusCode::NO_CONTENT)

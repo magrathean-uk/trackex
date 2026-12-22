@@ -36,9 +36,11 @@ struct OnboardingConnectionTestPage: View {
         }
     }
 
-    private var symbol: String { test.failure?.symbol ?? "checkmark.circle.fill" }
+    /// A tick and a success title only once every check passed; running, idle (including cancelled) and failed
+    /// each have their own.
+    private var symbol: String { test.failure?.symbol ?? ConnectionHeading.symbol(test.phase.run) }
 
-    private var title: String { test.failure?.title ?? "Connection test" }
+    private var title: String { test.failure?.title ?? ConnectionHeading.title(test.phase.run) }
 
     /// A failure's message; otherwise only the hub's host, since the rows already say what was checked.
     private var message: String? {
@@ -76,9 +78,17 @@ struct ConnectionCheckRow: View {
     let state: ConnectionCheckState
 
     var body: some View {
-        MagraRow(state == .passed ? check.passedTitle : check.title, subtitle: subtitle, status: status)
-            .padding(.horizontal, MagraSpace.cardPadding)
-            .accessibilityIdentifier("onboarding.check.\(check.rawValue)")
+        LabeledContent {
+            status
+        } label: {
+            VStack(alignment: .leading, spacing: MagraSpace.stack) {
+                Text(state == .passed ? check.passedTitle : check.title).foregroundStyle(MagraColor.text)
+                if let subtitle { Text(subtitle).font(MagraType.caption).foregroundStyle(MagraColor.text2) }
+            }
+        }
+        .padding(.vertical, MagraSpace.s)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("onboarding.check.\(check.rawValue)")
     }
 
     private var status: MagraStatus {

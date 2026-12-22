@@ -49,6 +49,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$ROOT/scripts/package-resolved-guard.sh"
 [ "$#" -eq 0 ] || { echo "usage: tools/e2e/ui-test.sh" >&2; exit 2; }
 if [ -z "${CLEAN_DEV_BUILDS:-}" ]; then
   echo "error: CLEAN_DEV_BUILDS is not set; build output must go under \$CLEAN_DEV_BUILDS/trackex" >&2
@@ -144,6 +145,7 @@ cleanup() {
   fi
   [ -z "$hub_pid" ] || { kill "$hub_pid" 2>/dev/null; wait "$hub_pid" 2>/dev/null; }
   [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
+  trackex_restore_package_resolved
   if [ -n "$sampler_pid" ]; then
     kill "$sampler_pid" 2>/dev/null
     wait "$sampler_pid" 2>/dev/null
@@ -236,6 +238,7 @@ fi
 shut_udid="$udid"
 
 # 3. Build the app and the UI test bundle before the device boots.
+trackex_guard_package_resolved
 (cd "$ROOT" && xcodegen generate --quiet)
 build_log="$work/xcodebuild-build.log"
 run_logged "$build_log" xcodebuild build-for-testing \

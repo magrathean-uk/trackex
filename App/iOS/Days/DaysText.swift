@@ -5,41 +5,19 @@ import TrackexUI
 /// Days' words and numbers: shown text and the full spoken form. Distances and speeds follow the region's
 /// measurement system through `DayFormat`, as Day details and the map do (item 4: no in-app units choice).
 enum DaysText {
-    private static let civilCalendar: Calendar = {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .gmt
-        return calendar
-    }()
-
-    private static var civilFormat: Date.FormatStyle {
-        let calendar = civilCalendar
-        return Date.FormatStyle(calendar: calendar, timeZone: calendar.timeZone)
-    }
-
-    static func date(_ day: LocalDay) -> Date? {
-        civilCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day, hour: 12))
-    }
-
     /// "Tue 24 Nov": a row under its month heading, which already names the year (A1). VoiceOver keeps the full
-    /// date through `rowLabel`.
-    static func rowDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(civilFormat.weekday(.abbreviated).day().month(.abbreviated)) ?? day.description
-    }
+    /// date through `rowLabel`. Dates come from `TrackexDateText`, the one civil-date rule of Days and Day (#306).
+    static func rowDate(_ day: LocalDay) -> String { TrackexDateText.rowDate(day) }
 
     /// "Tuesday 24 November 2026".
-    static func fullDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(civilFormat.weekday(.wide).day().month(.wide).year()) ?? day.description
-    }
+    static func fullDate(_ day: LocalDay) -> String { TrackexDateText.fullDate(day) }
 
     /// "24 Nov 2026".
-    static func shortDate(_ day: LocalDay) -> String {
-        date(day)?.formatted(civilFormat.day().month(.abbreviated).year()) ?? day.description
-    }
+    static func shortDate(_ day: LocalDay) -> String { TrackexDateText.shortDate(day) }
 
     /// "November 2026".
     static func month(_ group: DaysMonth) -> String {
-        let components = DateComponents(year: group.year, month: group.month, day: 1, hour: 12)
-        return civilCalendar.date(from: components)?.formatted(civilFormat.month(.wide).year()) ?? group.id
+        TrackexDateText.monthTitle(year: group.year, month: group.month) ?? group.id
     }
 
     static func distance(_ metres: Double, locale: Locale = .autoupdatingCurrent) -> String {
@@ -50,20 +28,10 @@ enum DaysText {
         DayFormat.distanceSpoken(metres, locale: locale)
     }
 
-    static func duration(_ seconds: Int) -> String {
-        let minutes = max(0, seconds) / 60
-        if minutes < 60 { return "\(minutes) min" }
-        return minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
-    }
+    /// The one duration rule (`DayFormat.duration`): "<1 min", "45 min", "1 h", "1 h 15 min".
+    static func duration(_ seconds: Int) -> String { DayFormat.duration(Double(seconds)) }
 
-    static func spokenDuration(_ seconds: Int) -> String {
-        let minutes = max(0, seconds) / 60
-        let hours = minutes / 60, rest = minutes % 60
-        let hourText = hours == 1 ? "1 hour" : "\(hours) hours"
-        let minuteText = rest == 1 ? "1 minute" : "\(rest) minutes"
-        if hours == 0 { return minuteText }
-        return rest == 0 ? hourText : "\(hourText) \(minuteText)"
-    }
+    static func spokenDuration(_ seconds: Int) -> String { DayFormat.durationSpoken(Double(seconds)) }
 
     /// "38 km/h", or a dash when no speed is known.
     static func speed(_ metresPerSecond: Double?, locale: Locale = .autoupdatingCurrent) -> String {

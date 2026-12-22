@@ -23,7 +23,7 @@ expect_fail() { # name, args...
 }
 
 # A fresh snapshot of a database holding three points, written by the hub itself.
-printf 'bind = "127.0.0.1:0"\ndatabase = "%s"\n' "$work/hub.sqlite" > "$work/hub.toml"
+printf 'bind = "127.0.0.1:8443"\ndatabase = "%s"\n' "$work/hub.sqlite" > "$work/hub.toml"  # migrate only: never listens, and port 0 is refused
 cargo run -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub -- --config "$work/hub.toml" migrate >/dev/null
 sqlite3 "$work/hub.sqlite" "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
   horizontal_accuracy, speed, course, source, synthetic, break_before, keep) VALUES

@@ -17,8 +17,10 @@ public struct MapSpeedLegend: View {
     @State private var expanded = false
 
     /// The collapsed and expanded widths at Large, growing with the text size.
-    @ScaledMetric(relativeTo: .caption) private var collapsedWidth: CGFloat = 174
-    @ScaledMetric(relativeTo: .caption) private var expandedWidth: CGFloat = 292
+    static let collapsedWidthAtLarge: CGFloat = 174
+    static let expandedWidthAtLarge: CGFloat = 292
+    @ScaledMetric(relativeTo: .caption) private var collapsedWidth: CGFloat = MapSpeedLegend.collapsedWidthAtLarge
+    @ScaledMetric(relativeTo: .caption) private var expandedWidth: CGFloat = MapSpeedLegend.expandedWidthAtLarge
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -45,7 +47,8 @@ public struct MapSpeedLegend: View {
         .padding(.bottom, expanded ? MagraSpace.m : MagraSpace.xs)
         .frame(maxWidth: .infinity, alignment: .leading)
         .frame(maxWidth: maximumWidth, alignment: .leading)
-        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        // One control on the map: its glass answers the touch that expands or collapses it.
+        .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous), interactive: true)
         // B7: the key follows Dynamic Type up to `typeSizeCap`; past it a key covering the map helps nobody, and the
         // expanded body scrolls within the space it is given rather than clip.
         .dynamicTypeSize(...Self.typeSizeCap)
@@ -103,6 +106,7 @@ public struct MapSpeedLegend: View {
         VStack(alignment: .leading, spacing: 0) {
             Rectangle().fill(TrackexInk.hairline).frame(height: 1).padding(.top, MagraSpace.xs)
             SpeedBandRows()
+            SpeedKeyNotes()
             Text("Brighter routes have more visits.")
                 .font(TrackexType.footnote)
                 .foregroundStyle(TrackexInk.text2)
@@ -123,20 +127,68 @@ public struct MapSpeedLegend: View {
     }
 }
 
-/// The strip and the band rows on a dark map-coloured well, for cards outside the map (Day details): the band
-/// colours only read against the dark cartography they label, whatever the system appearance.
+/// The strip, always, and the band rows and notes on demand, in the dark appearance, for a dark map-coloured list
+/// row outside the map (Day details): the band colours only read against the dark cartography they label, whatever
+/// the system appearance.
 public struct SpeedBandKeyWell: View {
     public init() {}
+
+    @State private var showKey = false
 
     public var body: some View {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
             SpeedBandScale()
-            SpeedBandRows()
+            #if os(watchOS)
+            // watchOS has no DisclosureGroup; the package builds for the Watch but only the phone shows this key.
+            VStack(alignment: .leading, spacing: 0) {
+                SpeedBandRows()
+                SpeedKeyNotes()
+            }
+            .accessibilityIdentifier("day.speedKey")
+            #else
+            DisclosureGroup("Speed key", isExpanded: $showKey) {
+                VStack(alignment: .leading, spacing: 0) {
+                    SpeedBandRows()
+                    SpeedKeyNotes()
+                }
+            }
+            .font(TrackexType.stripLabel)
+            .foregroundStyle(TrackexInk.text2)
+            .accessibilityIdentifier("day.speedKey")
+            #endif
         }
-        .padding(MagraSpace.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.mapBackdrop, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
         .environment(\.colorScheme, .dark)
+    }
+}
+
+/// What the key's colours do and do not say (#306), in plain words, under the band rows.
+public enum SpeedKeyText {
+    public static let stretchColour = "A route's colour is the average speed over each stretch."
+    public static let chartReading = "The chart plots each recorded speed, so a peak can be faster than its stretch."
+    public static let unknownSpeed = "Amber means no speed was recorded. It is not the same as a speed of zero."
+
+    /// Bands are set in km/h; a miles locale shows rounded figures and says so. Nil where the bands are exact.
+    public static func approximation(locale: Locale) -> String? {
+        DayFormat.usesMiles(locale) ? "Bands are set in km/h, so mph figures are rounded." : nil
+    }
+}
+
+/// The notes under the band rows: the three readings of colour, and the rounding of converted edges.
+struct SpeedKeyNotes: View {
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MagraSpace.xs) {
+            Text(SpeedKeyText.stretchColour)
+            Text(SpeedKeyText.chartReading)
+            Text(SpeedKeyText.unknownSpeed)
+            if let note = SpeedKeyText.approximation(locale: locale) { Text(note) }
+        }
+        .font(TrackexType.footnote)
+        .foregroundStyle(TrackexInk.text2)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.top, MagraSpace.s)
     }
 }
 
@@ -192,6 +244,14 @@ public struct SpeedBandScale: View {
 
     nonisolated static func edgeText(_ metresPerSecond: Double, locale: Locale) -> String {
         Int(DayFormat.speedValue(metresPerSecond, locale: locale).rounded()).formatted(.number.locale(locale))
+    }
+
+    /// The edges with the precision their conversion needs, for the band rows (#306): 7, 15, 35, 90 km/h exactly, but
+    /// 4.3, 9.3, 21.7, 55.9 mph, so a row never says "Under 4 mph" of a speed that is still walk at 4.2.
+    nonisolated static func preciseEdgeLabels(locale: Locale) -> [String] {
+        TrackexRoute.bandEdges.map {
+            DayFormat.speedValue($0, locale: locale).formatted(.number.precision(.fractionLength(0...1)).locale(locale))
+        }
     }
 }
 
@@ -253,7 +313,7 @@ public struct SpeedBandRows: View {
 
     /// A band's range as shown: "Under 7 km/h", "7 to <15 km/h" and so on, "90+ km/h".
     nonisolated static func range(_ band: SpeedBand, locale: Locale) -> String {
-        let edges = SpeedBandScale.edgeLabels(locale: locale)
+        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
         let unit = DayFormat.speedUnit(locale: locale)
         switch band {
         case .walk: return "Under \(edges[0]) \(unit)"
@@ -266,12 +326,12 @@ public struct SpeedBandRows: View {
     nonisolated static func rowSpoken(_ band: SpeedBand, locale: Locale) -> String {
         let unit = DayFormat.speedUnitSpoken(locale: locale)
         guard band == .fast else { return "\(band.name), \(rangeSpoken(band, locale: locale)) \(unit)" }
-        return "\(band.name), \(SpeedBandScale.edgeLabels(locale: locale)[3]) \(unit) and over"
+        return "\(band.name), \(SpeedBandScale.preciseEdgeLabels(locale: locale)[3]) \(unit) and over"
     }
 
     /// A band's range in words, without the unit: "under 7", "7 to under 15", "90 and over".
     nonisolated static func rangeSpoken(_ band: SpeedBand, locale: Locale) -> String {
-        let edges = SpeedBandScale.edgeLabels(locale: locale)
+        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
         switch band {
         case .walk: return "under \(edges[0])"
         case .fast: return "\(edges[3]) and over"

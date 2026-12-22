@@ -34,36 +34,32 @@ struct DayFigure: Identifiable {
     }
 }
 
-/// Day details' four readings as magra metric tiles: two columns on a compact width, one at accessibility
-/// sizes. The value and its unit are split; a missing speed reads "Unavailable", never a dash.
-struct DayFigureGrid: View {
+/// Day details' four readings as list rows: a symbol and title, the value trailing in tabular figures. A missing
+/// speed reads "Unavailable", never a dash.
+struct DayFigureRows: View {
     let stats: DayStats
     @Environment(\.locale) private var locale
 
     var body: some View {
-        MagraMetricGrid {
-            ForEach(DayFigure.all(stats, includeMean: true, locale: locale)) { item in
-                tile(item)
+        ForEach(DayFigure.all(stats, includeMean: true, locale: locale)) { item in
+            LabeledContent {
+                Text(item.value == "-" ? "Unavailable" : item.value).monospacedDigit()
+            } label: {
+                Label(item.title, systemImage: Self.symbol(item.title))
             }
-        }
-    }
-
-    private func tile(_ item: DayFigure) -> some View {
-        let missing = item.value == "-"
-        let parts = missing ? (value: "Unavailable", unit: String?.none) : FigureText.split(item.value)
-        return MagraMetricTile(item.title, icon: Self.icon(item.title), value: parts.value, unit: parts.unit)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(item.title)
             .accessibilityValue(item.spoken)
+        }
     }
 
     /// N6: each reading its own glyph; Max and Mean speed no longer share one.
-    private static func icon(_ title: String) -> MagraIcon {
+    private static func symbol(_ title: String) -> String {
         switch title {
-        case "Distance": .mapPin
-        case "Duration": .clock
-        case "Max speed": .award
-        default: .chartColumn
+        case "Distance": "point.topleft.down.to.point.bottomright.curvepath"
+        case "Duration": "clock"
+        case "Max speed": "gauge.with.dots.needle.100percent"
+        default: "gauge.with.dots.needle.50percent"
         }
     }
 }

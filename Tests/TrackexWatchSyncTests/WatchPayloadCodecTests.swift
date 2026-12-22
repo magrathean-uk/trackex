@@ -175,6 +175,18 @@ private enum Kind: String, CaseIterable {
         #expect((String(bytes: phone, encoding: .utf8) ?? "").contains("\"schema\":1"))
     }
 
+    /// `JSONDecoder` keeps one value of a repeated member, so a known member named twice would pass the
+    /// member check unless the body is scanned first.
+    @Test func aKnownMemberNamedTwiceIsRefused() throws {
+        let id = "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"
+        let once = #"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3,"acked_seq":3}"#
+        #expect(try WatchPayloadCodec.decodeWatchContext(Data(once.utf8)).lastSeq == 3)
+        let twice = #"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3,"last_seq":2,"acked_seq":2}"#
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodeWatchContext(Data(twice.utf8)) }
+        let nested = #"{"lat":1,"lon":2,"radius_m":100,"lat":1}"#
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodePoint(Data(nested.utf8)) }
+    }
+
     @Test func envelopeCarriesOneDataMember() throws {
         let body = try watchFixture("watch-context--full")
         let dictionary = WatchPayloadCodec.envelope(body)

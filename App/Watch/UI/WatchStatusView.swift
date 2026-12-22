@@ -3,15 +3,13 @@ import TrackexUI
 
 /// The watch app's status screen (`docs/design/mockups/watch.html`), on magra's Watch tokens (`WatchColorRoles`,
 /// the `MagraType` and `MagraSpace` mirror): the state glyph beside the state word
-/// (`watch.state`), one caption with the phone line and, once there is one to report, the handover line, and one full-width control
-/// (`watch.control`). At the default text size it fits the 49 mm Ultra 2 on one screen; with larger text
-/// the whole column scrolls with the Crown, the control included. Nothing is forced onto one line or scaled
-/// to fit.
+/// (`watch.state`), one caption with the phone line and, once there is one to report, the handover line, and one
+/// full-width system glass button (`watch.control`) on the system background. At the default text size it fits the
+/// 49 mm Ultra 2 on one screen; with larger text the whole column scrolls with the Crown, the control included.
+/// Nothing is forced onto one line or scaled to fit.
 struct WatchStatusView: View {
     let model: WatchStatusModel
     @State private var showDiagnostics = false
-    /// Always On dims the screen: the control is drawn as an outline, and the glyph, word and caption stay.
-    @Environment(\.isLuminanceReduced) private var luminanceReduced
 
     var body: some View {
         let status = model.status
@@ -21,7 +19,6 @@ struct WatchStatusView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(WatchColorRoles.ground)
         .sheet(isPresented: $showDiagnostics) {
             NavigationStack { WatchDiagnosticsView(tracker: model.tracker) }
         }
@@ -87,57 +84,45 @@ struct WatchStatusView: View {
                 row.accessibilityElement(children: .combine)
             }
         }
-        // One label however the word is broken: "Not armed", never "Not, armed".
+        // Read the label as a single phrase even when split over two lines.
         .accessibilityLabel(status.label)
         .accessibilityIdentifier("watch.state")
     }
 
     private var caption: some View {
         VStack(spacing: 0) {
-            Text(model.phoneLine).fixedSize(horizontal: false, vertical: true)
-            // No line until there is a hand-over, or points waiting, to report (B10).
+            // No receipt line until there is a hand-over, or points waiting, to report (B10). A save failure
+            // goes first so the smallest screen shows it before anything else.
             let handover = WatchCaption.handover(
                 waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover)
-            if let handover { Text(handover).fixedSize(horizontal: false, vertical: true) }
+            let lines = WatchCaption.lines(phone: model.phoneLine, handover: handover, unsaved: model.unsavedPoints)
+            ForEach(Array(lines.enumerated()), id: \.offset) { Text($0.element).fixedSize(horizontal: false, vertical: true) }
         }
         .font(MagraType.caption.monospacedDigit())
         .foregroundStyle(WatchColorRoles.text2)
         .accessibilityElement(children: .combine)
     }
 
-    private func control(for status: WatchStatus) -> some View {
-        let filled = !luminanceReduced
-        let shape = RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous)
-        let ink: Color = switch (filled, status.control) {
-        case (true, .arm), (true, .reArm): WatchColorRoles.onAccent
-        default: WatchColorRoles.text
-        }
-        return Button { model.perform() } label: {
+    /// Arm and Re-arm are the prominent glass in their colour with dark ink; Stop is the plain glass. The system
+    /// dims the glass for Always On.
+    @ViewBuilder private func control(for status: WatchStatus) -> some View {
+        let button = Button { model.perform() } label: {
             Text(status.controlTitle)
                 .font(MagraType.bodyEmphasized)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.vertical, MagraSpace.xs)
-                .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
+                .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(ink)
-        .background {
-            if filled {
-                shape.fill(fill(for: status.control))
-            } else {
-                shape.strokeBorder(WatchColorRoles.text2, lineWidth: 1)
-            }
-        }
-        .contentShape(shape)
+        .controlSize(.large)
         .accessibilityLabel(status.controlAccessibilityLabel)
         .accessibilityIdentifier("watch.control")
-    }
-
-    private func fill(for control: WatchStatus.Control) -> Color {
-        switch control {
-        case .stop: WatchColorRoles.well
-        case .arm: WatchColorRoles.accent
-        case .reArm: WatchColorRoles.danger
+        switch status.control {
+        case .stop:
+            button.buttonStyle(.glass)
+        case .arm, .reArm:
+            button
+                .foregroundStyle(WatchColorRoles.onAccent)
+                .buttonStyle(.glassProminent)
+                .tint(status.control == .arm ? WatchColorRoles.accent : WatchColorRoles.danger)
         }
     }
 

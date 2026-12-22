@@ -131,8 +131,15 @@ pub async fn day(
             )),
         )
     } else {
+        // Issue #216: an optional body `{"before_ms": n}` limits the deletion to points before `n`. No body is
+        // the whole day, as before.
+        let before_ms = parse_day_cutoff(&body_bytes(body).await?)?;
         let deleted = with_delete_transaction(&state, &device, move |tx| {
-            Ok(delete_day_tx(tx, &date, &BTreeSet::new())?.removed.len())
+            Ok(
+                apply_tx(tx, Target::Day(&date), &BTreeSet::new(), before_ms)?
+                    .removed
+                    .len(),
+            )
         })
         .await?;
         (deleted, None)
@@ -193,9 +200,13 @@ pub async fn area(
             )),
         )
     } else {
-        let circle = parse_circle(&bytes)?;
+        let (circle, before_ms) = parse_area(&bytes)?;
         let deleted = with_delete_transaction(&state, &device, move |tx| {
-            Ok(delete_area_tx(tx, &circle, &BTreeSet::new())?.removed.len())
+            Ok(
+                apply_tx(tx, Target::Area(circle), &BTreeSet::new(), before_ms)?
+                    .removed
+                    .len(),
+            )
         })
         .await?;
         (deleted, None)
@@ -343,9 +354,67 @@ fn invalid_date() -> ApiError {
 /// Parses and validates a delete-area body: 400 `invalid_body` when it fails the schema apart
 /// from the radius range, 400 `invalid_radius` when the radius is outside 10 to 5000 m.
 pub fn parse_circle(bytes: &[u8]) -> Result<Circle, ApiError> {
+    require_object(bytes)?;
     let Json(c) =
         Json::<Circle>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
     check_circle(c)
+}
+
+/// A positional array would decode into a struct; every delete body schema says object.
+fn require_object(bytes: &[u8]) -> Result<(), ApiError> {
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(ApiError::invalid_body("body must be a JSON object"));
+    }
+    Ok(())
+}
+
+/// A day deletion's optional body on a plain hub (`delete-day.schema.json`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DayRequest {
+    before_ms: Option<i64>,
+}
+
+/// A plain hub's delete-area body: the circle plus the optional cutoff (`delete-area.schema.json`).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AreaRequest {
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    before_ms: Option<i64>,
+}
+
+fn check_cutoff(before_ms: Option<i64>) -> Result<Option<i64>, ApiError> {
+    match before_ms {
+        Some(ms) if ms < 0 => Err(ApiError::invalid_body("before_ms must not be negative")),
+        other => Ok(other),
+    }
+}
+
+/// An empty body is no cutoff; otherwise `{"before_ms": <integer ms>}`.
+fn parse_day_cutoff(bytes: &[u8]) -> Result<Option<i64>, ApiError> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    require_object(bytes)?;
+    let Json(body) =
+        Json::<DayRequest>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    check_cutoff(body.before_ms)
+}
+
+/// [`parse_circle`] plus the optional `before_ms`: only points with `ts_ms` strictly before it match.
+fn parse_area(bytes: &[u8]) -> Result<(Circle, Option<i64>), ApiError> {
+    require_object(bytes)?;
+    let Json(body) = Json::<AreaRequest>::from_bytes(bytes)
+        .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    let before_ms = check_cutoff(body.before_ms)?;
+    let circle = check_circle(Circle {
+        lat: body.lat,
+        lon: body.lon,
+        radius_m: body.radius_m,
+    })?;
+    Ok((circle, before_ms))
 }
 
 /// The range rules of [`parse_circle`] on an already decoded circle.
@@ -446,7 +515,7 @@ impl Plan {
 
 fn apply(conn: &mut Connection, target: Target<'_>) -> Result<usize, StoreError> {
     let tx = conn.transaction()?;
-    let effects = apply_tx(&tx, target, &BTreeSet::new())?;
+    let effects = apply_tx(&tx, target, &BTreeSet::new(), None)?;
     tx.commit()?;
     Ok(effects.removed.len())
 }
@@ -468,13 +537,15 @@ impl DeleteEffects {
 
 /// `protected` holds keys a managed deletion must keep although they match (input accepted after
 /// the authorised revision); they stay in the scan, so breaks and area flags still treat them as
-/// remaining points.
+/// remaining points. `before_ms` (plain hub only, issue #216): a point with `ts_ms` at or after it never
+/// matches, so a re-sent deletion leaves what was recorded since the first one.
 fn apply_tx(
     tx: &rusqlite::Transaction<'_>,
     target: Target<'_>,
     protected: &BTreeSet<PointKey>,
+    before_ms: Option<i64>,
 ) -> Result<DeleteEffects, StoreError> {
-    let mut plan = scan(tx, target, protected)?;
+    let mut plan = scan(tx, target, protected, before_ms)?;
     let mut effects = DeleteEffects::default();
     {
         let mut key = tx.prepare(
@@ -596,14 +667,14 @@ pub(crate) fn delete_day_tx(
     day: &str,
     protected: &BTreeSet<PointKey>,
 ) -> Result<DeleteEffects, StoreError> {
-    apply_tx(tx, Target::Day(day), protected)
+    apply_tx(tx, Target::Day(day), protected, None)
 }
 pub(crate) fn delete_area_tx(
     tx: &rusqlite::Transaction<'_>,
     circle: &Circle,
     protected: &BTreeSet<PointKey>,
 ) -> Result<DeleteEffects, StoreError> {
-    apply_tx(tx, Target::Area(*circle), protected)
+    apply_tx(tx, Target::Area(*circle), protected, None)
 }
 
 /// The points [`apply`] decides from, in source-sequence order, mirroring
@@ -614,8 +685,9 @@ fn scan(
     conn: &Connection,
     target: Target<'_>,
     protected: &BTreeSet<PointKey>,
+    before_ms: Option<i64>,
 ) -> Result<Plan, StoreError> {
-    let mut scan = Scan::new(target, protected);
+    let mut scan = Scan::new(target, protected, before_ms);
     match target {
         Target::Area(_) => scan.feed_all(conn)?,
         Target::Day(day) => {
@@ -673,6 +745,8 @@ struct Scan<'a> {
     target: Target<'a>,
     /// Matching keys that are kept (managed deletion: input accepted after the authorisation).
     protected: &'a BTreeSet<PointKey>,
+    /// Only points before this instant match (a re-sent deletion).
+    before_ms: Option<i64>,
     plan: Plan,
     source: Option<String>,
     pending: Option<Pending>,
@@ -684,10 +758,11 @@ struct Scan<'a> {
 }
 
 impl<'a> Scan<'a> {
-    fn new(target: Target<'a>, protected: &'a BTreeSet<PointKey>) -> Self {
+    fn new(target: Target<'a>, protected: &'a BTreeSet<PointKey>, before_ms: Option<i64>) -> Self {
         Self {
             target,
             protected,
+            before_ms,
             plan: Plan::default(),
             source: None,
             pending: None,
@@ -747,7 +822,8 @@ impl<'a> Scan<'a> {
         let removed = match self.target {
             Target::Day(day) => row.day == day,
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
-        } && !Self::is_protected(self.protected, &row);
+        } && self.before_ms.is_none_or(|before| row.ts_ms < before)
+            && !Self::is_protected(self.protected, &row);
         if removed {
             if matches!(self.target, Target::Area(_)) {
                 // A run never joins two removed points more than SEGMENT_GAP_MS apart.
@@ -1500,8 +1576,8 @@ mod tests {
         let total = usize::try_from(total).unwrap();
 
         let none = BTreeSet::new();
-        let bounded = scan(conn, Target::Day(&day), &none).unwrap();
-        let mut full = Scan::new(Target::Day(&day), &none);
+        let bounded = scan(conn, Target::Day(&day), &none, None).unwrap();
+        let mut full = Scan::new(Target::Day(&day), &none, None);
         full.feed_all(conn).unwrap();
         let full = full.into_plan();
         assert_eq!(full.scanned, total);
@@ -1668,6 +1744,24 @@ mod tests {
             "invalid_radius"
         );
         assert_eq!(code(br#"{"lat":50,"lon":10}"#), "invalid_body");
+        // The schema says object: a positional array must not fill the fields.
+        assert_eq!(code(br#"[50,10,100]"#), "invalid_body");
+        assert_eq!(code(b" \n[50.0, 10.0, 100.0]"), "invalid_body");
+        // The plain hub's live parsers (with the optional cutoff) refuse arrays too.
+        assert_eq!(
+            parse_area(br#"[50,10,100]"#).unwrap_err().code,
+            "invalid_body"
+        );
+        assert_eq!(
+            parse_area(br#"[50,10,100,5]"#).unwrap_err().code,
+            "invalid_body"
+        );
+        assert_eq!(
+            parse_day_cutoff(br#"[5]"#).unwrap_err().code,
+            "invalid_body"
+        );
+        assert!(parse_area(br#"{"lat":50,"lon":10,"radius_m":100,"before_ms":5}"#).is_ok());
+        assert_eq!(parse_day_cutoff(br#"{"before_ms":5}"#).unwrap(), Some(5));
         assert_eq!(
             code(br#"{"lat":91,"lon":10,"radius_m":100}"#),
             "invalid_body"

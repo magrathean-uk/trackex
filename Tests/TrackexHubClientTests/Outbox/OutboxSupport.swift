@@ -148,7 +148,7 @@ actor ScriptedHub: HubAPI {
     private var late: [([Point], UploadIdentity)] = []
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
-    private var holdWaiters: [CheckedContinuation<Void, Never>] = []
+    private var holdWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     func script(_ replies: Reply...) {
         self.replies += replies
@@ -171,11 +171,6 @@ actor ScriptedHub: HubAPI {
         holdNext = true
     }
 
-    func waitUntilHeld() async {
-        if held != nil { return }
-        await withCheckedContinuation { holdWaiters.append($0) }
-    }
-
     func release() {
         held?.resume()
         held = nil
@@ -187,8 +182,8 @@ actor ScriptedHub: HubAPI {
             holdNext = false
             await withCheckedContinuation { continuation in
                 held = continuation
-                for waiter in holdWaiters { waiter.resume() }
-                holdWaiters = []
+                for waiter in holdWaiters.values { waiter.resume() }
+                holdWaiters = [:]
             }
         }
         return replies.isEmpty ? .success : replies.removeFirst()
@@ -239,14 +234,25 @@ actor ScriptedHub: HubAPI {
         late = []
     }
 
-    func deleteDay(_ date: LocalDay) async throws -> Int {
-        try await delete(.deleteDay(date)) { $0.day == date }
+    func deleteDay(_ date: LocalDay) async throws -> Int { try await deleteDay(date, before: nil) }
+
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int { try await deleteArea(circle, before: nil) }
+
+    func deleteDay(_ date: LocalDay, before: Date?) async throws -> Int {
+        try await delete(.deleteDay(date), before: before) { $0.day == date }
     }
 
-    func deleteArea(_ circle: ZoneCircle) async throws -> Int {
+    func deleteArea(_ circle: ZoneCircle, before: Date?) async throws -> Int {
         let set = ZoneSet(circles: [circle])
-        return try await delete(.deleteArea(circle)) { set.contains($0) }
+        return try await delete(.deleteArea(circle), before: before) { set.contains($0) }
     }
+
+    /// The `Trackex-Store-Mark` a delete reply carries; nil is a hub that sends none. `setStored` puts a database
+    /// back as it was (a restore); `cutoffs` holds the `before_ms` of every delete received, nil when it had none.
+    private var storeMark: HubStoreMark?
+    private(set) var cutoffs: [Date?] = []
+    func setStoreMark(_ mark: HubStoreMark?) { storeMark = mark }
+    func setStored(_ points: [Point]) { stored = Dictionary(uniqueKeysWithValues: points.map { (HubKey($0), $0) }) }
 
     /// The hub's rule (DEC-060): a named key stored by this run is removed and tombstoned, one not stored is
     /// tombstoned, one stored by another run or without a run is kept.
@@ -282,24 +288,34 @@ actor ScriptedHub: HubAPI {
         return DeleteKeysReply(deleted: deleted, kept: kept)
     }
 
-    private func delete(_ call: Call, matching: (Point) -> Bool) async throws -> Int {
-        let reply = await receive(call)
-        if case .fail(let error) = reply { throw error }
-        if case .managed(let current) = recoveryStatus {
-            guard let binding = HubRecoveryMutation.current, binding.position.identity == current.identity,
-                  binding.position.generation == current.generation, binding.position.revision <= current.revision else {
-                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
-            }
-            deletionBindings.append(binding)
+    /// A managed hub refuses a deletion bound to a position it has moved past, and keeps the binding it accepted.
+    private func recordDeletionBinding() throws {
+        guard case .managed(let current) = recoveryStatus else { return }
+        guard let binding = HubRecoveryMutation.current, binding.position.identity == current.identity,
+              binding.position.generation == current.generation, binding.position.revision <= current.revision else {
+            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "changed")
         }
+        deletionBindings.append(binding)
+    }
+
+    private func delete(_ call: Call, before: Date? = nil, matching: (Point) -> Bool) async throws -> Int {
+        let reply = await receive(call)
+        cutoffs.append(before)
+        if case .fail(let error) = reply { throw error }
+        try recordDeletionBinding()
         deletionOwnOperations.append(ManagedDeleteOperations.current)
         let binding = HubRecoveryMutation.current
         let keys = stored.filter { key, point in
-            guard matching(point) else { return false }
+            guard matching(point), before.map({ point.timestamp < $0 }) ?? true else { return false }
             guard let binding, let later = laterInputs[key], later.revision > binding.position.revision else { return true }
             return ManagedDeleteOperations.current.contains(later.operationID)
         }.map(\.key)
         for key in keys { stored[key] = nil }
+        if let storeMark {
+            // A delete raises the count, as on the hub.
+            self.storeMark = HubStoreMark(instance: storeMark.instance, deletions: storeMark.deletions + 1)
+            HubStoreMarks.current?.record(self.storeMark!)
+        }
         if let binding = HubRecoveryMutation.current {
             guard case .managed(let head) = recoveryStatus else { throw HubError.malformedReply }
             try recordRecoveryDelete(binding, revision: head.revision + 1,
@@ -339,6 +355,27 @@ actor ScriptedHub: HubAPI {
     }
     func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<TracksPage> { throw HubError.notPaired }
+}
+
+extension ScriptedHub {
+    /// Waits for a request to reach the hold. Bounded: a request that never arrives fails the test and the
+    /// waiter is released instead of hanging it.
+    func waitUntilHeld(timeout: Duration = .seconds(10)) async {
+        if held != nil { return }
+        let id = UUID()
+        let timer = Task { [weak self] in
+            try await Task.sleep(for: timeout)
+            await self?.expireWaiter(id)
+        }
+        await withCheckedContinuation { holdWaiters[id] = $0 }
+        timer.cancel()
+    }
+
+    private func expireWaiter(_ id: UUID) {
+        guard let waiter = holdWaiters.removeValue(forKey: id) else { return }
+        Issue.record("No request reached the hold within the time limit")
+        waiter.resume()
+    }
 }
 
 final class OutboxClock: Sendable {
@@ -394,7 +431,7 @@ struct OutboxRig {
         store: PhoneStore? = nil, hub: ScriptedHub = ScriptedHub(), clock: OutboxClock = OutboxClock(),
         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil, diagnostics: (any DiagnosticsLog)? = nil,
         paused: @escaping @Sendable () -> Bool = { false },
-        deadlines: RetryRecorder = RetryRecorder()
+        deadlines: RetryRecorder = RetryRecorder(), sleep: (@Sendable (TimeInterval) async throws -> Void)? = nil
     ) throws {
         let store = try store ?? PhoneStore.inMemory(clock: clock.function)
         let retries = RetryRecorder()
@@ -404,7 +441,7 @@ struct OutboxRig {
         self.retries = retries
         outbox = StoreOutbox(
             store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: clock.function, sleep: retries.sleep, fault: fault, diagnostics: diagnostics,
+            now: clock.function, sleep: sleep ?? retries.sleep, fault: fault, diagnostics: diagnostics,
             deadlineSleep: deadlines.sleep, paused: paused)
     }
 

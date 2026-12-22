@@ -57,12 +57,8 @@ It needs macOS, a running docker daemon (colima) and a committed tree (`--allow-
 
 `hub/pyproject.toml` makes the hub a PyPI package (maturin, `bindings = "bin"`, the way ruff and uv ship): each wheel carries only the `trackex-hub` binary, `LICENSE`, `NOTICE` and the third-party notices, so `pipx install trackex-hub` needs no Rust. The version comes from `Cargo.toml`. maturin and zig come from PyPI through `uvx` at the versions pinned in `pyproject.toml` and `build-wheels.sh`; never run maturin in `hub/` itself, the script stages the package first.
 
-Nothing uploads automatically. After a release, upload its PyPI files by hand with a PyPI API token scoped to the `trackex-hub` project (create the project with the first upload):
+A push to `main` that increases the stable `hub/Cargo.toml` version triggers [Publish Trackex Hub](../.github/workflows/publish-hub.yml). Update the corresponding crate entry in `Cargo.lock` together with the manifest. Keep the iOS version in `Config/Version.xcconfig` aligned for coordinated releases. Regenerate third-party notices when dependencies change.
 
-```sh
-UV_PUBLISH_TOKEN=<pypi token> uv publish $CLEAN_DEV_BUILDS/trackex/hub-release/<version>/trackex_hub-<version>*
-```
+The macOS job builds and checks the three wheels and source distribution. The separate Linux job publishes that artifact using a token restricted to `trackex-hub` in the main-only `pypi` environment. Only the publish step receives the token. If the parent token is revoked, replace the restricted environment secret before the next release. The local release scripts still only prepare files.
 
-The glob takes the three wheels and the sdist and nothing else in the release. A version cannot be uploaded twice; bump `Cargo.toml` for a fix. To rehearse, upload to TestPyPI first with `--publish-url https://test.pypi.org/legacy/` and a TestPyPI token, then `pipx install --index-url https://test.pypi.org/simple/ trackex-hub`.
-
-Bump `version` in `Cargo.toml` before a release; the app, the packages and the file names take it from there. Regenerate the third-party notices first when `Cargo.lock` changed (`scripts/generate-third-party-legal.py --write`).
+An unchanged or fully published version is skipped. A downgrade or incomplete release stops the workflow. If publication fails before any upload, rerun the failed job. For a partial upload, compare PyPI hashes against the build summary and recover only missing files from the original artifact with `uv publish`. Never replace an existing file or use a fresh build to complete a partial release.

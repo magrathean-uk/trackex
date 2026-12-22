@@ -96,6 +96,13 @@ struct MapSpeedLegendTests {
         #expect((0..<4).map(SpeedBandScale.edgeLocation) == [0.2, 0.4, 0.6, 0.8])
     }
 
+    @Test("The key's widths are the shipped ones, and the expanded key is wider than the collapsed one")
+    func widths() {
+        #expect(MapSpeedLegend.collapsedWidthAtLarge == 174)
+        #expect(MapSpeedLegend.expandedWidthAtLarge == 292)
+        #expect(MapSpeedLegend.collapsedWidthAtLarge < MapSpeedLegend.expandedWidthAtLarge)
+    }
+
     @Test("Each band row reads its typical range in the system unit")
     func ranges() {
         let metric = Locale(identifier: "de_DE")
@@ -103,7 +110,7 @@ struct MapSpeedLegendTests {
             == ["Under 7 km/h", "7 to <15 km/h", "15 to <35 km/h", "35 to <90 km/h", "90+ km/h"])
         let uk = Locale(identifier: "en_GB")
         #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, locale: uk) }
-            == ["Under 4 mph", "4 to <9 mph", "9 to <22 mph", "22 to <56 mph", "56+ mph"])
+            == ["Under 4.3 mph", "4.3 to <9.3 mph", "9.3 to <21.7 mph", "21.7 to <55.9 mph", "55.9+ mph"])
         #expect(SpeedBand.allCases.map(\.name) == ["Walk", "Run", "Cycle", "Drive", "Fast"])
     }
 
@@ -114,7 +121,7 @@ struct MapSpeedLegendTests {
         #expect(MapSpeedLegend.spokenTitle(locale: Locale(identifier: "en_GB")) == "Route speed, miles per hour")
         #expect(MapSpeedLegend.spokenScale(locale: metric) == "Typical speeds: Walk under 7, Run 7 to under 15, "
             + "Cycle 15 to under 35, Drive 35 to under 90, Fast 90 and over. Amber: no speed recorded.")
-        #expect(SpeedBandRows.rowSpoken(.fast, locale: Locale(identifier: "en_US")) == "Fast, 56 miles per hour and over")
+        #expect(SpeedBandRows.rowSpoken(.fast, locale: Locale(identifier: "en_US")) == "Fast, 55.9 miles per hour and over")
         #expect(SpeedBandRows.rowSpoken(.run, locale: metric) == "Run, 7 to under 15 kilometres per hour")
     }
 

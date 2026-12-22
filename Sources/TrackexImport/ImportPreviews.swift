@@ -163,7 +163,11 @@ public final class ImportPreviews {
 
     /// Stops reading files and drops their previews; true when shown previews were dropped.
     public func cancelFiles() -> Bool {
-        fileTask?.cancel()
+        if let fileTask {
+            fileTask.cancel()
+            // The file in hand is read and parsed to its end first, which can take a while: say Cancel was heard.
+            fileChecking = "Stopping"
+        }
         defer { files = [] }
         return !files.isEmpty
     }

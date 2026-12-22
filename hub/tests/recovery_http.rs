@@ -1217,3 +1217,92 @@ async fn an_authorised_delete_refuses_another_devices_operation() {
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
 }
+
+/// Issue 272 (from 255): a database, journal and authority all restored to the same earlier
+/// checkpoint agree with each other, but the surviving replay record store proves later committed
+/// history. Serving holds, through a warm proof cache and a cold one, and serves again once the
+/// current files are put back.
+#[tokio::test]
+async fn serving_holds_a_checkpoint_older_than_the_retained_replay_store() {
+    let fixture = fixture("older-checkpoint");
+    let (hub, gate) = app_with_gate(&fixture);
+    let (bearer, identity, generation) = pair(&hub, &fixture.old_invitation).await;
+    let auth = aware_headers(&bearer, &identity, &generation);
+    assert_eq!(
+        ingest(
+            &hub,
+            &auth,
+            "older-input-1",
+            &overland("phone-a", "2026-06-14T11:00:00Z", -0.12)
+        )
+        .await,
+        1
+    );
+    let journal_file = fixture.recovery.journal.join("journal.json");
+    let authority_file = fixture.recovery.authority.join("authority.json");
+    let files = [
+        (fixture.database.clone(), "database"),
+        (journal_file, "journal"),
+        (authority_file, "authority"),
+    ];
+    let save = |tag: &str| {
+        checkpoint(&fixture.database);
+        for (path, name) in &files {
+            std::fs::copy(path, fixture.dir.join(format!("{tag}-{name}"))).unwrap();
+        }
+    };
+    let put_back = |tag: &str| {
+        drop_sidecars(&fixture.database);
+        for (path, name) in &files {
+            std::fs::copy(fixture.dir.join(format!("{tag}-{name}")), path).unwrap();
+        }
+    };
+    save("checkpoint");
+    // The proof at the checkpoint is admitted and cached.
+    let (status, _, body) = send(&hub, "GET", "/v1/history/status", auth.clone(), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    assert_eq!(
+        ingest(
+            &hub,
+            &auth,
+            "older-input-2",
+            &overland("phone-a", "2026-06-14T12:00:00Z", -0.11)
+        )
+        .await,
+        2
+    );
+    save("current");
+
+    // Everything but the replay record store goes back to the checkpoint.
+    put_back("checkpoint");
+    for _ in 0..2 {
+        let (status, _, body) = send(&hub, "GET", "/v1/history/status", auth.clone(), "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    }
+    let cold = app(&fixture);
+    let (status, _, body) = send(&cold, "GET", "/v1/history/status", auth.clone(), "").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    drop(cold);
+
+    // Control: with the replay store out of the way the same checkpoint is internally
+    // consistent and serves, so the hold above came from the retained store.
+    let records = fixture.recovery.deltas.join("records");
+    let parked = fixture.dir.join("records-parked");
+    std::fs::rename(&records, &parked).unwrap();
+    let (status, _, body) = send(&hub, "GET", "/v1/history/status", auth.clone(), "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    std::fs::rename(&parked, &records).unwrap();
+    let (status, _, _) = send(&hub, "GET", "/v1/history/status", auth.clone(), "").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The current files back in place: served again, so the hold was the rollback and not a
+    // stuck cache.
+    put_back("current");
+    let (status, _, body) = send(&hub, "GET", "/v1/history/status", auth, "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["revision"], 2);
+    let _ = gate;
+    drop(hub);
+    std::fs::remove_dir_all(&fixture.dir).unwrap();
+}

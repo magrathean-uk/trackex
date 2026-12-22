@@ -1,0 +1,53 @@
+#if os(iOS) || os(macOS)
+import MapKit
+import TrackexCore
+
+extension MapOverlayDriver {
+    /// Whether a clip circle reaches into `box` (its centre's nearest point is inside the radius), in map points.
+    static func zoneReaches(_ box: MKMapRect, masks: [SegmentMask]) -> Bool {
+        masks.contains { mask in
+            let nearestX = min(max(mask.x, box.minX), box.maxX), nearestY = min(max(mask.y, box.minY), box.maxY)
+            return hypot(mask.x - nearestX, mask.y - nearestY) < mask.radius
+        }
+    }
+
+    /// The box around the visible parts of the tile segments in memory under `box`, or nil when they are not all
+    /// there: a summary box that a zone only partly covers would frame the hidden part too, and the drawn segments
+    /// are what the camera should frame (#296). Only segments outside every clip circle count, cut where they enter
+    /// one; a stand-in ancestor counts inside its footprint only. Bounded by `segmentLimit` looked at.
+    static func visibleTileBounds(
+        in box: MKMapRect, clipCircles: [ZoneCircle], tiles cache: (RouteTileKey) -> RouteTile?,
+        segmentLimit: Int = 400_000
+    ) -> MKMapRect? {
+        let wanted = RouteTileGeometry.coveringKeys(in: box, zoom: 10)
+        guard !wanted.isEmpty, wanted.allSatisfy({ cache($0) != nil }) else { return nil }
+        let masks = DayRouteFraming.masks(for: clipCircles)
+        var bounds = MKMapRect.null
+        var looked = 0
+        for item in RouteTileHitTest.plan(wanted, from: cache) where item.tile.segmentCount > 0 {
+            let tile = item.tile
+            let span = RouteTileGeometry.tileSpan(zoom: tile.key.z)
+            let perPixel = span / RouteTileGeometry.tilePixels
+            let tileX = Double(tile.key.x) * span, tileY = Double(tile.key.y) * span
+            let areas = item.clips?.map(RouteTileGeometry.mapRect)
+            for index in 0..<tile.segmentCount {
+                looked += 1
+                if looked > segmentLimit { return bounds.isNull ? nil : bounds }
+                let s = tile.segment(index)
+                let a = (x: tileX + Double(s.x1) * perPixel, y: tileY + Double(s.y1) * perPixel)
+                let b = (x: tileX + Double(s.x2) * perPixel, y: tileY + Double(s.y2) * perPixel)
+                if let areas {
+                    let reach = MKMapRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+                    guard areas.contains(where: { $0.intersects(reach) || $0.contains(MKMapPoint(x: a.x, y: a.y)) }) else { continue }
+                }
+                for (start, end) in SegmentMask.outside(from: a, to: b, masks: masks) {
+                    for t in [start, end] {
+                        bounds = bounds.union(MKMapRect(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, width: 0, height: 0))
+                    }
+                }
+            }
+        }
+        return bounds.isNull ? nil : bounds
+    }
+}
+#endif

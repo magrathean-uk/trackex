@@ -104,6 +104,18 @@ enum ConnectionCheckState: Equatable, Sendable {
     case failed(ConnectionFailure)
 }
 
+extension ConnectionTest.Phase {
+    /// The shared lifecycle word the page headings use (`ConnectionHeading`).
+    var run: CheckRunPhase {
+        switch self {
+        case .idle: .idle
+        case .running: .running
+        case .passed: .passed
+        case .failed: .failed
+        }
+    }
+}
+
 /// Whether iOS has refused this app Local Network access. A seam: the real probe is `LocalNetworkProbe`.
 typealias LocalNetworkDenial = @Sendable () async -> Bool
 
@@ -213,7 +225,11 @@ final class ConnectionTest {
             if index + 1 < states.count { states[index + 1] = .running }
             if index + 1 < states.count || failure != nil {
                 try? await sleep(pace)
-                guard mine == generation, !Task.isCancelled else { return }
+                guard mine == generation, !Task.isCancelled else {
+                    // Stopped mid-reveal: no check keeps a result the stopped run was still showing (#162).
+                    if mine == generation { states = Array(repeating: .pending, count: states.count) }
+                    return
+                }
             }
         }
         if let failure { states[failure.check.rawValue] = .failed(failure) }

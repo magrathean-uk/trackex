@@ -18,14 +18,25 @@ public struct GlowMapView: UIViewRepresentable {
     let spokenState: String?
     /// The model's `framingRequest`, read here so SwiftUI updates the view when "Show My Routes" is tapped.
     let framingRequest: Int
+    /// What the map's controls, notices and attribution cover at each edge, measured by the host view (#298);
+    /// nil keeps the fixed padding. Read when a fit happens (the first one, "Show My Routes"): a change alone
+    /// never moves the camera, so expanding the key does not undo a deliberate pan.
+    var occupiedInsets: MapFitInsets?
+    /// The host measures its controls: the first fit waits for `occupiedInsets` instead of using the fixed padding.
+    var awaitsInsets: Bool
 
     /// Finger-sized hit radius, in points.
     static let tapTolerancePoints = CGFloat(RouteTileHitTest.tolerancePoints)
 
-    public init(model: MapModel, renderer: any GlowRendering, spokenState: String? = nil) {
+    public init(
+        model: MapModel, renderer: any GlowRendering, spokenState: String? = nil, occupiedInsets: MapFitInsets? = nil,
+        awaitsInsets: Bool = false
+    ) {
+        self.awaitsInsets = awaitsInsets
         self.model = model
         self.renderer = renderer
         self.spokenState = spokenState
+        self.occupiedInsets = occupiedInsets
         revision = model.contentRevision
         framingRequest = model.framingRequest
     }
@@ -39,12 +50,16 @@ public struct GlowMapView: UIViewRepresentable {
         Self.applyMapDefaults(to: mapView)
         mapView.accessibilityIdentifier = "map.view"
         context.coordinator.attach(to: mapView)
+        context.coordinator.installCompass(on: mapView)
         return mapView
     }
 
     public func updateUIView(_ mapView: MKMapView, context: Context) {
         context.coordinator.model = model
         context.coordinator.spokenState = spokenState
+        context.coordinator.occupiedInsets = occupiedInsets
+        context.coordinator.awaitsInsets = awaitsInsets
+        context.coordinator.placeCompass(on: mapView)
         context.coordinator.updateAccessibilityValue(on: mapView)
         context.coordinator.refresh(mapView)
         context.coordinator.frameRoutesIfAsked(framingRequest, on: mapView)
@@ -92,8 +107,45 @@ public struct GlowMapView: UIViewRepresentable {
             false
             #endif
         }()
-        /// Space the map's own controls cover, so a fitted route is not hidden under them.
-        private static let fitPadding = UIEdgeInsets(top: 120, left: 32, bottom: 160, right: 32)
+        /// What the controls cover, as last measured (`GlowMapView.occupiedInsets`).
+        var occupiedInsets: MapFitInsets?
+        var awaitsInsets = false
+        /// The system compass button and the constraint that keeps it under the notices.
+        private var compassBelowNotices: NSLayoutConstraint?
+
+        /// A native `MKCompassButton`, shown only while the map is rotated (`.adaptive`): the way back to north,
+        /// since the map can be rotated by two fingers and the built-in compass is off.
+        func installCompass(on mapView: MKMapView) {
+            let compass = MKCompassButton(mapView: mapView)
+            compass.compassVisibility = .adaptive
+            compass.translatesAutoresizingMaskIntoConstraints = false
+            mapView.addSubview(compass)
+            let belowNotices = compass.topAnchor.constraint(greaterThanOrEqualTo: mapView.topAnchor, constant: 0)
+            compassBelowNotices = belowNotices
+            NSLayoutConstraint.activate([
+                compass.topAnchor.constraint(greaterThanOrEqualTo: mapView.safeAreaLayoutGuide.topAnchor, constant: 8),
+                belowNotices,
+                compass.trailingAnchor.constraint(equalTo: mapView.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+            ])
+        }
+
+        /// Keeps the compass below whatever the host measured at the top edge.
+        func placeCompass(on mapView: MKMapView) {
+            let constant = CGFloat(occupiedInsets?.top ?? 0) + 8
+            guard let constraint = compassBelowNotices, constraint.constant != constant else { return }
+            constraint.constant = constant
+        }
+
+        /// Space the map's own controls cover, so a fitted route is not hidden under them: the measured edges and
+        /// the safe area through `MapFitLayout`, or the old fixed padding until something is measured.
+        private func fitPadding(for mapView: MKMapView) -> UIEdgeInsets {
+            let safe = mapView.safeAreaInsets
+            let padding = MapFitLayout.padding(
+                size: (Double(mapView.bounds.width), Double(mapView.bounds.height)),
+                safeArea: MapFitInsets(top: safe.top, leading: safe.left, bottom: safe.bottom, trailing: safe.right),
+                occupied: occupiedInsets)
+            return UIEdgeInsets(top: padding.top, left: padding.leading, bottom: padding.bottom, right: padding.trailing)
+        }
 
         init(model: MapModel, renderer: any GlowRendering) {
             self.model = model
@@ -116,6 +168,7 @@ public struct GlowMapView: UIViewRepresentable {
                 guard let self, let mapView else { return }
                 self.updateRoutesInView(mapView)
             }
+            driver.tileRenderer?.onTileCoverage = { [weak self] missing in self?.model.noteTileCoverage(missing: missing) }
             MapVeilOverlay.install(on: mapView)  // under the routes: added first at the same level
             if driver.tileRenderer != nil { mapView.addOverlay(driver.tileOverlay, level: .aboveRoads) }
             mapView.addOverlay(driver.glowOverlay, level: .aboveRoads)
@@ -173,7 +226,9 @@ public struct GlowMapView: UIViewRepresentable {
 
         /// The first time there are routes and the view has a size, shows all of them.
         private func fitRoutesOnce(on mapView: MKMapView) {
-            guard !didFitRoutes, !routeBounds.isNull, mapView.bounds.width > 0 else { return }
+            guard MapFitLayout.initialFitReady(
+                alreadyFitted: didFitRoutes, hasBounds: !routeBounds.isNull, width: Double(mapView.bounds.width),
+                awaitsInsets: awaitsInsets, hasInsets: occupiedInsets != nil) else { return }
             didFitRoutes = true
             fit(routeBounds, on: mapView, animated: false)
         }
@@ -184,7 +239,7 @@ public struct GlowMapView: UIViewRepresentable {
             let width = max(rect.width, minimum)
             let height = max(rect.height, minimum)
             let padded = MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)
-            mapView.setVisibleMapRect(padded, edgePadding: Self.fitPadding, animated: animated)
+            mapView.setVisibleMapRect(padded, edgePadding: fitPadding(for: mapView), animated: animated)
         }
 
         /// Metres of ground per screen point at the centre of the view.

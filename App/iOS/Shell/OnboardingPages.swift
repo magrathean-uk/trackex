@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-// Pages 1 to 3 of first run (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html). The
+// Pages 1 to 3 of first run (Welcome, Privacy, Tracking) (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html). The
 // type names and initialisers are fixed by B6.0: OnboardingView calls them. The words are in OnboardingCopy.
 
 /// Page 1. "Get Started" is the primary action; "Try with Sample Data" the secondary, which runs `onTrySample`
@@ -40,6 +40,7 @@ struct WelcomePage: View {
                         .accessibilityIdentifier("onboarding.sampleRefused")
                 }
             })
+            .keepingHero()
     }
 
     /// A second tap while the first is still asking is ignored, so it never shows a refusal of its own.
@@ -51,7 +52,7 @@ struct WelcomePage: View {
     }
 }
 
-/// Page 2: Location, While Using then Always, with Precise Location. "Continue Anyway" is always the secondary
+/// Page 3: Location, While Using then Always, with Precise Location. "Continue Anyway" is always the secondary
 /// action, so the owner is never forced to grant Always (guideline 5.1.1). Motion is never asked.
 struct TrackingPage: View {
     let model: AppModel
@@ -59,6 +60,8 @@ struct TrackingPage: View {
     /// What is missing after the answer (see `LocationNote`); nil until Location has been answered short of
     /// Always with Precise Location.
     @State private var blockedMessage: String?
+    /// Back from Settings and still short of Always with Precise Location: the page says nothing has changed.
+    @State private var unchangedAfterSettings = false
     @Environment(\.scenePhase) private var scenePhase
 
     init(model: AppModel, onContinue: @escaping @MainActor () async -> Void) {
@@ -70,7 +73,7 @@ struct TrackingPage: View {
         OnboardingPage(
             symbol: blockedMessage == nil ? "location.fill" : "location",
             title: blockedMessage == nil ? OnboardingCopy.Tracking.title : OnboardingCopy.Tracking.blockedTitle,
-            message: blockedMessage ?? OnboardingCopy.Tracking.message,
+            message: shownMessage,
             primary: primary,
             secondary: OnboardingAction(OnboardingCopy.Tracking.secondary, perform: onContinue)) {
                 if blockedMessage == nil {
@@ -79,13 +82,25 @@ struct TrackingPage: View {
                             OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
                         }
                     }
+                } else {
+                    // Next to the missing permission: carrying on is allowed, and tracking stays off.
+                    Text(OnboardingCopy.Tracking.deferNote)
+                        .font(MagraType.footnote)
+                        .foregroundStyle(MagraColor.text2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("onboarding.tracking.deferNote")
                 }
             }
             .onChange(of: scenePhase) { _, phase in
                 // Back from iOS Settings: go on by itself once Location is Always and precise.
                 guard phase == .active, blockedMessage != nil else { return }
-                Task { await recheckLocation() }
+                Task { await recheckLocation(returningFromSettings: true) }
             }
+    }
+
+    private var shownMessage: String? {
+        guard let blockedMessage else { return OnboardingCopy.Tracking.message }
+        return unchangedAfterSettings ? "\(OnboardingCopy.Tracking.unchanged) \(blockedMessage)" : blockedMessage
     }
 
     private var primary: OnboardingAction {
@@ -107,13 +122,16 @@ struct TrackingPage: View {
     /// Reads the live setting (the accuracy too, so a Precise Location switched off in Settings is seen), then
     /// goes on when Location is Always and precise, or names what is missing. Nothing is read before an await
     /// and used after it.
-    private func recheckLocation(_ setting: LocationSetting? = nil) async {
+    private func recheckLocation(_ setting: LocationSetting? = nil, returningFromSettings: Bool = false) async {
         switch LocationRecheck.outcome(for: setting ?? PermissionRequester.currentLocationSetting()) {
         case let .blocked(message):
+            unchangedAfterSettings = returningFromSettings && blockedMessage == message
             blockedMessage = message
         case .ask:
+            unchangedAfterSettings = false
             blockedMessage = nil
         case .proceed:
+            unchangedAfterSettings = false
             blockedMessage = nil
             model.startTrackingIfAllowed()
             await onContinue()
@@ -121,7 +139,7 @@ struct TrackingPage: View {
     }
 }
 
-/// Page 3.
+/// Page 2, before Location is asked.
 struct PrivacyPage: View {
     let onContinue: @MainActor () async -> Void
 
@@ -138,6 +156,9 @@ struct PrivacyPage: View {
                         OnboardingFactRow(symbol: fact.symbol, title: fact.title, detail: fact.detail)
                     }
                 }
+                // The full notice, readable before pairing and before Location is asked.
+                Link(OnboardingCopy.Privacy.privacyNotice, destination: TrackexLegal.privacyURL)
+                    .accessibilityIdentifier("onboarding.privacyNotice")
             }
     }
 }
@@ -178,18 +199,18 @@ enum LocationNote {
 
 // MARK: Pieces
 
-/// A plain raised card with one line of text (Welcome's sample-data refusal).
+/// One line of text in the system's group box (Welcome's sample-data refusal).
 private struct OnboardingNoteCard: View {
     let text: String
 
     var body: some View {
-        Text(text)
-            .font(MagraType.label)
-            .foregroundStyle(MagraColor.text)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(MagraSpace.m)
-            .background(MagraColor.card, in: RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
+        GroupBox {
+            Text(text)
+                .font(MagraType.label)
+                .foregroundStyle(MagraColor.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

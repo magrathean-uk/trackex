@@ -583,7 +583,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// the computer does not hold) the detected private address of this computer. Without one it
 /// refuses and says what to pass.
 pub fn setup_bind(host: &str, port: u16, sys: &dyn System) -> Result<SocketAddr, CliError> {
-    let ip = if host.eq_ignore_ascii_case("localhost") {
+    // Config loading drops the final dot of a fully qualified name, so `localhost.` is `localhost`.
+    let name = host.strip_suffix('.').unwrap_or(host);
+    let ip = if name.eq_ignore_ascii_case("localhost") {
         Some(IpAddr::V4(Ipv4Addr::LOCALHOST))
     } else {
         host.parse::<IpAddr>().ok().map(|ip| ip.to_canonical())

@@ -23,6 +23,10 @@ pub const IDLE_LIFETIME_MS: i64 = 30 * DAY_MS;
 pub const MAX_LIFETIME_MS: i64 = 180 * DAY_MS;
 /// How long the bearer replaced by a rotation stays valid.
 pub const GRACE_MS: i64 = DAY_MS;
+/// A use moves a bearer's stored expiry only when that gains at least this much (or reaches the
+/// pairing maximum), so a burst of cached reads is not a burst of synchronous writes. A bearer
+/// can therefore lapse up to this much before [`IDLE_LIFETIME_MS`] after its last use.
+pub const SLIDE_STEP_MS: i64 = 3_600_000;
 
 /// A device to create when its invitation is redeemed.
 #[derive(Debug, Clone)]
@@ -146,7 +150,8 @@ fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
 }
 
 /// Checks the bearer hashing to `hash` at the time `now` gives once this runs. A valid current
-/// bearer's expiry slides forward (never past the pairing's maximum). `None` means unknown,
+/// bearer's expiry slides forward (never past the pairing's maximum), in steps of at least
+/// [`SLIDE_STEP_MS`]. `None` means unknown,
 /// expired or revoked.
 pub fn authenticate(
     conn: &Connection,
@@ -162,7 +167,9 @@ pub fn authenticate(
     };
     if matches!(kind, BearerKind::Current { .. }) {
         let slid = slid_expiry(&row, now_ms);
-        if slid > row.expires_ms {
+        if slid >= row.expires_ms.saturating_add(SLIDE_STEP_MS)
+            || (slid == row.max_expires_ms && slid > row.expires_ms)
+        {
             conn.execute(
                 "UPDATE devices SET expires_ms = ?2
                  WHERE device_id = ?1 AND expires_ms < ?2 AND revoked_ms IS NULL",
@@ -298,6 +305,26 @@ pub fn revoke_device(conn: &Connection, device_id: &str, now_ms: i64) -> Result<
     let changed = conn.execute(
         "UPDATE devices SET revoked_ms = ?2 WHERE device_id = ?1 AND revoked_ms IS NULL",
         params![device_id, now_ms],
+    )?;
+    Ok(changed == 1)
+}
+
+/// Revokes `device_id` only while `hash` is still a valid bearer of it at `now_ms`: the current
+/// bearer, or the replaced one inside its grace window. The check and the revocation are one
+/// statement, so a rotation or revocation that landed after the request was authenticated is
+/// seen. Returns false when the bearer no longer holds.
+pub fn revoke_bearer(
+    conn: &Connection,
+    device_id: &str,
+    hash: &[u8],
+    now_ms: i64,
+) -> Result<bool, StoreError> {
+    let changed = conn.execute(
+        "UPDATE devices SET revoked_ms = ?2
+         WHERE device_id = ?1 AND revoked_ms IS NULL AND ?2 < max_expires_ms
+           AND ((bearer_hash = ?3 AND ?2 < expires_ms)
+                OR (previous_bearer_hash = ?3 AND ?2 < previous_valid_until_ms))",
+        params![device_id, now_ms, hash],
     )?;
     Ok(changed == 1)
 }

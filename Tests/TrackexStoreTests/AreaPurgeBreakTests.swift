@@ -8,26 +8,6 @@ import TrackexCore
 /// Area purges keep the route discontinuity they made, on the phone and for what it sends the hub
 /// (#19 to #21, #26 to #28, #84). Synthetic points only.
 @Suite struct AreaPurgeBreakTests {
-    @Test func purgePlanningSkipsUnrelatedUnbatchedRows() async throws {
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("fixtures/history/valid/overland-batch--zone-day.json")
-        let samples = try OverlandCodec.decodePoints(Data(contentsOf: fixture)).filter { $0.source == .phone }
-        let sample = try #require(samples.first)
-        let centre = try #require(samples.dropFirst().first)
-        let circle = ZoneCircle(centre: centre.coordinate, radiusMetres: 20)
-        let store = try PhoneStore.inMemory()
-        let emptyWork = try await purgePlanningSteps(store, circle: circle)
-        let points = (0..<512).map { index in
-            var point = sample
-            point.timestamp = sample.timestamp.addingTimeInterval(Double(index))
-            return point
-        }
-        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
-        try #require(receipt.stored == points.count)
-        let backlogWork = try await purgePlanningSteps(store, circle: circle)
-        #expect(backlogWork <= emptyWork + 2)
-    }
-
     /// A point `metresEast` east of `makePoint`'s track.
     private func east(_ point: Point, _ metresEast: Double) -> Point {
         var p = point
@@ -290,7 +270,49 @@ import TrackexCore
     }
 }
 
-private func purgePlanningSteps(_ store: PhoneStore, circle: ZoneCircle) async throws -> Int {
+// Keep database work bounded as the upload queue grows.
+extension AreaPurgeBreakTests {
+    @Test func purgePlanningSkipsUnrelatedUnbatchedRows() async throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("fixtures/history/valid/overland-batch--zone-day.json")
+        let samples = try OverlandCodec.decodePoints(Data(contentsOf: fixture)).filter { $0.source == .phone }
+        let sample = try #require(samples.first)
+        let centre = try #require(samples.dropFirst().first)
+        let circle = ZoneCircle(centre: centre.coordinate, radiusMetres: 20)
+        let store = try PhoneStore.inMemory()
+        let emptyWork = try await purgePlanningSteps(store, circle: circle)
+        let points = (0..<512).map { index in
+            var point = sample
+            point.timestamp = sample.timestamp.addingTimeInterval(Double(index))
+            return point
+        }
+        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        try #require(receipt.stored == points.count)
+        let backlogWork = try await purgePlanningSteps(store, circle: circle)
+        #expect(backlogWork <= emptyWork + 2)
+    }
+
+    @Test func aLongHeldSuffixCostsLinearDatabaseWork() async throws {
+        let area = circle(around: 150)
+        func work(_ count: Int) async throws -> Int {
+            let store = try PhoneStore.inMemory()
+            let endpoint = makePoint(600, metresNorth: 300)
+            _ = try await store.pointSink.commit([endpoint], origin: .phone, endOfStream: true)
+            let batch = try #require(try await store.formBatch())
+            try await store.markInFlight(batch.id)
+            try await store.acknowledgeBatch(batch.id)
+            let points = (0..<count).map { makePoint(Double($0)) }
+            _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+            _ = try #require(try await store.formBatch())
+            return try await purgePlanningSteps(store, circle: area, expectedHolds: count)
+        }
+        let small = try await work(24)
+        let large = try await work(96)
+        #expect(large <= small * 5)
+    }
+}
+
+private func purgePlanningSteps(_ store: PhoneStore, circle: ZoneCircle, expectedHolds: Int = 0) async throws -> Int {
     try await store.writer.read { db in
         var steps = 0
         try withUnsafeMutablePointer(to: &steps) { count in
@@ -301,6 +323,7 @@ private func purgePlanningSteps(_ store: PhoneStore, circle: ZoneCircle) async t
             defer { sqlite3_progress_handler(db.sqliteConnection, 0, nil, nil) }
             var plan = AreaDeleteHolds(circle: circle, removed: [])
             try plan.run(db)
+            #expect(plan.held.count == expectedHolds)
         }
         return steps
     }

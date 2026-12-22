@@ -84,6 +84,30 @@ import TrackexStore
         // The first delete removed the points; the repeat finds none.
         #expect(try await relaunched.coordinator().state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 0))
     }
+
+    /// The hub applies the delete but its reply never reaches the phone: the delete stays pending, goes again once the
+    /// phone is sure the first cannot still land, and is then confirmed with the hub finding nothing left.
+    @Test func aHubDeleteWhoseReplyNeverArrivesIsSentAgainAndStaysPendingUntilThen() async throws {
+        let database = try OutboxDatabase()
+        let hub = ScriptedHub()
+        let ticket: DeletionTicket
+        do {
+            let rig = try OutboxRig(store: database.open(), hub: hub)
+            try await rig.commit(outboxTrack(from: 0, count: 3))
+            await rig.outbox.flush()
+            await hub.script(.applyThenLose)
+            ticket = try await rig.coordinator().delete(.day(outboxDay1))
+            await rig.outbox.flush()
+            #expect(await hub.stored.isEmpty, "the hub applied the delete")
+            #expect(try await rig.coordinator().state(of: ticket.id) == .pending(localDeleted: 3), "no reply, so not confirmed")
+        }
+        let relaunched = try OutboxRig(store: database.open(), hub: hub)
+        #expect(try await relaunched.coordinator().state(of: ticket.id) == .pending(localDeleted: 3))
+        relaunched.clock.advance(PhoneStore.landingWindow)
+        await relaunched.outbox.flush(trigger: .relaunch)
+        #expect(await hub.calls == [.ingest(3), .deleteDay(outboxDay1), .deleteDay(outboxDay1)])
+        #expect(try await relaunched.coordinator().state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 0))
+    }
 }
 
 /// Throws at the chosen point of the second batch, once. For `betweenSendAndReply` the scripted hub

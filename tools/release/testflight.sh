@@ -26,6 +26,7 @@ say() { echo "==> $*" >&2; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
+. "$here/../../scripts/package-resolved-guard.sh"
 
 # conf <KEY>: the value of KEY in Config/Release.env (the file is never sourced).
 conf() {
@@ -153,6 +154,7 @@ cmd_upload() {
   options="$out/ExportOptions.plist"
 
   say "archiving"
+  trackex_guard_package_resolved
   (cd "$ROOT" && xcodegen generate --quiet) || fail "xcodegen generate failed"
   xcodebuild archive \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
@@ -166,7 +168,13 @@ cmd_upload() {
     -allowProvisioningUpdates -quiet \
     DEVELOPMENT_TEAM="$team" CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" \
     || fail "xcodebuild archive failed"
+  trackex_restore_package_resolved
   require_clean_tree
+
+  if [ "${SKIP_DSYM_UPLOAD:-0}" != 1 ]; then
+    say "uploading dSYMs to the crash backend"
+    "$ROOT/scripts/upload-dsyms.sh" trackex "$archive" || fail "dSYM upload failed (SKIP_DSYM_UPLOAD=1 skips it)"
+  fi
 
   app_dir="$archive/Products/Applications/Trackex.app"
   check_bundle "$app_dir" "$bundle" "$build" "$commit"

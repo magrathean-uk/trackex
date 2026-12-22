@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Fail when a Source header names a donor missing from NOTICE, or an MPL file lost its header."""
+"""Fail when a Source header names a donor missing from NOTICE, an MPL file lost its header, a file NOTICE lists
+under a donor carries no Source header, or a file cannot be read."""
 import os
 import re
 import sys
@@ -12,19 +13,51 @@ SOURCE_RE = re.compile(r"^\W*Source:\s*(\S+)")
 DEP5_MARK = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/"
 
 
+# A repository path named in a NOTICE row's use column, e.g. "(hub/src/geo/tiles.rs)".
+LISTED_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]+")
+
+
 def load_notice(root):
+    """The donors with their licences, and the files each row's use column names, as {path: donor}."""
     donors = {}
+    listed = {}
     with open(os.path.join(root, "NOTICE"), encoding="utf-8") as f:
         for line in f:
             parts = [p.strip() for p in line.split("|")]
             if len(parts) >= 2 and parts[0] and parts[0] != "Donor":
                 donors[parts[0]] = parts[1]
-    return donors
+                for path in LISTED_PATH_RE.findall(" ".join(parts[2:])):
+                    listed[path] = parts[0]
+    return donors, listed
+
+
+# Files with these suffixes are text: one that does not decode is an error, not a binary to pass over. Anything
+# else that does not decode (fuzz seeds, images, archives) is binary data and carries no header.
+TEXT_SUFFIXES = {
+    ".swift", ".rs", ".py", ".sh", ".md", ".yml", ".yaml", ".json", ".toml", ".plist", ".txt", ".h", ".c", ".m",
+    ".js", ".ts", ".css", ".html", ".xml", ".strings", ".entitlements", ".xcconfig", ".env", ".cfg", ".lock",
+}
+
+
+def read_head(path):
+    """The first HEADER_LINES lines as text; None for a binary file. Raises on a file that cannot be read, and on
+    a text file (by suffix) that does not decode."""
+    with open(path, "rb") as f:
+        raw = [f.readline() for _ in range(HEADER_LINES)]
+    if any(b"\0" in line for line in raw):
+        return None
+    try:
+        return [line.decode("utf-8") for line in raw]
+    except UnicodeDecodeError:
+        if os.path.splitext(path)[1].lower() in TEXT_SUFFIXES:
+            raise
+        return None
 
 
 def check(root):
     errors = []
-    donors = load_notice(root)
+    donors, listed = load_notice(root)
+    with_header = set()
     here = os.path.join("tools", "provenance")
     for d, dirs, files in os.walk(root):
         rel = os.path.relpath(d, root)
@@ -33,10 +66,13 @@ def check(root):
             if rel == "." and name == "NOTICE":
                 continue
             path = os.path.join(d, name)
+            rp = os.path.relpath(path, root)
             try:
-                with open(path, encoding="utf-8") as f:
-                    head = [next(f, "") for _ in range(HEADER_LINES)]
-            except (UnicodeDecodeError, OSError):
+                head = read_head(path)
+            except (UnicodeDecodeError, OSError) as e:
+                errors.append(f"{rp}: cannot be read for its header ({type(e).__name__}: {e})")
+                continue
+            if head is None:
                 continue
             head_text = "".join(head)
             if head_text.startswith(DEP5_MARK):
@@ -45,12 +81,17 @@ def check(root):
                 m = SOURCE_RE.match(line.strip().lstrip("/#*; "))
                 if m:
                     donor = m.group(1).rstrip(",;:")
-                    rp = os.path.relpath(path, root)
+                    with_header.add(rp)
                     if donor not in donors:
                         errors.append(f"{rp}: donor '{donor}' not in NOTICE")
+                    elif not donors[donor]:
+                        errors.append(f"{rp}: donor '{donor}' has no licence in NOTICE")
                     elif "MPL-2.0" in donors[donor] and MPL_MARK not in head_text:
                         errors.append(f"{rp}: MPL-2.0 header missing")
                     break
+    for rp, donor in sorted(listed.items()):
+        if os.path.isfile(os.path.join(root, rp)) and rp not in with_header and not rp.startswith("NOTICE"):
+            errors.append(f"{rp}: listed under donor '{donor}' in NOTICE but carries no Source header")
     return errors
 
 

@@ -13,13 +13,14 @@ trackex-hub status
 ```
 
 ```text
-{"version":"1.0.2",...,"running":true,...,"devices_active":1}
+{"version":"1.2.0",...,"running":true,...,"devices_active":1}
 ```
 
 | You see | Meaning | Go to |
 | --- | --- | --- |
 | `"running":true` and `"devices_active":1` | The hub is up and a phone is paired | [Nothing uploads](#nothing-uploads) |
-| `"running":false` | Nothing answers on the hub's port | [The hub will not start](#the-hub-will-not-start) |
+| `"running":false` and `"state":"migrating"` | The hub is applying a database upgrade: wait, do not stop it, and read status again | This page, after a minute |
+| `"running":false` and `"state":"stopped"` | Nothing answers on the hub's port | [The hub will not start](#the-hub-will-not-start) |
 | `"devices_active":0` | No phone is paired | [Pairing fails](#pairing-fails) |
 | `"certificate_names_host":false` | The certificate was made for another host. Pairing still works | [away-from-home.md](../hub/away-from-home.md) |
 | An error such as `cannot read config` | The command cannot find the config | Pass `--config <path>` ([cli.md](../hub/cli.md)) |
@@ -40,7 +41,7 @@ Trackex tells you why. Match the message:
 | **The camera is restricted** or **The camera could not start** | Use **Paste Invitation**, or **Choose Photo** with a screenshot of the QR code |
 | **A newer pairing replaced this one.** | You paired twice. Use the newest |
 | **Couldn't save the pairing.** | Try again. If you restart Trackex, make a new invitation |
-| **The hub answered unexpectedly.** | Try again; check `trackex-hub --version` is 1.0.2 or later ([versioning](../releases/versioning.md)) |
+| **The hub answered unexpectedly.** | Try again; check `trackex-hub --version` is 1.2.0 or later and matches the app ([versioning](../releases/versioning.md)) |
 
 The terminal says the QR code is too narrow: widen the window, or run `trackex-hub invite` without `--qr` and paste the line.
 
@@ -102,7 +103,7 @@ Background recording uses battery: continued use of GPS running in the backgroun
 | Symptom | Fix |
 | --- | --- |
 | The Watch screen says **Paused** | The Watch restarted. Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
-| **Not armed** | Choose **Turn On Tracking** |
+| **Tracking off** | Choose **Turn On Tracking** |
 | **Allow location in Settings**, **Choose Always for background tracking**, **Turn on Precise Location** | Fix the location setting on the Watch |
 | **Notifications off** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
 | iPhone: **Not heard from the watch for N hours. It may not be tracking.** | Open Trackex on the Watch. A Watch that is armed and still is quiet on purpose |
@@ -128,7 +129,7 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | A GPX file imports nothing | It may be a duplicate (importing twice adds nothing), inside your zones, or in an area you deleted |
 | **No GPX file could be made for this day** | Nothing could be exported for it (for example, every point is inside a zone). Try another day |
 | A GPX file is refused as too big, or left out of a set | A file can be up to 25 MB and the files you preview together up to 50 MB. Split the file, or choose fewer files at a time |
-| A deleted day is still on the hub | **Pending deletions** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable. If the hub refused, the day says so |
+| A deleted day is still on the hub | **Pending deletions** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If the hub refused, the day says so |
 
 ## The hub will not start
 

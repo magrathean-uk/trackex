@@ -57,6 +57,20 @@ struct HubClientWireTests {
         #expect(try HubWire.errorEnvelope(try data("hub/valid/error--unauthorized.json")).code == "unauthorized")
     }
 
+    /// The schema limits count code points, so 600 letters with combining accents (600 characters, 1200
+    /// code points) are over the 512 and 1024 limits.
+    @Test func lengthLimitsCountCodePointsNotCharacters() throws {
+        let accented = String(repeating: "e\u{301}", count: 600)
+        #expect(accented.count == 600)
+        let longMessage = #"{"error":{"code":"bad_request","message":"\#(accented)"}}"#
+        #expect(throws: HubWireError.self) { _ = try HubWire.errorEnvelope(Data(longMessage.utf8)) }
+        let longCursor = #"{"days":[],"cursor":"\#(accented)"}"#
+        #expect(throws: HubWireError.self) { _ = try HubWire.daysPage(Data(longCursor.utf8)) }
+        let fine = String(repeating: "e\u{301}", count: 200)
+        let okMessage = #"{"error":{"code":"bad_request","message":"\#(fine)"}}"#
+        #expect(try HubWire.errorEnvelope(Data(okMessage.utf8)).message == fine)
+    }
+
     @Test func printedInvitationParses() throws {
         let invitation = try HubInvitation(invitationJSON: try data("hub/valid/invitation--printed.json"))
         #expect(invitation.hubURL.scheme == "https")

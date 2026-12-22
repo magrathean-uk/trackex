@@ -5,7 +5,7 @@ import TrackexCore
 /// Local deletion by day or area (interface 8).
 extension PhoneStore {
     /// In one transaction: removes every stored point that matches the target (its local day, or
-    /// inside the circle) with its marker and pending-upload row, drops batches not yet sent that are
+    /// inside the circle) with its marker and pending-upload row, drops batches not yet sent (or quarantined) that are
     /// left empty, appends the hub `delete` operation to the FIFO behind every earlier operation
     /// (a batch in flight finishes first) and records the permanent tombstone with `deleted_at` now.
     /// The ticket's id is the delete operation's id. An area delete first sets breaks on points held in
@@ -70,7 +70,7 @@ extension PhoneStore {
 
         try db.execute(sql: """
             DELETE FROM outbox_operation
-            WHERE kind = 'batch' AND state = 'queued'
+            WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
               AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE pending_upload.batch_id = outbox_operation.id)
             """)
         try store.step(.unsentBatchesPruned)

@@ -553,10 +553,19 @@ fn store_migration_5_clears_cached_geometry_and_raises_generations() {
         geometry::put(&conn, day, 0, "{}", 2).unwrap();
         generation(&conn, day)
     };
+    // Apply migration 5 on its own: opening the store would run 0007 too, whose own cache purge
+    // would clear the geometry even if 0005 did not.
+    let conn = Connection::open(&db.0).unwrap();
+    assert_eq!(geometry::get(&conn, day, 0).unwrap().unwrap().0, "{}");
+    conn.execute_batch(migrations::MIGRATIONS[4]).unwrap();
+    conn.pragma_update(None, "user_version", 5).unwrap();
+    assert_eq!(geometry::get(&conn, day, 0).unwrap(), None);
+    assert_eq!(generation(&conn, day), before + 1);
+    drop(conn);
+
+    // And the whole upgrade still lands on the latest schema with the cache empty.
     let store = Store::open(&db.0).unwrap();
-    let conn = store.conn();
-    assert_eq!(geometry::get(conn, day, 0).unwrap(), None);
-    assert_eq!(generation(conn, day), before + 1);
+    assert_eq!(geometry::get(store.conn(), day, 0).unwrap(), None);
 }
 
 fn plan(conn: &Connection, sql: &str, params: impl rusqlite::Params) -> String {

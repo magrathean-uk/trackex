@@ -23,8 +23,19 @@ enum HeartbeatFeed {
         return Outcome(fed: fed, actions: actions)
     }
 
+    /// The phone drops a context older than the last it sent by less than this as overtaken (`WatchConnectivityLink`);
+    /// a larger step back is a clock correction, which goes out, so the watch takes it too.
+    static let clockCorrection: TimeInterval = 60
+
     static func shouldFeed(_ stamp: Date, policy: WatchTrackingPolicy, now: Date) -> Bool {
-        if let last = policy.lastHeartbeat, stamp <= last { return false }
+        if let last = policy.lastHeartbeat, stamp <= last {
+            // A heartbeat far behind the last one is a phone clock set back, and only counts while it is recent here:
+            // an old context handed over late stays refused. Without this every heartbeat is refused until the phone
+            // clock passes the last stamp.
+            guard last.timeIntervalSince(stamp) >= clockCorrection, now.timeIntervalSince(stamp) <= clockCorrection else {
+                return false
+            }
+        }
         // Already stale while the phone counts as absent: feeding it at its own time would mark the phone
         // present for an instant and stop tracking, then start it again at the tick. It changes nothing else.
         if policy.phoneAbsent, now.timeIntervalSince(stamp) > policy.staleAfter { return false }
@@ -168,10 +179,12 @@ enum SessionTransition: Equatable {
 /// Whether a watch fix becomes a track point, and when its zone transition reaches the policy.
 enum FixAdmission {
     /// An exit that ends a held wait takes over at this very fix, so the policy hears of it before the point
-    /// decision; any other transition reaches it after (a fix that enters a zone is never a point anyway).
-    static func appliesFirst(_ transition: ZoneSleepTracker.Transition?, policy: WatchTrackingPolicy) -> Bool {
+    /// decision; any other transition reaches it after (a fix that enters a zone is never a point anyway). A wait
+    /// that ran out at this fix's time but whose timer has not fired yet counts as held, or the exit fix would be
+    /// decided against a dormant policy and dropped.
+    static func appliesFirst(_ transition: ZoneSleepTracker.Transition?, policy: WatchTrackingPolicy, at now: Date) -> Bool {
         guard case .exit = transition else { return false }
-        return policy.heldInZoneSince != nil && policy.state == .dormant
+        return policy.exitTakesOver(at: now)
     }
 
     /// A fix taken at full accuracy while the policy tracks, or the exit fix a held takeover started at: that one
@@ -199,11 +212,11 @@ enum FixAdmission {
     /// The production order, shared with the tests: a held exit reaches the policy through `apply` first, so the
     /// policy (read again through `policy`) already tracks when the point decision runs; any other transition is
     /// returned in `later` for the caller to apply after its point work.
-    static func decide(
+    static func decide( // swiftlint:disable:this function_parameter_count
         _ transition: ZoneSleepTracker.Transition?, takenUnder: WatchTrackingPolicy.LocationDemand, accuracy: Double,
-        policy: () -> WatchTrackingPolicy, apply: (ZoneSleepTracker.Transition) -> Void
+        policy: () -> WatchTrackingPolicy, at now: Date, apply: (ZoneSleepTracker.Transition) -> Void
     ) -> Decision {
-        let exitFirst = appliesFirst(transition, policy: policy())
+        let exitFirst = appliesFirst(transition, policy: policy(), at: now)
         if exitFirst, let transition { apply(transition) }
         let exitTakeover = exitFirst && policy().state == .full
         let admitted = admits(

@@ -16,6 +16,7 @@ struct HubTransportResponse: Sendable {
     var recoveryIdentity: String?
     var recoveryGeneration: String?
     var historyRevision: String?
+    var storeMark: String?
     var managedMutation: ManagedMutationReply?
 }
 
@@ -65,7 +66,8 @@ struct HubTransport: Sendable {
                 noStore: cacheControl.contains("no-store"),
                 recoveryIdentity: http.value(forHTTPHeaderField: "Trackex-Recovery-Id"),
                 recoveryGeneration: http.value(forHTTPHeaderField: "Trackex-Restore-Generation"),
-                historyRevision: http.value(forHTTPHeaderField: "Trackex-History-Revision"))
+                historyRevision: http.value(forHTTPHeaderField: "Trackex-History-Revision"),
+                storeMark: http.value(forHTTPHeaderField: "Trackex-Store-Mark"))
         } catch let error as HubError {
             throw error
         } catch {

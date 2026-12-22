@@ -3,42 +3,62 @@ import TrackexCore
 import TrackexImport
 import TrackexUI
 
-/// Day details (`day.detailsSheet`, docs/design/mockups/day.html): one scrolling column with the facts
-/// card, the four readings as metric tiles, "Speed over time" in a card with its scrubber, readout and
-/// Slow/Fast ramp, then Export GPX (the one primary action) and Delete this day.
-/// The delete confirmation and the share sheet are presented from here, because
-/// the day screen underneath cannot present while this sheet is up.
+/// Day details (`day.detailsSheet`, docs/design/mockups/day.html): a grouped system list in its own navigation
+/// stack, with the system close button, titled with the date. The coverage line (a saved copy, only this phone's
+/// points, a failed refresh), Export GPX, the four readings, "Speed over time" with its scrubber, readout and the
+/// speed key, then Delete This Day in a group of its own (#303). Opened to export, the export group comes first;
+/// opened to delete, the delete group does. The delete confirmation and the share sheet are presented from here,
+/// because the day screen underneath cannot present while this sheet is up.
 struct DayDetailsSheet: View {
     let model: DayModel
     let gpx: GPXExportJob
+    /// Steps to the previous or next day from the sheet's bar, as the Day's own toolbar does under it.
+    let step: (LocalDay) -> Void
     let done: () -> Void
+    /// What the Settings chooser asked for, if that is where the day was opened from.
+    var purpose: ChooseDayPurpose?
     @State private var scrubX: Double?
     @Environment(\.locale) private var locale
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: MagraSpace.sectionSpacing) {
-                header
-                if model.fromCache { facts }
-                DayFigureGrid(stats: model.stats)
+        NavigationStack {
+            List {
+                if let line = coverage.coverage {
+                    Section {
+                        Label(line, systemImage: coverage.notFresh ? "exclamationmark.triangle" : "info.circle")
+                            .foregroundStyle(MagraColor.text2)
+                            .accessibilityIdentifier("day.facts")
+                    }
+                }
+                if purpose == .delete { deleteSection }
+                exportSection
+                Section {
+                    DayFigureRows(stats: model.stats)
+                } footer: {
+                    // What the totals count when zones or deleted areas filter the line the map draws (#306).
+                    if let note = coverage.figuresNote { Text(note).accessibilityIdentifier("day.figuresNote") }
+                }
                 chart
-                actions
-                if let banner = model.deletionBanner {
-                    Text(banner)
-                        .font(MagraType.caption)
-                        .foregroundStyle(MagraColor.danger)
-                        .fixedSize(horizontal: false, vertical: true)
+                if purpose != .delete { deleteSection }
+            }
+            // The sheet's own glass shows between the groups at the medium height.
+            .scrollContentBackground(.hidden)
+            .navigationTitle(coverage.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    DayStepButton(model: model, direction: -1, step: step, identifier: "day.details.previous")
+                    DayStepButton(model: model, direction: 1, step: step, identifier: "day.details.next")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .close, action: done)
+                        .accessibilityIdentifier("day.detailsDone")
                 }
             }
-            .padding(.horizontal, MagraSpace.screenPadding)
-            .padding(.bottom, MagraSpace.sheetBottomPadding)
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .background(MagraColor.ground)
         .accessibilityIdentifier("day.detailsSheet")
         .alert(
-            "Delete this day?",
+            coverage.deleteConfirmTitle,
             isPresented: Binding(get: { model.deletion == .confirming }, set: { _ in })
         ) {
             // Synchronous: the state leaves `.confirming` inside the tap, so the question never comes back
@@ -46,54 +66,15 @@ struct DayDetailsSheet: View {
             Button("Delete", role: .destructive) { model.confirmDelete() }
             Button("Cancel", role: .cancel) { model.cancelDelete() }
         } message: {
-            Text("Every point of this day is removed from this phone and from the hub.")
+            Text(coverage.deleteConfirmMessage)
         }
         .dayGPXExport(gpx, day: model.day, allowed: exportAllowed, rulesRevision: model.latestRulesRevision)
     }
 
-    private var header: some View {
-        HStack {
-            Text("Day details")
-                .font(MagraType.cardTitle)
-                .foregroundStyle(MagraColor.text)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: MagraSpace.s)
-            Button("Done", action: done)
-                .font(MagraType.bodyEmphasized)
-                .buttonStyle(MagraLinkButtonStyle())
-                .trackexMinimumTapTarget()
-                .accessibilityIdentifier("day.detailsDone")
-        }
-        .padding(.top, MagraSpace.s)
-    }
-
-    /// The facts card, only for a saved copy: the date is already on the bar above (N6).
-    private var facts: some View {
-        MagraCard(padding: 0) {
-            factRow("Data", "Saved copy")
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("day.facts")
-    }
-
-    private func factRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
-            Text(label).font(MagraType.body).foregroundStyle(MagraColor.text2)
-            Spacer(minLength: MagraSpace.s)
-            Text(value).font(MagraType.bodyEmphasized).foregroundStyle(MagraColor.text)
-                .multilineTextAlignment(.trailing)
-        }
-        .padding(.vertical, MagraSpace.m)
-        .padding(.horizontal, MagraSpace.cardPadding)
-        .frame(minHeight: MagraLayout.rowMinHeight)
-        .accessibilityElement(children: .combine)
-    }
-
     private var chart: some View {
-        MagraCard {
-            VStack(alignment: .leading, spacing: MagraSpace.s) {
-                Text("Speed over time").font(MagraType.cardTitle).foregroundStyle(MagraColor.text)
-                if let chart = model.chart {
+        Section("Speed over time") {
+            if let chart = model.chart {
+                VStack(alignment: .leading, spacing: MagraSpace.s) {
                     ViewThatFits(in: .horizontal) {
                         HStack {
                             unitLabel
@@ -109,16 +90,20 @@ struct DayDetailsSheet: View {
                     TrackexSeriesCanvas(model: chart, height: 140, scrubX: $scrubX)
                     // The map's five-band key: the strip with its edge speeds, then each band and the amber line.
                     SpeedBandKeyWell()
-                } else {
-                    Text("No speed was recorded for this day.")
-                        .font(MagraType.body).foregroundStyle(MagraColor.text2)
                 }
+                .padding(.vertical, MagraSpace.xs)
+                // The line carries the route's speed colours, which are set for the dark map, so the chart is the
+                // same dark instrument in both appearances, like the key below it.
+                .environment(\.colorScheme, .dark)
+                .listRowBackground(Color.mapBackdrop)
+            } else if model.phase == .loading {
+                // Another date is being read: never the old chart, and not a claim that nothing was recorded.
+                ProgressView("Reading this day")
+            } else {
+                Text("No speed was recorded for this day.")
+                    .foregroundStyle(MagraColor.text2)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // The line carries the route's speed colours, which are set for the dark map, so the chart card is the
-        // same dark instrument in both appearances, like the key below it.
-        .environment(\.colorScheme, model.chart == nil ? colorScheme : .dark)
     }
 
     private var unitLabel: some View {
@@ -136,9 +121,12 @@ struct DayDetailsSheet: View {
     /// No GPX of the sample ever leaves the phone (item 12G), so it can never be imported as real history.
     private var exportAllowed: Bool { model.canExport && !DemoMode.isOnNow }
 
-    private var actions: some View {
-        VStack(spacing: MagraSpace.s) {
-            if exportAllowed, !model.points.isEmpty {
+    private var coverage: DayCoverage { model.coverage }
+
+    /// Share the points available here. Progress while the file is made; a second tap cannot start another.
+    @ViewBuilder private var exportSection: some View {
+        if exportAllowed, !model.points.isEmpty {
+            Section {
                 Button {
                     gpx.start(
                         day: model.day, points: model.points,
@@ -150,19 +138,39 @@ struct DayDetailsSheet: View {
                         revisionNow: { [model] in model.rulesRevisionNow() },
                         allowed: { [model] in model.canExport && !DemoMode.isOnNow })
                 } label: {
-                    Label("Export GPX", systemImage: "square.and.arrow.up")
+                    if gpx.busy {
+                        HStack(spacing: MagraSpace.s) {
+                            ProgressView()
+                            Text("Preparing GPX")
+                        }
+                    } else {
+                        Label("Export GPX", systemImage: "square.and.arrow.up")
+                    }
                 }
-                .buttonStyle(TrackexPrimaryButtonStyle())
-                .accessibilityLabel("Export this day as GPX")
+                .disabled(gpx.busy)
+                .accessibilityLabel(gpx.busy ? "Preparing the GPX file" : "Export this day as GPX")
                 .accessibilityIdentifier("day.exportGPX")
+            } footer: {
+                if let note = coverage.exportNote { Text(note) }
             }
-            Button { model.askToDelete() } label: {
+        }
+    }
+
+    /// Deletion takes the whole date, so it sits apart from export and says so, readable or not.
+    private var deleteSection: some View {
+        Section {
+            Button(role: .destructive) { model.askToDelete() } label: {
                 Label("Delete This Day", systemImage: "trash")
-                    .frame(maxWidth: .infinity, minHeight: MagraLayout.minimumTapTarget)
             }
-            .buttonStyle(MagraSecondaryButtonStyle())
             .disabled(!model.canDelete)
             .accessibilityIdentifier("day.delete")
+        } footer: {
+            VStack(alignment: .leading, spacing: MagraSpace.xs) {
+                Text(coverage.deleteNote)
+                if let banner = model.deletionBanner {
+                    Text(banner).foregroundStyle(MagraColor.danger)
+                }
+            }
         }
     }
 }

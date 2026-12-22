@@ -1,6 +1,6 @@
 # Command reference
 
-Every `trackex-hub` command and flag, as of version 1.0.2. Run `trackex-hub --help` for the same list from the program itself, and `trackex-hub --version` for the version (`trackex-hub 1.0.2`).
+Every `trackex-hub` command and flag, as of version 1.2.0. Run `trackex-hub --help` for the same list from the program itself, and `trackex-hub --version` for the version (`trackex-hub 1.2.0`).
 
 ## How commands find the config
 
@@ -119,7 +119,7 @@ next: trackex-hub --config '/etc/trackex-hub/config.toml' serve, then in another
 trackex-hub serve
 ```
 
-Runs the HTTPS server in the foreground until you press Ctrl+C or the process gets SIGTERM. Services run this for you. It migrates the database first, takes a snapshot in `pre-upgrade/` when that is needed ([`backup_before_upgrade`](configuration.md#backup_before_upgrade)), creates the certificate on the first start, and logs one line:
+Runs the HTTPS server in the foreground until you press Ctrl+C or the process gets SIGTERM. Services run this for you. An ordinary hub migrates on startup, taking a snapshot before migration if [`backup_before_upgrade`](configuration.md#backup_before_upgrade) is enabled. Managed hubs require [offline migration](maintenance.md#managed-schema-upgrades). The server creates its certificate on first start and logs one line:
 
 ```text
 trackex-hub: listening on https://192.168.1.20:8443 (tls_pin <64 hex digits>), LAN mode: private source addresses only
@@ -159,7 +159,7 @@ trackex-hub status
 Prints the hub's state as one line of JSON. It takes no lock and changes nothing, so it is safe beside a running hub.
 
 ```text
-{"version":"1.0.2","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"schema_version":17,"schema_latest":17,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1}
+{"version":"1.2.0","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"state":"running","schema_version":20,"schema_latest":20,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1}
 ```
 
 | Field | Meaning |
@@ -168,13 +168,14 @@ Prints the hub's state as one line of JSON. It takes no lock and changes nothing
 | `config`, `database` | The files in use |
 | `hub_url` | The address phones are told to use |
 | `lan` | Whether LAN mode is on |
-| `running` | Whether something accepts connections on the configured port (a one-second connect test) |
+| `running` | Whether something accepts connections on the configured port (a one-second connect test) and the database is at `schema_latest`. `serve` holds its port while it migrates, so a hub that is still migrating is not `running` |
+| `state` | `running`, `migrating` (the port answers but the schema is behind: wait, and do not stop the hub) or `stopped` (nothing answers) |
 | `schema_version`, `schema_latest` | The database's version and the newest this hub knows. `null` for `schema_version` before the first start |
 | `tls_pin` | The certificate fingerprint phones pin. `null` before the first start |
 | `certificate_names_host` | Whether the certificate names the advertised host |
 | `devices_active` | Paired devices that are not revoked |
 
-`"running":false` means nothing answers on the port: start the hub ([troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub)).
+`"state":"migrating"` clears once `schema_version` reaches `schema_latest`; read status again before treating an upgrade as done. `"state":"stopped"` means nothing answers on the port: start the hub ([troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub)).
 
 On a managed hub (a `[recovery]` section in the config) `status` does not open the database, so `schema_version` and `devices_active` are `null`. The container healthcheck relies on this.
 
@@ -220,7 +221,7 @@ trackex-hub migrate
 Applies pending database changes. Normally you never run it: `serve` does it at start. It needs the configured address free, so it refuses while a hub runs, and it takes a snapshot first when `backup_before_upgrade` is on.
 
 ```text
-applied 1 migration(s); schema version 17
+applied 1 migration(s); schema version 19
 ```
 
 A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its history first and records the upgrade as one witnessed revision ([maintenance.md](maintenance.md#managed-schema-upgrades)).

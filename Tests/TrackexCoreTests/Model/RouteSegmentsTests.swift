@@ -33,6 +33,23 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
         #expect(stats.pointCount == day.count)
     }
 
+    /// Exactly ten minutes apart is not "more than" ten minutes, whatever the fraction of the second: the gap is
+    /// measured in whole milliseconds, not in the difference of two floating-point dates.
+    @Test func aGapOfExactlyTheLimitDoesNotSplitAndOneMillisecondMoreDoes() {
+        let limit = Int64(Contract.segmentGapSeconds * 1000)
+        for step in 0..<2000 {
+            let start = 1_781_420_400_000 + Int64(step) * 7_919 + 123
+            let first = Point(timestamp: Date(epochMilliseconds: start), utcOffsetMinutes: 0, latitude: 50, longitude: 10,
+                              altitude: nil, horizontalAccuracy: 5, speed: 1, course: -1, source: .phone)
+            var exact = first
+            exact.timestamp = Date(epochMilliseconds: start + limit)
+            var over = first
+            over.timestamp = Date(epochMilliseconds: start + limit + 1)
+            #expect(RouteSegments.split([first, exact]).count == 1, "start \(start)")
+            #expect(RouteSegments.split([first, over]).count == 2, "start \(start)")
+        }
+    }
+
     @Test func aLoneVisitPointDrawsNothing() {
         #expect(RouteSegments.split([point(0, east: 0, event: .left)]).isEmpty)
     }

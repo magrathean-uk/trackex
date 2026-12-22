@@ -13,7 +13,7 @@ rc() { run && echo 0 || echo $?; }
 v="$tmp/Sources/TrackexUI/Views/V.swift"
 printf 'import SwiftUI\nlet x = 1\n' > "$v"
 run || { echo "FAIL: clean file rejected"; exit 1; }
-for bad in 'let c = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)' \
+for bad in 'let c = Circle().fill(.red)' 'let c = Circle().stroke(.blue)' 'let c = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)' \
            'let t = Text("a").font(.headline)' \
            'let t = Text("a").font(.caption2)'; do
   printf '%s\n' "$bad" > "$v"
@@ -24,9 +24,9 @@ run || { echo "FAIL: design-system font rejected"; exit 1; }
 mkdir -p "$tmp/App/iOS/Shell"
 a="$tmp/App/iOS/Shell/Pairing.swift"
 printf 'let t = Text("a").font(.headline)\n' > "$a"
-run || { echo "FAIL: allowlisted bare font rejected"; exit 1; }
+[ "$(rc)" = 1 ] || { echo "FAIL: retired exception still permits bare font"; exit 1; }
 printf 'let c = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)\n' > "$a"
-run || { echo "FAIL: allowlisted CGColor rejected"; exit 1; }
+[ "$(rc)" = 1 ] || { echo "FAIL: retired exception still permits CGColor"; exit 1; }
 printf 'let c = UIColor(red: 1, green: 0, blue: 0, alpha: 1)\n' > "$a"
-[ "$(rc)" = 1 ] || { echo "FAIL: allowlisted file escaped the base pattern"; exit 1; }
+[ "$(rc)" = 1 ] || { echo "FAIL: shell file escaped the base pattern"; exit 1; }
 echo "ok"

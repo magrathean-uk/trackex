@@ -17,7 +17,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-import report
+import importlib.util
+import sys
+
+# Loaded by path, so the tests also run under `python3 -I` (no script directory on sys.path).
+_spec = importlib.util.spec_from_file_location("report", Path(__file__).resolve().with_name("report.py"))
+report = importlib.util.module_from_spec(_spec)
+sys.modules["report"] = report
+_spec.loader.exec_module(report)
 
 REPO = Path(__file__).resolve().parents[2]
 DAY_FIXTURE = REPO / "fixtures" / "history" / "valid" / "day-detail--zone-day.json"
@@ -691,7 +698,7 @@ class HubDbOutingTests(LogDirTest):
         stub = os.path.join(self.dbdir, "ssh-fail")
         Path(stub).write_text('#!/bin/sh\necho "50.123456,10.654321 synthetic" >&2\necho "50.123456" \nexit 1\n', encoding="utf-8")
         os.chmod(stub, 0o755)
-        code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": ""})
+        code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": "", "TRACKEX_HUB_DB_PATH": self.db})
         self.assertEqual(code, 2)
         self.assertIn("hub database read failed over ssh (exit 1)", out)
         self.assertNotIn("50.123", out)
@@ -932,6 +939,21 @@ class SummaryLineZoneSleepTests(LogDirTest):
         self.stay(log, T0)
         code, out = self.check(log, "zone-sleep")
         self.assertEqual(code, 0, out)
+
+    def test_an_older_legacy_stay_keeps_its_per_fix_evidence(self):
+        log = Log()
+        # Stay 1 predates the summaries: per-fix lines only, one full-accuracy fix after the placing one.
+        log.add(T0 + 1, "watch", "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        log.fix(T0 + 2, PHONE)
+        log.fix(T0 + 30, PHONE)
+        log.add(T0 + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        log.fix(T0 + 110, north(PHONE, 300))
+        self.stay(log, T0 + 1000)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL stay 1: GPS sleep: 1 full-accuracy fix(es) inside the zone", out)
+        self.assertNotIn("no fix_summary line covers", out)
+        self.assertIn("PASS stay 2", out)
 
     def test_stay_with_no_summary_line_fails(self):
         log = Log()

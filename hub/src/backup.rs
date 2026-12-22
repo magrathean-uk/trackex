@@ -82,15 +82,27 @@ pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBu
     if target.exists() {
         return Err(BackupError::Exists(target));
     }
-    let partial = out_dir.join(staging_name(&name));
+    snapshot_staged(conn, out_dir, &target, &out_dir.join(staging_name(&name)))
+}
+
+/// [`snapshot`] through the staging file `partial`. The file is removed on failure only once
+/// this call has created it: a name that already exists belongs to another invocation (process
+/// ids repeat across process namespaces sharing one directory), and its file is not ours to delete.
+fn snapshot_staged(
+    conn: &Connection,
+    out_dir: &Path,
+    target: &Path,
+    partial: &Path,
+) -> Result<PathBuf, BackupError> {
+    create_staging(partial)?;
     let written =
-        write_partial(conn, &partial).and_then(|()| publish_partial(&partial, &target, out_dir));
+        write_partial(conn, partial).and_then(|()| publish_partial(partial, target, out_dir));
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&partial);
+        let _ = std::fs::remove_file(partial);
         return Err(e);
     }
     sync_dir(out_dir)?;
-    Ok(target)
+    Ok(target.to_path_buf())
 }
 
 #[cfg(unix)]
@@ -168,15 +180,9 @@ pub fn snapshot_file(database: &Path, out_dir: &Path, now_ms: i64) -> Result<Pat
     snapshot(&conn, out_dir, now_ms)
 }
 
-fn write_partial(conn: &Connection, partial: &Path) -> Result<(), BackupError> {
-    let path = partial.to_str().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "snapshot path is not UTF-8",
-        )
-    })?;
-    // VACUUM INTO accepts an existing empty file, so the partial is created private before
-    // any database page is written into it.
+/// Creates the empty, private staging file; it must not exist. VACUUM INTO accepts an existing
+/// empty file, so the partial is created private before any database page is written into it.
+fn create_staging(partial: &Path) -> std::io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -185,21 +191,64 @@ fn write_partial(conn: &Connection, partial: &Path) -> Result<(), BackupError> {
         options.mode(0o600);
     }
     drop(options.open(partial)?);
+    Ok(())
+}
+
+fn write_partial(conn: &Connection, partial: &Path) -> Result<(), BackupError> {
+    let path = partial.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "snapshot path is not UTF-8",
+        )
+    })?;
     conn.execute("VACUUM INTO ?1", [path])?;
     std::fs::File::open(partial)?.sync_all()?;
     Ok(())
 }
 
 /// Creates `dir` and any missing parents with mode 0700; an existing directory is left as it is.
+/// The parent of every directory created is synced, so a first backup that reports success has
+/// its directory entry on disk, not only the snapshot inside it.
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut missing = Vec::new();
+    let mut at = dir;
+    while !at.exists() {
+        missing.push(at);
+        match at.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => at = parent,
+            _ => break,
+        }
+    }
+    if missing.is_empty() {
+        return if dir.is_dir() {
+            Ok(())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "the snapshot directory is not a directory",
+            ))
+        };
+    }
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(dir)
+    for created in missing.into_iter().rev() {
+        match builder.create(created) {
+            Ok(()) => {}
+            // Another invocation made it first.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && created.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        let parent = created
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        sync_dir(parent)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -220,5 +269,66 @@ mod tests {
 
         assert_eq!(published, b"published", "published snapshot was replaced");
         assert!(matches!(result, Err(BackupError::Exists(path)) if path == target));
+    }
+
+    /// Review residual: a staging name another invocation already holds is refused without
+    /// deleting that invocation's file.
+    #[test]
+    fn a_taken_staging_name_is_left_alone() {
+        let dir = std::env::temp_dir().join(staging_name("snapshot-staging-test"));
+        std::fs::create_dir(&dir).unwrap();
+        let (partial, target) = (dir.join("staging"), dir.join("snapshot"));
+        std::fs::write(&partial, b"another invocation").unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+
+        let result = snapshot_staged(&conn, &dir, &target, &partial);
+        let kept = std::fs::read(&partial).ok();
+        let published = target.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(
+            matches!(&result, Err(BackupError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists),
+            "{result:?}"
+        );
+        assert_eq!(kept.as_deref(), Some(&b"another invocation"[..]));
+        assert!(!published);
+    }
+
+    /// A staging file this call created is still removed when the snapshot fails.
+    #[test]
+    fn own_staging_file_is_removed_on_failure() {
+        let dir = std::env::temp_dir().join(staging_name("snapshot-own-staging-test"));
+        std::fs::create_dir(&dir).unwrap();
+        let (partial, target) = (dir.join("staging"), dir.join("snapshot"));
+        std::fs::write(&target, b"published").unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+
+        let result = snapshot_staged(&conn, &dir, &target, &partial);
+        let left = partial.exists();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(matches!(result, Err(BackupError::Exists(_))), "{result:?}");
+        assert!(!left);
+    }
+
+    /// Nested missing directories are created private, and a file in the way is refused.
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_creates_missing_parents_at_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(staging_name("snapshot-dir-test"));
+        let nested = root.join("a").join("b");
+        create_private_dir(&nested).unwrap();
+        create_private_dir(&nested).unwrap();
+        let modes: Vec<u32> = [&root, &root.join("a"), &nested]
+            .iter()
+            .map(|d| std::fs::metadata(d).unwrap().permissions().mode() & 0o777)
+            .collect();
+        let file = root.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let in_the_way = create_private_dir(&file);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(modes, [0o700, 0o700, 0o700]);
+        assert!(in_the_way.is_err());
     }
 }

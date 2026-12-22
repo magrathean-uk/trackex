@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHubClient
@@ -80,6 +81,7 @@ import TrackexStore
         await rig.hub.script(.fail(.unreachable), .fail(.server(status: 503, code: nil)))
         await rig.outbox.flush()
         #expect(await rig.outbox.nextRetry == rig.clock.now.addingTimeInterval(5))
+        try await eventually("the first retry was scheduled") { rig.retries.requested == [5] }
 
         // A deletion and newer points queue behind the failed batch.
         _ = try await rig.coordinator().delete(.day(outboxDay2))
@@ -91,7 +93,7 @@ import TrackexStore
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(3), .ingest(3)])
         #expect(await rig.outbox.nextRetry == rig.clock.now.addingTimeInterval(10), "the delay doubles")
-        #expect(rig.retries.requested == [5, 10])
+        try await eventually("the second retry was scheduled") { rig.retries.requested == [5, 10] }
 
         rig.clock.advance(10)
         await rig.outbox.flush()
@@ -101,7 +103,9 @@ import TrackexStore
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(3), .ingest(3), .ingest(3), .deleteDay(outboxDay2), .ingest(2)])
         #expect(await rig.outbox.nextRetry == nil)
-        #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
+        // Both the delete and the newer points were acknowledged now, each under its own time (#287).
+        #expect(try await rig.outbox.status() == OutboxStatus(
+            lastUploadAt: rig.clock.now, lastDeletionAcknowledgedAt: rig.clock.now))
     }
 
     @Test func backoffIsCappedAndClearedByRelaunchAndBackgroundWake() async throws {
@@ -197,13 +201,19 @@ import TrackexStore
     }
 
     @Test func concurrentFlushesCoalesceAndSendEachOperationOnce() async throws {
-        let rig = try OutboxRig()
+        let log = TransferLog()
+        let rig = try OutboxRig(diagnostics: log)
         try await rig.commit(outboxTrack(from: 0, count: 3))
         await rig.hub.hold()
         let first = Task { await rig.outbox.flush() }
         await rig.hub.waitUntilHeld()
         let second = Task { await rig.outbox.flush() }
         let third = Task { await rig.outbox.flush() }
+        // Both followers must have asked while the first send is still held, or they could run after the queue drains
+        // and the test would pass without any coalescing.
+        try await eventually("both followers asked to flush") { log.names.filter { $0 == "flush_requested" }.count == 3 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(await rig.hub.calls == [.ingest(3)], "one send is held; the followers started none of their own")
         await rig.hub.release()
         await first.value
         await second.value
@@ -215,68 +225,68 @@ import TrackexStore
     @Test func statusUpdatesEmitTheCurrentStatusThenChanges() async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 3))
-        var updates = rig.outbox.statusUpdates().makeAsyncIterator()
-        #expect(await updates.next()?.pendingPoints == 3)
-        await rig.outbox.flush()
-        var last: OutboxStatus?
-        while let status = await updates.next() {
-            last = status
-            if status.pendingPoints == 0 { break }
+        let stream = rig.outbox.statusUpdates()
+        let reader = Task { () -> (first: Int?, last: OutboxStatus?) in
+            var first: Int?
+            var last: OutboxStatus?
+            for await status in stream {
+                if first == nil {
+                    first = status.pendingPoints
+                    continue
+                }
+                last = status
+                if status.pendingPoints == 0 { break }
+            }
+            return (first, last)
         }
-        #expect(last?.pendingPoints == 0)
-        #expect(last?.lastUploadAt == rig.clock.now)
+        // Bounded, so a missing final status fails the test instead of hanging it.
+        let timeout = Task { try await Task.sleep(for: .seconds(10)); reader.cancel() }
+        await rig.outbox.flush()
+        let seen = await reader.value
+        timeout.cancel()
+        #expect(seen.first == 3)
+        #expect(seen.last?.pendingPoints == 0)
+        #expect(seen.last?.lastUploadAt == rig.clock.now)
     }
 
-    @Test func aQueuedBatchADeletionEmptiesIsDroppedWithoutAnUpload() async throws {
-        let box = RigBox()
-        let rig = try OutboxRig { step in
-            guard case .batchFormed = step, let rig = box.rig else { return }
-            _ = try await rig.coordinator().delete(.day(outboxDay1))
-        }
-        box.rig = rig
-        try await rig.commit(outboxTrack(from: 0, count: 3))
-        await rig.outbox.flush()
-
-        #expect(await rig.hub.calls == [.deleteDay(outboxDay1)], "no ingest for the emptied batch")
-        #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
-    }
-
-    @Test func anInFlightBatchADeletionEmptiesIsAcknowledgedLocallyWithoutAnUpload() async throws {
-        let box = RigBox()
-        let rig = try OutboxRig { step in
-            guard case .inFlight(let id) = step, let rig = box.rig,
-                  try await rig.store.operation(id)?.kind == .batch else { return }
-            _ = try await rig.coordinator().delete(.day(outboxDay1))
-        }
-        box.rig = rig
-        try await rig.commit(outboxTrack(from: 0, count: 3))
-        let batch = try #require(try await rig.store.formBatch())
-        await rig.outbox.flush()
-
-        #expect(await rig.hub.calls == [.deleteDay(outboxDay1)], "no ingest for the emptied batch")
-        let op = try #require(try await rig.store.operation(batch.id))
-        #expect(op.state == .acknowledged)
-        #expect(op.pointCount == 0)
-        #expect(try await rig.outbox.status().queuedOperations == 0)
-    }
-
-    @Test func anInFlightBatchEmptiedAfterAFailedSendIsAcknowledgedLocallyOnTheRetry() async throws {
+    /// An import commits points while the outbox backs off: the flush that follows sends nothing, but the counts shown
+    /// still move.
+    @Test func pointsCommittedDuringBackoffReachTheStatusUpdates() async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 3))
         await rig.hub.script(.fail(.unreachable))
         await rig.outbox.flush()
-        let batch = try #require(try await rig.store.operations().first)
-        #expect(batch.state == .inFlight)
-        _ = try await rig.coordinator().delete(.day(outboxDay1))
+        #expect(await rig.outbox.nextRetry != nil)
 
-        // The failed send may still land, so the delete waits out the batch's landing window (round 3).
-        rig.clock.advance(5)
+        let seen = Mutex<[Int]>([])
+        let updates = rig.outbox.statusUpdates()
+        let reader = Task { for await status in updates { seen.withLock { $0.append(status.pendingPoints) } } }
+        defer { reader.cancel() }
+        try await eventually("the current count is shown") { seen.withLock { $0.last } == 3 }
+
+        try await rig.commit(outboxTrack(from: 600, count: 2, startMetres: 900))
         await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3)])
-        rig.clock.advance(PhoneStore.landingWindow)
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
-        #expect(try await rig.store.operation(batch.id)?.state == .acknowledged)
+        try await eventually("the import's points are counted") { seen.withLock { $0.last } == 5 }
+        #expect(await rig.hub.calls == [.ingest(3)], "nothing was sent while backing off")
+    }
+
+    @Test func sendAgainThatMovesNothingStillSignalsAStatusRead() async throws {
+        let rig = try OutboxRig()
+        // The tick the status stream reads on; the stream itself only yields a status that changed.
+        let stream = rig.outbox.changes()
+        let reader = Task { () -> Int in
+            var seen = 0
+            for await _ in stream {
+                seen += 1
+                if seen == 2 { break }
+            }
+            return seen
+        }
+        // Bounded, so a missing update fails the test instead of hanging it.
+        let timeout = Task { try await Task.sleep(for: .seconds(5)); reader.cancel() }
+        #expect(try await rig.outbox.sendQuarantinedAgain() == 0)
+        #expect(await reader.value == 2)
+        timeout.cancel()
     }
 }
 

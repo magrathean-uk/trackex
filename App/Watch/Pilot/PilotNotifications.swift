@@ -11,7 +11,7 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let deadManIdentifier = "trackex.rearm.check"
 
     /// The re-arm notification was tapped (the tap opens the app).
-    var onReArmTapped: (() -> Void)?
+    var onReArmTapped: ((String) -> Void)?
 
     private var center: UNUserNotificationCenter { UNUserNotificationCenter.current() }
 
@@ -56,8 +56,9 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Posts the re-arm notification. A fixed identifier means a repeat replaces it rather than adding one.
-    func postReArm() async -> String? {
+    func postReArm(episodeID: String) async -> String? {
         let content = UNMutableNotificationContent()
+        content.userInfo = ["episodeID": episodeID]
         content.title = "Watch restarted"
         content.body = "Tap to re-arm tracking."
         content.sound = .default
@@ -120,13 +121,14 @@ final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let identifier = response.notification.request.identifier
-        let isReArm = identifier == Self.reArmIdentifier || identifier == Self.deadManIdentifier
+        let isReArm = identifier == Self.reArmIdentifier
+        let episodeID = response.notification.request.content.userInfo["episodeID"] as? String
         let opened = response.actionIdentifier == UNNotificationDefaultActionIdentifier
         // Keep the system's notification-response completion on the UI actor too.
         nonisolated(unsafe) let completeOnMain = completionHandler
         Task { @MainActor in
             defer { completeOnMain() }
-            if isReArm && opened { onReArmTapped?() }
+            if isReArm && opened, let episodeID { onReArmTapped?(episodeID) }
         }
     }
 

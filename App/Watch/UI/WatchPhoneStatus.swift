@@ -76,8 +76,16 @@ struct WatchPhoneStatus: Equatable {
         isStale(now: now) ? "\(stateWord), last known" : stateWord
     }
 
-    /// The Settings row value: the state alone. The times live on the Watch page.
-    var rowText: String { stateWord }
+    /// When a tracking or zone-resting report becomes a last known one; nil for a state that is quiet by design.
+    /// A report with no dated word from the watch is already past it.
+    var staleAt: Date? {
+        guard state == .full || state == .zoneSleep, let lastHeard else { return nil }
+        return lastHeard.addingTimeInterval(Self.staleAfter)
+    }
+
+    /// The Settings row value: the same words as the detail's State row, so the two never disagree about
+    /// whether the state is current. The times live on the Watch page.
+    func rowText(now: Date = Date()) -> String { stateText(now: now) }
 
     /// An amber line when the watch should be tracking by its last word but has been silent for a long time.
     func staleLine(now: Date = Date()) -> String? {

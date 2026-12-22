@@ -30,11 +30,11 @@ The terminal draws a QR code, then prints one line. Keep both until the phone ha
 ## 2. Scan it in Trackex
 
 1. Trackex shows **Pair with your hub** until it is paired.
-2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. **Pair** stays greyed out until the invitation field has something in it.
+2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. Trackex then shows the hub's host, the start of its certificate fingerprint and how long the invitation stays valid, the same review as first setup; compare them with your hub. **Edit** shows the raw text. **Pair** stays greyed out until the invitation reads as a valid, unexpired one, and an expired invitation says so. If a photo holds several Trackex invitations, Trackex asks which one.
 3. Choose **Pair**. Trackex pairs and starts uploading.
 4. When iPhone asks whether Trackex may find devices on your local network, choose **Allow**. Without it the phone cannot reach a hub on your LAN.
 
-The Mac's **Pair a Phone** window closes by itself once the phone has paired.
+Once the phone has paired, the Mac's **Pair a Phone** window shows a neutral note and stays open. Choose **Done** to close it.
 
 ## Paired devices
 

@@ -12,6 +12,7 @@ actor ChartsHistory: HistoryReading {
     var dayList: [DaySummary] = []
     private(set) var dayRequests: [(from: LocalDay, to: LocalDay)] = []
     var origin: HistoryOrigin = .hub
+    var partial = false
     var cause: HistoryCacheCause?
     private(set) var invalidated: [DeletionTarget] = []
 
@@ -34,6 +35,11 @@ actor ChartsHistory: HistoryReading {
     func releaseDay() { held?.resume(); held = nil }
     func purgedAreas() async throws -> [PurgedArea] { purged }
     func setFailing(_ value: Bool) { failing = value }
+    func setOrigin(_ origin: HistoryOrigin, cause: HistoryCacheCause?, partial: Bool) {
+        self.origin = origin
+        self.cause = cause
+        self.partial = partial
+    }
     func setRecoveryHeld() { recoveryHeld = true }
     func setFailClip(_ value: Bool) { failClip = value }
     func setFailDays(_ value: Bool) { failDays = value }
@@ -76,7 +82,8 @@ actor ChartsHistory: HistoryReading {
                 heldWaiter = nil
             }
         }
-        return HistoryValue(value: DayDetail(date: date, points: snapshot), origin: origin, fetchedAt: Date(), cacheCause: cause)
+        return HistoryValue(
+            value: DayDetail(date: date, points: snapshot), origin: origin, fetchedAt: Date(), cacheCause: cause, partial: partial)
     }
     func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw ChartsStubError() }
     func clipCircles() async throws -> [ZoneCircle] {

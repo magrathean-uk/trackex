@@ -68,7 +68,7 @@ You can also use Settings > **Delete a day** and pick the date. The day then sho
 ### Delete the points inside an area
 
 1. Add a zone around the area (Settings > **Zones**).
-2. When Trackex asks "Remove points inside this zone?", tap **Remove**. **Keep** leaves the points stored but hidden while the zone exists.
+2. When Trackex asks "Delete or keep the points inside this zone?", tap **Delete Points**. **Keep Points** leaves the points stored but hidden while the zone exists.
 
 The app first reports how many points it removed on the phone and that it is waiting for the hub, then how many the hub removed. The zone also stops new points being recorded there.
 

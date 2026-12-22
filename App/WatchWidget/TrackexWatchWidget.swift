@@ -8,7 +8,7 @@ struct TrackexEntry: TimelineEntry {
 }
 
 struct TrackexProvider: TimelineProvider {
-    func placeholder(in context: Context) -> TrackexEntry { TrackexEntry(date: .now, state: .placeholder) }
+    func placeholder(in context: Context) -> TrackexEntry { TrackexEntry(date: .now, state: ComplicationState(state: "dormant")) }
 
     func getSnapshot(in context: Context, completion: @escaping (TrackexEntry) -> Void) {
         completion(TrackexEntry(date: .now, state: ComplicationState.load()))

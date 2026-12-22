@@ -10,7 +10,6 @@ answer() {
 }
 case "$*" in
   "repo view "*" --json visibility --jq .visibility") answer "$STUB_VISIBILITY" ;;
-  "api repos/"*"/actions/permissions --jq .enabled") answer "$STUB_ACTIONS" ;;
   "api repos/"*"/hooks --jq length") answer "$STUB_HOOKS" ;;
   "api repos/"*"/keys --jq length") answer "$STUB_KEYS" ;;
   "api repos/"*"/compare/main..."*" --jq .status") answer "$STUB_COMPARE" ;;

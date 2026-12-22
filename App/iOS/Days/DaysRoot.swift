@@ -20,9 +20,9 @@ struct DaysRoot: View {
         NavigationStack(path: $path) {
             DaysContent(
                 days: days, showSummary: true, pendingPoints: model.outboxStatus?.pendingPoints ?? 0,
-                open: { path.append($0) }, openHub: { model.settingsPagePending = .hub })
+                link: { $0 }, openHub: { model.settingsPagePending = .hub })
             .navigationTitle("Days")
-            .navigationBarTitleDisplayMode(.large)
+            .toolbarTitleDisplayMode(.inlineLarge)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { if model.services.demo.isOn { SampleDataLabel(onMap: false) } }
             }
@@ -64,20 +64,18 @@ struct DaysRoot: View {
 struct ChooseDayScreen: View {
     let model: AppModel
     let purpose: ChooseDayPurpose
-    let open: (LocalDay) -> Void
     @State private var days: DaysModel
 
-    init(model: AppModel, purpose: ChooseDayPurpose, open: @escaping (LocalDay) -> Void) {
+    init(model: AppModel, purpose: ChooseDayPurpose) {
         self.model = model
         self.purpose = purpose
-        self.open = open
         _days = State(initialValue: DaysModel(model: model, listOnly: true))
     }
 
     var body: some View {
         DaysContent(
             days: days, showSummary: false, pendingPoints: model.outboxStatus?.pendingPoints ?? 0, textRows: true,
-            open: open)
+            link: { SettingsPage.day($0, purpose) })
             .navigationTitle(purpose.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
@@ -93,22 +91,17 @@ struct ChooseDayScreen: View {
     }
 }
 
-/// One date in the Settings chooser: the date, its distance trailing in tabular figures, and a disclosure; no
-/// map drawing. Read as one button.
+/// One date in the Settings chooser: the date and its distance trailing in tabular figures; the link around it
+/// adds the disclosure. No map drawing. Read as one element.
 struct ChooseDayRow: View {
     let day: DaySummary
-    let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            MagraRow(DaysText.rowDate(day.date), value: Self.distance(day), showsChevron: true)
+        LabeledContent(DaysText.rowDate(day.date)) {
+            Text(Self.distance(day)).monospacedDigit()
         }
-        .buttonStyle(MagraPlainButtonStyle(bleed: MagraSpace.cardPadding))
-        .padding(.horizontal, MagraSpace.cardPadding)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Self.label(day))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityIdentifier("days.row")
     }
 
     /// The trailing figure: the distance, or "Updating" while an area deletion is unconfirmed.

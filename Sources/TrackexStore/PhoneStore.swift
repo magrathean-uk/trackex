@@ -129,17 +129,15 @@ public final class PhoneStore: Sendable {
         self.zoneFilter = zoneFilter
         self.fault = fault
         let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
+        // An earlier build's store is never a fresh install, even an empty one (DEC-062); the migration records it.
+        let migrator = Schema.migrator(upgrading: !before.isEmpty && !before.contains(Schema.zoneRecordsMigration))
         if let migrationCommit {
             let observer = MigrationCommitObserver(hook: migrationCommit)
             writer.add(transactionObserver: observer, extent: .observerLifetime)
             defer { writer.remove(transactionObserver: observer) }
-            try Schema.migrator.migrate(writer)
+            try migrator.migrate(writer)
         } else {
-            try Schema.migrator.migrate(writer)
-        }
-        if !before.isEmpty, !before.contains(Schema.zoneRecordsMigration) {
-            // Upgraded now (DEC-062): an earlier build's store is never a fresh install, even an empty one.
-            try writer.write { db in try db.execute(sql: "UPDATE zone_restore SET created_empty = 0") }
+            try migrator.migrate(writer)
         }
         try writer.write { db in try ZoneCoverage.scrub(db) }
     }

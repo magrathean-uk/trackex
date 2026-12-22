@@ -151,7 +151,28 @@ import TrackexCore
         let status = try await store.outboxStatus()
         #expect(status.pendingDeletions == 0)
         #expect(status.queuedOperations == 0)
-        #expect(status.lastUploadAt == clock.now)
+        // A deletion's acknowledgement never reads as a point upload (#287).
+        #expect(status.lastUploadAt == nil)
+        #expect(status.lastDeletionAcknowledgedAt == clock.now)
+        #expect(status.lastAcknowledgementAt == clock.now)
+    }
+
+    @Test func aBatchAcknowledgementMovesTheUploadTimeAndALaterDeletionOnlyTheAcknowledgement() async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        try await store.acknowledgeBatch(batch.id)
+        let uploaded = clock.now
+        clock.set(uploaded.addingTimeInterval(120))
+        let ticket = try await store.deleteLocally(.day(day1))
+        try await store.markInFlight(ticket.id.rawValue)
+        try await store.acknowledgeDelete(ticket.id.rawValue, hubDeleted: 1)
+        let status = try await store.outboxStatus()
+        #expect(status.lastUploadAt == uploaded)
+        #expect(status.lastDeletionAcknowledgedAt == clock.now)
+        #expect(status.lastAcknowledgementAt == clock.now)
     }
 
     @Test func anEmptyBatchIsAcknowledgedLocallyOnlyWhenItHoldsNoPoint() async throws {

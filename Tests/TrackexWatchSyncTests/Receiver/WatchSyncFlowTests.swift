@@ -29,6 +29,11 @@ import TrackexStore
         try WatchPayloadCodec.encode(await h.watch.context(state: .full))
     }
 
+    /// A point by its time and place (the store keeps coordinates to the microdegree).
+    private static func identity(_ point: Point) -> String {
+        "\(point.timestamp.timeIntervalSince1970) \(String(format: "%.6f %.6f", point.latitude, point.longitude))"
+    }
+
     @Test func batchesHeldAfterAResetAreCommittedWhenTheFloorArrives() async throws {
         let (h, held) = try await resetWithFloorThree()
         let install = await h.watch.installID
@@ -38,7 +43,11 @@ import TrackexStore
         await h.phone.receiver.receive(watchContext: try watchContext(h))
         #expect(h.link.last?.ack == WatchAck(installID: install, ackedSeq: 6))
         #expect(try await h.phone.sink.ackedSeq(installID: install) == 6)
-        #expect(try await h.pending().count == 15)
+        // Exactly the points of the three held batches, none substituted or repeated.
+        let expected = held.flatMap(\.points)
+        let committed = try await h.pending()
+        #expect(committed.count == 15)
+        #expect(committed.map(Self.identity).sorted() == expected.map(Self.identity).sorted())
         #expect(h.installs.load() == install)
 
         try await h.deliverLatestContext()
@@ -46,7 +55,7 @@ import TrackexStore
         #expect(await h.watch.floor == 6)
         // Nothing is held any more: a resend of any of them is a repeat.
         for batch in held { #expect(try await h.transfer(batch).repeatedBatch) }
-        #expect(try await h.pending().count == 15)
+        #expect(try await h.pending() == committed, "the retransmissions changed nothing")
     }
 
     @Test func aFloorThatArrivesBeforeItsBatchesLetsThemFollowOn() async throws {

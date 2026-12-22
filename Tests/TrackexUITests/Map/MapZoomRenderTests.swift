@@ -74,11 +74,16 @@ private struct ScreenRender {
         return slowest
     }
 
+    /// The pixels drawn over the map: any that differs from the dark fill under them, whatever the band colour (the
+    /// walking fixture is a cool stroke, so a warm-pixel test would count none of it).
     func litPixels() -> Int {
         let data = context.data!.assumingMemoryBound(to: UInt8.self)
+        let background = [23, 28, 41]  // `Self.init`'s fill, 0.09, 0.11 and 0.16 of 255
         var count = 0
-        for index in stride(from: 0, to: context.bytesPerRow * context.height, by: 4)
-        where Int(data[index]) > Int(data[index + 2]) + 60 { count += 1 }
+        for index in stride(from: 0, to: context.bytesPerRow * context.height, by: 4) {
+            let away = (0..<3).map { abs(Int(data[index + $0]) - background[$0]) }.max() ?? 0
+            if away > 40 { count += 1 }
+        }
         return count
     }
 

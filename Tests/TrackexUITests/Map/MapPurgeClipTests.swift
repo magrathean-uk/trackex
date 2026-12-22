@@ -29,7 +29,7 @@ struct MapPurgeClipTests {
         let model = MapModel(history: history, zones: zones)
         await model.load()
         await history.setPurgedAreas([PurgedArea(circle: zone, deletedAt: Date(), confirmedAt: nil)])
-        await model.followZones()
+        await model.followZones(untilApplied: 2)
 
         #expect(!model.clipCircles.contains(zone), "the zone is gone")
         #expect(!drawsInside(model, zone, on: day), "the purged interior stays hidden")
@@ -70,7 +70,7 @@ struct MapPurgeClipTests {
             await model.load()
             #expect(model.drawsFromTiles == tilesOn)
             await history.setPurgedAreas([PurgedArea(circle: zone, deletedAt: Date(), confirmedAt: nil)])
-            await model.followZones()
+            await model.followZones(untilApplied: 2)
 
             #expect(!model.clipCircles.contains(zone), "the zone is gone")
             let drawn = model.locallyDrawnDays(today: nil).filter { $0.date == day }

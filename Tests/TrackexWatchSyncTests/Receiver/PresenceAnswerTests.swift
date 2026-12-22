@@ -157,11 +157,15 @@ private let arrival = t0.addingTimeInterval(5)
     /// The send, the context and the diagnostics line all happen inside the injected background-time closure.
     @Test func theWholeAnswerRunsInsideTheHeldTime() async throws {
         let h = try await ReceiverHarness()
-        let log = RecordingLog()
-        let link = h.link
-        let publisher = PhoneContextPublisher(send: { try link.send($0, pending: 0) })
         let inside = Mutex(false)
         let seen = Mutex<[String]>([])
+        @Sendable func note(_ what: String) { seen.withLock { $0.append("\(what) \(inside.withLock { $0 } ? "inside" : "outside")") } }
+        let log = InsideLog { note("diagnostics") }
+        let link = h.link
+        let publisher = PhoneContextPublisher(send: { context in
+            note("context")
+            return try link.send(context, pending: 0)
+        })
         let receiver = PhoneWatchReceiver(
             sink: h.phone.sink, publisher: publisher, installs: h.installs, diagnostics: log,
             holdTime: { body in
@@ -170,15 +174,15 @@ private let arrival = t0.addingTimeInterval(5)
                 inside.withLock { $0 = false }
             })
         receiver.setPresenceAnswerSender { ping in
-            seen.withLock { $0.append(inside.withLock { $0 } ? "send inside" : "send outside") }
+            note("send")
             return PresenceAnswer(pingID: ping.id, fix: nil)
         }
         receiver.deliver(.presencePing(PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))))
         receiver.finishInbox()
         await receiver.run(zones: [])
-        #expect(seen.withLock { $0 } == ["send inside"])
+        // The launch context goes out first, outside the grant; everything the ping causes is inside it.
+        #expect(seen.withLock { $0 } == ["context outside", "send inside", "context inside", "diagnostics inside"])
         #expect(!inside.withLock { $0 })
-        #expect(log.events.contains { $0.fields["direction"] == .string("presence_ping") })
     }
 
     @Test func aFailedAnswerStillPublishesTheContext() async throws {
@@ -195,6 +199,17 @@ private let arrival = t0.addingTimeInterval(5)
         let line = try #require(log.events.first { $0.fields["direction"] == .string("presence_ping") })
         #expect(line.fields["answered"] == .bool(false))
         #expect(line.fields["answer_error"] != nil)
+    }
+}
+
+/// Calls `onPresencePing` for each presence ping line, so a test can see where in time it was written.
+final class InsideLog: DiagnosticsLog {
+    private let onPresencePing: @Sendable () -> Void
+
+    init(onPresencePing: @escaping @Sendable () -> Void) { self.onPresencePing = onPresencePing }
+
+    func record(_ event: DiagnosticsEvent) {
+        if event.fields["direction"] == .string("presence_ping") { onPresencePing() }
     }
 }
 

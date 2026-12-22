@@ -9,8 +9,9 @@ import TrackexCore
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACKEX_TEST_HUB_BINARY"] != nil))
     func migratedCopyReplaysAndRecoversToTheHub() async throws {
         let binary = try #require(ProcessInfo.processInfo.environment["TRACKEX_TEST_HUB_BINARY"])
-        let tmp = try #require(ProcessInfo.processInfo.environment["TMPDIR"])
-        let work = URL(fileURLWithPath: tmp).appendingPathComponent("trackex-watch-migration-\(UUID().uuidString)")
+        // Not `$TMPDIR`: a shell without it set would fail here for a reason unrelated to the hub.
+        let work = FileManager.default.temporaryDirectory
+            .appendingPathComponent("trackex-watch-migration-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: work) }
         let original = work.appendingPathComponent("original")
@@ -27,8 +28,6 @@ import TrackexCore
             try FileManager.default.copyItem(at: seed, to: directory.appendingPathComponent("phone.sqlite"))
         }
         let hub = try ScratchHub(binary: URL(fileURLWithPath: binary), directory: work.appendingPathComponent("hub"))
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o700], ofItemAtPath: hub.database.deletingLastPathComponent().path)
         try hub.start()
         defer { hub.stop() }
         let installs = [UUID(), UUID()]
@@ -47,6 +46,47 @@ import TrackexCore
             GROUP BY device_id ORDER BY device_id
             """)
         #expect(collisionKeys == installs.map { [$0.uuidString, "1"] }.sorted { $0[0] < $1[0] })
+        try await verifyIndependentRestore(hub, in: work, expected: originalKeys, deleted: deleted.day)
+    }
+
+    /// Exercise the ordinary backup command and a fresh data directory. A second
+    /// phone replay against the original running hub cannot prove this path.
+    private func verifyIndependentRestore(
+        _ source: ScratchHub, in work: URL, expected: [[String]], deleted: LocalDay
+    ) async throws {
+        let backups = work.appendingPathComponent("backups")
+        let files = FileManager.default
+        try files.createDirectory(at: backups, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+        let path = try run(source.binary.path, ["--config", source.config.path, "backup", "--out", backups.path])
+        let snapshot = URL(fileURLWithPath: path.trimmingCharacters(in: .whitespacesAndNewlines))
+        source.stop()
+        let keys = "SELECT device_id, ts_ms, source, day FROM points ORDER BY 1, 2, 3, 4"
+        try #require(try sqlite(snapshot, "PRAGMA integrity_check") == [["ok"]])
+        try #require(try sqlite(snapshot, keys) == expected)
+        let restored = try ScratchHub(binary: source.binary, directory: work.appendingPathComponent("recovered-hub"))
+        try files.copyItem(at: snapshot, to: restored.database)
+        defer { restored.stop() }
+        try restored.start()
+        let reader = try Phone(directory: work.appendingPathComponent("fresh-reader"))
+        _ = try await reader.client.pair(restored.invite(), deviceName: "recovery fixture")
+        let counts = try await hubDayCounts(reader.client)
+        #expect(counts == Dictionary(grouping: expected, by: { $0[3] }).mapValues { $0.count })
+        #expect(counts[deleted.description] == nil)
+        #expect(try sqlite(restored.database, keys) == expected)
+        #expect(try sqlite(restored.database, "PRAGMA foreign_key_check").isEmpty)
+
+        // The restored store also accepts new input and survives another restart.
+        let newPoint = Track.point(day: 3, index: 0, step: 20)
+        try #require(try await reader.record([newPoint]) == 1)
+        await reader.outbox.flush(trigger: .relaunch)
+        #expect(try await reader.outbox.status().pendingPoints == 0)
+        restored.stop()
+        try restored.start()
+        var updated = counts
+        updated[newPoint.day.description] = 1
+        #expect(try await hubDayCounts(reader.client) == updated)
+        #expect(try restored.storedPoints() == expected.count + 1)
     }
 
     private func seedDatabase(_ seed: URL, marker: Point, deleted: Point) async throws {

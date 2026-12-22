@@ -55,7 +55,7 @@ The phone removes the day at once and queues the deletion for the hub, which app
 
 ## Delete an area
 
-Save a zone over the place and choose **Remove** when Trackex asks **Remove points inside this zone?** ([zones-and-privacy.md](zones-and-privacy.md#points-you-have-already-recorded)). That deletes every point inside the circle, from the phone and the hub. You can delete the zone afterwards if you do not want to keep hiding that place.
+Save a zone over the place and choose **Delete Points** when Trackex asks **Delete or keep the points inside this zone?** ([zones-and-privacy.md](zones-and-privacy.md#points-you-have-already-recorded)). That deletes every point inside the circle, from the phone and the hub. You can delete the zone afterwards if you do not want to keep hiding that place.
 
 ## Reset Trackex
 

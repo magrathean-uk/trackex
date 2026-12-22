@@ -104,10 +104,8 @@ struct ZoneEditorView: View {
         .onGeometryChange(for: ZonesFrame.self) { ZonesFrame($0) } action: { screen = $0 }
         .navigationTitle(model.draft == nil ? "Zones" : "Zone")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Material.regularMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        // The bar floats on the always-dark map like the panel, so it is dark in both appearances (B5, B7: the
-        // title failed contrast as light chrome on the night map).
+        // The system's glass bar floats on the always-dark map like the panel, so it is dark in both appearances
+        // (B5, B7: the title failed contrast as light chrome on the night map).
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
@@ -118,9 +116,10 @@ struct ZoneEditorView: View {
             // The panel grew or shrank under an open zone: keep its ring centred in the visible map.
             if let draft = model.draft { centre(on: draft.circle.centre, metres: visibleMetres) }
         }
-        .alert("Remove points inside this zone?", isPresented: offerBinding, presenting: model.offer) { _ in
-            Button("Remove", role: .destructive) { model.acceptPurge() }
-            Button("Keep", role: .cancel) { model.declinePurge() }
+        // Hiding and deleting are told apart in the words: Keep hides the points, Delete Points removes them.
+        .alert("Delete or keep the points inside this zone?", isPresented: offerBinding, presenting: model.offer) { _ in
+            Button("Delete Points", role: .destructive) { model.acceptPurge() }
+            Button("Keep Points", role: .cancel) { model.declinePurge() }
         } message: { offer in
             Text(offer.summary)
         }
@@ -201,7 +200,7 @@ struct ZoneEditorView: View {
         proxy.convert(point, from: .local).map { Coordinate(latitude: $0.latitude, longitude: $0.longitude) }
     }
 
-    /// The 36 pt "+ Add zone here" capsule in a 44 pt cell, 8 pt above the panel and the map's attribution,
+    /// The "+ Add zone here" glass button, 8 pt above the panel and the map's attribution,
     /// while no zone is open; its position is clamped so it never goes behind the bar. It stays enabled and
     /// discoverable, but does nothing until the map has a place (`canAddHere`).
     /// While the map has no place yet (no fix and not moved), a caption above it says to move the map first.
@@ -229,21 +228,14 @@ struct ZoneEditorView: View {
                     else { return }
                     model.beginNew(at: point)
                 } label: {
-                    HStack(spacing: MagraSpace.xs) {
-                        Image(systemName: "plus").foregroundStyle(.tint).accessibilityHidden(true)
-                        Text("Add Zone Here")
-                            .foregroundStyle(MagraColor.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(MagraType.bodyEmphasized)
-                    .padding(.horizontal, MagraSpace.m)
-                    .padding(.vertical, MagraSpace.xs)
-                    .frame(minHeight: TrackexLayout.compactBarHeight)
-                    .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-                    .frame(minHeight: MagraLayout.minimumTapTarget)
-                    .contentShape(Rectangle())
+                    Label("Add Zone Here", systemImage: "plus")
+                        .font(MagraType.bodyEmphasized)
+                        .foregroundStyle(MagraColor.text)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(.plain)
+                .trackexFloatingAction()
+                // Off, not merely inert, until the map has a place: the caption above says what to do.
+                .disabled(!canAddHere)
                 .accessibilityHint(canAddHere ? "Adds a zone at the cross on the map" : "Move the map to the place first")
                 .accessibilityIdentifier("zones.addHere")
             }

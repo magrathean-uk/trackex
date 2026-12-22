@@ -3,7 +3,9 @@ import TrackexCore
 
 /// A8: one start or end mark of a trip on the Day map, with the circles it must keep clear of besides the zones.
 public struct DayTripMark: Sendable, Hashable {
-    public enum Kind: Sendable, Hashable { case start, end }
+    /// `startAndEnd` is one trip that ends where it began (an out-and-back): a ring and a square together, at the
+    /// place itself, never two marks drawn on top of each other or nudged apart.
+    public enum Kind: Sendable, Hashable { case start, end, startAndEnd }
     public var kind: Kind
     public var coordinate: Coordinate
     public var keepClear: [ZoneCircle]
@@ -47,9 +49,28 @@ public struct DayTripMark: Sendable, Hashable {
             guard let first = segment.first, let last = segment.last else { continue }
             // The read's scrub flags the ends it made (APP-01), which the recorded points no longer show once the
             // read came back scrubbed: a deleted detour can leave both ends on the same side of the area.
-            if !first.cutBefore, !cutBefore.contains(Key(first)) { marks.append(mark(.start, first)) }
-            if !last.cutAfter, !cutAfter.contains(Key(last)) { marks.append(mark(.end, last)) }
+            let startReal = !first.cutBefore && !cutBefore.contains(Key(first))
+            let endReal = !last.cutAfter && !cutAfter.contains(Key(last))
+            if startReal, endReal, coincident(first.coordinate, last.coordinate) {
+                var both = mark(.startAndEnd, first)
+                both.keepClear += mark(.end, last).keepClear.filter { !both.keepClear.contains($0) }
+                marks.append(both)
+                continue
+            }
+            if startReal { marks.append(mark(.start, first)) }
+            if endReal { marks.append(mark(.end, last)) }
         }
         return marks
+    }
+
+    /// Ends this close are one place: a trip's start and end marks would overlap and hide each other.
+    static let coincidentMetres = 10.0
+
+    /// True when two coordinates lie within `coincidentMetres` of each other.
+    static func coincident(_ a: Coordinate, _ b: Coordinate) -> Bool {
+        let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
+        let north = (b.latitude - a.latitude) * metresPerDegree
+        let east = (b.longitude - a.longitude) * metresPerDegree * cos((a.latitude + b.latitude) / 2 * .pi / 180)
+        return hypot(north, east) <= coincidentMetres
     }
 }

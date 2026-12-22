@@ -1,4 +1,5 @@
 import SwiftUI
+import TrackexCore
 import TrackexUI
 
 // Page 8 of first run (docs/design/DESIGN.md, "First run", page 8; 08-loading, load-failed, loading-no-health,
@@ -43,12 +44,13 @@ struct OnboardingLoadingPage: View {
 
     private var handOffPage: some View {
         OnboardingPage(
-            symbol: "bell.fill", title: "Alert when tracking stops",
-            primary: OnboardingAction("Allow Notifications") {
+            symbol: "bell.fill", title: OnboardingCopy.Notifications.title,
+            message: OnboardingCopy.Notifications.message,
+            primary: OnboardingAction(OnboardingCopy.Notifications.primary) {
                 await model.requestNotifications()
                 onFinish()
             },
-            secondary: OnboardingAction("Not Now") { onFinish() })
+            secondary: OnboardingAction(OnboardingCopy.Notifications.secondary) { onFinish() })
     }
 
     /// Asks for notifications only while they were never asked; otherwise straight to the map. Once only.
@@ -85,7 +87,7 @@ struct OnboardingLoadingPage: View {
     private var stagesPage: some View {
         OnboardingPage(
             symbol: failure == nil ? "arrow.triangle.2.circlepath" : "exclamationmark.triangle.fill",
-            title: failure == nil ? "Preparing your map" : "Import interrupted", message: message,
+            title: failure.map { SetupFailureText.heading($0.id.kind) } ?? "Preparing your map", message: message,
             primary: failure == nil ? backgroundAction : OnboardingAction("Try Again") { tryAgain() },
             secondary: failure == nil ? nil : backgroundAction
         ) {
@@ -101,7 +103,8 @@ struct OnboardingLoadingPage: View {
                     .foregroundStyle(MagraColor.text2)
                     .accessibilityIdentifier("onboarding.elapsed")
                 if let fraction = runner.readiness.activeStage?.fraction {
-                    MagraMeter(share: fraction, tint: .accentColor, label: runner.readiness.activeStage?.title ?? "Progress")
+                    ProgressView(value: fraction)
+                        .accessibilityLabel(runner.readiness.activeStage?.title ?? "Progress")
                         .accessibilityIdentifier("onboarding.loading.progress")
                 }
             }
@@ -112,14 +115,14 @@ struct OnboardingLoadingPage: View {
         OnboardingAction("Continue in the Background") { await continueToMap() }
     }
 
+    /// The failed step's own words, or the long wait's for the step that is running. Only work that does carry
+    /// on after leaving the page is described as carrying on (`SetupFailureText`).
     private var message: String? {
         switch runner.phase {
         case let .failed(id, _):
-            id == .health
-                ? "Your saved routes are available."
-                : "Some steps did not finish. They carry on in the background."
+            SetupFailureText.message(id.kind)
         case .longWait:
-            "History can finish loading in the background."
+            SetupFailureText.longWait((runner.readiness.activeStage?.id ?? .history).kind)
         case .working, .ready:
             nil
         }

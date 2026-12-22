@@ -14,6 +14,8 @@ final class ChainRig {
     let episode = InMemoryWatchdogEpisodeStore()
     let log = RecordingLog()
     var lastRecordedAt: Date?
+    /// The time of every fix a receipt named, whichever recording it came from.
+    private(set) var receiptTimes: [Date] = []
     private(set) var dog: PhoneWatchdog!
 
     var engine: PhoneTrackingEngine { rig.engine }
@@ -37,7 +39,7 @@ final class ChainRig {
         engine.onRecorded = dog.receipts(recency: { [weak self] fix in
             guard let self else { return }
             if lastRecordedAt.map({ fix.timestamp > $0 }) ?? true { lastRecordedAt = fix.timestamp }
-        })
+        }, anyFix: { [weak self] fix in self?.receiptTimes.append(fix.timestamp) })
     }
 
     /// A region exit with a fix `north` metres up the track, `age` seconds old, or none.

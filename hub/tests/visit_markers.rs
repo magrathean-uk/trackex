@@ -58,6 +58,15 @@ fn add(conn: &Connection, ts_ms: i64, lat: f64, lon: f64, event: Option<&str>) {
     .unwrap();
 }
 
+/// A zoom 10 tile over the synthetic walks (50.00 N, 10.00 E).
+const TILE: (u8, u32, u32) = (10, 540, 347);
+
+/// The (day, generation) pairs whose boxes touch [`TILE`]: what its validator hashes.
+fn touching(conn: &Connection) -> Vec<(String, i64)> {
+    let (z, x, y) = TILE;
+    hub::store::tiles::touching(conn, z, x, y).unwrap()
+}
+
 fn scalar(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
@@ -141,12 +150,44 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
             )
             .unwrap();
         }
+        // A tile built before the migration over both days (the cache `tiles` holds the validator
+        // it was built at, a hash of the (day, generation) pairs touching it).
+        let (z, x, y) = TILE;
+        let built_at = touching(&conn);
+        assert_eq!(
+            built_at.len(),
+            2,
+            "the tile reaches both days: {built_at:?}"
+        );
+        conn.execute(
+            "INSERT INTO tiles (z, x, y, etag, payload) VALUES (?1, ?2, ?3, ?4, x'01')",
+            params![z, x, y, format!("{built_at:?}")],
+        )
+        .unwrap();
         before = generations(&conn);
         points_before = rows(&conn);
     }
 
-    // Up to migration 15: 16 drops every built line again (the coarse-level guards).
+    // Migration 9 first: it leaves the stored tile in place but moves the validator input of day
+    // 14, so the tile no longer matches and is drawn again on its next read.
     let mut upgraded = Connection::open(&db.0).unwrap();
+    let built_at = touching(&upgraded);
+    migrations::migrate_to(&mut upgraded, 9).unwrap();
+    let rebuilt_for = touching(&upgraded);
+    assert_eq!(scalar(&upgraded, "SELECT count(*) FROM tiles"), 1);
+    let stored: String = upgraded
+        .query_row("SELECT etag FROM tiles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, format!("{built_at:?}"));
+    assert_ne!(
+        stored,
+        format!("{rebuilt_for:?}"),
+        "the tile validator did not move"
+    );
+    assert_eq!(rebuilt_for[0], (built_at[0].0.clone(), built_at[0].1 + 1));
+    assert_eq!(rebuilt_for[1], built_at[1], "day 15 keeps its generation");
+
+    // Up to migration 15: 16 drops every built line again (the coarse-level guards).
     migrations::migrate_to(&mut upgraded, 15).unwrap();
     let conn = &upgraded;
     assert_eq!(migrations::version(conn).unwrap(), 15);

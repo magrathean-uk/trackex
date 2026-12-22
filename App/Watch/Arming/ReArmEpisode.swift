@@ -12,11 +12,19 @@ struct ReArmEpisode: Codable, Hashable {
     /// The episode's notification reached the notification centre.
     private(set) var notified = false
 
+    /// Stable across later boots until this specific episode ends.
+    private(set) var notificationID: String?
+
     /// Whether the episode still owes its one notification.
     var owesNotification: Bool { needsReArm && !notified }
 
     /// The policy entered `needsReArm` (it asked for the re-arm notification).
     mutating func begin() {
+        if notificationID == nil {
+            notificationID = UUID().uuidString
+            // A pre-upgrade episode can already have delivered its alert without an ID.
+            if !needsReArm { notified = false }
+        }
         needsReArm = true
     }
 
@@ -30,6 +38,7 @@ struct ReArmEpisode: Codable, Hashable {
     mutating func follow(_ state: WatchState) {
         guard needsReArm, state != .needsReArm else { return }
         needsReArm = false
+        notificationID = nil
         notified = false
     }
 }

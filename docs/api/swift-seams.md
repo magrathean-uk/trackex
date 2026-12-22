@@ -69,12 +69,12 @@ W05 has one schema author, owning `Sources/TrackexStore/Schema.swift`, `Sources/
 public protocol LocationSampleSource: Sendable {
     func authorization() -> LocationAuthorization
     @MainActor func beginSessions() -> any LocationSessionHandle
-    func updates() -> AsyncStream<LocationEvent>
+    func updates() -> LocationSubscription
     func waitUntilOutside(_ zones: [ZoneCircle]) async throws
 }
 ```
 
-Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beginSessions` creates the Always service session and starts the relaunch monitoring, also synchronously within a background relaunch; no background activity session is held, so nothing stays in the Dynamic Island (DEC-049); `updates` yields `.sample`, `.stationary`, `.visit(.arrived | .left, sample)` and `.blocked`; cancelling the consuming task stops it. `waitUntilOutside` stops full-accuracy updates and returns once the device has left every given zone (zone sleep), throwing `CancellationError` when cancelled. Tests drive the engine with a scripted conformer.
+Core Location behind a protocol (Teslatlas `LocationSampleSource` pattern): `beginSessions` creates the Always service session and starts the relaunch monitoring, also synchronously within a background relaunch; no background activity session is held, so nothing stays in the Dynamic Island (DEC-049); `updates` returns one closeable `LocationSubscription`: its `stream` yields `.sample`, `.stationary`, `.visit(.arrived | .left, sample)` and `.blocked`; `replay` holds the events Core Location delivered before the consumer existed (oldest first, with their arrival times), which the consumer handles before the stream; `epoch` is the source's subscription count, so an unheard event from a lower epoch is known to predate the subscription; `overflow()` counts events the full buffer dropped. To shut down, the consumer calls `finishProducing()`, which stops the source from producing, then drains what the stream already buffered until it ends. `waitUntilOutside` stops full-accuracy updates and returns once the device has left every given zone (zone sleep), throwing `CancellationError` when cancelled. Tests drive the engine with a scripted conformer.
 
 ## `PointSink`: transaction semantics (interfaces 7 and 8)
 

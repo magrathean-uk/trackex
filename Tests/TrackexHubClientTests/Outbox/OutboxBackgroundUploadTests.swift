@@ -181,7 +181,7 @@ struct OutboxBackgroundUploadTests {
 
         await rig.outbox.flush()
         try await eventually("backing off") { await rig.outbox.nextRetry != nil }
-        #expect(rig.retries.requested == [5])
+        try await eventually("the retry delay was requested") { rig.retries.requested == [5] }
         #expect(rig.log.events.contains {
             $0.fields["http_status"] == .int(500) && $0.fields["path_status"] != nil && $0.fields["reason"] == .string("server")
         })

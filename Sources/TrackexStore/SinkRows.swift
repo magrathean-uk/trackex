@@ -6,9 +6,18 @@ import TrackexCore
 struct HeldBatch: Codable, Equatable {
     var points: [Point]
     var breakAfter: Bool
+    /// The batch's own end-of-stream flag; nil in rows an older build wrote, which take the flag of the commit
+    /// that releases them.
+    var endOfStream: Bool?
+
+    init(points: [Point], breakAfter: Bool, endOfStream: Bool? = nil) {
+        self.points = points
+        self.breakAfter = breakAfter
+        self.endOfStream = endOfStream
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case points, breakAfter = "break_after"
+        case points, breakAfter = "break_after", endOfStream = "end_of_stream"
     }
 
     /// The batch with every fix inside `zones` removed: the next fix kept carries `breakBefore` in its place, and
@@ -26,12 +35,12 @@ struct HeldBatch: Codable, Equatable {
             owed = false
             kept.append(p)
         }
-        return HeldBatch(points: kept, breakAfter: breakAfter || owed)
+        return HeldBatch(points: kept, breakAfter: breakAfter || owed, endOfStream: endOfStream)
     }
 
-    /// Stored as the plain point array an older build wrote when there is no trailing break.
+    /// Stored as the plain point array an older build wrote when there is no trailing break and no flag.
     func encoded() throws -> Data {
-        breakAfter ? try JSONEncoder().encode(self) : try JSONEncoder().encode(points)
+        breakAfter || endOfStream != nil ? try JSONEncoder().encode(self) : try JSONEncoder().encode(points)
     }
 
     static func decoded(_ data: Data) throws -> HeldBatch {
@@ -50,10 +59,18 @@ enum HeldBatchRows {
     }
 
     static func hold(
-        _ key: WatchBatchKey, points: [Point], nowMs: Int64, acceptance: HubInputAcceptance?, _ db: Database
-    ) throws {
+        _ key: WatchBatchKey, received: HeldBatch, nowMs: Int64, acceptance: HubInputAcceptance?, _ db: Database
+    ) throws -> Bool {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-        let batch = HeldBatch(points: points, breakAfter: false).withoutInterior(zones)
+        var batch = received.withoutInterior(zones)
+        let filtered = try GRDBPointSink.tombstoneFiltered(batch.points, tombstones: Tombstone.fetchAll(db), db)
+        batch.points = filtered.kept
+        var queuedCarrier = false
+        for gap in filtered.areaGaps {
+            let queued = try WatchPrivacyGapRows.record(
+                install: key.installID.uuidString, after: gap.timestamp.storeMilliseconds, db)
+            queuedCarrier = queuedCarrier || queued
+        }
         try db.execute(
             sql: """
                 INSERT INTO watch_held (
@@ -67,6 +84,7 @@ enum HeldBatchRows {
                 acceptance.map { Int64($0.position.revision) },
                 acceptance?.recordedAtOrAfter.map { $0.storeMilliseconds }
             ])
+        return queuedCarrier
     }
 
     /// Removes and returns the held batch; nil when that batch is not held.
@@ -179,7 +197,8 @@ enum FilterStateRows {
 
     /// A fresh state (after `finish`) removes the row, unless a watch stream has a watermark to keep.
     static func save(
-        _ state: ZoneFilterState, stream: String, admissions supplied: Admissions? = nil, _ db: Database
+        _ state: ZoneFilterState, stream: String, admissions supplied: Admissions? = nil, latestRawMs: Int64? = nil,
+        _ db: Database
     ) throws {
         let existing: Stored?
         if let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]) {
@@ -188,7 +207,8 @@ enum FilterStateRows {
             existing = nil
         }
         let mark: Int64? = stream.hasPrefix("watch:")
-            ? [try watermark(stream, db), state.previousRaw?.timestamp.storeMilliseconds, state.held?.timestamp.storeMilliseconds]
+            ? [latestRawMs, try watermark(stream, db), state.previousRaw?.timestamp.storeMilliseconds,
+               state.held?.timestamp.storeMilliseconds]
                 .compactMap { $0 }.max()
             : nil
         if state == ZoneFilterState(), mark == nil {

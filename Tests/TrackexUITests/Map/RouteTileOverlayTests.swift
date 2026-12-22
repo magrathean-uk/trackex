@@ -98,7 +98,7 @@ import TrackexCore
         let centre = (x: (Double(key.x) + 0.5) * pixels, y: (Double(key.y) + 0.5) * pixels)
         func hittableKeys() -> Set<RouteTileKey> {
             let tiles = RouteTileHitTest.tiles(around: centre, tolerance: 0, zoom: key.z, cache: { cache[$0] })
-            return Set(tiles.map(\.key))
+            return Set(tiles.map(\.tile.key))
         }
         #expect(Set(RouteTileGeometry.drawable([key], from: { cache[$0] }).map(\.key)) == Set(key.children))
         #expect(hittableKeys() == Set(key.children))

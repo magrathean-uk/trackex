@@ -6,7 +6,7 @@
 //! its build; requests get the lock between days. A nudge during a pass starts another pass when
 //! this one ends (a [`Notify`] permit is never lost), so a day cleared again is picked up.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -20,6 +20,9 @@ use crate::geo::day::{build_levels, next_cold, write_built};
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 /// Pause before trying again after the store could not be used.
 const ERROR_PAUSE: Duration = Duration::from_secs(5);
+
+/// How many times one pass tries a day again after its read or write failed.
+const DAY_RETRIES: u8 = 3;
 
 /// The warmer's shared state: started once, woken by nudges, with the days a tile read found
 /// unreadable (missing days the warmer finds itself).
@@ -37,6 +40,21 @@ impl Warmer {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .is_empty()
+    }
+
+    /// Queues `day` to be tried again first, unless this pass already tried it [`DAY_RETRIES`]
+    /// more times; a transient failure must not leave the day cold until traffic nudges again.
+    fn retry_later(&self, tries: &mut HashMap<String, u8>, day: &str) -> bool {
+        let tried = tries.entry(day.to_owned()).or_default();
+        if *tried >= DAY_RETRIES {
+            return false;
+        }
+        *tried += 1;
+        self.hinted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(day.to_owned());
+        true
     }
 
     fn take_hint(&self) -> Option<String> {
@@ -92,6 +110,7 @@ async fn run(state: ApiState) {
     loop {
         warmer.wake.notified().await;
         let mut before: Option<String> = None;
+        let mut tries = HashMap::new();
         loop {
             let hint = warmer.take_hint();
             let after = before.clone();
@@ -118,6 +137,7 @@ async fn run(state: ApiState) {
             if !next.hinted {
                 before = Some(next.day.clone());
             }
+            let mut transient = next.read.is_none();
             if let Some(read) = next.read {
                 match tokio::task::spawn_blocking(move || build_levels(read)).await {
                     Ok(built) => {
@@ -129,10 +149,15 @@ async fn run(state: ApiState) {
                                 "trackex-hub: warming a day failed: {}",
                                 e.message
                             ));
+                            transient = true;
                         }
                     }
                     Err(_) => log_stderr("trackex-hub: warming a day failed: build task"),
                 }
+            }
+            if transient && warmer.retry_later(&mut tries, &next.day) {
+                tokio::time::sleep(ERROR_PAUSE).await;
+                continue;
             }
             tokio::time::sleep(STEP_PAUSE).await;
         }
@@ -141,7 +166,26 @@ async fn run(state: ApiState) {
 
 #[cfg(test)]
 mod tests {
-    use super::PauseLog;
+    use super::{DAY_RETRIES, PauseLog, Warmer};
+    use std::collections::HashMap;
+
+    /// Review residual: a day whose read or write failed is queued first again, a bounded number
+    /// of times a pass, instead of staying cold until another request nudges the warmer.
+    #[test]
+    fn a_failed_day_is_tried_again_a_bounded_number_of_times() {
+        let warmer = Warmer::default();
+        let mut tries = HashMap::new();
+        for _ in 0..DAY_RETRIES {
+            assert!(warmer.retry_later(&mut tries, "2026-06-14"));
+            assert_eq!(warmer.take_hint().as_deref(), Some("2026-06-14"));
+        }
+        assert!(!warmer.retry_later(&mut tries, "2026-06-14"));
+        assert!(!warmer.has_hints());
+        assert!(
+            warmer.retry_later(&mut tries, "2026-06-13"),
+            "another day has its own budget"
+        );
+    }
 
     /// A held history logs the pause once, not every retry, and the resumption once.
     #[test]

@@ -13,7 +13,7 @@ The policy for reporting a vulnerability, and the full threat model this page ex
 | Hub computer | The database, certificate key, backups | File permissions and whoever administers that computer |
 | Your network | Every connection to the hub | Your router, Wi-Fi password and VPN. The hub refuses public addresses (below) |
 
-There is no Trackex server between any of these. The apps have no analytics, advertising, crash reporting or third-party SDKs, and the hub sends nothing to any other host.
+There is no Trackex server between any of these. Separately, the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers: always on, with no in-app switch (only Magrathean's server switch can stop them), no identifier, nothing about locations, zones, routes or the hub, and not linked to the user. The apps have no advertising or tracking SDKs, and the hub sends nothing to any other host.
 
 ## Pairing
 

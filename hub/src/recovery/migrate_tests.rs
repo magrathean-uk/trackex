@@ -84,10 +84,16 @@ fn migrate(f: &Fixture) -> Result<(), crate::cli::CliError> {
 fn config(f: &Fixture) -> std::path::PathBuf {
     let config = f.dir.join("config.toml");
     if !config.exists() {
+        // A configuration cannot name port 0, so take a free port and release it for `migrate`.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
         std::fs::write(
             &config,
             format!(
-                "bind = '127.0.0.1:0'\ndatabase = {:?}\n[recovery]\nauthority = {:?}\njournal = {:?}\ndeltas = {:?}\n",
+                "bind = '127.0.0.1:{port}'\ndatabase = {:?}\n[recovery]\nauthority = {:?}\njournal = {:?}\ndeltas = {:?}\n",
                 f.database, f.recovery.authority, f.recovery.journal, f.recovery.deltas
             ),
         )
