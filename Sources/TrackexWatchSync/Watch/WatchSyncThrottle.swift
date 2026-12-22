@@ -8,6 +8,7 @@ import Foundation
 ///   always goes out.
 /// - Resend: a resend triggered by a phone context sends a batch at most once every `interval`, unless that
 ///   context's ack deleted a batch. Activation and newly sealed batches are sent at once (`noteSent`).
+/// - Flush: without a phone context, only batches not sent since launch go out (`unsent`).
 /// - Retry: a failed batch transfer schedules its own resend at the end of that batch's window
 ///   (`retryAfterFailure`), so no batch waits for a later context, activation or flush.
 ///
@@ -67,6 +68,13 @@ public struct WatchSyncThrottle: Sendable {
         return batches.filter { batch in
             lastSentAt[batch.seq].map { now.timeIntervalSince($0) >= interval } ?? true
         }
+    }
+
+    /// At a flush without a phone context: the batches not sent since launch, which are the newly sealed ones and any
+    /// WatchConnectivity did not take. One delivered but not acknowledged waits for the phone's next context, an
+    /// activation or a retry: until the phone app runs, another copy only queues behind the first.
+    public func unsent(_ batches: [WatchBatch]) -> [WatchBatch] {
+        batches.filter { lastSentAt[$0.seq] == nil }
     }
 
     /// After a failed transfer of batch `seq`: the delay until its retry, the end of its window (at once when that has

@@ -13,16 +13,18 @@ struct WatchStatus: Equatable {
 
     /// Why the watch cannot record although it is armed or tracking: one status, with the fix in the caption.
     enum Blocked: Equatable {
-        case locationOff, whileUsing, preciseOff
+        case locationOff, undecided, whileUsing, preciseOff
 
         /// The blocked status for the watch's location permission (`LocationAccess.status` and
-        /// `.reducedAccuracy`): nothing is recorded with location refused; with While Using only (Always
+        /// `.reducedAccuracy`): nothing is recorded with location refused or not decided yet; with While Using only (Always
         /// refused) the location session stops once the app is no longer in use, so nothing is recorded
         /// unattended (#155); too coarse a position is dropped with precise location off. While Using wins over
-        /// precise off, as on the phone. The first recording action requests undetermined access.
+        /// precise off, as on the phone. Arming and re-arming request undetermined access.
         init?(status: String, reducedAccuracy: Bool) {
             if status == "denied" || status == "restricted" {
                 self = .locationOff
+            } else if status == "not_determined" {
+                self = .undecided
             } else if status == "when_in_use" {
                 self = .whileUsing
             } else if reducedAccuracy {
@@ -35,6 +37,7 @@ struct WatchStatus: Equatable {
         var label: String {
             switch self {
             case .locationOff: "Location off"
+            case .undecided: "Location not set"
             case .whileUsing: "Location limited"
             case .preciseOff: "Precise off"
             }
@@ -44,6 +47,7 @@ struct WatchStatus: Equatable {
         var fix: String {
             switch self {
             case .locationOff: "Allow location in Settings"
+            case .undecided: "Allow location to record"
             case .whileUsing: "Choose Always for background tracking"
             case .preciseOff: "Turn on Precise Location"
             }
@@ -53,6 +57,7 @@ struct WatchStatus: Equatable {
         var mirrored: String {
             switch self {
             case .locationOff: "location-off"
+            case .undecided: "location-undecided"
             case .whileUsing: "while-using"
             case .preciseOff: "precise-off"
             }
@@ -165,7 +170,7 @@ struct NotificationAccess: Equatable {
         (authorization == "authorized" || authorization == "provisional") && alert == "enabled"
     }
 
-    /// The "Notifications off" warning applies while armed or waiting to be re-armed and alerts are off.
+    /// The notifications warning (`WatchCaption.allowNotifications`) applies while armed or waiting to be re-armed and alerts are off.
     /// Nothing is claimed before the setting has been read (`access` nil).
     static func warns(state: WatchState, access: NotificationAccess?) -> Bool {
         guard let access else { return false }
@@ -215,14 +220,14 @@ enum WatchCaption {
         return "Phone with you"
     }
 
-    /// The first line: the fix when the watch is blocked, then "Notifications off" when the re-arm alert could not
-    /// be seen, otherwise what it knows about the phone.
+    /// The first line: the fix when the watch is blocked, the restart while it waits to be re-armed, otherwise what
+    /// it knows about the phone.
     static func firstLine(
         status: WatchStatus, absent: Bool, checking: Bool, lastHeard: Date?, far: Bool = false,
-        notificationsOff: Bool = false, now: Date = Date(), calendar: Calendar = .current
+        now: Date = Date(), calendar: Calendar = .current
     ) -> String {
         if let blocked = status.blocked { return blocked.fix }
-        if notificationsOff { return "Notifications off" }
+        if status.state == .needsReArm { return "Watch restarted. Not tracking." }
         return phone(
             status: status, absent: absent, checking: checking, lastHeard: lastHeard, far: far, now: now,
             calendar: calendar)
@@ -246,11 +251,17 @@ enum WatchCaption {
     }
 
     /// The caption's lines in order of weight: a save failure leads, so it stays on the first screen of the
-    /// smallest wrist before the phone line and the receipt.
-    static func lines(phone: String, handover: String?, unsaved: Bool) -> [String] {
-        guard let handover else { return [phone] }
-        return unsaved ? [handover, phone] : [phone, handover]
+    /// smallest wrist before the phone line and the receipt. With `notificationsOff` (the re-arm alert could not be
+    /// seen) the second line says so, unless points wait: only the receipt gives way, and there is no third line.
+    static func lines(
+        phone: String, handover: String?, unsaved: Bool, waiting: Int = 0, notificationsOff: Bool = false
+    ) -> [String] {
+        if unsaved, let handover { return [handover, phone] }
+        if notificationsOff, waiting == 0 { return [phone, allowNotifications] }
+        return [phone, handover].compactMap { $0 }
     }
+
+    static let allowNotifications = "Allow notifications in Settings"
 
     /// The time of day for a moment today, otherwise the day and month.
     static func time(_ date: Date, now: Date, calendar: Calendar) -> String {

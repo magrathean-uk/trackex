@@ -43,6 +43,7 @@ extension WatchTracker {
     func reArmTapped(via: String = "notification") {
         start()
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
+        requestRecordingPermissions()
         motion.start()
         record(.rearm, ["event": .string("tapped"), "via": .string(via)])
         dispatch(.reArmTapped, reason: "rearm")

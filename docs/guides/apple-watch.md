@@ -18,9 +18,9 @@ Armed, the Watch app holds a location session so that it can take over. While th
 2. Choose **Turn On Tracking**.
 3. The first time, allow location, and allow notifications so that Trackex can tell you if tracking stops. Choose Always for location and keep Precise Location on, as on the phone.
 
-The screen now shows **Armed**. Tapping the complication does the same as the button.
+The screen now shows **Armed**. When tracking is off, tapping the complication starts it, and after a restart it re-arms. While the Watch is armed or tracking, a tap only opens the app, so use **Stop** there.
 
-If the Watch cannot record, the first caption line says what to fix: **Allow location in Settings**, **Choose Always for background tracking** or **Turn on Precise Location**.
+If the Watch cannot record, the first caption line says what to fix: **Allow location in Settings**, **Allow location to record** (the location question was not answered: choose **Stop**, then **Turn On Tracking** to see it again), **Choose Always for background tracking** or **Turn on Precise Location**.
 
 ## The screen
 
@@ -34,18 +34,18 @@ One state word, a glyph, two caption lines and one button.
 | **In a zone** | Inside a zone: resting | **Stop** |
 | **Stopped** | You pressed Stop | **Turn On Tracking** |
 | **Paused** | The Watch restarted and is not tracking (the complication says **Re-arm**) | **Re-arm** |
-| **Location off**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
+| **Location off**, **Location not set**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
 
-The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). It can also say **Notifications off**.
+The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). After a restart it says **Watch restarted. Not tracking.**
 
-The second line is the handover: **312 waiting · last 10:42**, **312 waiting · none handed over**, **All handed over · 10:42** or **Recent points not saved yet**. It stays out of the way until there is something to say, so a Watch that has recorded nothing shows no handover line.
+The second line is the handover: **312 waiting · last 10:42**, **312 waiting · none handed over**, **All handed over · 10:42** or **Recent points not saved yet**. It stays out of the way until there is something to say, so a Watch that has recorded nothing shows no handover line. If notifications are off, it says **Allow notifications in Settings** instead, unless points are waiting.
 
 ## After the Watch restarts
 
 After a restart the Watch is not tracking until you re-arm it, and re-arming needs the app opened once.
 
 1. After a restart, open Trackex on the Watch once.
-2. The screen shows **Paused**. Choose **Re-arm**. The state goes back to **Armed**.
+2. The screen shows **Paused** and **Watch restarted. Not tracking.** Choose **Re-arm**. The state goes back to **Armed**.
 
 Trackex sends a notification after a restart that says so (the iPhone app's Watch page says: *The watch restarted and is not tracking. Open Trackex on the watch and tap Re-arm.*). Tapping it, or the complication, also re-arms. Until then the complication reads **Re-arm** and **Tap to restore tracking**.
 

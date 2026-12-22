@@ -8,7 +8,7 @@ struct ComplicationState: Equatable {
 
     /// The mirrored `WatchState` raw value, or `unavailable` when the app has mirrored nothing readable.
     var state: String
-    /// `location-off`, `while-using` or `precise-off` while the watch is armed or tracking but cannot record.
+    /// `location-off`, `location-undecided`, `while-using` or `precise-off` while the watch is armed or tracking but cannot record.
     var blocked: String?
     /// Points the phone has not acknowledged yet, as of the last mirror. The face never shows the number: it
     /// is not refreshed per point, so only whether any wait is shown.
@@ -53,6 +53,7 @@ struct ComplicationState: Equatable {
     var text: String {
         switch activeBlock {
         case "location-off": return "Location off"
+        case "location-undecided": return "Location not set"
         case "while-using": return "Location limited"
         case "precise-off": return "Precise off"
         default: break
@@ -73,6 +74,7 @@ struct ComplicationState: Equatable {
     var cornerText: String {
         switch activeBlock {
         case "location-off": return "Location off"
+        case "location-undecided": return "Not set"
         case "while-using": return "Limited"
         case "precise-off": return "Precise off"
         default: break
@@ -90,6 +92,7 @@ struct ComplicationState: Equatable {
     var hint: String? {
         switch activeBlock {
         case "location-off": return "Allow location in Settings"
+        case "location-undecided": return "Allow location to record"
         case "while-using": return "Choose Always"
         case "precise-off": return "Turn on Precise Location"
         default: break

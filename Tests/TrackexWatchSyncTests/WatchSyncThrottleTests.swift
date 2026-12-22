@@ -49,6 +49,24 @@ import TrackexCore
         #expect(throttle.resendable([batch(4)], ackDeleted: false, now: start.addingTimeInterval(3)).map(\.seq) == [4])
     }
 
+    /// A walk with the phone app not running: every flush seals one batch, and each earlier one was delivered but not
+    /// acknowledged. A flush sends only the new batch; the phone's next context sends the others again.
+    @Test func aFlushSendsOnlyTheBatchesNotSentYet() {
+        var throttle = WatchSyncThrottle()
+        var transfers: [Int] = []
+        for seq in 1...5 {
+            let now = start.addingTimeInterval(Double(seq) * 500)
+            let sent = throttle.unsent((1...seq).map(batch)).map(\.seq)
+            transfers += sent
+            throttle.noteSent(sent, unacknowledged: Array(1...seq), now: now)
+        }
+        #expect(transfers == [1, 2, 3, 4, 5])
+        // Batch 6 was sealed but WatchConnectivity did not take it: it is still due.
+        #expect(throttle.unsent((1...6).map(batch)).map(\.seq) == [6])
+        let heard = start.addingTimeInterval(5 * 500 + 60)
+        #expect(throttle.resendable((1...5).map(batch), ackDeleted: false, now: heard).map(\.seq) == [1, 2, 3, 4, 5])
+    }
+
     /// Review major 4: a failed transfer schedules its own retry at the end of that batch's throttle window, so it
     /// never waits for a later context, activation or flush; one retry is pending at a time.
     @Test func aFailedTransferSchedulesOneRetryAfterItsThrottleWindow() {

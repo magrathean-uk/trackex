@@ -10,8 +10,9 @@ struct TrackexEntry: TimelineEntry {
 struct TrackexProvider: TimelineProvider {
     func placeholder(in context: Context) -> TrackexEntry { TrackexEntry(date: .now, state: ComplicationState(state: "dormant")) }
 
+    /// The gallery shows the sample: before the app has run there is no state to load.
     func getSnapshot(in context: Context, completion: @escaping (TrackexEntry) -> Void) {
-        completion(TrackexEntry(date: .now, state: ComplicationState.load()))
+        completion(context.isPreview ? placeholder(in: context) : TrackexEntry(date: .now, state: ComplicationState.load()))
     }
 
     /// One entry; the app reloads the timeline whenever the state changes, and the complication looks again

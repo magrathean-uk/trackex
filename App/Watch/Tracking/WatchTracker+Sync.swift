@@ -85,9 +85,9 @@ extension WatchTracker {
     }
 
     /// Persists any filter input a failed write left behind, then seals every pending point into batches and
-    /// sends them with every unacknowledged batch that has no outstanding transfer. Points stay on the watch
-    /// until the phone acknowledges their batch. After a phone context (`reply`) the resends and the context
-    /// republish are throttled (`WatchSyncThrottle`); newly sealed batches still go at once.
+    /// sends every batch not sent yet. Points stay on the watch until the phone acknowledges their batch. Only
+    /// after a phone context (`reply`) are the other unacknowledged batches without an outstanding transfer sent
+    /// again; those resends and the context republish are throttled (`WatchSyncThrottle`).
     func flush(reason: String, after reply: PhoneContextAck? = nil) async {
         await persist(nil)
         guard let queue = openedQueue() else { return }
@@ -98,17 +98,21 @@ extension WatchTracker {
         } catch {
             record(.transfer, ["direction": .string("seal_failed"), "error": .string("\(error)")])
         }
-        await resend(reason: reason, after: reply)
+        await resend(reason: reason, after: reply, flushing: true)
         await publishWatchContext(after: reply)
     }
 
     /// Sends again each unacknowledged batch WatchConnectivity no longer holds; after a phone context or for a
-    /// retry (`throttled`), only those the throttle allows. A retry that holds a batch back schedules the next one
-    /// for the end of that batch's window.
-    func resend(reason: String = "resend", after reply: PhoneContextAck? = nil, throttled: Bool = false) async {
+    /// retry (`throttled`), only those the throttle allows; at any other flush (`flushing`), only those not sent
+    /// yet. A retry that holds a batch back schedules the next one for the end of that batch's window.
+    func resend(
+        reason: String = "resend", after reply: PhoneContextAck? = nil, flushing: Bool = false, throttled: Bool = false
+    ) async {
         guard let queue = openedQueue() else { return }
         // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build, or
-        // under zones a context brought while this waited on the queue (round 3 blocker 4): the zones are checked
+        // under zones a context brought while this waited on the queue (round 3 blocker 4). The one exception is a
+        // sealed batch the zones cover entirely: it cannot be empty, so it goes out whole and the phone drops its
+        // points on commit (`WatchBatchQueue.reconcile`), so the phone's own check is needed. The zones are checked
         // again after the last await, and nothing here awaits between that check and `link.send`. When the
         // reconcile cannot be saved, or the zones keep changing, nothing is sent now.
         let selected: [WatchBatch]?
@@ -132,6 +136,8 @@ extension WatchTracker {
                 scheduleRetry(after: delay)
             }
             batches = allowed
+        } else if flushing {
+            batches = syncThrottle.unsent(batches)
         }
         let sent = Set(link.send(batches))
         syncThrottle.noteSent(Array(sent), unacknowledged: await queue.unacknowledgedSeqs, now: now)

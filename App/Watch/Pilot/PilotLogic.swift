@@ -45,7 +45,7 @@ enum HeartbeatFeed {
 
 /// Decides when the watch enters and leaves a zone from its fixes. Entering needs a fix inside a circle
 /// with a known accuracy of `enterAccuracyLimit` or better; leaving needs a fix outside every circle by
-/// more than `exitMarginMetres`, so a low-accuracy fix near the rim does not flap in and out.
+/// more than `exitMarginMetres` and its own accuracy, so a low-accuracy fix does not flap in and out.
 struct ZoneSleepTracker: Codable, Hashable {
     enum Transition: Hashable {
         case enter(ZoneCircle)
@@ -61,7 +61,7 @@ struct ZoneSleepTracker: Codable, Hashable {
     mutating func update(coordinate: Coordinate, accuracy: Double, zones: ZoneSet) -> Transition? {
         if let current {
             if !zones.circles.contains(current) { return leave(current) }
-            guard accuracy >= 0, let gap = zones.distanceToEdge(coordinate), gap > Self.exitMarginMetres else { return nil }
+            guard accuracy >= 0, let gap = zones.distanceToEdge(coordinate), gap > Self.exitMarginMetres + accuracy else { return nil }
             return leave(current)
         }
         guard accuracy >= 0, accuracy <= Self.enterAccuracyLimit, let circle = Self.deepest(coordinate, zones) else { return nil }
