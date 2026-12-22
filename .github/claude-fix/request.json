@@ -1,0 +1,28 @@
+{
+  "jobs": [
+    {
+      "pr": 37,
+      "head": "b1aee43ee1841e1debf0d3b3e8483ebf7456fb88",
+      "base": "3d796ee8c3ae3402420e5a1bc5bc369fd21d771b",
+      "branch": "review-2026-12/hub-server",
+      "paths": ["hub/src/setup.rs", "hub/tests/setup.rs"],
+      "finding": "Greptile P0: legacy manually run hub with a relative database path may pass uninstall containment validation but be missing from the database lock checks because current Config::load rejects relative paths. Investigate whether uninstall --delete-data could unlink that actively locked legacy database when a default database also exists. If confirmed, fix fail-closed behaviour without relaxing normal config validation and add a synthetic regression test for the scenario. No live data or destructive commands."
+    },
+    {
+      "pr": 36,
+      "head": "6b0e4eda8712f915948a640f4a4d57a51790e1f1",
+      "base": "3d796ee8c3ae3402420e5a1bc5bc369fd21d771b",
+      "branch": "review-2026-12/hub-recovery",
+      "paths": ["hub/src/recovery/witness.rs", "hub/tests/recovery_witness.rs"],
+      "finding": "Greptile P1: a staged activation database in an active journal directory with name matching .trackex-activation-*.sqlite may be unlinked by cleanup before the supplied staged-path validation rejects it. Investigate this claim on the pinned code and, if confirmed, preserve the input when rejecting activation and add a focused synthetic regression test. Do not execute deletion or recovery commands."
+    },
+    {
+      "pr": 32,
+      "head": "9a4d78db60dd5afefe5487ee44ab8d23d5ba69ed",
+      "base": "3d796ee8c3ae3402420e5a1bc5bc369fd21d771b",
+      "branch": "review-2026-12/phone-store",
+      "paths": ["Sources/TrackexCore/Status/UploadBreakdown.swift", "Tests/TrackexCoreTests/Status/UploadBreakdownTests.swift"],
+      "finding": "Greptile finding: when Send Again retries only an import undo that the hub refuses, the error code can accompany deleted_area in quarantineReasons and make an exact-list check fail; refusedAgain can then count points held by area deletion even though no points were actually sent. Investigate whether the pinned code counts refused points from unrelated operations. If confirmed, fix the count based on operations that carried points and add a focused regression test with synthetic data."
+    }
+  ]
+}

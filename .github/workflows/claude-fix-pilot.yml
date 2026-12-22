@@ -1,0 +1,102 @@
+name: Claude PR fix pilot
+
+on:
+  push:
+    branches: [automation/claude-review-pilot]
+    paths: [.github/claude-fix/request.json]
+
+permissions: {}
+
+concurrency:
+  group: trackex-claude-fix-pilot
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'magrathean-uk/trackex' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.prepare.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/claude-fix
+          sparse-checkout-cone-mode: false
+      - id: prepare
+        run: python3 .github/claude-fix/fix.py matrix
+
+  propose:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: automation
+          persist-credentials: false
+          sparse-checkout: .github/claude-fix
+          sparse-checkout-cone-mode: false
+      - id: select
+        env:
+          PR: ${{ matrix.pr }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 automation/.github/claude-fix/fix.py select
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ steps.select.outputs.head }}
+          path: target
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Install pinned official Claude Code CLI without API credentials
+        run: |
+          test "$(npm view @anthropic-ai/claude-code@2.1.354 dist.integrity)" = 'sha512-dAmxxACA5GCdVTKSOaCAVYEQE6Ni7rDi9eDGBHdIIP0psf/d4u3IobnpmMTINtMmbu6Svkn4My8G01H5PjhOGA=='
+          npm install --prefix "$RUNNER_TEMP/claude-fix-cli" --no-audit --no-fund --save-exact @anthropic-ai/claude-code@2.1.354
+          "$RUNNER_TEMP/claude-fix-cli/node_modules/.bin/claude" --version
+      - name: Propose focused fix and tests (no shell/tools executing code, no GitHub write token)
+        env:
+          PR: ${{ matrix.pr }}
+          ANTHROPIC_API_KEY: ${{ secrets.TRACKEX_CLAUDE_REVIEW_API_KEY }}
+        run: python3 automation/.github/claude-fix/fix.py propose
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: claude-fix-${{ matrix.pr }}
+          path: ${{ runner.temp }}/claude-fix-proposal.json
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    if: ${{ always() && needs.prepare.result == 'success' && (needs.propose.result == 'success' || needs.propose.result == 'failure') }}
+    needs: [prepare, propose]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/claude-fix
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: claude-fix-${{ matrix.pr }}
+          path: ${{ runner.temp }}/claude-fix-publish
+      - name: Validate proposal and append one commit to the unchanged PR branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ matrix.pr }}
+        run: python3 .github/claude-fix/fix.py publish
