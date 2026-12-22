@@ -1058,6 +1058,16 @@ class SummaryTests(LogDirTest):
         self.assertIn("Q9: moved before relaunch: 420.0 m", phase6)
         self.assertIn("watch: build 7 commit abc1234", out)
 
+    def test_relaunch_without_a_logged_position_is_not_reported_as_missing(self):
+        log = Log()
+        log.add(T0, "phone", "session", event="exit_in_background")
+        log.add(T0 + 390, "phone", "launch", reason="location")
+        log.add(T0 + 900, "phone", "session", event="exit_in_background")
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        self.assertIn("Q9: moved before relaunch: relaunched, distance not collected, no relaunch", out)
+
 
 GOOD_REPORT = """# M01 watch handover report
 

@@ -754,7 +754,12 @@ def measure(events, all_events):
         for ex in exits:
             launch = next((e for e in all_events if e.device == "phone" and e.kind == "launch" and e.t > ex.t), None)
             a, b = coords(ex.fields), coords(launch.fields) if launch else None
-            moved.append(fmt_m(distance_m(*a, *b)) if a and b else "no relaunch with a position")
+            if launch is None:
+                moved.append("no relaunch")
+            elif a and b:
+                moved.append(fmt_m(distance_m(*a, *b)))
+            else:  # the app writes no position any more, and an export strips the one in an older log
+                moved.append("relaunched, distance not collected")
         out[9] = "moved before relaunch: " + ", ".join(moved)
     return out
 

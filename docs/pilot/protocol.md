@@ -80,7 +80,7 @@ Enough: G decides. One restart is the planned case; repeat only if the result is
 
 Condition: on the phone's Diagnostics screen choose "exit in background", then take a walk without opening the phone app.
 
-Watch for: when iOS relaunches the phone app and how far you had moved by then.
+Watch for: when iOS relaunches the phone app and how far you had moved by then. The log holds no position, so note the distance yourself.
 
 Answers: Q9.
 
