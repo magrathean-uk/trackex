@@ -170,8 +170,56 @@ fn prune_keeps_the_newest_snapshots_only() {
         std::fs::write(dir.0.join(format!("trackex-{stamp}.sqlite")), b"x").unwrap();
     }
     std::fs::write(dir.0.join("notes.txt"), b"x").unwrap();
-    let removed = backup::prune(&dir.0, 2).unwrap();
+    let newest = dir.0.join("trackex-20260103T000000Z.sqlite");
+    let removed = backup::prune(&dir.0, 2, &newest, true).unwrap();
     assert_eq!(removed, [dir.0.join("trackex-20260101T000000Z.sqlite")]);
     assert!(dir.0.join("notes.txt").exists());
-    assert!(backup::prune(&dir.0, 2).unwrap().is_empty());
+    assert!(backup::prune(&dir.0, 2, &newest, true).unwrap().is_empty());
+}
+
+/// F-244: under a wrong clock the snapshot just taken can sort before the others; it still stays.
+#[test]
+fn prune_never_removes_the_snapshot_just_published() {
+    let dir = TempDir::new("prune-future");
+    for stamp in ["29990101T000000Z", "29990102T000000Z", "29990103T000000Z"] {
+        std::fs::write(dir.0.join(format!("trackex-{stamp}.sqlite")), b"x").unwrap();
+    }
+    let published = dir.0.join(backup::snapshot_name(NOW));
+    std::fs::write(&published, b"new").unwrap();
+    let removed = backup::prune(&dir.0, 3, &published, true).unwrap();
+    assert_eq!(removed, [dir.0.join("trackex-29990101T000000Z.sqlite")]);
+    assert!(published.exists());
+}
+
+/// F-022: the staging file and journal a killed snapshot leaves are removed by the next one, but
+/// never while another snapshot writes into the directory.
+#[cfg(unix)]
+#[test]
+fn snapshot_removes_what_an_interrupted_one_left() {
+    let dir = TempDir::new("stale");
+    let database = dir.0.join("hub.sqlite");
+    drop(Store::open(&database).unwrap());
+    let out = dir.0.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let stale = out.join(".trackex-20260101T000000Z.sqlite.123-0.partial");
+    let journal = out.join(".trackex-20260101T000000Z.sqlite.123-0.partial-journal");
+    let other = out.join(".notes.partial");
+    for file in [&stale, &journal, &other] {
+        std::fs::write(file, b"half").unwrap();
+    }
+
+    // A live snapshot holds the directory's lock: its file is left alone until it is done.
+    let writer = std::fs::File::open(&out).unwrap();
+    writer.lock().unwrap();
+    let next = std::thread::spawn({
+        let out = out.clone();
+        move || backup::snapshot_file(&database, &out, NOW).unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(stale.exists() && !next.is_finished());
+    drop(writer);
+
+    let snapshot = next.join().unwrap();
+    assert!(snapshot.exists() && other.exists());
+    assert!(!stale.exists() && !journal.exists());
 }

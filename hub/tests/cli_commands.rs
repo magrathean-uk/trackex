@@ -1367,6 +1367,82 @@ fn cli_pre_upgrade_keeps_at_most_three_snapshots() {
     assert_ne!(std::fs::read(dir.join(&names[2])).unwrap(), b"old");
 }
 
+/// F-155: an upgrade that commits some steps and then keeps failing never loses the one snapshot at
+/// the schema it started from; once it succeeds, the usual number is kept.
+#[test]
+fn cli_failed_upgrades_keep_the_snapshot_at_the_first_schema() {
+    let hub = Hub::new("pre-upgrade-failing");
+    let config = format!(
+        "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\nbackup_before_upgrade = true\n",
+        free_port(),
+        hub.db().display()
+    );
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+    {
+        let mut old = Connection::open(hub.db()).unwrap();
+        hub::store::migrations::migrate_to(&mut old, 10).unwrap();
+        // Migration 12 cannot create its table, so every start commits 11 and then fails.
+        old.execute_batch("CREATE TABLE watch_privacy_gap (x)")
+            .unwrap();
+    }
+    set_mode(&hub.db(), 0o600);
+    let versions = || {
+        let mut versions: Vec<u32> = std::fs::read_dir(hub.dir.join("pre-upgrade"))
+            .unwrap()
+            .map(|entry| schema_version(&entry.unwrap().path()))
+            .collect();
+        versions.sort_unstable();
+        versions
+    };
+    for _ in 0..5 {
+        let out = hub.run(&["migrate"]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        assert_eq!(schema_version(&hub.db()), 11);
+        // Snapshot names have a resolution of one second.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    assert_eq!(versions(), [10, 11, 11]);
+
+    Connection::open(hub.db())
+        .unwrap()
+        .execute_batch("DROP TABLE watch_privacy_gap")
+        .unwrap();
+    let out = hub.run(&["migrate"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(versions(), [10, 11, 11]);
+}
+
+/// F-214: `init` writes an absolute database path whatever it is given, and a config with a
+/// relative one is refused instead of naming a new database in every directory.
+#[test]
+fn cli_init_makes_the_database_path_absolute() {
+    let hub = Hub::new("init-relative");
+    let config = hub.dir.join("relative.toml");
+    let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+        .current_dir(&hub.dir)
+        .arg("--config")
+        .arg(&config)
+        .args(["init", "--advertise-host", "127.0.0.1"])
+        .args(["--database", "own.sqlite"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let database = hub::config::Config::load(&config).unwrap().database;
+    assert!(database.is_absolute(), "{database:?}");
+    assert_eq!(
+        database.parent().unwrap().canonicalize().unwrap(),
+        hub.dir.canonicalize().unwrap()
+    );
+
+    std::fs::write(
+        &config,
+        "bind = \"127.0.0.1:8443\"\ndatabase = \"own.sqlite\"\n",
+    )
+    .unwrap();
+    let error = hub::config::Config::load(&config).unwrap_err().to_string();
+    assert!(error.contains("own.sqlite"), "{error}");
+}
+
 /// Runs `status` and parses its one JSON line.
 fn status_json(hub: &Hub) -> serde_json::Value {
     let out = hub.run(&["status"]);

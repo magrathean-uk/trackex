@@ -19,6 +19,9 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
+/// How long a store connection waits for another writer.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Errors from opening or using the store.
 #[derive(Debug)]
 pub enum StoreError {
@@ -76,7 +79,7 @@ impl Store {
         let mut conn = Connection::open(path)?;
         // Set first, so two processes opening a new database at once wait instead of failing
         // with SQLITE_BUSY while one of them switches it to WAL.
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
         // A new file starts in the mode that marks the one-off rewrite of [`scrub_once`] as done;
         // the mode only takes before anything (the switch to WAL included) is written. An
         // existing file is rewritten off the serving path ([`scrub_logged`]), never here.
@@ -95,6 +98,7 @@ impl Store {
         // crash of the host, and the phone never resends a batch the hub has acknowledged. The
         // write volume is a few batches a minute, so the extra sync per commit costs nothing.
         conn.pragma_update(None, "synchronous", "FULL")?;
+        flush_drive_cache(&conn)?;
         scrub_deletes(&conn)?;
         migrations::migrate(&mut conn)?;
         Ok(Self { conn })
@@ -109,6 +113,14 @@ impl Store {
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }
+}
+
+/// Makes every sync on `conn`, checkpoints included, reach the disk itself on macOS, where a plain
+/// `fsync` stops at the drive's own cache and a power cut can still lose it. No effect elsewhere.
+pub fn flush_drive_cache(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "fullfsync", true)?;
+    conn.pragma_update(None, "checkpoint_fullfsync", true)?;
+    Ok(())
 }
 
 /// Makes every later delete on `conn` overwrite the freed bytes (in the database and its WAL)
@@ -207,7 +219,7 @@ pub fn retry_owed_truncate(conn: &Connection) -> bool {
     }
     let cleared =
         conn.busy_timeout(Duration::ZERO).is_ok() && checkpoint_truncate(conn).unwrap_or(false);
-    let _ = conn.busy_timeout(Duration::from_secs(5));
+    let _ = conn.busy_timeout(BUSY_TIMEOUT);
     if cleared {
         owe_truncate(conn, false);
         let _ = writeln!(
@@ -267,14 +279,16 @@ pub fn scrub_logged(conn: &Connection) {
 /// on the busy timeout as it would for any other writer.
 pub fn open_for_scrub(path: &Path) -> Result<Connection, StoreError> {
     let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    flush_drive_cache(&conn)?;
     scrub_deletes(&conn)?;
     Ok(conn)
 }
 
 /// Creates the database file empty and private (0600, whatever the umask) when it is missing;
 /// SQLite reads an empty file as a new database and gives its `-wal` and `-shm` files the
-/// database file's mode.
+/// database file's mode. A symbolic link to a file that does not exist is refused: SQLite would
+/// follow it and create the target with the umask's mode.
 fn create_private(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -286,7 +300,19 @@ fn create_private(path: &Path) -> std::io::Result<()> {
             .open(path);
         match created {
             Ok(file) => file.set_permissions(std::fs::Permissions::from_mode(0o600))?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Err(e) = std::fs::metadata(path) {
+                    return Err(if e.kind() == std::io::ErrorKind::NotFound {
+                        std::io::Error::new(
+                            e.kind(),
+                            "the database path is a symbolic link to a file that does not exist; \
+                             set `database` to the file itself",
+                        )
+                    } else {
+                        e
+                    });
+                }
+            }
             Err(e) => return Err(e),
         }
     }

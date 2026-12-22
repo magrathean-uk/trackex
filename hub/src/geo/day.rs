@@ -277,7 +277,7 @@ pub fn build_levels(read: DayRead) -> DayBuilt {
 }
 
 fn put_levels(conn: &Connection, built: &DayBuilt) -> Result<(), StoreError> {
-    geometry::clear_day(conn, &built.day)?;
+    geometry::clear_geometry(conn, &built.day)?;
     for (level, (text, boxes, count)) in (0..4u8).zip(&built.levels) {
         geometry::put(conn, &built.day, level, text, *count)?;
         geometry::put_boxes(conn, &built.day, level, boxes)?;

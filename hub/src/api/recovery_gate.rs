@@ -1,8 +1,9 @@
 //! Read-only HTTP admission for an explicitly configured recovery history.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex as BlockingMutex, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex as BlockingMutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 use std::{fs, path::Path};
 
 use axum::body::Body;
@@ -37,6 +38,11 @@ struct Inner {
     deltas: PathBuf,
     serial: Arc<Mutex<()>>,
     proofs: Arc<ProofCache>,
+    /// The result of the last readiness proof and when it was made.
+    readiness: BlockingMutex<Option<(Instant, bool)>>,
+    /// Held by the one readiness proof that runs; every other readiness check waits for its result.
+    readiness_proof: Mutex<()>,
+    hold_log: BlockingMutex<HoldLog>,
     /// How long a credential record write may take before the request fails and releases its locks.
     credential_write_limit: Duration,
 }
@@ -44,6 +50,34 @@ struct Inner {
 /// How long the independent credential record write may take by default. Its fsyncs are fast on
 /// a healthy volume; a hung one must not hold the request serial and the witness lock for ever.
 const CREDENTIAL_WRITE_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long a readiness result answers further checks. `/readyz` needs no bearer, so this bounds how
+/// often a stranger can make the hub run a proof, and how long a new hold goes unreported there.
+const READINESS_REUSE: Duration = Duration::from_secs(5);
+
+/// Most reasons logged for one hold.
+const MAX_HOLD_REASONS: usize = 8;
+
+/// The reasons logged for the present hold: each once, however many requests meet it, and one line
+/// when a proof succeeds again, so that no caller can fill the log.
+#[derive(Default)]
+struct HoldLog {
+    reasons: BTreeSet<String>,
+}
+
+impl HoldLog {
+    /// The line to log for a failed check, if any.
+    fn held(&mut self, reason: &str) -> Option<String> {
+        (self.reasons.len() < MAX_HOLD_REASONS && self.reasons.insert(reason.to_owned()))
+            .then(|| format!("trackex-hub: history held: {reason}"))
+    }
+
+    /// The line to log for a full proof, if any.
+    fn proved(&mut self) -> Option<&'static str> {
+        (!std::mem::take(&mut self.reasons).is_empty())
+            .then_some("trackex-hub: history proved again; no longer held")
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +128,9 @@ impl RecoveryGate {
                 deltas: config.deltas,
                 serial: Arc::default(),
                 proofs: Arc::default(),
+                readiness: BlockingMutex::default(),
+                readiness_proof: Mutex::default(),
+                hold_log: BlockingMutex::default(),
                 credential_write_limit: CREDENTIAL_WRITE_LIMIT,
             }),
         }
@@ -118,10 +155,74 @@ impl RecoveryGate {
         )
     }
 
-    /// A readiness check shares the request lock and validates without opening a writer.
+    /// A readiness check shares the request lock and validates without opening a writer. Checks
+    /// within [`READINESS_REUSE`] of the last result get that result, and concurrent ones share one
+    /// proof. The proof runs in a task of its own, so a caller that hangs up neither stops it nor
+    /// starts another.
     pub async fn ready(&self) -> bool {
-        let _serial = self.inner.serial.lock().await;
-        self.verify(false).await.is_ok()
+        if let Some(ready) = self.recent_readiness() {
+            return ready;
+        }
+        let gate = self.clone();
+        tokio::spawn(async move {
+            let _proof = gate.inner.readiness_proof.lock().await;
+            if let Some(ready) = gate.recent_readiness() {
+                return ready;
+            }
+            let _serial = gate.inner.serial.lock().await;
+            let ready = gate.verify(false).await.is_ok();
+            *gate.readiness() = Some((Instant::now(), ready));
+            ready
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    fn readiness(&self) -> MutexGuard<'_, Option<(Instant, bool)>> {
+        self.inner
+            .readiness
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn recent_readiness(&self) -> Option<bool> {
+        self.readiness()
+            .filter(|(at, _)| at.elapsed() < READINESS_REUSE)
+            .map(|(_, ready)| ready)
+    }
+
+    /// Logs why the history is held, once per reason and hold.
+    fn log_hold(&self, reason: &str) {
+        let line = self
+            .inner
+            .hold_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .held(reason);
+        if let Some(line) = line {
+            crate::api::log_stderr(&line);
+        }
+    }
+
+    /// Records a full proof or its failure: the reason for a hold, or its end, goes to the log, and
+    /// an earlier readiness result is replaced by this one.
+    fn note_proof(&self, failure: Option<&String>) {
+        if let Some(last) = self.readiness().as_mut() {
+            *last = (Instant::now(), failure.is_none());
+        }
+        if let Some(reason) = failure {
+            self.log_hold(reason);
+            return;
+        }
+        let line = self
+            .inner
+            .hold_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .proved();
+        if let Some(line) = line {
+            crate::api::log_stderr(line);
+        }
     }
 
     /// Prove a warmer read or cache write without settling an interrupted revision.
@@ -219,14 +320,14 @@ impl RecoveryGate {
 
     /// Prove the journal and history. With `settle`, an ordinary pending prepare is settled first
     /// (only for requests whose bearer has already been recognised, so no unauthenticated request
-    /// can force settlement proofs).
+    /// can force settlement proofs). The caller holds the request serial.
     async fn verify(&self, settle: bool) -> Result<(TrustedHead, Witness), String> {
         let database = self.inner.database.clone();
         let authority = self.inner.authority.clone();
         let journal = self.inner.journal.clone();
         let deltas = self.inner.deltas.clone();
         let proofs = Arc::clone(&self.inner.proofs);
-        tokio::task::spawn_blocking(move || {
+        let verified = tokio::task::spawn_blocking(move || {
             // A prepare left by an interrupted writer in this process is settled here, under the
             // request serial, rather than holding every request until a restart.
             if settle && pending_revision(&authority) {
@@ -240,7 +341,9 @@ impl RecoveryGate {
             prove_blocking(&database, &authority, &journal, &deltas, &proofs)
         })
         .await
-        .map_err(|e| format!("recovery admission task failed: {e}"))?
+        .unwrap_or_else(|e| Err(format!("recovery admission task failed: {e}")));
+        self.note_proof(verified.as_ref().err());
+        verified
     }
 }
 
@@ -327,6 +430,7 @@ fn settle_blocking(
     .map_err(|e| e.to_string())?;
     conn.pragma_update(None, "synchronous", "FULL")
         .map_err(|e| e.to_string())?;
+    crate::store::flush_drive_cache(&conn).map_err(|e| e.to_string())?;
     crate::store::scrub_deletes(&conn).map_err(|e| e.to_string())?;
     let version: u32 = conn
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -511,15 +615,12 @@ fn held(message: &'static str) -> Response {
 }
 
 fn changed() -> Response {
-    let mut response = (
+    ApiError::new(
         StatusCode::CONFLICT,
-        axum::Json(serde_json::json!({"error":{"code":"history_recovery_changed","message":"history recovery changed"}})),
+        "history_recovery_changed",
+        "history recovery changed",
     )
-        .into_response();
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
+    .into_response()
 }
 
 fn value<'a>(headers: &'a HeaderMap, name: &'static str) -> Option<&'a str> {
@@ -599,8 +700,9 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 
 /// Admission order: a cheap authority preflight (503 while held), the opt-in header, bearer
 /// recognition for every route but pairing (401), a read-only invitation check for pairing (401
-/// or 429 through the pairing back-off), and only then the journal and history proof. A request
-/// without a recognised bearer or a redeemable invitation therefore never reaches proof work.
+/// or 429 through the pairing back-off), and only then the journal and history proof. A `/v1`
+/// request without a recognised bearer or a redeemable invitation therefore never reaches proof
+/// work; `/readyz`, which needs neither, reuses its last result ([`RecoveryGate::ready`]).
 /// An interrupted ordinary revision is settled (committed or aborted, fail-closed) only after a
 /// bearer is recognised; until then pairing and readiness stay held.
 pub(crate) async fn admit_request(
@@ -630,7 +732,7 @@ pub(crate) async fn admit_request(
     if is_pair || is_mutation || credential_action.is_some() {
         // Refuse an unrecognised bearer before buffering its body. Check again after acquiring
         // the serial lock because the grant or the authority may change during the read.
-        if let Err(error) = pre_admit(&gate, &api, request.headers(), is_pair).await {
+        if let Err(error) = pre_admit(&gate, &api, request.headers(), is_pair, false).await {
             return error.into_response();
         }
         if is_pair {
@@ -657,7 +759,7 @@ pub(crate) async fn admit_request(
     }
 
     let serial = Arc::clone(&gate.inner.serial).lock_owned().await;
-    let database = match pre_admit(&gate, &api, request.headers(), is_pair).await {
+    let database = match pre_admit(&gate, &api, request.headers(), is_pair, true).await {
         Ok(database) => database,
         Err(error) => return error.into_response(),
     };
@@ -671,7 +773,10 @@ pub(crate) async fn admit_request(
         match gate.invitation_open(database, code_hash, api.clock()).await {
             Some(true) => {}
             Some(false) => return crate::auth::pair_refused(&api, peer).into_response(),
-            None => return held("history recovery proof is unavailable"),
+            None => {
+                gate.log_hold("the invitations could not be read");
+                return held("history recovery proof is unavailable");
+            }
         }
     }
     let (head, witness) = match gate.verify(!is_pair).await {
@@ -818,17 +923,22 @@ pub(crate) async fn admit_request(
     response
 }
 
+/// `in_turn` says that the caller holds the request serial. Without it another request's own
+/// unfinished revision can look like a hold to a pairing, so that is not logged as one.
 async fn pre_admit(
     gate: &RecoveryGate,
     api: &ApiState,
     headers: &HeaderMap,
     is_pair: bool,
+    in_turn: bool,
 ) -> Result<PathBuf, ApiError> {
     // Only a recognised bearer can ask the gate to settle an interrupted revision.
-    let database = gate
-        .preflight(!is_pair)
-        .await
-        .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
+    let database = gate.preflight(!is_pair).await.map_err(|reason| {
+        if in_turn || !is_pair {
+            gate.log_hold(&reason);
+        }
+        history_unavailable("history recovery proof is unavailable")
+    })?;
     if value(headers, RECOVERY_OPT_IN) != Some("1") {
         return Err(history_unavailable(
             "client has not opted in to recovery-aware history",
@@ -839,7 +949,10 @@ async fn pre_admit(
         match gate.recognises(database.clone(), bearer, api.clock()).await {
             Some(true) => {}
             Some(false) => return Err(ApiError::unauthorized()),
-            None => return Err(history_unavailable("history recovery proof is unavailable")),
+            None => {
+                gate.log_hold("the paired devices could not be read");
+                return Err(history_unavailable("history recovery proof is unavailable"));
+            }
         }
     }
     Ok(database)
@@ -879,6 +992,25 @@ mod tests {
         let conflict = changed();
         assert_eq!(conflict.status(), StatusCode::CONFLICT);
         assert_eq!(conflict.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[test]
+    fn a_hold_is_logged_once_per_reason_and_once_when_it_ends() {
+        let mut log = HoldLog::default();
+        assert_eq!(log.proved(), None);
+        assert!(log.held("root not private").is_some());
+        assert!(log.held("authority held").is_some());
+        for _ in 0..3 {
+            assert_eq!(log.held("root not private"), None);
+            assert_eq!(log.held("authority held"), None);
+        }
+        for n in 0..100 {
+            let _ = log.held(&format!("reason {n}"));
+        }
+        assert_eq!(log.reasons.len(), MAX_HOLD_REASONS);
+        assert!(log.proved().is_some());
+        assert_eq!(log.proved(), None);
+        assert!(log.held("root not private").is_some());
     }
 
     #[test]

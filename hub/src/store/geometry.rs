@@ -91,10 +91,17 @@ pub fn cold_days(
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
+/// Removes everything derived from the points of `day`: its stored summary and what
+/// [`clear_geometry`] removes, whose row count it returns.
+pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
+    conn.execute("DELETE FROM day_summary WHERE day = ?1", params![day])?;
+    clear_geometry(conn, day)
+}
+
 /// Removes every level of `day`; returns the number of rows removed. Every stored tile the day's
 /// bounds touch goes with it (and the bounds), so a changed or deleted day leaves no trace in a
 /// tile; the tiles rebuild on their next read.
-pub fn clear_day(conn: &Connection, day: &str) -> Result<usize, StoreError> {
+pub fn clear_geometry(conn: &Connection, day: &str) -> Result<usize, StoreError> {
     super::tiles::forget_day(conn, day)?;
     conn.execute("DELETE FROM day_line_boxes WHERE day = ?1", params![day])?;
     Ok(conn.execute("DELETE FROM day_geometry WHERE day = ?1", params![day])?)

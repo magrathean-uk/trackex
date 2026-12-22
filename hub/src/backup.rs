@@ -5,7 +5,9 @@
 //! empty and private (0600) first, inside a directory created private (0700). It is published
 //! as `trackex-<UTC stamp>.sqlite` and the directory synced, so a reader that globs
 //! `trackex-*.sqlite` never sees a half-written file, no other user can read the snapshot while
-//! it is being written, and a power cut after the snapshot is reported cannot lose its name.
+//! it is being written, and a power cut after the snapshot is reported cannot lose its name. A
+//! snapshot holds a lock on the directory while it writes, so the staging files an interrupted one
+//! left there are known to be nobody's and are removed first.
 
 #[cfg(unix)]
 pub mod recovery;
@@ -77,12 +79,38 @@ pub fn snapshot_name(now_ms: i64) -> String {
 /// its path. Never overwrites an existing snapshot and leaves no partial file on failure.
 pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBuf, BackupError> {
     create_private_dir(out_dir)?;
+    // On the directory, not the staging file: on macOS a lock there would shut out SQLite's own.
+    #[cfg(unix)]
+    let _writer = {
+        let directory = std::fs::File::open(out_dir)?;
+        directory.lock()?;
+        remove_stale_staging(out_dir)?;
+        directory
+    };
     let name = snapshot_name(now_ms);
     let target = out_dir.join(&name);
     if target.exists() {
         return Err(BackupError::Exists(target));
     }
     snapshot_staged(conn, out_dir, &target, &out_dir.join(staging_name(&name)))
+}
+
+/// Removes the staging files, and their rollback journals, that interrupted snapshots left in
+/// `dir`. The caller holds the directory's lock, so no live snapshot owns one.
+#[cfg(unix)]
+fn remove_stale_staging(dir: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with('.') && crate::cli::is_snapshot_file(name))
+            && entry.file_type()?.is_file()
+        {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// [`snapshot`] through the staging file `partial`. The file is removed on failure only once
@@ -105,10 +133,10 @@ fn snapshot_staged(
     Ok(target.to_path_buf())
 }
 
+/// Gives the staged file its name, never over an existing one: [`snapshot`] holds the directory's
+/// lock, so no other snapshot can take the name between the check and the rename.
 #[cfg(unix)]
-fn publish_partial(partial: &Path, target: &Path, out_dir: &Path) -> Result<(), BackupError> {
-    let directory = std::fs::File::open(out_dir)?;
-    directory.lock()?;
+fn publish_partial(partial: &Path, target: &Path, _out_dir: &Path) -> Result<(), BackupError> {
     if target.try_exists()? {
         return Err(BackupError::Exists(target.to_path_buf()));
     }
@@ -145,9 +173,17 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Keeps the newest `keep` snapshots (`trackex-*.sqlite`, newest by name, which is the UTC
-/// stamp) in `dir` and removes the rest; returns the removed paths.
-pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, BackupError> {
+/// Keeps `keep` snapshots (`trackex-*.sqlite`) in `dir` and removes the rest, oldest first by name
+/// (the UTC stamp); returns the removed paths. `published`, the one just written, always stays: with
+/// a wrong clock its stamp can be older than the others'. Copies whose schema version a newer
+/// snapshot also has go before any other, and until the upgrade is `finished` nothing else goes, so
+/// its retries never remove the only snapshot at the schema it started from.
+pub fn prune(
+    dir: &Path,
+    keep: usize,
+    published: &Path,
+    finished: bool,
+) -> Result<Vec<PathBuf>, BackupError> {
     let mut snapshots = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -155,12 +191,27 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, BackupError> {
         let Some(name) = name.to_str() else { continue };
         if name.starts_with("trackex-") && name.ends_with(".sqlite") && entry.file_type()?.is_file()
         {
-            snapshots.push(entry.path());
+            snapshots.push((entry.path(), schema_version(&entry.path())));
         }
     }
     snapshots.sort();
-    let excess = snapshots.len().saturating_sub(keep);
-    let removed: Vec<PathBuf> = snapshots.drain(..excess).collect();
+    let mut removed = Vec::new();
+    for repeats_only in [true, false] {
+        if !repeats_only && !finished {
+            break;
+        }
+        let mut at = 0;
+        while snapshots.len() > keep && at < snapshots.len() {
+            let (path, version) = &snapshots[at];
+            let repeated =
+                version.is_some() && snapshots[at + 1..].iter().any(|(_, v)| v == version);
+            if path == published || (repeats_only && !repeated) {
+                at += 1;
+            } else {
+                removed.push(snapshots.remove(at).0);
+            }
+        }
+    }
     for path in &removed {
         std::fs::remove_file(path)?;
     }
@@ -168,6 +219,17 @@ pub fn prune(dir: &Path, keep: usize) -> Result<Vec<PathBuf>, BackupError> {
         sync_dir(dir)?;
     }
     Ok(removed)
+}
+
+/// The schema version (`PRAGMA user_version`) in a snapshot's file header, read without opening it
+/// as a database; `None` when it is not a SQLite file.
+fn schema_version(snapshot: &Path) -> Option<u32> {
+    let mut header = [0; 64];
+    let mut file = std::fs::File::open(snapshot).ok()?;
+    std::io::Read::read_exact(&mut file, &mut header).ok()?;
+    header
+        .starts_with(b"SQLite format 3\0")
+        .then(|| u32::from_be_bytes([header[60], header[61], header[62], header[63]]))
 }
 
 /// Opens the existing database at `database` (never creating one) and snapshots it.

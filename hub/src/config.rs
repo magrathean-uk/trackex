@@ -39,7 +39,7 @@ use serde::Deserialize;
 pub struct Config {
     /// Socket address the HTTP server listens on, for example `10.8.0.1:8443`.
     pub bind: SocketAddr,
-    /// SQLite database file; created and migrated by `serve` and `migrate`.
+    /// SQLite database file, an absolute path; created and migrated by `serve` and `migrate`.
     #[serde(default = "default_database")]
     pub database: PathBuf,
     /// LAN mode: allows an all-interfaces bind and serves private source addresses only.
@@ -91,6 +91,8 @@ pub enum ConfigError {
     InvalidAdvertiseHost(String),
     /// `advertise_host` is an IP address the listener does not accept connections on.
     UnreachableAdvertiseHost { host: IpAddr, bind: SocketAddr },
+    /// A relative `database` would name another file in every directory a command starts in.
+    RelativeDatabase(PathBuf),
     /// Recovery roots must be independently named absolute paths.
     InvalidRecoveryRoots,
     /// Port zero cannot be advertised as the pairing destination.
@@ -131,6 +133,12 @@ impl fmt::Display for ConfigError {
                 "advertise_host {host} is not reachable on the listener {bind}: bind {host} itself, \
                  or all interfaces with `lan = true`"
             ),
+            Self::RelativeDatabase(path) => write!(
+                f,
+                "database {:?} is a relative path, which names another file in every directory a \
+                 command is started from: give the absolute path of the database this hub has used",
+                path.display().to_string()
+            ),
             Self::InvalidRecoveryRoots => write!(
                 f,
                 "recovery authority, journal and deltas must be distinct, non-nested absolute paths"
@@ -160,6 +168,9 @@ impl Config {
     fn validate(&self) -> Result<(), ConfigError> {
         if self.bind.port() == 0 {
             return Err(ConfigError::ZeroPort);
+        }
+        if !self.database.is_absolute() {
+            return Err(ConfigError::RelativeDatabase(self.database.clone()));
         }
         if self.recovery.as_ref().is_some_and(|recovery| {
             let roots = [&recovery.authority, &recovery.journal, &recovery.deltas];

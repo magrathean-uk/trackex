@@ -8,6 +8,8 @@
 # runs under umask 022, so the config is world-readable (as postinst leaves it) whatever the
 # caller's umask, and the service user can read it.
 set -eu
+# cron's PATH has no /usr/sbin, where runuser is.
+PATH="${PATH:-/usr/bin:/bin}:/usr/sbin:/sbin"
 real=/usr/lib/trackex-hub/trackex-hub
 for arg do
   if [ "$arg" = init ]; then

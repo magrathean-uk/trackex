@@ -50,11 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 return
             }
             work.async {
-                // An app moved or updated in place points the LaunchAgent at its new binary; a
-                // service another install runs (trackex-hub setup) is left alone.
+                // An app moved or updated in place refreshes the LaunchAgent and restarts a running
+                // hub on the new binary; a stopped hub stays stopped, and a service another install
+                // runs (trackex-hub setup) is left alone.
                 let owner = service.foreignOwner()
                 if owner == nil && service.isInstalled && service.installedPlistIsStale {
-                    try? service.start()
+                    try? service.setKeepAwake(service.keepAwakeInstalled)
                 }
                 let first = HubSnapshot.gather(service)
                 DispatchQueue.main.async {
@@ -283,7 +284,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.alertStyle = destructive ? .critical : .informational
         let primary = alert.addButton(withTitle: button)
         primary.hasDestructiveAction = destructive
-        alert.addButton(withTitle: "Cancel")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        var escapeMonitor: Any?
+        if destructive {
+            // Return means Cancel here. A button has one key equivalent, so Escape is mapped by hand.
+            primary.keyEquivalent = ""
+            cancel.keyEquivalent = "\r"
+            escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.keyCode == 53 else { return event }
+                cancel.performClick(nil)
+                return nil
+            }
+        }
+        defer {
+            if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
+        }
         return alert.runModal() == .alertFirstButtonReturn
     }
 }

@@ -7,6 +7,9 @@
 //! bearer replaced by the latest rotation has such a window.
 
 use std::fmt;
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -151,8 +154,8 @@ fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
 
 /// Checks the bearer hashing to `hash` at the time `now` gives once this runs. A valid current
 /// bearer's expiry slides forward (never past the pairing's maximum), in steps of at least
-/// [`SLIDE_STEP_MS`]. `None` means unknown,
-/// expired or revoked.
+/// [`SLIDE_STEP_MS`]; a slide that cannot be written never refuses the request. `None` means
+/// unknown, expired or revoked.
 pub fn authenticate(
     conn: &Connection,
     hash: &[u8],
@@ -170,17 +173,38 @@ pub fn authenticate(
         if slid >= row.expires_ms.saturating_add(SLIDE_STEP_MS)
             || (slid == row.max_expires_ms && slid > row.expires_ms)
         {
-            conn.execute(
-                "UPDATE devices SET expires_ms = ?2
-                 WHERE device_id = ?1 AND expires_ms < ?2 AND revoked_ms IS NULL",
-                params![row.device_id, slid],
-            )?;
+            slide(conn, &row.device_id, slid);
         }
     }
     Ok(Some(Authenticated {
         device_id: row.device_id,
         kind,
     }))
+}
+
+/// Moves the stored expiry to `slid`, best effort: the bearer is valid without it, and the next
+/// use tries again. It does not wait for another writer, because the caller holds the store. A run
+/// of failures (a full disk, the one-off rewrite) is logged once.
+fn slide(conn: &Connection, device_id: &str, slid: i64) {
+    static FAILING: AtomicBool = AtomicBool::new(false);
+    let written = conn.busy_timeout(Duration::ZERO).and_then(|()| {
+        conn.execute(
+            "UPDATE devices SET expires_ms = ?2
+             WHERE device_id = ?1 AND expires_ms < ?2 AND revoked_ms IS NULL",
+            params![device_id, slid],
+        )
+    });
+    let _ = conn.busy_timeout(super::BUSY_TIMEOUT);
+    match written {
+        Ok(_) => FAILING.store(false, Ordering::Relaxed),
+        Err(e) if !FAILING.swap(true, Ordering::Relaxed) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "trackex-hub: could not extend a bearer's expiry ({e}); trying again at its next use"
+            );
+        }
+        Err(_) => {}
+    }
 }
 
 /// Whether `hash` is the bearer of a current or grace device at `now`, without sliding its
@@ -217,7 +241,8 @@ impl fmt::Debug for Rotation {
 /// Rotates the presented bearer in one transaction.
 ///
 /// With the current bearer it derives the successor from the hub secret and the presented bearer,
-/// valid until `min(now + 30 days, pairing maximum)`, and keeps the
+/// valid until `min(now + 30 days, pairing maximum)` or the present expiry when that is later (a
+/// clock that ran behind must not shorten it), and keeps the
 /// replaced bearer valid for [`GRACE_MS`]. When the expiry already reached the pairing maximum
 /// before this request (`expires_before_ms`, the expiry before this request's use slid it), no
 /// rotation can move it later: it issues nothing and answers [`Rotation::MaxLifetime`]. With the replaced bearer inside its grace window it
@@ -257,7 +282,7 @@ pub fn rotate_bearer(
             }
         }
         BearerKind::Current { .. } => {
-            let new_expiry = slid_expiry(&row, now_ms);
+            let new_expiry = slid_expiry(&row, now_ms).max(row.expires_ms);
             let before = expires_before_ms.unwrap_or(row.expires_ms);
             if before >= row.max_expires_ms {
                 Rotation::MaxLifetime {
