@@ -15,7 +15,7 @@ scripts/gate.sh                                         # the whole local gate
 ```
 
 - Every script needs `$CLEAN_DEV_BUILDS` and writes build output only under `$CLEAN_DEV_BUILDS/trackex`.
-- There is no hosted CI and none is added: no GitHub Actions workflow, no other CI service. `scripts/gate.sh` is the gate and a change is done when it exits zero. It is heavy (Swift tests, app builds, dependency audit), so run the targeted test for your change first and the gate once at the end.
+- There is no hosted CI and none is added. The one GitHub Actions workflow, `publish-hub.yml`, publishes the hub to PyPI when the maintainer raises the version in `hub/Cargo.toml` on `main`; only the maintainer edits that file's version. `scripts/gate.sh` is the gate and a change is done when it exits zero. It is heavy (Swift tests, app builds, dependency audit), so run the targeted test for your change first and the gate once at the end.
 - A change needs a test that fails before it and passes after, unless it is documentation or a mechanical edit.
 
 ## Branches and commits
