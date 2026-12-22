@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexImport
 @testable import Trackex
 
 /// A hub whose days read answers from a script (one entry per read; the last repeats): nil is success.
@@ -271,5 +272,57 @@ private actor RevealGate {
     func release() {
         waiting?.resume()
         waiting = nil
+    }
+}
+
+/// A pairing restored after a reinstall raises the resume floor past Tracking.
+@Suite struct OnboardingTrackingResumeTests {
+    private let reinstalled = OnboardingFacts(locationAnswered: false, paired: true)
+
+    @Test func aRestoredPairingResumesTheSavedTrackingPage() {
+        var state = OnboardingFlowState(saved: nil, facts: reinstalled)
+        #expect(state.page == .privacy)
+        state.advance()
+        #expect(state.saved == .init(page: .tracking, hubDeferred: false))
+        let relaunched = OnboardingFlowState(saved: state.saved, facts: reinstalled)
+        #expect(relaunched.page == .tracking && !relaunched.trackingPassed)
+    }
+
+    @Test func aRestoredPairingStillShowsPrivacyBeforeTrackingWasReached() {
+        for page in [OnboardingPageID.privacy, .hubSetup, .connectionTest] {
+            let saved = OnboardingFlowState.Saved(page: page, hubDeferred: false)
+            #expect(OnboardingFlowState(saved: saved, facts: reinstalled).page == .privacy, "\(page)")
+        }
+    }
+}
+
+/// The GPX namespace rewrite's size limit applies only to a file that needs the rewrite.
+@Suite struct GPXRewriteLimitTests {
+    /// 8 MB of `<` in CDATA (32 MB once escaped, over the 30 MB limit), then one track under `prefix`.
+    private func file(trackPrefix prefix: String) -> Data {
+        let block = "<![CDATA[" + String(repeating: "<", count: 1_000_000) + "]]>"
+        return Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <gpx version="1.1" creator="synthetic" xmlns="http://www.topografix.com/GPX/1/1"
+          xmlns:g="http://www.topografix.com/GPX/1/1" xmlns:vendor="urn:synthetic:vendor">
+        <metadata><desc>\(String(repeating: block, count: 8))</desc></metadata>
+        <\(prefix)trk><\(prefix)trkseg>
+        <\(prefix)trkpt lat="10" lon="20"><time>2026-03-01T12:00:00Z</time></\(prefix)trkpt>
+        <\(prefix)trkpt lat="10.001" lon="20"><time>2026-03-01T12:01:00Z</time></\(prefix)trkpt>
+        </\(prefix)trkseg></\(prefix)trk>
+        </gpx>
+        """.utf8)
+    }
+
+    @Test func anUnprefixedFileIsReadHoweverLongItsUnusedRewrite() throws {
+        let tracks = try GPXImporter.parse(file(trackPrefix: ""), utcOffsetMinutes: { _ in 0 })
+        #expect(tracks.map(\.count) == [2])
+    }
+
+    /// The prefixed track comes after the limit was passed: refused, never read as a file without that track.
+    @Test func aPrefixedTrackPastTheLimitIsStillRefused() {
+        #expect(throws: GPXImportError.namespacesTooLarge) {
+            try GPXImporter.parse(file(trackPrefix: "g:"), utcOffsetMinutes: { _ in 0 })
+        }
     }
 }

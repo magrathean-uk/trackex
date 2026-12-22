@@ -14,8 +14,8 @@ enum GPXNamespace {
     static let maximumURIBytes = 1_000
 
     /// The file with its GPX elements unprefixed, or nil when no GPX element needs rewriting or the file
-    /// is not well-formed. Throws `namespacesTooLarge` as soon as the rewrite passes `limit` bytes or meets a
-    /// namespace name over `maximumURIBytes`.
+    /// is not well-formed. Throws `namespacesTooLarge` as soon as a rewrite that is needed passes `limit` bytes,
+    /// or on a namespace name over `maximumURIBytes`.
     static func unprefixed(_ data: Data, limit: Int = maximumBytes) throws -> Data? {
         // Do not build a second XML document for files without namespace prefixes.
         // A zero byte may indicate UTF-16 or UTF-32, which need the XML parser.
@@ -36,6 +36,8 @@ enum GPXNamespace {
         /// Whether any GPX element needed rewriting.
         var rewrites = false
         private(set) var tooLarge = false
+        /// The output passed `limit` and was dropped. Refused only if an element needs rewriting, before or after.
+        private var overLimit = false
         private let limit: Int
         private var started = false
         private var pending: [(prefix: String, uri: String)] = []
@@ -49,9 +51,12 @@ enum GPXNamespace {
         }
 
         private func write(_ text: String, _ parser: XMLParser) {
-            guard !tooLarge else { return }
+            guard !tooLarge, !overLimit else { return }
             out += text
-            if out.utf8.count > limit { stop(parser) }
+            guard out.utf8.count > limit else { return }
+            overLimit = true
+            out = ""
+            if rewrites { stop(parser) }
         }
 
         func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
@@ -77,7 +82,13 @@ enum GPXNamespace {
                     return
                 }
             }
-            if isGPX && qName != name { rewrites = true }
+            if isGPX && qName != name {
+                rewrites = true
+                guard !overLimit else {
+                    stop(parser)
+                    return
+                }
+            }
             let inherited = defaultNamespaces.last ?? ""
             let desired = outputName.contains(":") ? inherited : (namespaceURI ?? "")
             if desired != inherited { tag += " xmlns=\"\(GPXExporter.escape(desired))\"" }

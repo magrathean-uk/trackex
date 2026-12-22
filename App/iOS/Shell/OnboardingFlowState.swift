@@ -67,7 +67,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     /// Resume: the saved page (Welcome when none, as on a first launch or an install from before the saved page),
     /// at least the floor the facts prove and at most the ceiling they allow. Location still unanswered and Tracking
     /// never passed (a pairing restored after a reinstall, or leaving sample data): Privacy, which comes before the
-    /// request.
+    /// request, or Tracking itself when that is the saved page.
     init(saved: Saved?, facts: OnboardingFacts) {
         self.facts = facts
         trackingPassed = saved?.trackingPassed ?? false
@@ -83,7 +83,7 @@ struct OnboardingFlowState: Sendable, Equatable {
         }
         let start = max(saved?.page.rawValue ?? 1, Self.floor(facts).rawValue)
         if !trackingPassed, !facts.locationAnswered, start > OnboardingPageID.tracking.rawValue {
-            page = .privacy
+            page = saved?.page == .tracking ? .tracking : .privacy
             return
         }
         page = Self.capped(OnboardingPageID(rawValue: start) ?? .welcome, facts: facts)
