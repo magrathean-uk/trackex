@@ -29,6 +29,24 @@ import TrackexCore
             pendingDeletions: 0, lastUploadAt: nil, quarantineReasons: ["invalid_feature"]))
     }
 
+    @Test func pointsHeldByAnAreaDeleteAreCountedApartFromRefusedOnes() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 5), origin: .phone, endOfStream: true)
+        let held = try #require(try await store.formBatch(limit: 3))
+        try await store.quarantine(held.id, errorCode: PhoneStore.deletedAreaCode)
+        let ticket = try await store.deleteLocally(.day(day2))
+        try await store.quarantine(ticket.id.rawValue, errorCode: "invalid_request")
+        let before = try await store.outboxStatus()
+        #expect(before.quarantinedPoints == 3 && before.deletedAreaPoints == 3)
+        #expect(before.quarantinedUndos == 0, "a day delete is no import undo")
+
+        let refused = try #require(try await store.formBatch())
+        try await store.quarantine(refused.id, errorCode: "invalid_body")
+        let after = try await store.outboxStatus()
+        #expect(after.quarantinedPoints == 5 && after.deletedAreaPoints == 3)
+        #expect(SendAgainState.result(moved: 1, after: after) == .refusedAgain(points: 2))
+    }
+
     @Test func splittingARefusedBatchRetiresItIntoTwoQueuedHalvesAndStopsAtTheBudget() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(track(from: 0, count: 5), origin: .phone, endOfStream: true)

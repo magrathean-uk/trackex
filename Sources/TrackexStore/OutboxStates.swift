@@ -276,11 +276,15 @@ extension PhoneStore {
                     (SELECT COUNT(*) FROM outbox_operation WHERE state = 'quarantined') AS quarantined,
                     (SELECT COUNT(*) FROM pending_upload p JOIN outbox_operation o ON o.id = p.batch_id
                         WHERE o.state = 'quarantined') AS quarantined_points,
+                    (SELECT COUNT(*) FROM pending_upload p JOIN outbox_operation o ON o.id = p.batch_id
+                        WHERE o.state = 'quarantined' AND o.error_code = ?) AS deleted_area_points,
+                    (SELECT COUNT(*) FROM outbox_operation
+                        WHERE state = 'quarantined' AND delete_import IS NOT NULL) AS quarantined_undos,
                     (SELECT COUNT(*) FROM outbox_operation
                         WHERE kind = 'delete' AND state IN ('queued', 'in_flight')) AS pending_deletions,
                     (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'batch') AS last_ack_ms,
                     (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'delete') AS last_delete_ack_ms
-                """)
+                """, arguments: [Self.deletedAreaCode])
             guard let row else { return OutboxStatus() }
             let reasons = try String.fetchAll(db, sql: """
                 SELECT error_code FROM outbox_operation WHERE state = 'quarantined' AND error_code IS NOT NULL
@@ -293,7 +297,8 @@ extension PhoneStore {
                 pendingPoints: row["pending_points"], queuedOperations: row["queued"],
                 quarantinedOperations: row["quarantined"], quarantinedPoints: row["quarantined_points"],
                 pendingDeletions: row["pending_deletions"], lastUploadAt: lastAckMs.map(Date.init(storeMilliseconds:)),
-                lastDeletionAcknowledgedAt: lastDeleteAckMs.map(Date.init(storeMilliseconds:)), quarantineReasons: reasons)
+                lastDeletionAcknowledgedAt: lastDeleteAckMs.map(Date.init(storeMilliseconds:)), quarantineReasons: reasons,
+                deletedAreaPoints: row["deleted_area_points"], quarantinedUndos: row["quarantined_undos"])
         }
     }
 }

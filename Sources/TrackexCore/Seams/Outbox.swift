@@ -16,6 +16,10 @@ public struct OutboxStatus: Sendable, Hashable {
     public var lastDeletionAcknowledgedAt: Date?
     /// The hub's error codes of the quarantined operations, each once, in the order they were refused.
     public var quarantineReasons: [String]
+    /// The part of `quarantinedPoints` a later area delete holds back (`deletedAreaCode`): never sent, so not refused.
+    public var deletedAreaPoints: Int
+    /// Quarantined import undos. They carry no points.
+    public var quarantinedUndos: Int
 
     /// The reason of points held back because a later area delete covers them. The hub did not refuse them.
     public static let deletedAreaCode = "deleted_area"
@@ -28,7 +32,8 @@ public struct OutboxStatus: Sendable, Hashable {
     public init(
         pendingPoints: Int = 0, queuedOperations: Int = 0, quarantinedOperations: Int = 0,
         quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil,
-        lastDeletionAcknowledgedAt: Date? = nil, quarantineReasons: [String] = []
+        lastDeletionAcknowledgedAt: Date? = nil, quarantineReasons: [String] = [],
+        deletedAreaPoints: Int = 0, quarantinedUndos: Int = 0
     ) {
         self.pendingPoints = pendingPoints
         self.queuedOperations = queuedOperations
@@ -38,6 +43,8 @@ public struct OutboxStatus: Sendable, Hashable {
         self.lastUploadAt = lastUploadAt
         self.lastDeletionAcknowledgedAt = lastDeletionAcknowledgedAt
         self.quarantineReasons = quarantineReasons
+        self.deletedAreaPoints = deletedAreaPoints
+        self.quarantinedUndos = quarantinedUndos
     }
 }
 
