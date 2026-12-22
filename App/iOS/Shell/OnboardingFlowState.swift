@@ -46,6 +46,8 @@ struct OnboardingFlowState: Sendable, Equatable {
     struct Saved: Sendable, Equatable {
         var page: OnboardingPageID
         var hubDeferred: Bool
+        /// Tracking (page 3) was left with Continue, whatever Location answered ("Continue Anyway").
+        var trackingPassed = false
     }
 
     static let pageCount = OnboardingPageID.allCases.count
@@ -54,6 +56,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     /// "Set Up Later" on Hub setup or Connect: pages 6 and 7 are skipped and page 8 is only the notification
     /// hand-off before the map, which then shows its Pair card.
     private(set) var hubDeferred: Bool
+    private(set) var trackingPassed: Bool
     private(set) var facts: OnboardingFacts
     private(set) var direction: Direction = .forward
     /// "Back to pairing" from the connection test: Connect asks for a new invitation although the phone is still
@@ -62,9 +65,12 @@ struct OnboardingFlowState: Sendable, Equatable {
     private(set) var replacingPairing = false
 
     /// Resume: the saved page (Welcome when none, as on a first launch or an install from before the saved page),
-    /// at least the floor the facts prove and at most the ceiling they allow.
+    /// at least the floor the facts prove and at most the ceiling they allow. Location still unanswered and Tracking
+    /// never passed (a pairing restored after a reinstall, or leaving sample data): Privacy, which comes before the
+    /// request.
     init(saved: Saved?, facts: OnboardingFacts) {
         self.facts = facts
+        trackingPassed = saved?.trackingPassed ?? false
         hubDeferred = (saved?.hubDeferred ?? false) && !facts.paired
         if hubDeferred {
             page = .loading
@@ -76,11 +82,15 @@ struct OnboardingFlowState: Sendable, Equatable {
             return
         }
         let start = max(saved?.page.rawValue ?? 1, Self.floor(facts).rawValue)
+        if !trackingPassed, !facts.locationAnswered, start > OnboardingPageID.tracking.rawValue {
+            page = .privacy
+            return
+        }
         page = Self.capped(OnboardingPageID(rawValue: start) ?? .welcome, facts: facts)
         if page == .health, !showsHealthPage { page = .loading }
     }
 
-    var saved: Saved { Saved(page: page, hubDeferred: hubDeferred) }
+    var saved: Saved { Saved(page: page, hubDeferred: hubDeferred, trackingPassed: trackingPassed) }
 
     var progress: OnboardingProgress { OnboardingProgress(index: page.rawValue, count: Self.pageCount) }
 
@@ -102,6 +112,7 @@ struct OnboardingFlowState: Sendable, Equatable {
     mutating func advance() {
         guard !hubDeferred, page != .loading, var next = OnboardingPageID(rawValue: page.rawValue + 1) else { return }
         if next == .health, !showsHealthPage { next = .loading }
+        if page == .tracking { trackingPassed = true }
         direction = .forward
         page = Self.capped(next, facts: facts)
         // Connect moves on only after a pairing (in this mode only a new one offers Continue).

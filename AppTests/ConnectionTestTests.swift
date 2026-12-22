@@ -10,10 +10,19 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
     private var script: [HubError?]
     private var reads = 0
     let state: PairingState
+    /// With one, a days read bound to no position (or another) is refused, as a hub with managed recovery does.
+    private let managed: HubRecoveryPosition?
+    /// Thrown by every days read: an error that is not the hub client's.
+    private let other: (any Error)?
 
-    init(_ script: [HubError?], host: String = "hub.example") {
+    init(
+        _ script: [HubError?], host: String = "hub.example", paired: Bool = true, managed: HubRecoveryPosition? = nil,
+        other: (any Error)? = nil
+    ) {
         self.script = script
-        state = .paired(HubCredential(
+        self.managed = managed
+        self.other = other
+        state = !paired ? .unpaired : .paired(HubCredential(
             hubURL: URL(string: "https://\(host):8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
             expiresAt: Date(timeIntervalSince1970: 1_900_000_000)))
     }
@@ -21,8 +30,13 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
     var readCount: Int { lock.withLock { reads } }
 
     func pairingState() async -> PairingState { state }
+    func historyStatus() async throws -> HubHistoryStatus { managed.map { HubHistoryStatus.managed($0) } ?? .legacy }
     func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
         -> HubResult<DaysPage> {
+        if let other { throw other }
+        if let managed, HubRecoveryRead.position != managed {
+            throw HubError.server(status: 503, code: "history_unavailable")
+        }
         let outcome = lock.withLock {
             defer { reads += 1 }
             return script[min(reads, script.count - 1)]
@@ -83,7 +97,7 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
         #expect(ConnectionFailure.hubUnreachable.check == .reachable && ConnectionFailure.localNetworkDenied.check == .reachable)
         #expect(ConnectionFailure.pinMismatch.check == .reachable && ConnectionFailure.pairingRejected.check == .accepted)
         #expect(ConnectionFailure.historyUnreadable.check == .readable)
-        #expect(ConnectionTest.classify(URLError(.badServerResponse)) == .historyUnreadable)
+        #expect(ConnectionTest.classify(URLError(.badServerResponse)) == .notCompleted)
     }
 
     @Test func aFailureStopsAtItsCheckAndLeavesTheLaterOnesWaiting() async {
@@ -98,6 +112,42 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
         let readable = test(ReadScriptHub([.malformedReply]))
         await readable.run()
         #expect(readable.states == [.passed, .passed, .failed(.historyUnreadable)])
+    }
+
+    /// A tick needs evidence: an error that says nothing about an earlier check leaves it "Not checked".
+    @Test func anEarlierCheckTheErrorDoesNotProveIsNotTicked() async {
+        let expired = test(ReadScriptHub([.unauthorized], paired: false))
+        await expired.run()
+        #expect(expired.states == [.notChecked, .failed(.pairingRejected), .pending])
+
+        let unpaired = test(ReadScriptHub([.notPaired]))
+        await unpaired.run()
+        #expect(unpaired.states == [.notChecked, .failed(.pairingRejected), .pending])
+
+        let broken = test(ReadScriptHub([.server(status: 500, code: nil)]))
+        await broken.run()
+        #expect(broken.states == [.passed, .notChecked, .failed(.historyUnreadable)])
+
+        let local = test(ReadScriptHub([nil], other: CocoaError(.fileReadUnknown)))
+        await local.run()
+        #expect(local.states == [.notChecked, .notChecked, .failed(.notCompleted)])
+        #expect(local.phase == .failed(.notCompleted))
+    }
+
+    @Test func aHubWithManagedRecoveryIsReadAtItsPosition() async {
+        let position = HubRecoveryPosition(identity: "synthetic", generation: 1, revision: 2)
+        let healthy = test(ReadScriptHub([nil], managed: position))
+        await healthy.run()
+        #expect(healthy.phase == .passed)
+
+        let refused = test(ReadScriptHub([.unauthorized], managed: position))
+        await refused.run()
+        #expect(refused.failure == .pairingRejected, "the second read's own error is reported")
+
+        // Held, and the hub reports no position to read at.
+        let held = test(ReadScriptHub([.server(status: 503, code: "history_unavailable")]))
+        await held.run()
+        #expect(held.failure == .historyUnreadable)
     }
 
     @Test func aTransientErrorIsTriedOnceMoreAndAnAnswerIsNot() async {

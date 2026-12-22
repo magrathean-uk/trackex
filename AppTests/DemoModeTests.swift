@@ -128,8 +128,8 @@ import TrackexHistory
     }
 }
 
-/// The shell's wiring of sample data (B6-WIRE): leaving reopens onboarding at Hub setup (page 4) on the fresh
-/// phone sample data needs, and a relaunch resumes there too.
+/// The shell's wiring of sample data (B6-WIRE): leaving reopens onboarding at Hub setup (page 4), or at Privacy
+/// while Tracking was never passed, and a relaunch resumes there too.
 @MainActor @Suite struct DemoModeShellTests {
     @Test func leavingSampleDataReopensOnboardingAtHubSetup() async {
         let defaults = freshDefaults()
@@ -143,7 +143,9 @@ import TrackexHistory
         #expect(demo.leave())
         #expect(!demo.isOn && router.route == .onboarding && !router.onboardingFinished)
         let fresh = OnboardingFacts(locationAnswered: false, paired: false, zonesSettled: false, healthAvailable: true)
-        #expect(OnboardingFlowState(saved: router.savedOnboarding, facts: fresh).page == .hubSetup)
+        #expect(OnboardingFlowState(saved: router.savedOnboarding, facts: fresh).page == .privacy, "Location was never asked")
+        let answered = OnboardingFacts(locationAnswered: true)
+        #expect(OnboardingFlowState(saved: router.savedOnboarding, facts: answered).page == .hubSetup)
         // A relaunch before finishing resumes at Hub setup, not on the map.
         let relaunched = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
         await relaunched.refresh()

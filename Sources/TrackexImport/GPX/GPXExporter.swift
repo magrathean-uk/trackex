@@ -42,13 +42,17 @@ public enum GPXExporter {
         return Data(xml.utf8)
     }
 
-    /// Writes `data` as `name` in a fresh directory under `base`; a failed write leaves no directory.
+    /// The start of every export folder's name (`GPXTempFile.removeLeftovers`).
+    static let folderPrefix = "trackex-gpx-"
+
+    /// Writes `data` as `name` in a fresh directory under `base`, unreadable while the phone is locked
+    /// (unless already open); a failed write leaves no directory.
     public static func writeFile(_ data: Data, named name: String, in base: URL) throws -> URL {
-        let directory = base.appendingPathComponent("trackex-gpx-\(UUID().uuidString)", isDirectory: true)
+        let directory = base.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
             let url = directory.appendingPathComponent(name)
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUnlessOpen])
             return url
         } catch {
             try? FileManager.default.removeItem(at: directory)

@@ -12,6 +12,8 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     case tooLarge(megabytes: Int)
     /// The files previewed together would be above `ImportPreviews.maximumCombinedBytes`; `limitMegabytes` is that limit.
     case combinedTooLarge(limitMegabytes: Int)
+    /// Rewriting the file's prefixed names would need far more memory than the file itself (`GPXNamespace`).
+    case namespacesTooLarge
 
     public var errorDescription: String? {
         switch self {
@@ -25,6 +27,8 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
         case .combinedTooLarge(let limit):
             "This file was left out because the files chosen together are over \(limit) MB. "
                 + "Choose fewer files at a time."
+        case .namespacesTooLarge:
+            "This GPX file's XML namespaces make it too big to read, so it was not imported."
         }
     }
 }
@@ -60,7 +64,7 @@ public struct GPXImportSummary: Sendable, Hashable {
     public var segments: Int
     public var parsedPoints: Int
     public var receipt: PointSinkReceipt
-    /// Track points left out: a position or time that cannot be right (outside 1990 to 2100).
+    /// Track points left out: no position, or a position or time that cannot be right (outside 1990 to 2100).
     public var skippedPoints: Int
     /// Tracks committed; fewer than `tracks` only when the import was cancelled or the zones or deletions
     /// changed since the preview (`receipt` counts those).
@@ -122,12 +126,12 @@ public struct GPXImporter: Sendable {
 
     /// `parse` plus the number of non-empty segments and of track points left out.
     static func parseCounting(_ data: Data, utcOffsetMinutes: (Date) -> Int) throws -> Parsed {
-        let tracks = try GPXTrackReader.read(data)
+        let (tracks, positionless) = try GPXTrackReader.read(data)
         let missing = tracks.reduce(0) { $0 + $1.reduce(0) { $0 + $1.filter { $0.time == nil }.count } }
         guard tracks.contains(where: { $0.contains { !$0.isEmpty } }) else { throw GPXImportError.noTrackPoints }
         guard missing == 0 else { throw GPXImportError.missingTime(count: missing) }
         var segments = 0
-        var skipped = 0
+        var skipped = positionless
         let parsed = tracks.map { track in
             track.filter { !$0.isEmpty }.flatMap { segment -> [Point] in
                 let result = Self.points(of: segment, utcOffsetMinutes: utcOffsetMinutes)
@@ -273,8 +277,9 @@ enum GPXTrackReader {
     /// tracks, then segments, then fixes. Times come from the raw `<time>` text (`GPXTime`), because
     /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
     /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
-    static func read(_ file: Data) throws -> [[[GPXFix]]] {
-        let data = GPXNamespace.unprefixed(file) ?? file
+    /// `positionless` counts the points dropped because they have no latitude or longitude.
+    static func read(_ file: Data) throws -> (tracks: [[[GPXFix]]], positionless: Int) {
+        let data = try GPXNamespace.unprefixed(file) ?? file
         let raw = try RawTrack.read(data)
         let isLegacy = declaredVersion(data) == "1.0"
         let tracks: [[[GPXFix?]]]
@@ -294,11 +299,12 @@ enum GPXTrackReader {
             guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
             tracks = root.tracks.map { $0.segments.map { $0.points.map(fix) } }
         }
-        return tracks.enumerated().map { t, track in
+        let corrected = tracks.enumerated().map { t, track in
             track.enumerated().map { s, segment in
                 correctingTimes(of: segment, from: raw.points(track: t, segment: s))
             }
         }
+        return (corrected, tracks.joined().joined().filter { $0 == nil }.count)
     }
 
     /// One segment's fixes with each time replaced by the one parsed from its raw text (a GPX point with no

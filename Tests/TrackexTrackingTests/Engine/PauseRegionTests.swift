@@ -97,6 +97,24 @@ private struct WatchdogForwardingSink: PointSink {
         rig.engine.stop()
     }
 
+    /// The stream gave up while paused: the exit's new recording counts as moving, so the silent alert is armed.
+    @Test func anExitAfterAStreamEndedWhilePausedReportsMovement() async {
+        let monitor = FakePauseRegionMonitor()
+        let rig = EngineRig(ScriptedLocationSource(segments: [[
+            Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
+        ], []], holdsOpen: true), pauseRegion: monitor)
+        var seen: [TrackingActivity] = []
+        rig.engine.onActivity = { seen.append($0) }
+        rig.engine.start(launch: .user)
+        await rig.settle { !monitor.circles.isEmpty }
+        rig.source.endStream()
+        await rig.settle { !rig.engine.isRunning }
+        rig.engine.pauseRegionDidExit(at: nil)
+        #expect(rig.engine.isRunning)
+        #expect(seen == [.moving, .quiet(.pause), .moving])
+        rig.engine.stop()
+    }
+
     @Test func anExitAfterARelaunchStartsTracking() async {
         let monitor = FakePauseRegionMonitor()
         let rig = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0)], holdsOpen: true), pauseRegion: monitor)

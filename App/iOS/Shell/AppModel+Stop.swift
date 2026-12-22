@@ -114,7 +114,7 @@ extension AppModel {
         let watchdogStopped = services.watchdog.trackingStopped()
         // `finish` blocks the main actor until it exits, so the other path never runs a second one.
         let finish = { (waited: String) in
-            self.recordSession("stop_relaunch_services_exit", withFix: false, waited: waited)
+            self.recordSession("stop_relaunch_services_exit", waited: waited)
             // The flush is bounded too: a diagnostics writer stalled on disk I/O must not keep the app open.
             _ = log.flush(within: .seconds(Self.flushSeconds))
             exit(0)

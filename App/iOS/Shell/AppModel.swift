@@ -3,6 +3,7 @@ import Observation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexHubClient
+import TrackexImport
 import TrackexStore
 import TrackexTracking
 import UIKit
@@ -84,7 +85,7 @@ final class AppModel {
                              log: services.log)
         let log = services.log
         exitInBackground = ExitInBackground(
-            record: { [unowned self] in recordSession("exit_in_background", withFix: true) },
+            record: { [unowned self] in recordSession("exit_in_background") },
             terminate: {
                 log.flush()
                 kill(getpid(), SIGKILL)
@@ -99,6 +100,17 @@ final class AppModel {
             engineActivity?(activity)
             guard let self else { return }
             if !self.services.engine.isRunning { self.trackingEvidence.engineStopped(at: .now) }
+            self.refreshRuntimeStop()
+        }
+        // A stream that ends on its own, or a new one, reports no activity change: older evidence must not go on
+        // showing "Recording".
+        services.engine.onRunChange = { [weak self] running in
+            guard let self else { return }
+            if running {
+                self.trackingEvidence.engineStarted(at: .now)
+            } else {
+                self.trackingEvidence.engineStopped(at: .now)
+            }
             self.refreshRuntimeStop()
         }
         // Fixes and saved points are the evidence the tracking card's live state stands on.
@@ -119,6 +131,9 @@ final class AppModel {
     /// engine once Location was answered, checks the watchdog, flushes the outbox and, when due, refreshes
     /// the hub bearer.
     func launch(reason: LaunchReason) {
+        // Export files an ended process could not delete itself.
+        GPXTempFile.removeLeftovers()
+        try? FileManager.default.removeItem(at: Self.zonesExportFile)
         FeatureHost.launchAll(environment)
         if !router.recordingHeld, permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
         // A fresh install starts recording once its zones are settled (DEC-062).
@@ -290,13 +305,9 @@ final class AppModel {
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
-    func recordSession(_ event: String, withFix: Bool, waited: String? = nil) {
+    func recordSession(_ event: String, waited: String? = nil) {
         var fields: [String: DiagnosticsValue] = ["event": .string(event)]
         if let waited { fields["waited"] = .string(waited) }
-        if withFix, let fix = lastFix {
-            fields["lat"] = .double(fix.latitude)
-            fields["lon"] = .double(fix.longitude)
-        }
         services.log.record(DiagnosticsEvent(kind: .session, fields: fields))
     }
 }

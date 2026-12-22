@@ -34,6 +34,15 @@ public struct GPXTempFile: Identifiable, Sendable {
         return (try? GPXExporter.writeFile(data, named: GPXExporter.fileName(for: day), in: base)).map { GPXTempFile(ownedFolderFile: $0) }
     }
 
+    /// Deletes the folders an ended process left in `base`; run at launch, before any export.
+    public static func removeLeftovers(in base: URL = FileManager.default.temporaryDirectory) {
+        let manager = FileManager.default
+        let names = (try? manager.contentsOfDirectory(atPath: base.path)) ?? []
+        for name in names where name.hasPrefix(GPXExporter.folderPrefix) {
+            try? manager.removeItem(at: base.appendingPathComponent(name))
+        }
+    }
+
     public func remove() {
         try? FileManager.default.removeItem(at: ownsFolder ? url.deletingLastPathComponent() : url)
     }

@@ -26,6 +26,7 @@ extension PhoneTrackingEngine {
         streams += 1
         let run = StreamRun(number: streams, subscription: source.updates(), openedAt: now())
         phase = .streaming(run)
+        onRunChange?(true)
         probe?(.opened(run.number))
         return run
     }
@@ -147,7 +148,7 @@ extension PhoneTrackingEngine {
     /// fix clears the candidate. Only a fix newer than every earlier one counts, so a delayed fix from the
     /// other feed cannot undo newer evidence.
     func noteUsable(_ fix: UsableFix, sleepZones: [ZoneCircle], in run: StreamRun) {
-        run.deliveredUsable = true
+        run.lastUsableAt = now()
         if let newest = newestEvidence, fix.time <= newest { return }
         newestEvidence = fix.time
         if fix.inside, !sleepZones.isEmpty, let snapshot {
@@ -228,6 +229,7 @@ extension PhoneTrackingEngine {
     func ended() {
         enqueueCommit([], endOfStream: true)
         phase = .idle
+        onRunChange?(false)
         endObservation()
         var line = TrackingPipeline.session("ended", at: now())
         line.fields["points"] = .int(emittedCount)
@@ -247,6 +249,12 @@ extension PhoneTrackingEngine {
         diagnostics.record(pause.exitLine(action, at: now()))
         switch action {
         case .started:
+            // The stream gave up while paused: that pause is over too, or the new recording would still count as
+            // paused and no silent alert would be armed for it.
+            if pipeline.isStationary {
+                pipeline.resume(at: now())
+                pause.reset()
+            }
             start(launch: .location)
         case .resumed:
             pipeline.resume(at: now())

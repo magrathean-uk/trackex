@@ -93,7 +93,7 @@ struct ConnectionCheckRow: View {
 
     private var status: MagraStatus {
         switch state {
-        case .pending: MagraStatus(state.summary, tone: .neutral)
+        case .pending, .notChecked: MagraStatus(state.summary, tone: .neutral)
         case .running: MagraStatus(state.summary, tone: .info)
         case .passed: MagraStatus(state.summary, tone: .success)
         case .failed: MagraStatus("Failed", tone: .danger)

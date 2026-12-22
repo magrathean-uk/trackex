@@ -90,6 +90,18 @@ import TrackexCore
         #expect(rig.engine.stay?.arrivedAt == Fix.time(100))
     }
 
+    @Test func anIdleRecoveryByACoarseVisitBesideAZoneStoresNothing() async {
+        let rig = EngineRig(ScriptedLocationSource(
+            segments: [[Fix.event(at: 0, north: 0)], []], endsEachStream: true), zones: [Fix.zone(north: 700, radius: 100)])
+        _ = await rig.run()
+        rig.engine.recover(unheard: UnheardLocationEvent(
+            event: .visit(.arrived, Fix.sample(at: 100, north: 500, accuracy: 150)), epoch: rig.source.epoch))
+        #expect(rig.engine.isRunning)
+        await rig.engine.finished()
+        #expect(rig.sink.points.map(\.timestamp) == [Fix.time(0)])
+        #expect(rig.engine.stay == nil)
+    }
+
     /// Issue #40: a run superseded before it consumed its recovery fix does not commit it.
     @Test func aSupersededRecoveryRunDoesNotCommitItsFix() async {
         let rig = EngineRig(ScriptedLocationSource(

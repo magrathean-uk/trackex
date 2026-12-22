@@ -57,6 +57,8 @@ struct DayDetailsSheet: View {
             }
         }
         .accessibilityIdentifier("day.detailsSheet")
+        // The sheet's glass lies over the dark map in both appearances, so its text and controls are dark-mode ones.
+        .preferredColorScheme(.dark)
         .alert(
             coverage.deleteConfirmTitle,
             isPresented: Binding(get: { model.deletion == .confirming }, set: { _ in })

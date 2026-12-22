@@ -116,9 +116,10 @@ final class ShellRouter {
     }
 
     /// Onboarding again from `page` (leaving sample data: Hub setup). The page is saved first, so the flow
-    /// resumes there, reconciled with the live facts as on any relaunch.
+    /// resumes there, reconciled with the live facts as on any relaunch (Privacy, when Tracking was never passed).
     func reopenOnboarding(at page: OnboardingPageID) {
-        saveOnboarding(OnboardingFlowState.Saved(page: page, hubDeferred: false))
+        saveOnboarding(OnboardingFlowState.Saved(
+            page: page, hubDeferred: false, trackingPassed: defaults.bool(forKey: Self.onboardingTrackingPassedKey)))
         defaults.set(false, forKey: Self.finishedKey)
         onboardingFinished = false
     }

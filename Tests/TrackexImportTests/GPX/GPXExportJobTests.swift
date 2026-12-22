@@ -103,6 +103,18 @@ private actor Hold {
         #expect(FileManager.default.fileExists(atPath: other.path), "the neighbour in the same folder is untouched")
     }
 
+    @Test func aLaunchDeletesOnlyTheExportFoldersLeftBehind() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-leftovers-\(UUID())")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let left = try GPXExporter.writeFile(Data("x".utf8), named: "day.gpx", in: base)
+        let other = base.appendingPathComponent("other.txt")
+        try Data("y".utf8).write(to: other)
+        GPXTempFile.removeLeftovers(in: base)
+        #expect(!FileManager.default.fileExists(atPath: left.deletingLastPathComponent().path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
+    }
+
     @Test func aFileMadeByWriteTakesItsOwnFolderWithIt() throws {
         let file = try #require(GPXTempFile.write(Data("x".utf8), day: day))
         let folder = file.url.deletingLastPathComponent()

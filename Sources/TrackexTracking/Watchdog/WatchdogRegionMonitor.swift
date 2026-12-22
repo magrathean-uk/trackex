@@ -53,6 +53,8 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
     private static let identifier = "trackex.watchdog.region"
     private static let pauseIdentifier = "trackex.pause.region"
     private let manager = CLLocationManager()
+    /// Receives a line for each region Core Location refuses to monitor.
+    public var log: (any DiagnosticsLog)?
     private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
     private var onPauseExit: (@MainActor (Coordinate?) -> Void)?
 
@@ -106,6 +108,20 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
         region.notifyOnEntry = false
         region.notifyOnExit = true
         manager.startMonitoring(for: region)
+    }
+
+    /// Core Location refused a region: the log names its role and the error's code, never a centre.
+    public func locationManager(
+        _ manager: CLLocationManager, monitoringDidFailFor region: CLRegion?, withError error: any Error
+    ) {
+        let role = switch region?.identifier ?? "" {
+        case Self.identifier: "watchdog"
+        case Self.pauseIdentifier: "pause"
+        default: "unknown"
+        }
+        log?.record(DiagnosticsEvent(kind: .session, fields: [
+            "state": .string("region_failed"), "region": .string(role), "code": .int((error as NSError).code)
+        ]))
     }
 
     public func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {

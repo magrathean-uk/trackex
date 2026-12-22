@@ -229,6 +229,22 @@ import TrackexCore
         #expect(earlyCloses(steps).isEmpty)
     }
 
+    /// The zone covers 150 m to 250 m north. A visit whose true place may lie inside it opens no stay.
+    @Test(arguments: [
+        (0.0, 100.0, false),   // clear of the zone, but too coarse to place anything
+        (120.0, 40.0, false),  // 30 m outside the rim, accurate to 40 m
+        (200.0, 5.0, false),
+        (100.0, 40.0, true)
+    ])
+    func aVisitArrivalOpensAStayOnlyClearOfEveryZone(north: Double, accuracy: Double, opens: Bool) {
+        var pipeline = TrackingPipeline()
+        let step = pipeline.handle(
+            .visit(.arrived, Fix.sample(at: 10, north: north, accuracy: accuracy)), now: Fix.time(10),
+            zones: ZoneSet(circles: [Fix.zone(north: 200, radius: 50)]))
+        #expect(step.points.map(\.event) == (opens ? [.arrived] : []))
+        #expect((pipeline.stay != nil) == opens)
+    }
+
     @Test func aVisitDepartureSoonAfterItsArrivalIsLogged() throws {
         let (steps, _) = run([
             (0, Fix.event(at: 0, north: 0)),

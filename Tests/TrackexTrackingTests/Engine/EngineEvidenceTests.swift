@@ -135,6 +135,51 @@ import TrackexCore
         #expect(healthy.updatesCount == 1, "a stream that delivers fixes is left alone")
         control.engine.stop()
     }
+
+    @Test func aForegroundActivationReopensAStreamThatWentSilentAfterItsFixesButNotAPausedOne() async {
+        let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0)], []], holdsOpen: true)
+        let rig = OwnershipRig(source)
+        rig.engine.start(launch: .user)
+        await settle("fix handled") { rig.sink.points.count == 1 }
+        rig.time.advance(121)
+        rig.engine.recover(.foreground)
+        await settle("reopened") { source.updatesCount == 2 }
+        rig.engine.stop()
+
+        let resting = ScriptedLocationSource(
+            segments: [[Fix.event(at: 0, north: 0), .stationary(true)], []], holdsOpen: true)
+        let paused = OwnershipRig(resting)
+        paused.engine.start(launch: .user)
+        await settle("paused") { paused.engine.pipeline.isStationary }
+        paused.time.advance(900)
+        paused.engine.recover(.foreground)
+        await drainTasks()
+        #expect(resting.updatesCount == 1, "a pause delivers no fixes")
+        paused.engine.stop()
+    }
+
+    /// Settings stands on this evidence, wired in the shell as here: a stream that ends or is replaced keeps no
+    /// "Recording" from before.
+    @Test func aStreamThatEndsAndIsRecoveredShowsNoOlderEvidence() async {
+        let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0)], []], holdsOpen: true)
+        let rig = OwnershipRig(source)
+        var evidence = TrackingEvidence()
+        rig.engine.onRunChange = { running in
+            if running { evidence.engineStarted(at: rig.time.now) } else { evidence.engineStopped(at: rig.time.now) }
+        }
+        rig.engine.start(launch: .user)
+        await settle("fix handled") { rig.sink.points.count == 1 }
+        evidence.pointSaved(at: rig.time.now)
+        #expect(evidence.live(engineRunning: rig.engine.isRunning) == .recording(savedAt: Fix.start))
+        rig.time.advance(10)
+        source.endStream()
+        await settle("ended") { !rig.engine.isRunning }
+        #expect(evidence.live(engineRunning: rig.engine.isRunning) == .notRunning)
+        rig.time.advance(10)
+        rig.engine.recover(.foreground)
+        #expect(evidence.live(engineRunning: rig.engine.isRunning) == .waitingForFix)
+        rig.engine.stop()
+    }
 }
 
 extension OwnershipRig {
