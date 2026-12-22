@@ -39,7 +39,7 @@ cargo fmt --manifest-path hub/Cargo.toml
 | `scripts/build-wheels.sh [macos] [linux-x86_64] [linux-aarch64]` | the PyPI wheels (macOS universal2; Linux static musl, tagged manylinux2014 and musllinux_1_1, cross-compiled with zig) and the sdist, at `$CLEAN_DEV_BUILDS/trackex/hub-wheels/<version>/` |
 | `scripts/release-hub.sh` | the whole release (below) |
 
-The Mac app's menu and pairing logic has its own tests: `swift test --package-path hub/macos/HubLogic --scratch-path "$CLEAN_DEV_BUILDS/trackex/hub-logic"`. `scripts/tests/service.sh` checks the systemd unit's hardening and paths without a build.
+The Mac app's menu and pairing logic has its own tests: `swift test --package-path hub/macos/HubLogic --scratch-path "$CLEAN_DEV_BUILDS/trackex/hub-logic"`. `hub/scripts/tests/service.sh` checks the systemd unit's hardening and paths without a build.
 
 Package tests: `scripts/tests/wheels.sh` (static; `wheels.sh <wheel dir>` checks built wheels and pipx-installs each one this computer can run into a fresh home), `scripts/tests/release.sh`, `deb.sh`, `docker.sh` (static by default, `--live` builds and runs) and `macos-package.sh` (builds; `TRACKEX_MACOS_LIVE=0` skips the LaunchAgent run). `scripts/gate.sh` runs the hub tests, Clippy, the Mac logic tests, `service.sh`, the static modes and `macos-package.sh` without the LaunchAgent run.
 
