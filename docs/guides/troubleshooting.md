@@ -163,7 +163,7 @@ Common causes:
 | --- | --- |
 | `invalid config`, `refusing bind address`, `advertise_host is required` | A rule in the config. Fix the line it names ([configuration.md](../hub/configuration.md)) |
 | `... is in use by another trackex-hub process` | Another hub holds the database. Stop it, or look for a leftover one started in a terminal |
-| Address already in use (port 8443) | Another program holds the port. Quit it, or change the port in `bind` in `config.toml` ([configuration.md](../hub/configuration.md#where-the-file-is)), run `trackex-hub setup` (pipx) or restart the hub, and pair the phones again. In Docker change `TRACKEX_PORT` in `.env` as well. `setup --port` is ignored once a config exists |
+| Address already in use (port 8443) | Another program holds the port. Quit it, or change the port in `bind` in `config.toml` ([configuration.md](../hub/configuration.md#where-the-file-is)), run `trackex-hub setup` (pipx) or restart the hub, and pair the phones again. In Docker change `TRACKEX_PORT` in `.env` to the same port as well (before the hub's first start `.env` alone is enough), then run `docker compose up -d hub`: `docker compose restart` does not apply `.env`. `setup --port` is ignored once a config exists |
 | `refusing to start: ... is open to other users` | The data folder or database is readable by others. Run the `chmod` command it prints |
 | `... is not available yet ... retrying every 2 s` | The address in `bind` does not exist yet (a VPN that has not come up). The hub keeps trying |
 | A schema message that names `trackex-hub migrate` | A managed hub needs `trackex-hub migrate` after an upgrade ([maintenance.md](../hub/maintenance.md#managed-schema-upgrades)) |
