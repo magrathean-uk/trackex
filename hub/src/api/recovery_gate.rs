@@ -41,7 +41,7 @@ struct Inner {
     /// The result of the last readiness proof and when it was made.
     readiness: BlockingMutex<Option<(Instant, bool)>>,
     /// Held by the one readiness proof that runs; every other readiness check waits for its result.
-    readiness_proof: Mutex<()>,
+    readiness_proof: Arc<Mutex<()>>,
     hold_log: BlockingMutex<HoldLog>,
     /// How long a credential record write may take before the request fails and releases its locks.
     credential_write_limit: Duration,
@@ -54,6 +54,10 @@ const CREDENTIAL_WRITE_LIMIT: Duration = Duration::from_secs(15);
 /// How long a readiness result answers further checks. `/readyz` needs no bearer, so this bounds how
 /// often a stranger can make the hub run a proof, and how long a new hold goes unreported there.
 const READINESS_REUSE: Duration = Duration::from_secs(5);
+
+/// The reason a preflight gives for an ordinary revision that is not finished: a request still at
+/// work, or an interrupted one.
+const UNFINISHED_REVISION: &str = "recovery authority has an unfinished revision";
 
 /// Most reasons logged for one hold.
 const MAX_HOLD_REASONS: usize = 8;
@@ -129,7 +133,7 @@ impl RecoveryGate {
                 serial: Arc::default(),
                 proofs: Arc::default(),
                 readiness: BlockingMutex::default(),
-                readiness_proof: Mutex::default(),
+                readiness_proof: Arc::default(),
                 hold_log: BlockingMutex::default(),
                 credential_write_limit: CREDENTIAL_WRITE_LIMIT,
             }),
@@ -157,18 +161,19 @@ impl RecoveryGate {
 
     /// A readiness check shares the request lock and validates without opening a writer. Checks
     /// within [`READINESS_REUSE`] of the last result get that result, and concurrent ones share one
-    /// proof. The proof runs in a task of its own, so a caller that hangs up neither stops it nor
-    /// starts another.
+    /// proof. Only the proof runs in a task of its own: a caller that hangs up neither stops it nor
+    /// starts another, and one that hangs up while it waits for its turn leaves nothing behind.
     pub async fn ready(&self) -> bool {
+        if let Some(ready) = self.recent_readiness() {
+            return ready;
+        }
+        let proof = Arc::clone(&self.inner.readiness_proof).lock_owned().await;
         if let Some(ready) = self.recent_readiness() {
             return ready;
         }
         let gate = self.clone();
         tokio::spawn(async move {
-            let _proof = gate.inner.readiness_proof.lock().await;
-            if let Some(ready) = gate.recent_readiness() {
-                return ready;
-            }
+            let _proof = proof;
             let _serial = gate.inner.serial.lock().await;
             let ready = gate.verify(false).await.is_ok();
             *gate.readiness() = Some((Instant::now(), ready));
@@ -502,12 +507,11 @@ fn preflight(
     let trusted: PreflightAuthority = serde_json::from_slice(&authority_bytes)
         .map_err(|error| format!("cannot read recovery authority: {error}"))?;
     let pending = trusted.pending.is_some();
-    if trusted.version != 1
-        || trusted.enrolling
-        || (pending && !allow_pending)
-        || trusted.activation.is_some()
-    {
+    if trusted.version != 1 || trusted.enrolling || trusted.activation.is_some() {
         return Err("recovery authority is held".to_owned());
+    }
+    if pending && !allow_pending {
+        return Err(UNFINISHED_REVISION.to_owned());
     }
     // A pending prepare's tip is the prepare itself; the settlement proves it later.
     if !pending && trusted.head.journal_tip != trusted.head.committed_hash {
@@ -923,8 +927,8 @@ pub(crate) async fn admit_request(
     response
 }
 
-/// `in_turn` says that the caller holds the request serial. Without it another request's own
-/// unfinished revision can look like a hold to a pairing, so that is not logged as one.
+/// `in_turn` says that the caller holds the request serial. Without it the unfinished revision a
+/// pairing meets can be another request's own, so that one reason is not logged as a hold.
 async fn pre_admit(
     gate: &RecoveryGate,
     api: &ApiState,
@@ -934,7 +938,7 @@ async fn pre_admit(
 ) -> Result<PathBuf, ApiError> {
     // Only a recognised bearer can ask the gate to settle an interrupted revision.
     let database = gate.preflight(!is_pair).await.map_err(|reason| {
-        if in_turn || !is_pair {
+        if in_turn || reason != UNFINISHED_REVISION {
             gate.log_hold(&reason);
         }
         history_unavailable("history recovery proof is unavailable")
@@ -992,6 +996,28 @@ mod tests {
         let conflict = changed();
         assert_eq!(conflict.status(), StatusCode::CONFLICT);
         assert_eq!(conflict.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    /// Health probes that give up while a proof is stuck leave that one proof behind, not a task each.
+    #[tokio::test]
+    async fn abandoned_readiness_checks_leave_only_the_shared_proof() {
+        let missing = |name: &str| PathBuf::from("/nonexistent/trackex-readiness").join(name);
+        let gate = RecoveryGate::new(
+            missing("history.sqlite"),
+            RecoveryConfig {
+                authority: missing("authority"),
+                journal: missing("journal"),
+                deltas: missing("deltas"),
+            },
+        );
+        let stuck = Arc::clone(&gate.inner.serial).lock_owned().await;
+        for _ in 0..5 {
+            let probe = tokio::time::timeout(Duration::from_millis(20), gate.ready());
+            assert!(probe.await.is_err());
+        }
+        assert_eq!(Arc::strong_count(&gate.inner), 2, "the gate and one proof");
+        drop(stuck);
+        assert!(!gate.ready().await);
     }
 
     #[test]

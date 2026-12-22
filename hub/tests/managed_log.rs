@@ -86,6 +86,23 @@ async fn refused_requests() {
     }
     set_mode(&recovery.authority, 0o700);
     assert!(gate.ready().await);
+    // A pairing alone meets the next hold and says why. A revision that is not finished may be
+    // another request's own, so it is not called a hold.
+    let pair = || {
+        format!(
+            r#"{{"code":"{}","device_name":"client"}}"#,
+            token::new_secret()
+        )
+    };
+    set_mode(&recovery.authority, 0o755);
+    assert_eq!(send("POST", "/v1/pair", pair()).await, 503);
+    set_mode(&recovery.authority, 0o700);
+    let file = recovery.authority.join("authority.json");
+    let settled = std::fs::read(&file).unwrap();
+    let mut unfinished: serde_json::Value = serde_json::from_slice(&settled).unwrap();
+    unfinished["pending"] = serde_json::json!({});
+    std::fs::write(&file, unfinished.to_string()).unwrap();
+    assert_eq!(send("POST", "/v1/pair", pair()).await, 503);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -116,6 +133,7 @@ async fn managed_refusals_and_holds_are_logged() {
         ("POST /v1/pair 401 code=invitation_invalid", 5),
         ("POST /v1/pair 429 code=too_many_attempts", 1),
         ("GET /v1/tracks 503 code=history_unavailable", 3),
+        ("POST /v1/pair 503 code=history_unavailable", 2),
     ] {
         assert_eq!(
             lines(&format!("{request} {route} ")),
@@ -123,13 +141,13 @@ async fn managed_refusals_and_holds_are_logged() {
             "{route}\n{log}"
         );
     }
-    assert_eq!(lines(request), 10, "{log}");
+    assert_eq!(lines(request), 12, "{log}");
     assert_eq!(
         lines("trackex-hub: history held: recovery root must be canonical and private"),
-        1,
+        2,
         "{log}"
     );
-    assert_eq!(lines("trackex-hub: history held"), 1, "{log}");
+    assert_eq!(lines("trackex-hub: history held"), 2, "{log}");
     assert_eq!(lines("trackex-hub: history proved again"), 1, "{log}");
 }
 

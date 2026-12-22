@@ -1112,9 +1112,10 @@ pub fn uninstall(
     })
 }
 
-/// Refuses `--delete-data` when it would leave history behind while the config that names it goes:
-/// a database outside `targets`, or a managed hub's recovery roots. The keys are read without
-/// [`Config::load`], which refuses an old but genuine config.
+/// Refuses `--delete-data` when it would leave history behind while the config that names it goes: a
+/// database outside `targets`. A recovery-managed history is never deleted this way, wherever its
+/// roots are, as `remove-data` refuses it too. The keys are read without [`Config::load`], which
+/// refuses an old but genuine config.
 fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliError> {
     let text = match std::fs::read_to_string(&layout.config) {
         Ok(text) => text,
@@ -1127,7 +1128,8 @@ fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliE
         }
     };
     let table = text.parse::<toml::Table>().unwrap_or_default();
-    let mut elsewhere = Vec::new();
+    let mut reasons = Vec::new();
+    let mut left = Vec::new();
     // Without the key the hub uses the default database, which only counts when it is there.
     let database = table.get("database").and_then(|value| value.as_str());
     let default = Path::new(config::DEFAULT_DATABASE);
@@ -1137,7 +1139,9 @@ fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliE
     {
         let resolved = cli::resolved_database(database).unwrap_or_else(|_| database.to_path_buf());
         if !targets.iter().any(|t| resolved.starts_with(&t.path)) {
-            elsewhere.push(resolved.display().to_string());
+            let path = resolved.display().to_string();
+            reasons.push(format!("the database {path} is outside what it deletes"));
+            left.push(path);
         }
     }
     if cli::config_mentions_recovery(&text) {
@@ -1146,19 +1150,19 @@ fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliE
             .into_iter()
             .flat_map(|roots| roots.values())
             .filter_map(|root| root.as_str().map(str::to_owned));
-        elsewhere.extend(named);
-        elsewhere.push("the recovery-managed history".to_owned());
+        reasons.push("it never deletes a recovery-managed history".to_owned());
+        left.extend(named);
     }
-    if elsewhere.is_empty() {
+    if reasons.is_empty() {
         return Ok(());
     }
+    left.push(layout.data_dir.display().to_string());
     Err(CliError(format!(
-        "{} keeps data that --delete-data does not remove ({}), so nothing was stopped or deleted. \
-         Run trackex-hub setup --uninstall, which keeps the data, then delete those paths and {} \
-         yourself",
+        "--delete-data does not work with {}: {}. Nothing was stopped or deleted. Run trackex-hub \
+         setup --uninstall, which keeps the data, then delete it yourself: {}",
         layout.config.display(),
-        elsewhere.join(", "),
-        layout.data_dir.display()
+        reasons.join(", and "),
+        left.join(", ")
     )))
 }
 

@@ -966,13 +966,14 @@ fn edit_config(layout: &Layout, key: &str, line: &str, extra: &str) {
     std::fs::write(&layout.config, lines.join("\n")).unwrap();
 }
 
-/// F-090: data that `--delete-data` would leave behind (a database moved elsewhere, a managed hub's
-/// recovery roots) is named and refused before the service is stopped or anything deleted.
+/// F-090: data that `--delete-data` would leave behind (a database moved elsewhere) and a managed
+/// hub's history, wherever its recovery roots are, are named and refused, each for its own reason,
+/// before the service is stopped or anything deleted.
 #[test]
 fn setup_delete_data_refuses_data_kept_elsewhere() {
     for os in [Os::MacOs, Os::Linux] {
-        for managed in [false, true] {
-            let home = scratch(&format!("elsewhere-{os:?}-{managed}"));
+        for (managed, inside) in [(false, false), (true, false), (true, true)] {
+            let home = scratch(&format!("elsewhere-{os:?}-{managed}-{inside}"));
             let host = host(os, &home);
             let layout = Layout::for_host(&host);
             let exe = exe(&home);
@@ -983,13 +984,14 @@ fn setup_delete_data_refuses_data_kept_elsewhere() {
             let moved = disk.join("trackex.sqlite");
             std::fs::write(&moved, "history").unwrap();
             let named = if managed {
+                let roots = if inside { &layout.data_dir } else { &disk };
                 let extra = format!(
                     "[recovery]\nauthority = \"{0}/authority\"\njournal = \"{0}/journal\"\n\
                      deltas = \"{0}/deltas\"\n",
-                    disk.display()
+                    roots.display()
                 );
                 edit_config(&layout, "no such key", "", &extra);
-                disk.join("deltas")
+                roots.join("deltas")
             } else {
                 let line = format!("database = \"{}\"", moved.display());
                 edit_config(&layout, "database", &line, "");
@@ -1001,6 +1003,13 @@ fn setup_delete_data_refuses_data_kept_elsewhere() {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(&named.display().to_string()), "{error}");
+            let managed_reason = error.contains("never deletes a recovery-managed history");
+            assert_eq!(managed_reason, managed, "{error}");
+            assert_eq!(
+                error.contains("outside what it deletes"),
+                !managed,
+                "{error}"
+            );
             assert!(fake.calls.is_empty(), "{:?}", fake.calls);
             assert!(moved.exists() && layout.config.exists() && layout.service_file.exists());
         }
