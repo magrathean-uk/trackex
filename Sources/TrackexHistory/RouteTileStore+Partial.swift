@@ -56,11 +56,14 @@ extension RouteTileStore {
             let quiet = state.quietUntil ?? now
             guard var entry = state.memory[key] else {
                 let retries = state.failed[key].map { $0.retries + 1 } ?? 0
+                state.tick &+= 1
                 state.failed[key] = Failure(
-                    retryAt: max(quiet, now.addingTimeInterval(partialDelay(retries))), retries: retries)
-                // As many as the queue holds: a long pan with the hub away does not pile them up.
+                    retryAt: max(quiet, now.addingTimeInterval(partialDelay(retries))), retries: retries,
+                    failedAt: state.tick)
+                // As many as the queue holds: a long pan with the hub away does not pile them up. The one just
+                // added stays, however early its retry: the map asks for its date next.
                 if state.failed.count > Self.queueLimit,
-                   let oldest = state.failed.min(by: { $0.value.retryAt < $1.value.retryAt })?.key {
+                   let oldest = state.failed.min(by: { $0.value.failedAt < $1.value.failedAt })?.key {
                     state.failed[oldest] = nil
                 }
                 return

@@ -77,6 +77,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     struct Failure {
         var retryAt: Date
         var retries = 0
+        /// When it last failed, in `State.tick`: past the limit the one that failed longest ago is forgotten.
+        var failedAt: UInt64 = 0
     }
 
     struct State {
@@ -258,12 +260,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
                 tilesAllowed: false, pending: pending, deletionSequence: read?.deletionSequence ?? 0,
                 recovery: .held(reason))
         }
-        // A reload is when the hub is tried again, for the tiles that failed too (their waits keep growing).
-        let now = clock()
-        state.withLock { state in
-            state.quietUntil = nil
-            for key in state.failed.keys { state.failed[key]?.retryAt = now }
-        }
+        // A reload is when the hub is tried again.
+        state.withLock { $0.quietUntil = nil }
         var summary = paired ? await readSummary(at: recovery.position) : nil
         let currentRecovery = state.withLock { $0.recovery }
         if let reason = currentRecovery.hold {
@@ -273,6 +271,11 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         // Interrupted while it asked for the summary: no answer, like an interrupted status read.
         guard !Task.isCancelled else { return .none }
+        // The tiles that failed are tried again too (their waits keep growing); an interrupted reload leaves them be.
+        let now = clock()
+        state.withLock { state in
+            for key in state.failed.keys { state.failed[key]?.retryAt = now }
+        }
         revalidateIfDue(revision: summary?.revision)
         if paired { await probeTileRoute() }
         let afterProbe = state.withLock { $0.recovery }

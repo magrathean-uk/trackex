@@ -144,5 +144,23 @@ final class PartialTiles: RouteTileProviding, Sendable {
         #expect(areas == nil)
         #expect(full.changedAreas(from: previous) != nil, "uncancelled, the comparison answers")
     }
+
+    /// APP-10: with a clip circle every edge is looked at for the visible bounds, and that walk stops too, within a
+    /// long line as well as between lines.
+    @Test func cuttingTheLinesAtTheClipCirclesStopsWhenCancelled() {
+        let edges = GlowOverlayContent.cancellationStride * 4
+        let days = [DayTrack(
+            date: LocalDay("2026-06-10")!, lines: [MapFixture.line((0...edges).map { (Double($0) * 10, 0) })])]
+        let zone = ZoneCircle(centre: MapFixture.coordinate(0, 5_000), radiusMetres: 100)
+        let checks = Mutex(0)
+        // One check for the day, one after the entries and one for the line: cancelled from the next one on.
+        let built = GlowOverlayContent.prepared(days: days, clipCircles: [zone], revision: 1) {
+            checks.withLock { $0 += 1; return $0 > 3 }
+        }
+        #expect(built == nil)
+        #expect(checks.withLock { $0 } == 4, "the walk stops at the first check that says so")
+        let whole = GlowOverlayContent.prepared(days: days, clipCircles: [zone], revision: 1) { false }
+        #expect(whole?.visibleBounds.isNull == false)
+    }
 }
 #endif

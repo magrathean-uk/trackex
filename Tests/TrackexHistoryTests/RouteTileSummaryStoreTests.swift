@@ -217,6 +217,23 @@ import TrackexCore
         #expect(tiles.cachedTile(keyA)?.segmentCount == 4)
         #expect(tiles.retryDate(for: []) == nil)
     }
+
+    /// A reload interrupted while it asks for the summary answers nothing and leaves the waits as they were.
+    @Test func anInterruptedReloadLeavesTheRetriesOfFailedTiles() async {
+        let hub = TileHub()
+        await hub.setFailingStatus(503)
+        let directory = TempDirectory()
+        let clock = TestClock()
+        let tiles = makeStore(hub, directory, clock: clock)
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+        let due = clock.now.addingTimeInterval(5)
+        await hub.setSummaryHook { withUnsafeCurrentTask { $0?.cancel() } }
+        #expect(await Task { await tiles.refresh() }.value == RouteTileRefresh.none)
+        #expect(tiles.retryDate(for: [keyA]) == due)
+        _ = await tiles.refresh()
+        #expect(tiles.retryDate(for: [keyA]) == clock.now, "a whole reload makes it due at once")
+    }
 }
 
 /// A `GET /v1/tiles/summary` body (the hub's format): `days` as the bitmap over their span.

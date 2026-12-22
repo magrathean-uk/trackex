@@ -43,18 +43,28 @@ public struct GlowOverlayContent: Sendable {
         let built = Self.entries(of: days, cancelled: { false }) ?? []
         self.init(
             entries: built, order: Self.order(of: built, cancelled: { false }) ?? Array(built.indices),
+            visibleBounds: Self.visibleBounds(of: built, clipCircles: clipCircles, cancelled: { false }) ?? .null,
             clipCircles: clipCircles, revision: revision)
     }
 
-    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day and
-    /// every `cancellationStride` comparisons of the index sort.
+    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day,
+    /// every `cancellationStride` comparisons of the index sort and while the lines are cut at the clip circles.
     static func prepared(
         days: [DayTrack], clipCircles: [ZoneCircle], revision: Int, cancelled: () -> Bool
     ) -> GlowOverlayContent? {
         guard let built = entries(of: days, cancelled: cancelled), !cancelled(),
-              let order = order(of: built, cancelled: cancelled)
+              let order = order(of: built, cancelled: cancelled),
+              let visible = visibleBounds(of: built, clipCircles: clipCircles, cancelled: cancelled)
         else { return nil }
-        return GlowOverlayContent(entries: built, order: order, clipCircles: clipCircles, revision: revision)
+        return GlowOverlayContent(
+            entries: built, order: order, visibleBounds: visible, clipCircles: clipCircles, revision: revision)
+    }
+
+    private static func visibleBounds(
+        of built: [Entry], clipCircles: [ZoneCircle], cancelled: () -> Bool
+    ) -> MKMapRect? {
+        guard !clipCircles.isEmpty else { return built.reduce(MKMapRect.null) { $0.union($1.bounds) } }
+        return DayRouteFraming.visibleBounds(of: built.map(\.line), clipCircles: clipCircles, cancelled: cancelled)
     }
 
     private struct Cancelled: Error {}
@@ -81,16 +91,16 @@ public struct GlowOverlayContent: Sendable {
         return built
     }
 
-    private init(entries built: [Entry], order: [Int], clipCircles: [ZoneCircle], revision: Int) {
+    private init(
+        entries built: [Entry], order: [Int], visibleBounds: MKMapRect, clipCircles: [ZoneCircle], revision: Int
+    ) {
         entries = built
         indexByMinX = order
         sortedMinX = order.map { built[$0].bounds.minX }
         widest = built.map(\.bounds.width).max() ?? 0
         self.clipCircles = clipCircles
         self.revision = revision
-        visibleBounds = clipCircles.isEmpty
-            ? built.reduce(MKMapRect.null) { $0.union($1.bounds) }
-            : DayRouteFraming.visibleBounds(of: built.map(\.line), clipCircles: clipCircles)
+        self.visibleBounds = visibleBounds
     }
 
     public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)

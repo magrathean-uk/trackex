@@ -368,4 +368,25 @@ extension RouteTileStoreQueueTests {
         #expect(await tiles.load([keyA]) == [keyA])
         #expect(tiles.retryDate(for: [keyA]) == nil)
     }
+
+    /// A long pan with the hub away fills the memory of failed tiles: the newest keeps its date, although it is due
+    /// before all the others, so the map draws it again; the one that failed longest ago goes.
+    @Test func theNewestFailureKeepsItsRetryWhenTheMemoryIsFull() async {
+        let hub = TileHub()
+        await hub.setFailingStatus(503)
+        let directory = TempDirectory()
+        let clock = TestClock()
+        let tiles = makeStore(hub, directory, clock: clock)
+        _ = await tiles.refresh()
+        let keys = row(RouteTileStore.queueLimit + 1)
+        let first = Array(keys.dropLast())
+        for key in first { _ = await tiles.load([key]) }
+        clock.advance(5)
+        for key in first { _ = await tiles.load([key]) }
+        #expect(first.allSatisfy { tiles.retryDate(for: [$0]) == clock.now.addingTimeInterval(10) })
+        _ = await tiles.load([keys[first.count]])
+        #expect(tiles.retryDate(for: [keys[first.count]]) == clock.now.addingTimeInterval(5))
+        #expect(tiles.retryDate(for: [keys[0]]) == nil)
+        #expect(tiles.retryDate(for: [keys[1]]) != nil)
+    }
 }
