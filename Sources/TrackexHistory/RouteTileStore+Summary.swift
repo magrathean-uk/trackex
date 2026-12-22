@@ -28,7 +28,8 @@ extension RouteTileStore {
     /// was filled under, or a day the cache was filled under and the summary no longer lists, drops the cache.
     /// A fresh summary is saved only after that check, so a summary on disk never outlives the tiles it
     /// condemns. Unreachable, refused or failed: the saved summary, checked the same way (an offline launch
-    /// included), and the hub is left alone for `backoff` when it cannot be reached. A hub without the summary
+    /// included), and the hub is left alone for `backoff` when it cannot be reached (not when the read was only
+    /// interrupted). A hub without the summary
     /// (404 or 400) or a reply that does not decode: nil, and the saved one is removed.
     func readSummary() async -> RouteTileSummary? {
         let stored = storedSummary()
@@ -66,8 +67,11 @@ extension RouteTileStore {
             holdForRecovery(RouteTileRecoveryHold(error))
             return nil
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
-            let until = clock().addingTimeInterval(backoff)
-            state.withLock { $0.quietUntil = until }
+            // An interrupted request says nothing about the hub: the tiles still on screen may go on asking it.
+            if !Task.isCancelled {
+                let until = clock().addingTimeInterval(backoff)
+                state.withLock { $0.quietUntil = until }
+            }
             return await checkedStored()
         } catch {
             return await checkedStored()
