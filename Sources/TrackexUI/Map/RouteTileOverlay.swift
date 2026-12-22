@@ -41,8 +41,9 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     /// Keys with a repaint scheduled, so each is scheduled once for each reason.
     private let waiting = Mutex<[Wait: Set<RouteTileKey>]>([:])
     /// Keys handed to the store and not yet found drawn or failed: one load can download what another queued, so
-    /// each load that ends looks at all of them.
-    private let asked = Mutex(Set<RouteTileKey>())
+    /// each load that ends looks at all of them. `loads` counts the loads running: until none is, any key here may
+    /// still be downloading.
+    private let asked = Mutex((keys: Set<RouteTileKey>(), loads: 0))
     /// The sleeping retries, cancelled with the loads when the map goes away (APP-10); nil once
     /// stopped, when no retry is scheduled any more.
     private let retries = Mutex<[UUID: Task<Void, Never>]?>([:])
@@ -256,13 +257,19 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     private func load(_ keys: [RouteTileKey]) async {
         let tiles = self.tiles
         asked.withLock { asked in
-            // Keys the store dropped are never settled: a long pan must not pile them up.
-            if asked.count > RouteTileLoadScheduler.maxPending { asked = [] }
-            asked.formUnion(keys)
+            // Keys a cancelled load dropped are never settled: they must not pile up. Only with no load running,
+            // as a running one can still fail a key of an earlier batch that is on screen.
+            if asked.loads == 0, asked.keys.count > RouteTileLoadScheduler.maxPending { asked.keys = [] }
+            asked.keys.formUnion(keys)
+            asked.loads += 1
         }
+        defer { asked.withLock { $0.loads -= 1 } }
         await MapPerf.measure(.tileLoad) {
             await tiles.load(keys) { [weak self] changed in
                 guard let renderer = self else { return }
+                // Neither in nor failed: dropped from the store's queue, and asked for again when next drawn.
+                let dropped = changed.filter { tiles.cachedTile($0) == nil && tiles.retryDate(for: [$0]) == nil }
+                renderer.asked.withLock { $0.keys.subtract(dropped) }
                 if !changed.isEmpty, let arrived = renderer.onTilesArrived { Task { @MainActor in arrived() } }
                 let shown = renderer.lastZoomScale.withLock { $0 }
                 let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
@@ -283,8 +290,8 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     /// any tile the zoom needs is missing.
     private func scheduleRetries() -> Bool {
         let tiles = self.tiles
-        let ended = asked.withLock { $0 }.filter { tiles.cachedTile($0) != nil || tiles.retryDate(for: [$0]) != nil }
-        asked.withLock { $0.subtract(ended) }
+        let ended = asked.withLock { $0.keys }.filter { tiles.cachedTile($0) != nil || tiles.retryDate(for: [$0]) != nil }
+        asked.withLock { $0.keys.subtract(ended) }
         let shown = lastZoomScale.withLock { $0 }
         let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
         let missing = ended.filter {
