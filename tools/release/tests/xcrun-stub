@@ -43,14 +43,14 @@ woken() { grep -qx "devicectl device info details --device $1 --quiet" "$STUB_LO
 devices() {
   local items=() p="${STUB_PHONE:-connected}" w="${STUB_WATCH:-connected}"
   items+=('{"identifier":"SIM-1","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPhone","platform":"iOS","reality":"simulated","udid":"SIM-1"},"state":{"name":"iPhone 17","bootState":"booted"}},"visibilityClass":"simulators"}')
-  items+=('{"identifier":"CD-IPAD","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPad","platform":"iOS","reality":"physical","udid":"IPAD-UDID"},"state":{"name":"bolyki-iPad","developerModeStatus":{"enabled":{"mode":1}}}},"visibilityClass":"default"}')
+  items+=('{"identifier":"CD-IPAD","properties":{"connection":{"pairingState":"paired","state":"connected"},"hardware":{"deviceType":"iPad","platform":"iOS","reality":"physical","udid":"IPAD-UDID"},"state":{"name":"Test-iPad","developerModeStatus":{"enabled":{"mode":1}}}},"visibilityClass":"default"}')
   case "$p" in
-    connected) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired enabled)") ;;
-    idle) items+=("$(phone bolyki-iPhone PHONE-UDID "$(woken CD-PHONE-UDID)" paired enabled)") ;;
-    idle-stays) items+=("$(phone bolyki-iPhone PHONE-UDID disconnected paired enabled)") ;;
-    unavailable) items+=("$(phone bolyki-iPhone PHONE-UDID unavailable paired enabled)") ;;
-    unpaired) items+=("$(phone bolyki-iPhone PHONE-UDID connected unpaired enabled)") ;;
-    devmode-off) items+=("$(phone bolyki-iPhone PHONE-UDID connected paired disabled)") ;;
+    connected) items+=("$(phone Test-iPhone PHONE-UDID connected paired enabled)") ;;
+    idle) items+=("$(phone Test-iPhone PHONE-UDID "$(woken CD-PHONE-UDID)" paired enabled)") ;;
+    idle-stays) items+=("$(phone Test-iPhone PHONE-UDID disconnected paired enabled)") ;;
+    unavailable) items+=("$(phone Test-iPhone PHONE-UDID unavailable paired enabled)") ;;
+    unpaired) items+=("$(phone Test-iPhone PHONE-UDID connected unpaired enabled)") ;;
+    devmode-off) items+=("$(phone Test-iPhone PHONE-UDID connected paired disabled)") ;;
     none) ;;
   esac
   [ "${STUB_PHONES:-1}" = 2 ] && items+=("$(phone "Spare iPhone" SPARE-UDID connected paired enabled)")

@@ -149,7 +149,7 @@ logged "installs on the named iPhone" "devicectl device install app --device SPA
 run_case "--device by UDID, any case" 0 "build: 14" STUB_PHONES=2 -- --device phone-udid
 logged "installs on the iPhone with that UDID" "devicectl device install app --device PHONE-UDID"
 run_case "--device naming no iPhone is a G step" 3 "devicectl lists no iPhone named 'Nope'" -- --device Nope
-run_case "--device naming the iPad is refused" 3 "no iPhone named 'bolyki-iPad'" -- --device bolyki-iPad
+run_case "--device naming the iPad is refused" 3 "no iPhone named 'Test-iPad'" -- --device Test-iPad
 run_case "--device without a value is usage" 2 "usage:" -- --device
 
 # Dirty tree: untracked and modified files refuse before anything else.
@@ -180,7 +180,7 @@ seed_counter
 run_case "missing iPhone is a G step" 3 "G STEP: the iPhone is not connected: devicectl lists no physical iPhone." STUB_PHONE=none --
 said "missing iPhone names the step" "Connect the iPhone to this Mac"
 not_logged "missing iPhone builds nothing" "xcodebuild"
-run_case "disconnected iPhone is a G step" 3 "the iPhone 'bolyki-iPhone' is not connected (devicectl state: unavailable)" \
+run_case "disconnected iPhone is a G step" 3 "the iPhone 'Test-iPhone' is not connected (devicectl state: unavailable)" \
   STUB_PHONE=unavailable --
 not_logged "disconnected iPhone builds nothing" "xcodebuild"
 cp "$counter" "$work/counter.saved"
@@ -196,10 +196,10 @@ logged "idle watch details probe runs" "device info details --device WATCH-UDID"
 cp "$work/counter.saved" "$counter"
 run_case "idle watch with failed probe goes through phone" 0 "gets the Watch app through the iPhone" STUB_WATCH=idle-stays STUB_DETAILS_FAIL=WATCH-UDID --
 cp "$work/counter.saved" "$counter"
-run_case "locked iPhone is a G step" 3 "the iPhone 'bolyki-iPhone' is locked." STUB_LOCKED=1 --
+run_case "locked iPhone is a G step" 3 "the iPhone 'Test-iPhone' is locked." STUB_LOCKED=1 --
 said "locked iPhone names the step" "Unlock the iPhone"
 not_logged "locked iPhone builds nothing" "xcodebuild"
-run_case "Developer Mode off is a G step" 3 "Developer Mode is off on the iPhone 'bolyki-iPhone'." STUB_PHONE=devmode-off --
+run_case "Developer Mode off is a G step" 3 "Developer Mode is off on the iPhone 'Test-iPhone'." STUB_PHONE=devmode-off --
 said "Developer Mode names the step" "Settings > Privacy & Security > Developer Mode"
 run_case "untrusted iPhone is a G step" 3 "is not paired with this Mac (pairing state: unpaired)" STUB_PHONE=unpaired --
 said "untrusted iPhone names the step" "Tap Trust"
@@ -230,7 +230,7 @@ run_case "wrong signing team refuses" 1 "not signed by team NPSQV9WYS5" STUB_TEA
 not_logged "wrongly signed app is not installed" "device install"
 
 # Install failures: the number stays used.
-run_case "failed iPhone install fails" 1 "installing on the iPhone 'bolyki-iPhone' failed" STUB_INSTALL_FAIL=phone --
+run_case "failed iPhone install fails" 1 "installing on the iPhone 'Test-iPhone' failed" STUB_INSTALL_FAIL=phone --
 counter_last "failed install keeps its number" 13
 run_case "failed watch install fails" 1 "installing on the watch 'Ultra 2' failed" STUB_INSTALL_FAIL=watch --
 run_case "next build after failures is above them" 0 "build: 15 commit: $sha" --
