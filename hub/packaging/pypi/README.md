@@ -5,6 +5,9 @@ have been, and the hub on a computer at home stores it and serves the all-time m
 phone. One program, one SQLite database, HTTPS with its own certificate that the phone pins when
 it pairs. Nothing leaves your network.
 
+You need the free Trackex app for iPhone: <https://apps.apple.com/app/id6842465010>. Guides for
+pairing, upgrades and backups: <https://magrathean.uk/solutions/trackex/docs/>.
+
 ## Install
 
 On macOS, Linux or Windows through WSL2, with [pipx](https://pipx.pypa.io):

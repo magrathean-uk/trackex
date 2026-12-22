@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/bench-v11-hub.sh [sizes]   (default 100000,500000,1000000; 5M is optional: 5000000)
 # v1.1 map-at-scale benchmark, hub side: loads synthetic histories through the hub's ingest path and
-# times the all-time tracks reads. TRACKEX_BENCH_VARIETY=wide makes every day drive somewhere new. Heavy: run it inside a host slot. Writes hub-results.jsonl and the
+# times the all-time tracks reads. TRACKEX_BENCH_VARIETY=wide makes every day drive somewhere new. Heavy: run nothing else beside it. Writes hub-results.jsonl and the
 # reply dumps (synthetic coordinates, never commit them) under $CLEAN_DEV_BUILDS/trackex/bench/v11.
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"

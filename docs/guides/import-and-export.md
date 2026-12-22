@@ -21,8 +21,8 @@ Trackex reads the routes of your workouts from Health, only to read. It never wr
    | Duplicates | Already in your history |
    | Skipped (unusable or inaccurate) | Points too poor to use |
 
-4. Choose **Import**, or **Cancel** (nothing is imported). While it runs, you can use the app. If Trackex is closed, it carries on from where it stopped next time. **Cancel Import** stops it after the current route and keeps what is already imported.
-5. Later, **Import Health Routes Now** checks again. With **Turn On**, new workout routes are then added automatically in the background.
+4. Choose **Import**, or **Cancel** (nothing is imported). **Import** also turns on automatic import: from then on Trackex adds the route of every new workout in the background and uploads it to your hub. If there is nothing to import yet, the button is **Turn On** and does only that. To stop it, turn off access for Trackex in iPhone Settings > Health > Data Access & Devices > Trackex; [Reset Trackex](#reset-trackex) stops it too. While it runs, you can use the app. If Trackex is closed, it carries on from where it stopped next time. **Cancel Import** stops it after the current route and keeps what is already imported.
+5. Later, **Import Health Routes Now** checks again.
 
 If no routes appear, check iPhone Settings > Health > Data Access & Devices > Trackex.
 
@@ -44,14 +44,14 @@ Importing the same file twice adds nothing. If Trackex closes during an import, 
 1. Open the day on the Map or in Days, then the **Day details** button, then **Export GPX**. Or open **Settings > Export GPX**, choose the day, and the details open for you.
 2. Choose where to save or share the file.
 
-The file is GPX 1.1. It leaves out points inside your zones and in areas you have deleted. If it cannot make a file, it says **No GPX file could be made for this day**.
+The file is GPX 1.1. It leaves out points inside your zones and in areas you have deleted. If they leave nothing to share, Trackex says **Nothing to export**. If making the file fails, it says **No GPX file could be made**, and you can try again.
 
 ## Delete a day
 
 1. Open the day, then **Day details**, then **Delete This Day**. Or open **Settings > Delete a day** and choose the day.
-2. Confirm **Delete this day?** (**Delete**). Every point of the day is removed from this phone and from the hub.
+2. Trackex asks **Delete <date>?**. Check the date and choose **Delete**. Every point of the day is removed from this phone and from the hub.
 
-The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Upload details** counts it under **Pending deletions**. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** shows it under **Not sent**.
+The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Upload details** counts it under **Deletions waiting**. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** shows it under **Not sent**, and Trackex does not send that deletion again. What to do then is in [troubleshooting.md](troubleshooting.md#a-deletion-the-hub-refused).
 
 ## Delete an area
 

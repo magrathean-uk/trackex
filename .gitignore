@@ -7,12 +7,22 @@ xcuserdata/
 *.xcuserstate
 Config/Signing.local.xcconfig
 
-# Exports from the app's share sheet: Diagnostics (trackex-diagnostics-*.jsonl) and Zones (zones.json),
-# plus the live log files they are built from. Never stage a copy.
+# Exports from the app's share sheet: a day as GPX (trackex-<date>.gpx), Diagnostics (trackex-diagnostics-*.jsonl)
+# and Zones (zones.json), with numbered second copies, plus the live log files they are built from; and hub
+# databases and snapshots with their side files. They hold real routes and places. Never stage a copy.
+*.gpx
 trackex-diagnostics-*.jsonl
 diagnostics.jsonl
 diagnostics.[0-9]*.jsonl
+diagnostics [0-9]*.jsonl
 zones.json
+zones [0-9]*.json
+zones-[0-9]*.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+# The synthetic GPX fixtures stay tracked.
+!Tests/TrackexImportTests/Fixtures/gpx/*.gpx
 
 # The owner's plans, records and fuzz campaign kit. Private: never add them to this public repository.
 /.plan

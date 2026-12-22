@@ -30,7 +30,7 @@ What each start does:
 
 | Start | What it does | What `status` shows |
 | --- | --- | --- |
-| Ordinary hub, `serve` (the service) | Takes the snapshot if asked for, applies each pending migration in its own transaction, then serves | `running: true` as soon as the hub holds its address, which can be before it has migrated. Wait for `schema_version` to equal `schema_latest`, or for the hub's `listening on` log line |
+| Ordinary hub, `serve` (the service) | Takes the snapshot if asked for, applies each pending migration in its own transaction, then serves | `state: migrating` and `running: false` until `schema_version` equals `schema_latest`, then `running: true`. Do not stop a hub that is migrating. Hubs before 1.2.0 say `running: true` from the start |
 | Ordinary hub, `trackex-hub migrate` | The same snapshot and migrations without serving. It needs the hub's address free, so stop the service first | `running: false` |
 | Managed hub (`[recovery]`) | Does not migrate when it starts. History stays held, with a message naming `trackex-hub migrate`, until the offline [managed migration](#managed-schema-upgrades) succeeds | `schema_version` is `null`: `status` reports only the listener and TLS |
 
@@ -85,9 +85,11 @@ For a nightly snapshot, add `15 3 * * * /usr/bin/trackex-hub backup --out /var/b
 
 ```sh
 docker compose exec hub trackex-hub backup --out /var/lib/trackex-hub/backups
-docker compose cp hub:/var/lib/trackex-hub/backups ./backups
+mkdir -p ./backups
+docker compose cp hub:/var/lib/trackex-hub/backups/. ./backups
 docker compose cp hub:/var/lib/trackex-hub/trackex-hub-cert.pem ./backups/
 docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
+docker compose cp hub:/var/lib/trackex-hub/config.toml ./backups/
 ```
 
 ### Restore
@@ -100,11 +102,18 @@ What it cannot repair. The phone notices only a mark that moved backwards or cha
 
 For an independently verified recovery copy, stop all hub processes before replacing files. For pipx, `trackex-hub setup --uninstall` keeps the data. If it reports an additional system service, follow its stop command and check that `systemctl is-active trackex-hub-<user>.service` reports `inactive` or a missing unit. In the Mac app choose **Stop Hub**. For Debian use `sudo systemctl stop trackex-hub` and verify it is inactive. In Docker use `docker compose stop hub`. Check for a hub launched separately in a terminal as well.
 
-Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Before you start the hub, [check the paired phones](#check-the-paired-phones). Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+
+#### Check the paired phones
+
+A backup also holds the pairings as they were when it was taken, and an ordinary hub accepts them again:
+
+- **A phone you revoked after the backup is active again.** Its old key gives access to the whole history until it expires. With the copy in place and the hub still stopped, run `trackex-hub devices`, then `trackex-hub revoke <device-id>` for every phone you have revoked, lost or given away since. In Docker, where the hub is stopped, use `docker compose run --rm hub devices` and `docker compose run --rm hub revoke <device-id>`.
+- **A phone that you still use may have to pair again.** If it renewed its key or paired after the backup, the copy does not know its key and Trackex says **Pairing expired**. Make an invitation and use **Pair Again** ([pairing.md](pairing.md)).
 
 #### Managed recovery
 
-This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above are all it needs. The commands are listed in [cli.md](cli.md#recovery).
+This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above, with the check of the paired phones, are all it needs. The commands are listed in [cli.md](cli.md#recovery).
 
 **Managed recovery is experimental in 1.0**. It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a pairing, revocation or rotation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
 

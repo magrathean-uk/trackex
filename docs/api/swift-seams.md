@@ -31,7 +31,7 @@ Frozen with `docs/api/hub-v1.md`. The declarations compile in `Sources/TrackexCo
 
 ## Point identity contract for #16
 
-This is the target contract for W05-W07; the current timestamp-keyed implementation does not yet meet it. Times in keys are UTC milliseconds, rounded as in the store. The phone database uses `(milliseconds, source)` for every non-Watch source and `(milliseconds, watch, watch install UUID)` for a Watch point with a known install. A legacy Watch row with no install has its own unknown identity at that millisecond; keep the null, at most one such row, and never infer an install from a timestamp or a later batch. A known install at the same millisecond is a separate row, even if it may be a replay of the unknown row. Their relationship cannot be recovered from the old data.
+Migration `0022-watch-point-identity` (`Sources/TrackexStore/Schema.swift`) gives the phone database these keys, and `HistoryStore.pendingUnion` uses them for pending points. Times in keys are UTC milliseconds, rounded as in the store. The phone database uses `(milliseconds, source)` for every non-Watch source and `(milliseconds, watch, watch install UUID)` for a Watch point with a known install. A legacy Watch row with no install has its own unknown identity at that millisecond; keep the null, at most one such row, and never infer an install from a timestamp or a later batch. A known install at the same millisecond is a separate row, even if it may be a replay of the unknown row. Their relationship cannot be recovered from the old data.
 
 | Case | Required result |
 |---|---|
@@ -45,7 +45,7 @@ Identity travels with each stored row, including synthetic and break-carrying po
 
 Day detail from published hubs has no `device_id`. Preserve every hub point and union early and late local pending snapshots by their full local identity, after the existing deletion and undo scrubs. For Watch points, do not suppress a pending row merely because a hub point has the same time and source: include the ambiguous pending row until it leaves the early/late pending union. This can temporarily display a duplicate during an upload or when viewing a cached reply; neither position nor time proves hub ownership. Keep the existing non-Watch merge behaviour and deterministic ordering. Acknowledgement during a read must still retain the early row for that read; a subsequent fresh hub read supplies the acknowledged row, while a stale cache can still omit it. Apply existing break and deletion rules after merging. No hub rollout is required for this conservative behaviour. If exact cross-source reconciliation later becomes necessary, first deploy a backward-compatible optional device ID in every day-detail page and cache decoder, then use full keys only when the field is present; older hubs and old caches keep the conservative rule. Do not infer IDs for their responses.
 
-W05 has one schema author, owning `Sources/TrackexStore/Schema.swift`, `Sources/TrackexStore/PointRows.swift` and `Tests/TrackexStoreTests/MigrationTests.swift`; use a new migration after 0021 and preserve row IDs, references, indices, flags, pending operations and clocks. W05 must be integrated in the same batch as the sink's duplicate-break lookup and preview/key consumers, W06's per-row upload identity in all transports, and the pending-history readers and both `HistoryStore.pendingUnion` and `HistoryStore+DayMerge` consumers. Audit deletion, late-edge and zone code for assumptions that `(time, source)` selects one Watch row; adapt affected consumers in that batch. W07 proves the combined behaviour. The prior f9c9aeb review found an older binary rollback unsafe; do not claim an in-place downgrade is safe. Rehearse migration and recovery on copies, retain a pre-upgrade copy and account for all later input in forward recovery.
+An older app cannot safely open a database that has migrated: do not claim an in-place downgrade is safe.
 
 ## Seams and implementers
 
@@ -142,21 +142,12 @@ public protocol DeletionCoordinator: Sendable {
 
 ## `HubAPI`
 
-```swift
-public protocol HubAPI: Sendable {
-    func pairingState() async -> PairingState
-    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential
-    func rotate() async throws -> HubCredential
-    func revoke() async throws
-    func ingest(_ points: [Point], identity: UploadIdentity) async throws
-    func days(from: LocalDay, to: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DaysPage>
-    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage>
-    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<TracksPage>
-    func deleteDay(_ date: LocalDay) async throws -> Int
-    func deleteArea(_ circle: ZoneCircle) async throws -> Int
-    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply
-}
-```
+The protocol is `HubAPI` in `Sources/TrackexCore/Seams/HubAPI.swift`; read its members there. They fall into four groups:
+
+- pairing: `pairingState`, `pair`, `rotate`, `revoke`;
+- managed recovery ([restore-recovery.md](restore-recovery.md)): `historyStatus`, `managedHistoryKnown`, `inputAcceptance`, `inputUploadsUseManagedRecovery`, `deletionReceipt`, `inputReceipt`. Except for the first, which reads as `.legacy`, their defaults answer false or nil, so a conformer without recovery need not implement them;
+- uploads and history: `ingest`, also with `watchPrivacyGaps` for the gaps the Watch left inside zones, `days`, `day`, `tracks`;
+- deletions: `deleteDay` and `deleteArea`, each also with `before:`, which limits a deletion sent again to points recorded before that time, and `deleteKeys`.
 
 `deleteKeys` (DEC-058, DEC-060) is the hub side of an import undo: one import source, the run token of the import (`Point.importRun`, sent on its points as `trackex_import_run`) and 1 to 1000 timestamps; anything else is refused before a byte is sent. `DeleteKeysReply` is `{"deleted": n, "kept": m}`, `kept` counting keys the hub left because another import wrote them.
 

@@ -15,7 +15,7 @@ Order is the storefront order; the map comes first.
 | 5 | `appstore-05-day-details` | Day details: readings and speed chart | Day details / Distance, time and a speed chart |
 | 6 | `appstore-06-settings` | Settings while sample data is on | No account / History goes to your own hub |
 | 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Sample data / Try it without a hub |
-| W1 | `appstore-watch-01-status` | Watch status screen while tracking (debug-only launch flag `-trackex-design-watch-tracking`) | none (unframed) |
+| W1 | `appstore-watch-01-status` | Watch status screen in a synthetic tracking state (debug-only launch flag `-trackex-design-watch-tracking`) | none (unframed) |
 
 Captions live in `tools/appstore/copy.json`; change them there.
 
@@ -34,11 +34,10 @@ The 6.3-inch set is the 6.9-inch framed picture scaled down (the two aspect rati
 
 ## Re-running
 
-Run the capture inside a host slot; it builds, creates its own simulators and deletes them at the end.
+The capture is heavy: run no other build beside it. It builds, creates its own simulators and deletes them at the end.
 
 ```sh
-~/dev/planner/manager/slot --label trackex-shots --wait 3600 -- nice -n 15 \
-  tools/appstore/export-screenshots.sh ~/dev/records/trackex/appstore/screenshots        # iphone, watch or all (default)
+tools/appstore/export-screenshots.sh ~/dev/records/trackex/appstore/screenshots        # iphone, watch or all (default)
 tools/appstore/frame-screenshots.sh ~/dev/records/trackex/appstore/screenshots
 ```
 
@@ -112,5 +111,5 @@ A commit ending in `+changes` means the app, sources or UI tests had uncommitted
 - The "Sample data" label stays visible on the map, Days and Day screens, as customers see it.
 - The iPhone follows the device appearance; the store set is light. The map, a Day and the speed chart are dark in both appearances.
 - Speeds and distances follow the en-GB locale (miles and mph).
-- The Watch status screen shows the watch app's own idle state ("Tracking off", "Not heard from phone"), launched with the Debug-only `-trackex-skip-permission-prompts` so no permission prompt covers it; the watch simulator is not paired with a phone. It is the only Watch scene: the tracking state needs Location and Motion permissions that a simulator run cannot grant without a Watch UI test, and the complication renders are not a store size.
+- The committed Watch picture shows "Tracking" with "Phone with you" and the **Stop** button. That state is synthetic: the Debug-only `-trackex-design-watch-tracking` draws it, with `-trackex-skip-permission-prompts` so no permission prompt covers it. The Watch app was not tracking, the watch simulator is not paired with a phone, and a real tracking state needs Location and Motion permissions that this run does not grant. It is the only Watch scene; the complication renders are not a store size. If the picture is taken again, say here which state it shows and how it was reached.
 - A failed run stops with `FAIL` and leaves the previous pictures and receipts in place; check `receipts.json` (`exported_at`, `commit`) before framing.

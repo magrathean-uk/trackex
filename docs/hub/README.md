@@ -28,11 +28,11 @@ Then:
 - The hub serves only private addresses: loopback, your LAN (10/8, 172.16/12, 192.168/16), 100.64/10 (Tailscale) and IPv6 unique local or link-local addresses. A connection from anywhere else is closed before the TLS handshake. This is the default: every install writes a config with `lan = true` ([configuration.md](configuration.md#lan)).
 - Never forward a router port to it, and never put a proxy, tunnel or "share" service in front of it. Away from home, use a VPN into your network instead ([away-from-home.md](away-from-home.md)).
 - In Docker, publish the port only on the host's private address, never on all addresses.
-- Your history lives only on the hub. Back it up ([maintenance.md](maintenance.md)).
+- The hub holds the full history. Back it up ([maintenance.md](maintenance.md)).
 
 ## Downloads
 
-The pipx install comes from PyPI (`pypi.org/project/trackex-hub`) and needs no download from here. Every release also has the PyPI wheels and sdist (`trackex_hub-<version>-*.whl`, `trackex_hub-<version>.tar.gz`), the Mac DMG, both Debian packages, the Docker kit, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `RELEASE.txt` (the version and the source commit) and `SHA256SUMS`. Check what you downloaded before you install it:
+The pipx install comes from PyPI (`pypi.org/project/trackex-hub`) and needs no download from here. Every release also has the PyPI wheels and sdist (`trackex_hub-<version>-*.whl`, `trackex_hub-<version>.tar.gz`), the Mac DMG, both Debian packages, the Docker kit, `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `RELEASE.txt` (the version and the source commit), `SHA256SUMS` and its signature `SHA256SUMS.asc`. Check what you downloaded before you install it. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the files against it:
 
 ```sh
 shasum -a 256 -c SHA256SUMS --ignore-missing

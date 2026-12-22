@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| App 1.x and hub 1.0.x | yes |
-| Older builds | no |
+| The latest release of the app and the latest release of the hub | yes |
+| Older releases | no |
 
 Trackex is maintained by one person. Fixes go into the latest release; there are no backports.
 

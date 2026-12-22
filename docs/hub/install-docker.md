@@ -14,7 +14,7 @@ IPv6 works too: use the host's unique local address in brackets, such as `[fd00:
 
 ## Install
 
-1. Download `trackex-hub-docker-<version>.tar.gz` and `SHA256SUMS` (and, to skip building, `trackex-hub-image_<version>_<arch>.tar.gz` for your machine's architecture), and check them: `sha256sum -c SHA256SUMS --ignore-missing`.
+1. Download `trackex-hub-docker-<version>.tar.gz`, `SHA256SUMS` and `SHA256SUMS.asc` (and, to skip building, `trackex-hub-image_<version>_<arch>.tar.gz` for your machine's architecture). Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the files: `sha256sum -c SHA256SUMS --ignore-missing`.
 2. Unpack the kit and go into it:
 
    ```sh

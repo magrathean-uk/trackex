@@ -1,6 +1,6 @@
 # Trackex hub 1.2.0 release notes
 
-Hub 1.2.0 is a hub-only release. The iPhone and Apple Watch apps keep their own versions and need no update for it. It is not yet published: see [Channel evidence](channel-evidence.md). The version 1.1.0 is already on PyPI with different source, so this release has a new number.
+Hub 1.2.0 is a hub-only release. The iPhone and Apple Watch apps keep their own versions and need no update for it. It was published to PyPI on 19 December 2026: see [Channel evidence](channel-evidence.md). The version 1.1.0 is already on PyPI with different source, so this release has a new number.
 
 ## Upgrading
 

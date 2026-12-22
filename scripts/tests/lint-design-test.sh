@@ -29,4 +29,12 @@ printf 'let c = CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)\n' > "$a"
 [ "$(rc)" = 1 ] || { echo "FAIL: retired exception still permits CGColor"; exit 1; }
 printf 'let c = UIColor(red: 1, green: 0, blue: 0, alpha: 1)\n' > "$a"
 [ "$(rc)" = 1 ] || { echo "FAIL: shell file escaped the base pattern"; exit 1; }
+# Outside a Git checkout, or with no Swift file, nothing was read, so the lint must fail rather than pass.
+printf 'let x = 1\n' > "$a"
+run || { echo "FAIL: clean tree rejected"; exit 1; }
+rm -rf "$tmp/.git"
+[ "$(rc)" = 1 ] || { echo "FAIL: passed outside a Git checkout"; exit 1; }
+git -C "$tmp" init -q
+rm "$a" "$v"
+[ "$(rc)" = 1 ] || { echo "FAIL: passed with no Swift file"; exit 1; }
 echo "ok"

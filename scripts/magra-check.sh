@@ -13,8 +13,16 @@ kit="${MAGRA_KIT:-$HOME/dev/source/magrathean/design/magra}"
 [ -x "$kit/scripts/check" ] || { echo "FAIL: no magra kit at $kit (set MAGRA_KIT)" >&2; exit 1; }
 out="$(mktemp)"
 trap 'rm -f "$out"' EXIT
-"$kit/scripts/check" . >"$out" 2>&1 || true
+# The checker exits 0 when clean and 1 on findings, and sums up in a `check:` line. Any other status, or no such
+# line (a Python traceback also exits 1), means it did not finish.
+status=0
+"$kit/scripts/check" . >"$out" 2>&1 || status=$?
 summary="$(grep -E '^check:' "$out" || true)"
+if [ "$status" -gt 1 ] || [ -z "$summary" ]; then
+  tail -n 20 "$out" >&2
+  echo "FAIL: the kit's checker did not finish (exit $status)" >&2
+  exit 1
+fi
 scope='^(docs/design/mockups/|hub/)|magra\.config\.json:1: starter-files: apple surface: `Sources/'
 live="$(grep -E '^[^ ]+:[0-9]+: ' "$out" | grep -vE "$scope" || true)"
 echo "kit: $summary"
