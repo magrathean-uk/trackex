@@ -171,6 +171,38 @@ fn interrupted_restore_finishes_only_the_reserved_published_image() {
     );
 }
 
+/// An activation killed before its reservation leaves a full copy of the history beside the
+/// database. The next activation removes it, and never the copy the authority has reserved.
+#[test]
+fn an_activation_removes_the_copy_an_earlier_one_abandoned() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = staged_copy(&f);
+    let abandoned = [
+        ".trackex-activation-abandoned.sqlite",
+        ".trackex-activation-abandoned.sqlite-journal",
+    ]
+    .map(|name| f.journal.join(name));
+    for copy in &abandoned {
+        fs::copy(&staged, copy).unwrap();
+    }
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    for copy in &abandoned {
+        assert!(!copy.exists(), "{}", copy.display());
+    }
+    let authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.authority.join("authority.json")).unwrap()).unwrap();
+    let reserved = f
+        .journal
+        .join(authority["activation"]["candidate_name"].as_str().unwrap());
+    assert!(reserved.is_file());
+
+    // A second activation is refused while one is reserved, and leaves its copy alone.
+    assert!(witness.prepare_activation(&mut f.db, &staged).is_err());
+    assert!(reserved.is_file());
+}
+
 /// HUB-06 (review 1209): an activation interrupted after its reservation, with the working
 /// journal lost, must resume from the replay record store; and when the predecessor chain cannot
 /// be rebuilt, resume must hold before it replaces the active database.
@@ -255,13 +287,22 @@ fn unsafe_enrolment_and_missing_or_bad_proof_hold() {
     w.enrol_fresh(&mut f.db, true).unwrap();
     let authority = f.authority.join("authority.json");
     let saved = fs::read(&authority).unwrap();
+    // Private like the witness's own files, so each hold below is for the proof, not the mode.
+    let write_private = |bytes: &[u8]| {
+        fs::write(&authority, bytes).unwrap();
+        fs::set_permissions(&authority, fs::Permissions::from_mode(0o600)).unwrap();
+    };
     fs::remove_file(&authority).unwrap();
-    assert!(w.read(&mut f.db).is_err());
-    fs::write(&authority, b"{").unwrap();
-    assert!(w.read(&mut f.db).is_err());
-    fs::write(&authority, saved).unwrap();
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("No such file"), "{error}");
+    write_private(b"{");
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("EOF while parsing"), "{error}");
+    write_private(&saved);
+    w.read(&mut f.db).unwrap();
     fs::remove_file(f.journal.join("journal.json")).unwrap();
-    assert!(w.read(&mut f.db).is_err());
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("No such file"), "{error}");
     assert!(w.enrol_fresh(&mut f.db, true).is_err());
 }
 

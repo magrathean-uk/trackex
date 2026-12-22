@@ -402,6 +402,15 @@ fn an_authority_and_store_older_than_the_journal_hold_staging() {
         "{error}"
     );
     assert!(!f.stages.join("older-authority").exists());
+
+    // A journal that cannot be read may hold the same evidence, so it must not count as missing.
+    let journal = f.journal.join("journal.json");
+    let evidence = fs::read(&journal).unwrap();
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o644)).unwrap();
+    let error = stage(&f, "unreadable-journal").unwrap_err();
+    assert!(error.to_string().contains("unreadable"), "{error}");
+    assert!(!f.stages.join("unreadable-journal").exists());
+    assert_eq!(fs::read(&journal).unwrap(), evidence);
 }
 
 /// H3: a day delete authorised at an older revision keeps another writer's later fix and removes
@@ -699,4 +708,41 @@ fn a_record_store_with_a_reused_directory_time_still_holds_a_rollback() {
     set_time();
     let error = serve(&cache).unwrap_err();
     assert!(error.contains("beyond"), "{error}");
+}
+
+/// A record that cannot be read holds the proof, but the serving cache must not remember
+/// that: once the record is repaired, the same process proves again without a restart.
+#[test]
+fn a_serving_proof_recovers_once_an_unreadable_record_is_repaired() {
+    use hub::recovery::witness::ProofCache;
+    use std::sync::Arc;
+
+    let (f, _volume) = base();
+    let cache = Arc::new(ProofCache::default());
+    let serve = || {
+        let mut conn = Connection::open(&f.database).unwrap();
+        let witness = Witness::lock_cached(&f.authority, &f.journal, &conn, Arc::clone(&cache))
+            .unwrap()
+            .with_records(&f.deltas)
+            .unwrap();
+        witness.read(&mut conn).map_err(|e| e.to_string())
+    };
+    serve().unwrap();
+
+    let (mut conn, mut witness) = open(&f);
+    witness
+        .accept_input(&mut conn, &f.deltas, "input-1", &[phone(DAY + 1)])
+        .unwrap();
+    let head = witness.read(&mut conn).unwrap();
+    drop(witness);
+    drop(conn);
+
+    let record = record_path(&f, &head.committed_hash);
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+    for _ in 0..2 {
+        let error = serve().unwrap_err();
+        assert!(error.contains("unreadable"), "{error}");
+    }
+    fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(serve().unwrap(), head);
 }

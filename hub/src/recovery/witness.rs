@@ -92,8 +92,13 @@ pub(crate) mod fault {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Step {
         BeforeJournalPrepare,
+        /// The working journal holds the prepare and the replay record store does not.
+        BeforeJournalReplica,
         BeforeSqliteCommit,
+        /// The commit itself fails and SQLite rolls back.
         SqliteCommit,
+        /// SQLite has committed and its directory is not synced yet.
+        BeforeDatabaseSync,
         BeforeJournalCommit,
         BeforeSettledAuthority,
     }
@@ -194,7 +199,7 @@ struct VerifiedJournal {
 /// What the serving cache knows about the replay record store: the verified chain it was checked
 /// against with that chain's record hashes, the names already read and covered, and the store's
 /// content stamp read before that listing, after which nothing needs reading again (`None` when
-/// the store has no stamp).
+/// the store has no stamp or could not be read in full, so the next proof reads it again).
 struct StoreMemo {
     journal: Arc<VerifiedJournal>,
     chain: HashSet<String>,
@@ -343,7 +348,17 @@ impl Witness {
     /// volume its prefix extended from the replay record store. With `whole_store`, any record of
     /// the head's identity the chain lacks also holds.
     fn chain_to(&self, head: &TrustedHead, whole_store: bool) -> Result<(Journal, Vec<u8>)> {
-        let local = read_private(&self.journal.join("journal.json")).ok();
+        // Only a missing journal may be rebuilt from the store alone. One that is present but
+        // cannot be read may record history the authority lacks, so it holds.
+        let path = self.journal.join("journal.json");
+        let local = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(read_private(&path).map_err(|e| {
+                err(format!(
+                    "the local replay journal is unreadable: {e}; recovery is held"
+                ))
+            })?),
+        };
         let (journal, bytes) =
             super::records::chain_to_head(self.records.as_deref(), local.as_deref(), head)
                 .map_err(err)?;
@@ -535,8 +550,14 @@ impl Witness {
             stamp: None,
             outcome: Ok(()),
         });
-        let outcome = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
-        // The stamp was read before the listing, so a record published since changes it.
+        // The stamp was read before the listing, so a record published since changes it. A failed
+        // read may pass, so it is not remembered: without a stamp the next proof reads again.
+        let checked = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
+        let (stamp, outcome) = match checked {
+            Ok(None) => (stamp, Ok(())),
+            Ok(Some(reason)) => (stamp, Err(reason)),
+            Err(error) => (None, Err(error)),
+        };
         memo.stamp = stamp;
         memo.outcome = outcome.clone();
         *guard = Some(memo);
@@ -1169,6 +1190,7 @@ impl Witness {
         if previous.journal_tip != previous.committed_hash {
             return Err(err("recovery authority has an unresolved tail"));
         }
+        self.remove_abandoned_candidates(authority.activation.as_ref())?;
         let (journal, journal_bytes) = self
             .chain_to(&previous, true)
             .map_err(|e| err(format!("recovery journal held: {e}")))?;
@@ -1286,6 +1308,34 @@ impl Witness {
             }
         }
         result
+    }
+
+    /// Remove the private copies left beside the database by an activation that was killed before
+    /// the authority reserved its candidate. Each holds the complete history of its stage.
+    fn remove_abandoned_candidates(&self, reserved: Option<&Activation>) -> Result<()> {
+        let parent = self
+            .db_path
+            .parent()
+            .ok_or_else(|| err("database has no parent"))?;
+        for entry in fs::read_dir(parent).map_err(err)? {
+            let entry = entry.map_err(err)?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let candidate = name.strip_suffix("-journal").unwrap_or(name);
+            if !candidate.starts_with(".trackex-activation-")
+                || !candidate.ends_with(".sqlite")
+                || reserved.is_some_and(|activation| activation.candidate_name == candidate)
+                || entry.path() == self.db_path
+                || !entry.file_type().map_err(err)?.is_file()
+            {
+                continue;
+            }
+            fs::remove_file(entry.path())
+                .map_err(|e| err(format!("abandoned activation copy {name}: {e}")))?;
+        }
+        Ok(())
     }
 
     /// Publish a prepared candidate after the serving connection has been drained. Consuming the
@@ -1600,12 +1650,22 @@ impl Witness {
             records: Vec::with_capacity(verified.journal.records.len() + 2),
         };
         journal.records.extend_from_slice(&verified.journal.records);
-        let tip = verified.tip.clone();
+        let mut tip = verified.tip.clone();
         drop(verified);
+        // The chain must accept the settled revision before anything is published: one that every
+        // later proof refuses could never be taken back.
+        let commit = committed(prepare);
+        tip.extend(&[prepare.clone(), commit.clone()])
+            .and_then(|()| tip.check_head(&settled(&commit)))
+            .map_err(|held| {
+                let refused = format!(
+                    "the witnessed chain does not accept this revision: {held:?}; nothing was \
+                     changed"
+                );
+                (err(refused), false)
+            })?;
         let (settled, bytes) = self.publish_revision(tx, &mut journal, prepare, head)?;
-        self.remember_published(
-            file, mark, journal, bytes, tip, prepare, &settled, next_state,
-        );
+        self.remember_published(file, mark, journal, bytes, tip, &settled, next_state);
         Ok(settled)
     }
 
@@ -1665,10 +1725,17 @@ impl Witness {
         step(fault::Step::BeforeJournalPrepare)?;
         journal.records.push(prepare.clone());
         self.write_journal(journal).map_err(failed)?;
+        step(fault::Step::BeforeJournalReplica)?;
         self.replicate(&[prepare]).map_err(failed)?;
         step(fault::Step::BeforeSqliteCommit)?;
-        step(fault::Step::SqliteCommit)?;
-        tx.commit().map_err(|e| failed(err(e)))?;
+        let injected = step(fault::Step::SqliteCommit).err();
+        if injected.is_some() {
+            // With the transaction gone, the commit below fails as it would on a full disk.
+            let _ = tx.execute_batch("ROLLBACK");
+        }
+        tx.commit()
+            .map_err(|e| injected.unwrap_or_else(|| failed(err(e))))?;
+        step(fault::Step::BeforeDatabaseSync)?;
         sync_database_parent(&self.db_path).map_err(failed)?;
         step(fault::Step::BeforeJournalCommit)?;
         let commit = committed(prepare);
@@ -1683,9 +1750,7 @@ impl Witness {
         Ok((auth.head, bytes))
     }
 
-    /// Refill the cache after a durable publication. The new records are checked like any
-    /// appended journal tail first; if that fails the cache stays empty and the next proof
-    /// verifies in full.
+    /// Refill the cache after a durable publication. `tip` already covers the new records.
     #[allow(clippy::too_many_arguments)]
     fn remember_published(
         &self,
@@ -1693,8 +1758,7 @@ impl Witness {
         mark: Option<(i64, i64)>,
         journal: Journal,
         bytes: Vec<u8>,
-        mut tip: ChainTip,
-        prepare: &Record,
+        tip: ChainTip,
         head: &TrustedHead,
         state: StateAccumulator,
     ) {
@@ -1704,13 +1768,6 @@ impl Witness {
         let Some(commit) = journal.records.last().cloned() else {
             return;
         };
-        let checked = tip
-            .extend(&[prepare.clone(), commit.clone()])
-            .and_then(|()| tip.check_head(head));
-        debug_assert!(checked.is_ok(), "published journal held: {checked:?}");
-        if checked.is_err() {
-            return;
-        }
         let mut memo = cache.memo();
         memo.journal = Some(Arc::new(VerifiedJournal {
             head: head.clone(),
@@ -2791,10 +2848,7 @@ pub fn serving_held(authority: &Path) -> Result<bool> {
     let Some(file) = serving_file(authority, false)? else {
         return Ok(false);
     };
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0)
 }
 
 fn private_root(path: &Path) -> Result<PathBuf> {

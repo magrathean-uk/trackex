@@ -303,16 +303,17 @@ fn renew_stamp(dir: &Path) -> Result<()> {
 }
 
 /// [`check_store`] for a serving cache: reads only the names not yet in `covered` (each must hash
-/// to its name) and holds on one of the head's identity that `chain` (the verified chain's record
-/// hashes) lacks. Names that pass are added to `covered`.
+/// to its name) and gives the reason to hold on one of the head's identity that `chain` (the
+/// verified chain's record hashes) lacks. Names that pass are added to `covered`. An error means
+/// the store could not be read in full, which may pass, so the caller must not remember it.
 pub(crate) fn check_new_records(
     deltas: &Path,
     head: &TrustedHead,
     chain: &HashSet<String>,
     covered: &mut HashSet<String>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let Some(dir) = records_dir(deltas, false)? else {
-        return Ok(());
+        return Ok(None);
     };
     for entry in fs::read_dir(&dir).map_err(err)? {
         let name = entry.map_err(err)?.file_name();
@@ -324,14 +325,14 @@ pub(crate) fn check_new_records(
         }
         let record = read_record(&dir, name)?;
         if record.identity == head.identity && !chain.contains(name) {
-            return Err(format!(
+            return Ok(Some(format!(
                 "replay record at revision {} is beyond or beside the authority head at revision {}",
                 record.revision, head.revision
-            ));
+            )));
         }
         covered.insert(name.to_owned());
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Hold when the store holds a malformed or tampered record (every replica is read and must hash
