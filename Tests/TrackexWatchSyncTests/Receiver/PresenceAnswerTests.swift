@@ -182,6 +182,15 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(h.link.sent.count == 2)
     }
 
+    /// A ping without the watch's send stamp is still taken, and the stamp never stands in for the ping's own send time.
+    @Test func theSendStampIsOptionalAndNeverReplacesTheSendTime() {
+        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
+        #expect(PresencePing(userInfo: ping.userInfo) == ping)
+        var unsent = WatchErase.stamped(ping.userInfo)
+        unsent.removeValue(forKey: PresencePing.sentAtKey)
+        #expect(PresencePing(userInfo: unsent) == nil)
+    }
+
     /// The send, the context and the diagnostics line all happen inside the injected background-time closure.
     @Test func theWholeAnswerRunsInsideTheHeldTime() async throws {
         let h = try await ReceiverHarness()
