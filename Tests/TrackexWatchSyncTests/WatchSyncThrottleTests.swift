@@ -98,6 +98,22 @@ import TrackexCore
         #expect(throttle.retryAfterFailure(seq: 5, now: fires) == 30, "batch 5 is retried when its window ends")
     }
 
+    /// A retry whose zone check could not be saved sends nothing. A flush passes over the batch, because it went out
+    /// once, so the retry itself must run again; one is pending at a time.
+    @Test func aRetryThatCouldSendNothingRunsAgain() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4], unacknowledged: [4], now: start)
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10)) == 50)
+        throttle.retryRan()
+        #expect(throttle.unsent([batch(4)]).isEmpty)
+        #expect(throttle.retryAfterInterruption() == WatchSyncThrottle.interval)
+        #expect(throttle.retryAfterInterruption() == nil, "already pending")
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(70)) == nil, "already pending")
+        throttle.retryRan()
+        let fires = start.addingTimeInterval(120)
+        #expect(throttle.resendable([batch(4)], ackDeleted: false, now: fires).map(\.seq) == [4])
+    }
+
     /// Issue 50: the phone shows Armed, the watch's Stopped context is refused by WatchConnectivity, and the next
     /// phone context's ack is caught up. The refused context is still due then; once accepted, an unchanged context
     /// follows the usual rules again.

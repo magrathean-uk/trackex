@@ -90,6 +90,14 @@ public struct WatchSyncThrottle: Sendable {
 
     public mutating func retryRan() { retryPending = false }
 
+    /// After a retry that could send nothing, because the queue could not be saved or its zones kept changing: the
+    /// delay until the next one. Nil when a failure meanwhile scheduled a retry already.
+    public mutating func retryAfterInterruption() -> TimeInterval? {
+        guard !retryPending else { return nil }
+        retryPending = true
+        return interval
+    }
+
     /// Records the batches that went out; forgets those no longer unacknowledged.
     public mutating func noteSent(_ seqs: [Int], unacknowledged: [Int], now: Date) {
         for seq in seqs { lastSentAt[seq] = now }
