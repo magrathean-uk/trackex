@@ -26,9 +26,10 @@ extension AppModel {
     /// A watchdog notification tap: re-arms tracking or opens the Location settings.
     /// A re-arm that restarted the engine with Location fine and then received a usable fix leaves the
     /// remembered tab and stack in place; anything else shows Settings at the tracking card, where the
-    /// persisting cause and Fix are.
+    /// persisting cause and Fix are. While a reset holds recording until onboarding is finished, an alert left
+    /// from before it does nothing, as on every other path that starts the engine.
     func handleNotificationTap(reason raw: String?) async {
-        guard let raw, let reason = WatchdogReason(rawValue: raw) else { return }
+        guard let raw, let reason = WatchdogReason(rawValue: raw), !router.recordingHeld else { return }
         let fixesBefore = services.watchdog.usableFixes
         switch await services.watchdog.handleTap(reason) {
         // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
@@ -54,14 +55,17 @@ extension AppModel {
 
     /// Records a restart in progress and waits `rearmFixWait` for its first usable fix. The wait ending with no
     /// fix marks the restart stalled (Settings then says so and keeps Fix); a fix that arrives first clears it.
-    /// Shared by the notification tap and Fix, so both show the same progress and outcome (#286).
+    /// Shared by the notification tap and Fix, so both show the same progress and outcome (#286). Only the newest
+    /// restart's wait can mark it stalled: an older wait ends sooner and would cut the newer one's short.
     private func watchRestart(fixesBefore: Int, onStall: @escaping @MainActor () -> Void = {}) {
         trackingEvidence.recoveryBegan(at: .now)
+        restartGeneration += 1
+        let generation = restartGeneration
         let watchdog = services.watchdog
         Task { [weak self] in
             let arrived = await watchdog.usableFix(since: fixesBefore, within: Self.rearmFixWait)
             guard let self else { return }
-            if !arrived {
+            if !arrived, generation == self.restartGeneration {
                 self.trackingEvidence.recoveryWaitEnded()
                 onStall()
             }

@@ -43,6 +43,8 @@ final class AppModel {
     /// What the engine has actually delivered since it started: fixes, saved points and a restart's progress.
     /// Settings shows its live state, so "Recording" needs a saved point (#286).
     var trackingEvidence = TrackingEvidence()
+    /// Counts the restarts being waited on, so an older wait cannot mark a newer restart stalled.
+    @ObservationIgnored var restartGeneration = 0
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
