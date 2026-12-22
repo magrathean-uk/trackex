@@ -22,6 +22,9 @@ extension RouteTileStore {
             markServed(epoch: claim.epoch)
             changed = try keep(reply, for: claim) || changed
         } catch {
+            // The tile being checked may have been trimmed or evicted while the request ran: its saved copy comes back
+            // first, or the key would count as failed with nothing to draw and stay blank until its retry.
+            if isCurrent(claim) { changed = loadSavedTile(claim) || changed }
             handle(error, for: claim)
         }
         return isCurrent(claim) ? changed : false
