@@ -78,8 +78,7 @@ import TrackexStore
         await rig.outbox.flush()
         #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .refused("history_recovery_changed"))
 
-        _ = try await rig.outbox.sendQuarantinedAgain()
-        await rig.outbox.flush()
+        #expect(try await rig.outbox.sendQuarantinedAgain() == 1, "the undo counts, so it is sent at once")
         #expect(await rig.hub.deletionBindings.map(\.position) == [current])
         #expect(await rig.hub.stored.isEmpty)
         #expect(try await rig.store.importRuns().first { $0.id == run }?.hubUndo == .done)

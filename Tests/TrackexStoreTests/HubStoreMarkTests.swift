@@ -36,6 +36,38 @@ import TrackexCore
         #expect(tombstones.allSatisfy { $0.confirmedAt == nil })
     }
 
+    /// A day deleted twice, the first time refused or confirmed, has two tombstones. After a restore the hub gets one
+    /// request with the later cutoff, and its reply confirms both.
+    @Test(arguments: [false, true])
+    func aMarkGoingBackwardsSendsOneDeleteForADayDeletedTwice(firstRefused: Bool) async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let first = try await store.deleteLocally(.day(day1)).id.rawValue
+        if firstRefused {
+            try await store.quarantine(first, errorCode: "history_unavailable")
+        } else {
+            try await store.markInFlight(first)
+            try await store.acknowledgeDelete(first, hubDeleted: 1)
+        }
+        clock.set(clock.now.addingTimeInterval(3600))
+        let cutoff = clock.now
+        let second = try await store.deleteLocally(.day(day1)).id.rawValue
+        try await store.markInFlight(second)
+        try await store.acknowledgeDelete(second, hubDeleted: 1)
+        try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 4), requestedAt: clock.now)
+
+        clock.set(clock.now.addingTimeInterval(10))
+        #expect(try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 2), requestedAt: clock.now))
+        let again = try await store.pendingDeletes()
+        #expect(again.count == 1)
+        let id = try #require(again.first).id
+        #expect(try await store.resendCutoff(of: id) == cutoff)
+        #expect(try await store.historyTombstones().map(\.confirmedAt) == [nil, nil])
+        try await store.markInFlight(id)
+        try await store.acknowledgeDelete(id, hubDeleted: 1)
+        #expect(try await store.historyTombstones().allSatisfy { $0.confirmedAt != nil })
+    }
+
     @Test func aMarkGoingBackwardsQueuesAConfirmedImportUndoAgainWithItsKeys() async throws {
         let clock = TestClock()
         let store = try PhoneStore.inMemory(clock: clock.function)

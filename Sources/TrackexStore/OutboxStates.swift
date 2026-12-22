@@ -217,15 +217,14 @@ extension PhoneStore {
     /// import undo names only its own run's keys, so it is queued again.
     /// Points a later area delete holds back (`AreaDeleteHolds`) stay in the quarantined batch with the
     /// reason `deletedAreaCode` once the hub may have run that delete (it is no longer queued or held).
-    /// Returns how many batches moved.
+    /// Returns how many batches and import undos moved.
     public func requeueQuarantined() async throws -> Int {
         try await writer.write { db in
-            try Self.requeueImportUndos(.quarantined, db)
+            var moved = try Self.requeueImportUndos(.quarantined, db)
             let held = try Row.fetchAll(db, sql: """
                 SELECT id, COALESCE(order_key, id) AS place, created_ms FROM outbox_operation
                 WHERE state = 'quarantined' AND kind = 'batch' ORDER BY COALESCE(order_key, id), id
                 """)
-            var moved = 0
             for row in held {
                 let old: Int64 = row["id"]
                 let counts = try Row.fetchOne(db, sql: """
@@ -254,7 +253,7 @@ extension PhoneStore {
     }
 
     /// The quarantine reason of points held back by a later area delete.
-    public static let deletedAreaCode = "deleted_area"
+    public static let deletedAreaCode = OutboxStatus.deletedAreaCode
 
     /// A `pending_upload` row held back by an area delete the hub may have run.
     private static let heldBackByDelete = heldByDelete(

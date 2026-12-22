@@ -17,6 +17,9 @@ public struct OutboxStatus: Sendable, Hashable {
     /// The hub's error codes of the quarantined operations, each once, in the order they were refused.
     public var quarantineReasons: [String]
 
+    /// The reason of points held back because a later area delete covers them. The hub did not refuse them.
+    public static let deletedAreaCode = "deleted_area"
+
     /// The latest acknowledgement of any kind: what the hub last confirmed, points or deletions.
     public var lastAcknowledgementAt: Date? {
         [lastUploadAt, lastDeletionAcknowledgedAt].compactMap { $0 }.max()

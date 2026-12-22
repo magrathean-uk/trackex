@@ -132,9 +132,12 @@ public enum SendAgainState: Equatable, Sendable {
         guard let moved else { return .failed }
         guard moved > 0 else { return .nothingMoved }
         guard let after else { return .queued(points: 0) }
-        if after.quarantinedPoints > 0 { return .refusedAgain(points: after.quarantinedPoints) }
-        if after.pendingPoints > 0 { return .queued(points: after.pendingPoints) }
-        return .accepted
+        // Points of a deleted area stay held without being sent, so they are no new refusal.
+        if after.quarantinedPoints > 0, after.quarantineReasons != [OutboxStatus.deletedAreaCode] {
+            return .refusedAgain(points: after.quarantinedPoints)
+        }
+        let waiting = max(0, after.pendingPoints - after.quarantinedPoints)
+        return waiting > 0 || after.queuedOperations > 0 ? .queued(points: waiting) : .accepted
     }
 
     public var message: String? {
