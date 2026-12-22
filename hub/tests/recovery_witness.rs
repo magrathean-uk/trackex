@@ -203,6 +203,34 @@ fn an_activation_removes_the_copy_an_earlier_one_abandoned() {
     assert!(reserved.is_file());
 }
 
+/// A stage inside the journal root is refused even when it is named like an abandoned copy, and
+/// the refusal leaves the supplied file in place.
+#[test]
+fn a_refused_stage_named_like_an_abandoned_copy_is_preserved() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = f.journal.join(".trackex-activation-synthetic.sqlite");
+    fs::rename(staged_copy(&f), &staged).unwrap();
+    let before = fs::read(&staged).unwrap();
+    let authority = fs::read(f.authority.join("authority.json")).unwrap();
+
+    let error = witness
+        .prepare_activation(&mut f.db, &staged)
+        .err()
+        .expect("a stage inside the journal root was accepted");
+    assert_eq!(
+        error.to_string(),
+        "staged database must be outside the active journal root"
+    );
+    assert!(staged.is_file(), "the refused stage was removed");
+    assert_eq!(fs::read(&staged).unwrap(), before);
+    assert_eq!(
+        fs::read(f.authority.join("authority.json")).unwrap(),
+        authority
+    );
+}
+
 /// HUB-06 (review 1209): an activation interrupted after its reservation, with the working
 /// journal lost, must resume from the replay record store; and when the predecessor chain cannot
 /// be rebuilt, resume must hold before it replaces the active database.

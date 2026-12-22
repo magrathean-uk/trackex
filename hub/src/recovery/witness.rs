@@ -1190,10 +1190,8 @@ impl Witness {
         if previous.journal_tip != previous.committed_hash {
             return Err(err("recovery authority has an unresolved tail"));
         }
-        self.remove_abandoned_candidates(authority.activation.as_ref())?;
-        let (journal, journal_bytes) = self
-            .chain_to(&previous, true)
-            .map_err(|e| err(format!("recovery journal held: {e}")))?;
+        // Reject an unsafe stage before the cleanup below: a stage inside the journal root could
+        // carry an abandoned copy's name, and a refused input must be left in place.
         let staged_meta = fs::symlink_metadata(staged_db).map_err(err)?;
         if !staged_meta.is_file() || staged_meta.permissions().mode() & 0o077 != 0 {
             return Err(err("unsafe staged database"));
@@ -1204,6 +1202,10 @@ impl Witness {
                 "staged database must be outside the active journal root",
             ));
         }
+        self.remove_abandoned_candidates(authority.activation.as_ref())?;
+        let (journal, journal_bytes) = self
+            .chain_to(&previous, true)
+            .map_err(|e| err(format!("recovery journal held: {e}")))?;
 
         let generation = previous
             .generation
