@@ -4,13 +4,9 @@ All notable changes to Trackex are listed here, in the [Keep a Changelog](https:
 
 ## [Unreleased]
 
-### Fixed
+## [2027.1.0] - 2026-12-19
 
-- First-run Privacy page and the README, FAQ and issue template no longer say the iPhone app has no analytics: they now name the anonymous crash reports and usage counts, and link the full privacy notice. The Privacy page now comes before the Location request.
-
-## [2027.1.0] - not yet released
-
-Version set on 16 December 2026 for the App Store update in January 2027 (build 7). Not submitted; the hub version is unchanged.
+App Store update (build 8). Build 7, which held only the design change, was withdrawn before release. The hub version is unchanged.
 
 ### Added
 
@@ -20,15 +16,19 @@ Version set on 16 December 2026 for the App Store update in January 2027 (build 
 
 - iPhone and Apple Watch apps use the system's own controls throughout, in the current Liquid Glass design: Settings, Days, Import, Hub, Upload details, Watch, Licences and Day details are standard grouped lists; buttons, sheets and toolbars are the system's; the controls floating on the map are glass. A day shows its date and readings in the navigation bar, with the day steps and **Day details** in the toolbar at the bottom. First run keeps Back and its progress in the navigation bar. On the Watch, the tracking button is the system's glass button. Nothing about recording or syncing changes.
 
+### Fixed
+
+- First-run Privacy page and the README, FAQ and issue template no longer say the iPhone app has no analytics: they now name the anonymous crash reports and usage counts, and link the full privacy notice. The Privacy page now comes before the Location request.
+
 ## [2026.12.0] - 2026-12-16
 
 ### Changed
 
 - The iPhone and Apple Watch apps move to calendar versions. 2026.12.0 (build 6) is a version-only App Store update with no feature change. The hub version is unchanged.
 
-## [1.2.0] - not yet released
+## [1.2.0] - 2026-12-19
 
-Hub only. The apps are unchanged by it. Release notes: [1.2.0](docs/releases/release-notes-1.2.0.md).
+Hub only, published on PyPI; the Mac app, Debian package and Docker kit stayed at 1.0.2. The apps are unchanged by it. Release notes: [1.2.0](docs/releases/release-notes-1.2.0.md).
 
 ### Added
 

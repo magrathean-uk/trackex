@@ -198,7 +198,7 @@ What the two restore cases prove, on a real loopback hub with the real phone sto
 **Not done, so not proved.**
 - Linux `cargo test --manifest-path hub/Cargo.toml` with the shared fixtures, and the full Swift suites, are for the lead's final run; none was run here.
 - Day, both map paths, cached reads and export were not exercised after a restore; only `GET /v1/days`, day lines from `/v1/tracks` and the hub database were. Managed hold, interrupted managed migration and activation, and verified managed recovery are not covered.
-- Phone-side migrations from 0021 to 0028 against a hub: the existing interrupted-0021 test (see `.plan/STATE.md`) is the only interruption proof; no 0022 to 0028 interruption or schema 12 and 17 hub transition ran against the phone.
+- Phone-side migrations from 0021 to 0028 against a hub: the existing interrupted-0021 test (see "Migration and restore (#280)" in `.plan/STATE-LOG.md`) is the only interruption proof; no 0022 to 0028 interruption or schema 12 and 17 hub transition ran against the phone.
 - The 1.0.1 hub was not run (only its schema 12 was built, from this checkout's migrations). Linux, Debian, Docker and the Mac app packages were not run.
 - No physical process kill was timed inside a migration on purpose; the schema 16 state above came from stopping a starting hub.
 - The App Store 1.0.2 build number and source, and a `v1.0.2` tag, do not exist as receipts.

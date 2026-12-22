@@ -31,7 +31,7 @@ Trackex records personal location history. An iPhone app and an Apple Watch app 
 
 ## Commands
 
-Run everything from the repository root. The scripts that build need `CLEAN_DEV_BUILDS` set to a writable folder outside the checkout and write to a `trackex` folder in it. Plain `cargo` commands write to the ignored `hub/target` unless `CARGO_TARGET_DIR` is set. `docs/reference/build-from-source.md` lists the tools and versions to install.
+Run everything from the repository root. Every `scripts/` command in the table, the lint and audit ones included, stops with exit 2 unless `CLEAN_DEV_BUILDS` names a writable folder outside the checkout. Build output goes to a `trackex` folder in it. Plain `cargo` commands write to the ignored `hub/target` unless `CARGO_TARGET_DIR` is set. `docs/reference/build-from-source.md` lists the tools and versions to install.
 
 | Task | Command | Runs on |
 | --- | --- | --- |
