@@ -203,6 +203,38 @@ fn an_activation_removes_the_copy_an_earlier_one_abandoned() {
     assert!(reserved.is_file());
 }
 
+/// An authority older than the journal does not name the copy a later reservation needs. The
+/// activation it holds must leave that copy, so the current authority can still finish.
+#[test]
+fn an_activation_held_by_an_older_authority_keeps_the_reserved_copy() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = staged_copy(&f);
+    let authority = f.authority.join("authority.json");
+    let older = fs::read(&authority).unwrap();
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    let current = fs::read(&authority).unwrap();
+    let held: serde_json::Value = serde_json::from_slice(&current).unwrap();
+    let reserved = f
+        .journal
+        .join(held["activation"]["candidate_name"].as_str().unwrap());
+
+    fs::write(&authority, older).unwrap();
+    let error = witness
+        .prepare_activation(&mut f.db, &staged)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("recovery journal held"), "{error}");
+    assert!(reserved.is_file(), "the reserved copy was removed");
+
+    fs::write(&authority, current).unwrap();
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    f.db = witness.resume_activation(old_db).unwrap();
+    let head = witness.read(&mut f.db).unwrap();
+    assert_eq!((head.generation, head.revision), (1, 1));
+}
+
 /// A stage inside the journal root is refused even when it is named like an abandoned copy, and
 /// the refusal leaves the supplied file in place.
 #[test]

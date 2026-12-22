@@ -1202,10 +1202,12 @@ impl Witness {
                 "staged database must be outside the active journal root",
             ));
         }
-        self.remove_abandoned_candidates(authority.activation.as_ref())?;
         let (journal, journal_bytes) = self
             .chain_to(&previous, true)
             .map_err(|e| err(format!("recovery journal held: {e}")))?;
+        // Only after the chain proves this authority current: an older one does not name the copy
+        // that a later reservation, recorded in the journal, still needs.
+        self.remove_abandoned_candidates(authority.activation.as_ref())?;
 
         let generation = previous
             .generation
@@ -1299,13 +1301,15 @@ impl Witness {
 
         if result.is_err() {
             // Once authority reservation is durable, the candidate is recovery evidence and must
-            // remain. Before that point no authority refers to it, so remove the private copy.
-            let reserved = self
-                .read_authority()
-                .ok()
-                .and_then(|authority| authority.activation)
-                .is_some_and(|activation| activation.id == id);
-            if !reserved {
+            // remain. Before that point no authority refers to it, so remove the private copy. An
+            // authority that cannot be read may hold the reservation, so the copy stays; the next
+            // activation removes it if it was abandoned.
+            let unreserved = self.read_authority().is_ok_and(|authority| {
+                authority
+                    .activation
+                    .is_none_or(|activation| activation.id != id)
+            });
+            if unreserved {
                 let _ = fs::remove_file(candidate_path);
             }
         }
