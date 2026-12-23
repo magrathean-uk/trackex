@@ -18,7 +18,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "magra/app/MagraUI"),
-        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.9.0"),
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
         .package(url: "https://github.com/vincentneo/CoreGPX", exact: "0.9.4")
     ],
     targets: [
