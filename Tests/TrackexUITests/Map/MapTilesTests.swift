@@ -76,7 +76,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
     private let pendingDay = LocalDay("2025-06-01")!
     private var pending: [DayTrack] { [DayTrack(date: pendingDay, lines: [MapFixture.line([(0, 0), (100, 100)])])] }
 
-    private func model(
+    func model(
         history: [DayTrack], answer: RouteTileRefresh, origin: HistoryOrigin = .hub
     ) async -> (MapModel, StubTiles) {
         let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])
@@ -387,23 +387,6 @@ extension MapTilesTests {
         model.noteTileCoverage(missing: true)
         await model.reload()
         #expect(repainted() == 2)
-        driver.stop()
-    }
-
-    /// F-047: without a box from the hub, the first fit takes in the whole loaded history, worked out with the content.
-    @Test func withoutTheHubsBoxTheFitTakesInTheLoadedHistory() async throws {
-        let history = bigHistory(days: 30, vertices: 1_000)
-        let (model, _) = await model(history: history, answer: .init(tilesAllowed: true, pending: []))
-        #expect(model.drawsFromTiles && model.tileSummaryBounds == nil)
-        let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
-        let (applied, continuation) = AsyncStream<Void>.makeStream()
-        driver.onApplied = { continuation.finish() }
-        driver.refresh(model, wantsBounds: true)
-        #expect(driver.routeBounds(model).isNull, "nothing is worked out on the main actor")
-        for await _ in applied {}
-        let whole = GlowOverlayContent.bounds(of: history)
-        #expect(MKMapRectEqualToRect(try #require(driver.fitBounds), whole))
-        #expect(MKMapRectEqualToRect(driver.routeBounds(model), whole))
         driver.stop()
     }
 }
