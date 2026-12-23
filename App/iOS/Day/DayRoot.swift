@@ -275,6 +275,8 @@ struct DayToolbar: ToolbarContent {
                     Label("Day details", systemImage: "chart.xyaxis.line")
                 }
                 .tint(MagraColor.text)
+                .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
+                .contentShape(Rectangle())
                 .accessibilityIdentifier("day.details")
             }
         }
@@ -298,6 +300,8 @@ struct DayStepButton: View {
             Label(direction < 0 ? "Previous day" : "Next day", systemImage: direction < 0 ? "chevron.backward" : "chevron.forward")
         }
         .disabled(target == nil)
+        .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
+        .contentShape(Rectangle())
         .accessibilityIdentifier(identifier)
     }
 }
