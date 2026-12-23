@@ -64,13 +64,13 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 | **Pairing expired**, **Expired or removed on the hub** | The phone's key expired (30 days without use, or 180 days after pairing), or you revoked it with `trackex-hub revoke` | Make an invitation and use **Pair Again** (Settings > Hub, or the Map's **Pair Again** card) |
 | **Hub certificate changed**, **The hub's certificate changed** | The hub has a new certificate, for example after you deleted its data folder without a backup | Pair again. Your history on the hub is untouched; if you restored a backup, restore the `*.pem` files with it and this does not happen ([maintenance.md](../hub/maintenance.md#back-up)) |
 
-Pair Again, and **Unpair** on the same page, remove the pairing from the phone only. Your history on the hub stays.
+**Pair Again** keeps the old pairing until a new one replaces it. **Unpair**, on the same page, asks the hub to revoke the phone's access and removes the pairing from the phone. If the hub does not answer, the page says so: remove the phone on the hub with `trackex-hub revoke`. Your history on the hub stays.
 
 ## Nothing uploads
 
 1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **From Apple Watch** counts what the Watch has not handed over yet, **On this iPhone** counts what waits for the hub, and **Last upload** says when the hub last took some.
 2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points once more. If it keeps failing, update the hub and the app. A refused deletion counts under **Operations** and is never sent again, so with only operations there the button is off: see [A deletion the hub refused](#a-deletion-the-hub-refused).
+3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. A refused deletion of a day or an area counts under **Operations** and is never sent again, so with only those there the button is off: see [A deletion the hub refused](#a-deletion-the-hub-refused).
 4. If **Deletions waiting** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 

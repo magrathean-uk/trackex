@@ -5,7 +5,9 @@ import TrackexCore
 import TrackexUI
 @testable import Trackex
 
-private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
+/// The hub's complete answer: without a confirmed time the headline still says "Checking history".
+private let hubFresh = HistoryFreshness(
+    origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), lastConfirmedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
 @Suite struct StatusHeadlineTests {
@@ -24,6 +26,9 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(quiet, history: hubFresh).tone == .ok)
         let unknown = StatusHeadline(quiet, history: nil)
         #expect(unknown.tone == .neutral && unknown.title == "Nothing waiting to upload")
+        // A hub reading with no confirmed time is still being checked, so it is not green either.
+        let unconfirmed = StatusHeadline(quiet, history: HistoryFreshness(origin: .hub, fetchedAt: .now))
+        #expect(unconfirmed.tone == .neutral && unconfirmed.title == "Checking history")
     }
 
     @Test func heldBackPointsUsePlainWords() {
@@ -33,7 +38,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
         #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
         #expect(note.contains("stay on this phone") && !note.contains("Send Again"), "the button names itself")
-        #expect(note.hasSuffix("Refused deletions are not sent again."))
+        #expect(note.hasSuffix("Refused day and area deletions are not sent again."))
     }
 
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
@@ -94,11 +99,11 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     @Test func theRemovalResultHidesTheHubCode() {
         let circle = ZoneCircle(centre: Coordinate(latitude: 1, longitude: 1), radiusMetres: 100)
         var offer = PurgeOffer(id: UUID(), zoneName: "Zone 1", circle: circle, outcome: .quarantined(phone: 4, code: "bad_area"))
-        #expect(!offer.summary.contains("bad_area") && offer.summary.hasPrefix("Removed 4 here."))
+        #expect(!offer.summary.contains("bad_area") && offer.summary.hasPrefix("Deleted 4 here."))
         offer.outcome = .offered
         #expect(offer.summary.contains("cannot be undone") && offer.summary.contains("your hub"))
         offer.outcome = .pending(phone: 4)
-        #expect(offer.summary == "Removed 4 here. Waiting for the hub.")
+        #expect(offer.summary.hasPrefix("Deleted 4 here.") && offer.summary.contains("keep Trackex installed"))
     }
 }
 

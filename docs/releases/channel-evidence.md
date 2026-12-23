@@ -46,4 +46,4 @@ Apple's version string `2026.12.0` replaced `1.0.2` as the current App Store ver
 - No tag or receipt names the source of the 1.0.2 apps that were on the App Store. Their schema-19 hub partner is established from PyPI, not from the app binary.
 - The installed Mac, Debian and Docker 1.0.2 builds were not available; only the PyPI wheels were run. The DMG, `.deb` and image carry the same Rust source by the build design, but this run has no receipt for them.
 - Hub 1.2.0 is on PyPI. Its files have not been compared with the source or run for this page, and there is no receipt here for a 1.2.0 DMG, `.deb` or Docker kit.
-- `scripts/check-appstore-readiness.sh --archive --candidate <commit> <build>` has to be repeated on the final candidate; the record for 2027.1.0 (7) is in `.plan/STATE.md`, not here.
+- `scripts/check-appstore-readiness.sh --archive --candidate <commit> <build>` has to be repeated on the final candidate; the record in `.plan/STATE.md` for 2027.1.0 is for build 7, which was withdrawn, so it does not cover build 8, which shipped.

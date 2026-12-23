@@ -31,7 +31,7 @@ Trackex records personal location history. An iPhone app and an Apple Watch app 
 
 ## Commands
 
-Run everything from the repository root. Every `scripts/` command in the table, the lint and audit ones included, stops with exit 2 unless `CLEAN_DEV_BUILDS` names a writable folder outside the checkout. Build output goes to a `trackex` folder in it. Plain `cargo` commands write to the ignored `hub/target` unless `CARGO_TARGET_DIR` is set. `docs/reference/build-from-source.md` lists the tools and versions to install.
+Run everything from the repository root. Every `scripts/` command in the table, the lint and audit ones included, stops with exit 2 while `CLEAN_DEV_BUILDS` is not set. Set it to a writable folder outside the checkout; the scripts do not check that. Build output goes to a `trackex` folder in it. Plain `cargo` commands write to the ignored `hub/target` unless `CARGO_TARGET_DIR` is set. `docs/reference/build-from-source.md` lists the tools and versions to install.
 
 | Task | Command | Runs on |
 | --- | --- | --- |
@@ -49,8 +49,8 @@ Run everything from the repository root. Every `scripts/` command in the table, 
 | The local gate | `scripts/gate.sh` | Mac |
 
 - `.clean-development.json` names the preferred host and the exact Rust version of each hub check. Hub tests read `fixtures/`, so send that folder along when they run on another machine.
-- The gate alone does not prove a hub change: read `scripts/gate.sh` for its steps, and run the hub's tests and Clippy as well unless they are listed there. It does not run `AppTests`, `AppUITests` or the tests under `tools/`.
-- GitHub runs only its own code scanning. Keep verification local.
+- The gate runs the hub's tests, Clippy and the static packaging checks with the toolchain on the Mac; `scripts/gate.sh` lists the steps. It does not run `AppTests`, `AppUITests`, the scripts that need a running hub, or the tests under `tools/` apart from the static ones in `tools/e2e/tests`.
+- GitHub runs its own code scanning and, while it is switched on, the hub publishing workflow (`publish-hub.yml`), which builds and tests the wheels it uploads. Nothing there replaces a local check.
 - The scripts that run Xcode restore `Package.resolved` when they end, because Xcode rewrites it and the licence check hashes it. If a build was killed, run `git diff Package.resolved` at the root before you commit.
 - Markdown and interface text use plain UK English and no em dash. `scripts/lint.sh` fails on an em dash in Markdown.
 

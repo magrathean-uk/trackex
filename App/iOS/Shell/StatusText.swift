@@ -236,7 +236,7 @@ enum SyncText {
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
         if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            return "The hub refused some uploads. They stay on this phone. Refused deletions are not sent again."
+            return "The hub refused some uploads. They stay on this phone. Refused day and area deletions are not sent again."
         }
         if status.pendingPoints > 0 { return "Points stay on this phone until the hub confirms them." }
         return nil
@@ -262,9 +262,9 @@ enum SyncText {
         (status?.quarantinedPoints ?? 0) > 0 || (status?.quarantinedOperations ?? 0) > 0
     }
 
-    /// Send again requeues held-back points; held-back operations without points (deletions) are never replayed.
+    /// Send again requeues held-back points and refused import undos; a held-back day or area deletion is never replayed.
     static func canSendAgain(_ status: OutboxStatus?) -> Bool {
-        (status?.quarantinedPoints ?? 0) > 0
+        (status?.quarantinedPoints ?? 0) > 0 || (status?.quarantinedUndos ?? 0) > 0
     }
 
     /// Why each upload or deletion was held back.
