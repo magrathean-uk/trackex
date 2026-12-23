@@ -32,6 +32,15 @@ extension TrackexAppUITests {
 
         openDayDetails(app)
         let details = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
+        let export = app.buttons["day.exportGPX"]
+        // Export GPX sits above the readings. At this size the list is lazy, so a later scroll to Mean speed
+        // drops Export from the tree. Check it while the sheet is still at the top.
+        for _ in 0..<6 where !export.exists {
+            details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+            sleep(1)
+        }
+        XCTAssertTrue(export.exists, "Export GPX is reachable at the largest text size")
         for figure in ["Distance", "Duration", "Max speed", "Mean speed"] {
             let element = details.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
             // At the largest text size the readings are taller than the sheet, and the list is lazy, so a
@@ -44,18 +53,10 @@ extension TrackexAppUITests {
             XCTAssertTrue(element.waitForExistence(timeout: 5), "\(figure) shows in Day details")
         }
         designShot(app, "design-day-details-large-text")
-        let export = app.buttons["day.exportGPX"]
         let delete = app.buttons["day.delete"]
-        // B4 put the five speed bands above the actions, so at this size they sit several screens down. The
-        // drag runs in the sheet's own side margin, the same path the deletion test uses: on the speed chart a
-        // drag reads the chart, and a window-edge drag at the large detent does not move this list. Export sits
-        // above Delete, so it is checked before the scroll continues and the lazy list drops it.
-        for _ in 0..<14 where !export.exists {
-            details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
-                .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
-            sleep(1)
-        }
-        XCTAssertTrue(export.exists, "Export GPX is reachable at the largest text size")
+        // Delete sits below the chart, so at this size it is several screens down. The drag runs in the
+        // sheet's own side margin, the same path the deletion test uses: on the speed chart a drag reads the
+        // chart, and a window-edge drag at the large detent does not move this list.
         for _ in 0..<14 where !delete.exists || !screen.contains(delete.frame) {
             details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
                 .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
