@@ -95,9 +95,7 @@ extension WatchTracker {
         snapshot = TrackerSnapshot()
         stateLoadPending = false
         queueOpenFailing = false
-        unpersisted = []
-        persistFailing = false
-        persistRetryQueued = false
+        recorder.reset()
         spacing.reset()
         pendingLogExports = []
         syncThrottle = WatchSyncThrottle()

@@ -29,16 +29,10 @@ final class WatchTracker {
     @ObservationIgnored let link = WatchLink()
     @ObservationIgnored let notifications = WatchNotifications()
     @ObservationIgnored let stateFile = TrackerStateFile(url: TrackerPaths.state)
-    @ObservationIgnored let filter: any ZoneFiltering = ZoneFilter()
     @ObservationIgnored var queue: WatchBatchQueue?
     @ObservationIgnored var queueOpenFailing = false
-    /// Filter input not yet in the queue, in order, replayed from the saved filter state by the next point,
-    /// stretch end or flush item. No cap: nothing is dropped while the queue cannot be written.
-    @ObservationIgnored var unpersisted: [FilterInput] = []
-    /// A write failed and `unpersisted` holds accepted inputs only in memory; observed by the status caption.
-    var persistFailing = false
-    /// A tick queued a retry of `unpersisted` that has not run yet.
-    @ObservationIgnored var persistRetryQueued = false
+    /// Holds filter input until its points are in the queue; its `isFailing` is observed by the status caption.
+    @ObservationIgnored let recorder = PointRecorder()
     @ObservationIgnored var spacing = PointSpacing()
     @ObservationIgnored var ticker: Task<Void, Never>?
     @ObservationIgnored var connectivityTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
