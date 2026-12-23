@@ -15,6 +15,9 @@ SEGMENT_GAP_S = 600
 OVERLAP_GAP_S = 120
 TOLERANCES_M = (2.0, 8.0, 25.0, 60.0)  # simplification levels 0, 1, 2, 3
 KEEP_MARGIN_M = TOLERANCES_M[3]
+# Point speeds above this, metres per second, are unknown in a day's maximum, and an edge that needs a higher one
+# ends its segment (hub MAX_PLAUSIBLE_SPEED_MPS).
+MAX_PLAUSIBLE_SPEED_MPS = 340.0
 VISIT_RADIUS_M = 50.0
 # Largest zone or deleted-area radius.
 MAX_CIRCLE_RADIUS_M = 5000.0
@@ -32,8 +35,8 @@ MAX_DROPPED_TURN_DEG = (180.0, 60.0, 60.0, 60.0)
 CURVE_GUARD_FLOOR = 0.5
 # A Watch privacy gap breaks a later same-day edge only within this span (the longest UTC span of a local day).
 WATCH_GAP_DAY_SPAN_MS = 52 * 3600 * 1000
-# Accepted instants: 0000-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, epoch ms.
-MIN_INSTANT_MS = -62_167_219_200_000
+# Accepted instants: 0001-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, epoch ms. The phone has no year 0.
+MIN_INSTANT_MS = -62_135_596_800_000
 MAX_INSTANT_MS = 253_402_300_799_999
 # A request body must arrive in full within this many seconds, or the reply is 408 request_timeout.
 BODY_READ_DEADLINE_S = 15
@@ -87,10 +90,10 @@ def epoch_ms(p):
     return (dt - EPOCH) // timedelta(milliseconds=1)
 
 
-def instant_in_range(ms):
-    """Whether an instant (epoch ms, after applying its offset) lies in years 0000 to 9999 UTC; the hub refuses
-    any other timestamp as invalid_body, also when its local year is 0000 or 9999."""
-    return MIN_INSTANT_MS <= ms <= MAX_INSTANT_MS
+def instant_in_range(ms, offset_min=0):
+    """Whether an instant (epoch ms, after applying its offset) lies in years 0001 to 9999 UTC and its local date is
+    not before 0001-01-01; the hub refuses any other timestamp as invalid_body, also when its local year is 9999."""
+    return MIN_INSTANT_MS <= ms <= MAX_INSTANT_MS and ms + offset_min * 60_000 >= MIN_INSTANT_MS
 
 
 def day_key(p):
@@ -364,12 +367,21 @@ def displayed(points):
     return out
 
 
+def is_jump(a, b):
+    """Whether b lies further from a, the displayed point before it, than MAX_PLAUSIBLE_SPEED_MPS could cover in the
+    time between them, counted as at least one second (two fixes a moment apart differ by their accuracy, not by
+    travel). One of the two is then a stray fix, so the edge is neither drawn nor counted."""
+    seconds = max(epoch_ms(b) - epoch_ms(a), 1000) / 1000
+    return haversine_m(a, b) > MAX_PLAUSIBLE_SPEED_MPS * seconds
+
+
 def segments(day_points, deleted_keys=(), runs=()):
     """Split one local day's displayed points into route segments. `deleted_keys` holds
     (device_id, epoch ms, source) tombstones: two consecutive points of one source are split when
     a tombstone of that source lies strictly between them (DEC-060, derived, never stored).
     `runs` holds the purged runs of earlier area deletions (`purged_runs`): two consecutive points
     are split when a run breaks their edge (`purged_between`, issue #270), whenever they arrived. Watch privacy gaps arrive as break_before (`watch_gap_breaks`).
+    Two consecutive points are split at a position jump too (`is_jump`).
     A visit point (event `arrived` or `left`) is a stop marker: it ends the segment before it and
     is never a vertex, so it adds no distance, duration or speed (iOS places it at its estimate of
     the place, which can lie hundreds of metres from the route)."""
@@ -388,6 +400,7 @@ def segments(day_points, deleted_keys=(), runs=()):
             or p["break_before"]
             or epoch_ms(p) - epoch_ms(prev) > SEGMENT_GAP_S * 1000
             or p["source"] != prev["source"]
+            or is_jump(prev, p)
             or any(epoch_ms(prev) < t < epoch_ms(p) for t in deleted.get(p["source"], ()))
             or purged_between(prev, p, runs)
         )
@@ -412,10 +425,6 @@ def segment_duration_ms(seg):
 def round_half_up(x, places):
     q = 10 ** places
     return math.floor(x * q + 0.5) / q
-
-
-# Point speeds above this, metres per second, are unknown in a day's maximum (hub MAX_PLAUSIBLE_SPEED_MPS).
-MAX_PLAUSIBLE_SPEED_MPS = 340.0
 
 
 def day_summary(day, day_points):

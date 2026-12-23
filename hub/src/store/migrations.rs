@@ -26,6 +26,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0018_purged_run_split.sql"),
     include_str!("../../migrations/0019_purged_run_by_from.sql"),
     include_str!("../../migrations/0020_store_mark.sql"),
+    include_str!("../../migrations/0021_position_jumps.sql"),
     include_str!("../../migrations/0022_rotation_retry.sql"),
 ];
 

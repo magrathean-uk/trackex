@@ -54,6 +54,26 @@ import Testing
         #expect(summary.days.last == LocalDay(civilDayNumber: LocalDay("1000-01-01")!.civilDayNumber + span - 1))
     }
 
+    /// The widest summary a hub sends: a day at each end of the dates it accepts (0001-01-01 to 9999-12-31).
+    @Test func theWidestSummaryDecodesToBothItsEnds() throws {
+        let span = 3_652_059
+        var bitmap = Data(repeating: 0, count: (span + 7) / 8)
+        bitmap[0] = 1
+        bitmap[(span - 1) / 8] |= 1 << ((span - 1) % 8)
+        func body(first: String) -> Data {
+            Data(#"""
+                {"revision":"r","deletions":0,"days":{"first":"\#(first)","span":\#(span),"bits":"\#(bitmap.base64EncodedString())"},\#
+                "day_count":2,"vertices":0,"points":0,"cold":0,"bounds":null}
+                """#.utf8)
+        }
+        let widest = body(first: "0001-01-01")
+        #expect(widest.count < 1 << 20, "the hub sends at most 1 MiB")
+        #expect(try RouteTileSummary.decode(widest).days == [LocalDay("0001-01-01")!, LocalDay("9999-12-31")!])
+        // The phone has no year 0, which is why a hub must neither accept nor list one.
+        #expect(LocalDay("0000-12-31") == nil)
+        #expect(throws: RouteTileSummaryError.malformed) { try RouteTileSummary.decode(body(first: "0000-12-31")) }
+    }
+
     @Test func aDayCountThatDisagreesWithALargeBitmapIsRefused() {
         let span = 400_000
         let bits = Data(repeating: 0xFF, count: span / 8).base64EncodedString()

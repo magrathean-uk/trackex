@@ -101,4 +101,18 @@ private func run(_ points: [Point], _ zones: [ZoneCircle]) -> [Point] {
         #expect(ZoneGeometry.unwrapped(-180, near: 0) == -180)
         #expect(ZoneGeometry.point(at: 0.5, from: at(east: -100), to: at(east: 100)).longitude <= 180)
     }
+
+    /// A cleared circle on one side of the antimeridian masks a line that passes close by on the other side.
+    @Test func aLineAcrossTheAntimeridianFromACircleIsMasked() {
+        let circle = ZoneCircle(centre: at(east: 0), radiusMetres: 50)
+        func line(from: Double, to: Double) -> TrackLine {
+            TrackLine(coordinates: [at(east: from), at(east: to)], source: .phone, meanSpeed: nil, visits: 1)
+        }
+        let near = line(from: 60, to: 11_000)
+        #expect(near.coordinates.allSatisfy { $0.longitude < 0 })
+        #expect(near.masked(by: [circle]).cutAt == [circle])
+        #expect(line(from: -60, to: 60).masked(by: [circle]).cutAt == [circle], "the line runs over the circle")
+        #expect(line(from: 1_000, to: 11_000).masked(by: [circle]).cutAt.isEmpty, "more than ten radii from the rim")
+        #expect(line(from: -11_000, to: -1_000).masked(by: [circle]).cutAt.isEmpty)
+    }
 }

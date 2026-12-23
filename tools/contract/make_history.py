@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the hand-computed history day in fixtures/history/ from its scenario.
+"""Build the hand-computed history days in fixtures/history/ from its scenario.
 
 Usage: `python3 tools/contract/make_history.py` rewrites the files; `--check` exits 1 when
 any committed file differs from what the scenario and reference.py produce (run by the
@@ -20,6 +20,10 @@ Scenario (local metres east x and north y of an arbitrary origin; no real place)
   D  circle centre (3000, -80), radius 100 m: deleted with POST /v1/points/delete-area after
      the batch was ingested. The straight chord of the C detour would cross D; the detour's raw
      edges do not.
+
+A second day, 2026-06-15, holds one case of every rule that decides which points are shown, where a line ends and
+what counts (interface 3 rules 1 to 3), each at its limit; `rules_scenario` lists them. The tests of the hub, of
+the phone and of this folder read the same files, so the three copies of the rules cannot drift apart.
 """
 import copy
 import json
@@ -33,6 +37,7 @@ import reference as ref  # noqa: E402
 ORIGIN = (50.0, 10.0)
 OFFSET_MIN = 60
 DAY = "2026-06-14"
+RULES_DAY = "2026-06-15"
 DEVICE = "fixture-phone"
 ZONE = (1000.0, 0.0, 150.0)
 DELETED = (3000.0, -80.0, 100.0)
@@ -79,7 +84,7 @@ def make_point(x, y, t, source="phone", speed=5.0, course=90.0, **flags):
         "synthetic": flags.get("synthetic", False),
         "break_before": flags.get("break_before", False),
         "keep": False,
-        "device_id": DEVICE,
+        "device_id": flags.get("device", DEVICE),
     }
 
 
@@ -122,10 +127,56 @@ def scenario():
     return sorted(uploaded, key=ref.sort_key), zone, deleted
 
 
+def rules_scenario():
+    """The points of the rules day: a walk along y=0, 100 m every 20 s, interrupted by one case of each rule."""
+    base = "2026-06-15T07:00:00Z"
+
+    def at(t, x, y=0.0, **fields):
+        return make_point(x, y, ts(base, t), **fields)
+
+    pts = [at(20 * i, 100.0 * i) for i in range(5)]
+    # 100 m in a quarter of a second: counted over one second, so still joined.
+    pts.append(at(80.25, 500.0))
+    # A gap of exactly 600 s joins; one millisecond more ends the line.
+    pts += [at(680.25, 600.0), at(1280.251, 700.0), at(1300.251, 800.0)]
+    # A visit 300 m off the walk ends the line; its place and its speed count for nothing.
+    pts += [
+        at(1320.251, 800.0, 300.0, speed=99.0, event="arrived"),
+        at(1500.251, 800.0, 300.0, speed=99.0, event="left"),
+        at(1520.251, 900.0),
+        at(1540.251, 1000.0, speed=341.0),
+    ]
+    # One stray fix 50 km away joins neither side.
+    pts += [at(1560.251, 1100.0, 50_000.0), at(1580.251, 1200.0), at(1600.251, 1300.0)]
+    # 339.5 m/s joins, 340.5 m/s does not.
+    pts += [at(1620.251, 8090.0, speed=339.5), at(1640.251, 14_900.0, speed=340.5), at(1660.251, 15_000.0)]
+    # Another phone at the same instant, 8 km away.
+    pts.append(at(1660.251, 15_000.0, 8000.0, device="fixture-phone-old"))
+    pts += [at(1680.251, 15_100.0), at(1700.251, 15_200.0)]
+    # The phone hides the Watch up to 120 s after its last point, to the millisecond.
+    pts += [
+        at(t, x, source="watch", device="fixture-watch")
+        for t, x in ((1820.251, 15_300.0), (1820.252, 15_400.0), (1840.252, 15_500.0), (1860.252, 15_600.0))
+    ]
+    # GPX and Timeline have the same rank: neither hides the other, and the line ends at each switch. Both hide Overland.
+    pts += [
+        at(t, x, source=source, device=device)
+        for t, x, source, device in (
+            (14_400, 0.0, "gpx", "import"),
+            (14_420, 100.0, "gpx", "import"),
+            (14_430, 150.0, "timeline", "import"),
+            (14_440, 200.0, "gpx", "import"),
+            (14_450, 250.0, "overland", DEVICE),
+            (14_460, 300.0, "gpx", "import"),
+        )
+    ]
+    return sorted(pts, key=ref.sort_key)
+
+
 def to_overland(p):
     local = ref.parse_utc(p["timestamp"]) + ref.timedelta(minutes=p["utc_offset_min"])
     props = {
-        "timestamp": local.strftime("%Y-%m-%dT%H:%M:%S") + "+01:00",
+        "timestamp": ref.format_utc(local).replace("Z", "+01:00"),
         "speed": p["speed"],
         "horizontal_accuracy": p["horizontal_accuracy"],
         "altitude": p["altitude"],
@@ -169,6 +220,20 @@ def build():
             "features": [ref.day_track(DAY, days[DAY], level, days)],
             "cursor": None,
         }
+    rules = rules_scenario()
+    rules_days = ref.by_day(rules)
+    assert list(rules_days) == [RULES_DAY], rules_days.keys()
+    files["overland-batch--rules-day.json"] = {"locations": [to_overland(p) for p in rules]}
+    files["days--rules-day.json"] = {"days": [ref.day_summary(RULES_DAY, rules)], "cursor": None}
+    files["day-detail--rules-day.json"] = {"date": RULES_DAY, "points": [public(p) for p in rules], "cursor": None}
+    files["tracks--rules-day-level0.json"] = {
+        "type": "FeatureCollection",
+        "period": "day",
+        "at": RULES_DAY,
+        "level": 0,
+        "features": [ref.day_track(RULES_DAY, rules, 0, rules_days)],
+        "cursor": None,
+    }
     return {os.path.join("fixtures", "history", "valid", k): v for k, v in files.items()}
 
 

@@ -30,9 +30,10 @@ pub fn displayed(points: &[NewPoint]) -> Vec<usize> {
 }
 
 /// Splits displayed points (indices into `points`) into route segments: a segment ends before a
-/// `break_before` point, at a visit point, at a gap over 600 s, at a source switch and where a
-/// tombstoned key of the source lies between two of its points (`gaps`, DEC-060) or where
-/// a purged run breaks the two points' edge (issue #270, `DeletedGaps::purged_within`).
+/// `break_before` point, at a visit point, at a gap over 600 s, at a position jump (`is_jump`),
+/// at a source switch and where a tombstoned key of the source lies between two of its points
+/// (`gaps`, DEC-060) or where a purged run breaks the two points' edge (issue #270,
+/// `DeletedGaps::purged_within`).
 ///
 /// A visit point (`arrived` or `left`) is a stop marker, never a vertex: it carries iOS's estimate
 /// of the place, which can lie hundreds of metres from where the phone was, so joining it to the
@@ -54,6 +55,7 @@ pub fn segments(points: &[NewPoint], shown: &[usize], gaps: &DeletedGaps) -> Vec
             if p.break_before
                 || p.ts_ms - prev.ts_ms > SEGMENT_GAP_MS
                 || p.source != prev.source
+                || is_jump(prev, p)
                 || gaps.between(p.source, prev.ts_ms, p.ts_ms)
                 || gaps.purged_between(prev, p)
             {
@@ -66,6 +68,15 @@ pub fn segments(points: &[NewPoint], shown: &[usize], gaps: &DeletedGaps) -> Vec
         out.push(current);
     }
     out
+}
+
+/// Whether `b` lies further from `a`, the displayed point before it, than anything Trackex records
+/// can travel in the time between them ([`MAX_PLAUSIBLE_SPEED_MPS`]): one of the two is a stray
+/// fix, so the edge is neither drawn nor counted. The time counts as at least one second, because
+/// two fixes a moment apart differ by their accuracy, not by travel.
+fn is_jump(a: &NewPoint, b: &NewPoint) -> bool {
+    let seconds = (b.ts_ms - a.ts_ms).max(1000) as f64 / 1000.0;
+    haversine_m(a.lat, a.lon, b.lat, b.lon) > MAX_PLAUSIBLE_SPEED_MPS * seconds
 }
 
 /// Sum of haversine distances between consecutive points of a segment, metres.
@@ -93,7 +104,8 @@ pub fn mean_speed(points: &[NewPoint], seg: &[usize]) -> Option<f64> {
 }
 
 /// Point speeds above this, metres per second, are treated as unknown when computing a day's
-/// maximum speed (the phone applies the same number). Stored points are never rewritten.
+/// maximum speed, and an edge that needs a higher one ends its segment (`is_jump`); the phone
+/// applies the same number. Stored points are never rewritten.
 pub const MAX_PLAUSIBLE_SPEED_MPS: f64 = 340.0;
 
 /// One `GET /v1/days` entry.
@@ -208,6 +220,51 @@ mod tests {
             segments(&pts, &shown, &DeletedGaps::default()),
             vec![vec![0, 1], vec![2], vec![4], vec![5, 6, 7], vec![8]]
         );
+    }
+
+    /// One degree of latitude is about 111,195 m.
+    fn north(mut p: NewPoint, metres: f64) -> NewPoint {
+        p.lat += metres / 111_195.0;
+        p
+    }
+
+    #[test]
+    fn one_stray_fix_adds_no_line_distance_or_mean_speed() {
+        // A walk east, about 71 m per 10 s, whose fourth fix lies 50 km to the north.
+        let mut pts: Vec<NewPoint> = [0, 10, 20, 30, 40, 50, 60]
+            .iter()
+            .map(|&t| pt(t, Source::Gpx))
+            .collect();
+        pts[3] = north(pts[3].clone(), 50_000.0);
+        let shown: Vec<usize> = (0..pts.len()).collect();
+        let segs = segments(&pts, &shown, &DeletedGaps::default());
+        assert_eq!(segs, vec![vec![0, 1, 2], vec![3], vec![4, 5, 6]]);
+        let sum = summary(&pts, &DeletedGaps::default());
+        assert!(sum.distance_m < 300.0, "{}", sum.distance_m);
+        assert_eq!(sum.duration_s, 40);
+        assert_eq!(sum.point_count, 7, "the stray fix stays stored and counted");
+        for seg in &segs {
+            assert!(mean_speed(&pts, seg).is_none_or(|v| v < 10.0));
+        }
+    }
+
+    #[test]
+    fn an_edge_ends_a_segment_only_above_the_plausible_speed() {
+        let joined = |seconds_ms: i64, metres: f64| {
+            let a = pt(0, Source::Phone);
+            let mut b = north(a.clone(), metres);
+            b.ts_ms = seconds_ms;
+            segments(&[a, b], &[0, 1], &DeletedGaps::default()).len() == 1
+        };
+        // An aircraft's 300 m/s stays joined; the limit is 6,800 m in 20 s.
+        assert!(joined(20_000, 6_000.0));
+        assert!(joined(20_000, 6_790.0));
+        assert!(!joined(20_000, 6_810.0));
+        // Fixes less than a second apart, or at the same instant, are measured over one second.
+        assert!(joined(0, 5.0));
+        assert!(joined(100, 330.0));
+        assert!(!joined(0, 350.0));
+        assert!(!joined(100, 350.0));
     }
 
     #[test]

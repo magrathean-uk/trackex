@@ -9,13 +9,14 @@ import TrackexCore
 /// #299: today's local copy over its hub copy is one ink, and a stand-in ancestor's budget share is what it draws.
 @MainActor
 @Suite struct TileInkTests {
-    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, band]`.
+    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, band]`, with its visits at the end when more
+    /// than one.
     private func detail(_ key: RouteTileKey, days: [String], _ segments: [[Int]]) -> RouteTile {
         var data = Data()
         for s in segments {
             for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
             withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), 0])
+            data.append(contentsOf: [UInt8(s[5]), s.count > 6 ? UInt8(s[6]) : 1])
         }
         return RouteTile(key: key, segments: data, days: days.compactMap(LocalDay.init), stride: 12)
     }
@@ -37,6 +38,27 @@ import TrackexCore
         #expect(segments(hiding: [LocalDay("2026-06-14")!]) == 1, "the hub's copy of the locally drawn day is not drawn")
         #expect(RouteTileGeometry.segmentCount(of: tile, within: whole, hiding: [LocalDay("2026-06-14")!]) == 1)
         #expect(RouteTileGeometry.segmentCount(of: tile, within: whole) == 3)
+    }
+
+    /// The hub lists a road once for all its days, under the newest: today's trip must not take the earlier visits away.
+    @Test func earlierVisitsToARoadTravelledTodayStayDrawn() throws {
+        let today = LocalDay("2026-06-14")!
+        let tile = detail(key, days: ["2026-06-14", "2026-06-13"], [
+            [10, 10, 200, 10, 0, 255, 11], [10, 40, 200, 40, 0, 255, 1], [10, 70, 200, 70, 0, 255, 4], [10, 90, 200, 90, 1, 255, 4]
+        ])
+        let whole = RouteTileGeometry.mapRect(key)
+        func buckets(hiding: Set<LocalDay>) -> [Int] {
+            var budget = Int.max
+            return RouteTileGeometry.paths(
+                of: tile, within: whole, origin: MKMapPoint(x: whole.minX, y: whole.minY), byBand: true, budget: &budget,
+                hiding: hiding).keys.map(\.bucket).sorted()
+        }
+        #expect(buckets(hiding: []) == [0, 2, 3])
+        // Ten earlier visits keep the brightest bucket, three of the four drop one, the lone visit of today goes and
+        // the road today did not touch keeps its four.
+        #expect(buckets(hiding: [today]) == [1, 2, 3])
+        #expect((0..<4).map { RouteTileGeometry.drawnVisits(of: tile, $0, hiding: [today]) } == [10, nil, 3, 4])
+        #expect(RouteTileGeometry.segmentCount(of: tile, within: whole, hiding: [today]) == 3)
     }
 
     @Test func onlyTodaysLoadedLinesHideTheirHubCopyNeverPendingDays() async {

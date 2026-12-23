@@ -1,0 +1,161 @@
+{
+  "type": "FeatureCollection",
+  "period": "day",
+  "at": "2026-06-15",
+  "level": 0,
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [
+              10.0,
+              50.0
+            ],
+            [
+              10.0083946,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.0097937,
+              50.0
+            ],
+            [
+              10.0111928,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.0125918,
+              50.0
+            ],
+            [
+              10.0139909,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.0167891,
+              50.0
+            ],
+            [
+              10.0181882,
+              50.0
+            ],
+            [
+              10.1131867,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.208465,
+              50.0
+            ],
+            [
+              10.2098641,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.2112632,
+              50.0
+            ],
+            [
+              10.2126623,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.2154605,
+              50.0
+            ],
+            [
+              10.2182587,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.0,
+              50.0
+            ],
+            [
+              10.0013991,
+              50.0
+            ]
+          ],
+          [
+            [
+              10.0027982,
+              50.0
+            ],
+            [
+              10.0041973,
+              50.0
+            ]
+          ]
+        ]
+      },
+      "properties": {
+        "date": "2026-06-15",
+        "lines": [
+          {
+            "source": "phone",
+            "mean_speed_mps": 0.88,
+            "visits": 1
+          },
+          {
+            "source": "phone",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "phone",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "phone",
+            "mean_speed_mps": 172.25,
+            "visits": 1
+          },
+          {
+            "source": "phone",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "phone",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "watch",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "gpx",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          },
+          {
+            "source": "gpx",
+            "mean_speed_mps": 5.0,
+            "visits": 1
+          }
+        ]
+      }
+    }
+  ],
+  "cursor": null
+}

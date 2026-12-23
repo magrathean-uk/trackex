@@ -269,6 +269,47 @@ class HistoryFixtureTests(unittest.TestCase):
         self.assertEqual({line["source"] for line in track["properties"]["lines"]}, {"phone"})
 
 
+class RulesDayTests(unittest.TestCase):
+    """The rules day against figures worked out by hand from its scenario (`make_history.rules_scenario`)."""
+
+    def setUp(self):
+        self.points = load("history", "valid", "day-detail--rules-day.json")["points"]
+        self.segments = ref.segments(self.points)
+
+    def test_each_rule_ends_a_line_where_the_scenario_says(self):
+        self.assertEqual(
+            [(s[0]["source"], len(s)) for s in self.segments],
+            [
+                ("phone", 7),  # up to the gap of 600.001 s; the gap of exactly 600 s is inside
+                ("phone", 2),  # up to the arrival
+                ("phone", 2),  # from the departure to the stray fix
+                ("phone", 1),  # the stray fix
+                ("phone", 3),  # with the edge at 339.5 m/s
+                ("phone", 2),  # after the edge at 340.5 m/s, up to the other phone at the same instant
+                ("phone", 1),  # the other phone
+                ("phone", 2),
+                ("watch", 3),  # the fix exactly 120 s after the phone's last one is hidden
+                ("gpx", 2),
+                ("timeline", 1),
+                ("gpx", 2),  # Overland stays hidden
+            ],
+        )
+
+    def test_the_day_figures_count_the_lines_alone(self):
+        day = load("history", "valid", "days--rules-day.json")["days"][0]
+        self.assertAlmostEqual(day["distance_m"], 600 + 100 + 100 + 6890 + 100 + 100 + 200 + 100 + 100, delta=0.2)
+        # 680.25 s in the first line, then 20, 20, 40, 20, 20, 40, 20 and 20 s: 880.25 s, rounded down.
+        self.assertEqual(day["duration_s"], 880)
+        self.assertEqual(day["max_speed_mps"], 339.5)
+        self.assertEqual(day["point_count"], len(self.points))
+
+    def test_without_the_jump_rule_the_stray_fix_would_add_its_way_there_and_back(self):
+        i = next(i for i, p in enumerate(self.points) if p["lat"] > 50.4)
+        self.assertTrue(ref.is_jump(self.points[i - 1], self.points[i]))
+        self.assertTrue(ref.is_jump(self.points[i], self.points[i + 1]))
+        self.assertGreater(ref.segment_distance(self.points[i - 1:i + 2]), 99_000)
+
+
 class DeleteAreaTests(unittest.TestCase):
     @staticmethod
     def fix(ts, offset, x, y):
@@ -427,12 +468,17 @@ class DeleteAreaTests(unittest.TestCase):
         self.assertEqual(len(marked), 2)
         self.assertEqual(len(ref.segments(ref.by_day(points)["2026-06-14"])), 2)
 
-    def test_timestamps_outside_years_0000_to_9999_are_refused(self):
+    def test_timestamps_outside_years_0001_to_9999_are_refused(self):
         self.assertTrue(ref.instant_in_range(ref.MIN_INSTANT_MS))
         self.assertTrue(ref.instant_in_range(ref.MAX_INSTANT_MS))
         self.assertFalse(ref.instant_in_range(ref.MIN_INSTANT_MS - 1))
         self.assertFalse(ref.instant_in_range(ref.MAX_INSTANT_MS + 1))
+        self.assertEqual(ref.epoch_ms({"timestamp": "0001-01-01T00:00:00Z"}), ref.MIN_INSTANT_MS)
         self.assertEqual(ref.epoch_ms({"timestamp": "9999-12-31T23:59:59.999Z"}), ref.MAX_INSTANT_MS)
+        # The first hour of year 1 is still the year before on a clock an hour west.
+        self.assertFalse(ref.instant_in_range(ref.MIN_INSTANT_MS, -60))
+        self.assertTrue(ref.instant_in_range(ref.MIN_INSTANT_MS, 60))
+        self.assertTrue(ref.instant_in_range(ref.MIN_INSTANT_MS + 3_600_000, -60))
 
 
 class SimplifyTests(unittest.TestCase):
@@ -622,6 +668,18 @@ class SwiftConstantsTests(unittest.TestCase):
         self.assertEqual(self.number("visitRadiusMetres"), ref.VISIT_RADIUS_M)
         self.assertEqual(self.number("rimToleranceMetres"), ref.RIM_TOLERANCE_M)
         self.assertEqual(self.number("earthRadiusMetres"), ref.EARTH_RADIUS_M)
+
+    def test_the_plausible_speed_is_the_same_on_every_side(self):
+        import re
+
+        for path, pattern in (
+            (("Sources", "TrackexCore", "Model", "DisplayedPoints.swift"), r"static let maxPlausibleSpeed: Double = ([0-9.]+)"),
+            (("hub", "src", "geo", "segments.rs"), r"pub const MAX_PLAUSIBLE_SPEED_MPS: f64 = ([0-9.]+);"),
+        ):
+            with open(os.path.join(ROOT, *path), encoding="utf-8") as f:
+                found = re.search(pattern, f.read())
+            self.assertIsNotNone(found, path)
+            self.assertEqual(float(found.group(1)), ref.MAX_PLAUSIBLE_SPEED_MPS, path)
 
     def test_import_device_id_matches_reference(self):
         import re

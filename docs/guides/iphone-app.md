@@ -56,7 +56,7 @@ Tap a day on the Map or in Days to open it. The route fills the screen. Buttons 
 
 | Reading | Meaning |
 | --- | --- |
-| Distance | the day's total distance |
+| Distance | the day's total distance; a stray position that nothing could have reached in the time is left out |
 | Duration | the day's total time |
 | Max speed | the highest recorded speed |
 | Mean speed | the average speed |
