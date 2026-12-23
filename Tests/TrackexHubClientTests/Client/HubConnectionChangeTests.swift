@@ -93,7 +93,7 @@ struct HubConnectionChangeTests {
 @Suite("HubClient reads the hub's store mark")
 struct HubStoreMarkHeaderTests {
     @Test func aHistoryReadAndADeleteReplyBothCarryIt() async throws {
-        let (client, _) = try await paired { request in
+        let (client, stub) = try await paired { request in
             request.method == "DELETE"
                 ? .json(200, #"{"deleted":1}"#, headers: ["Trackex-Store-Mark": "0123abcd.8"])
                 : .file(200, fixture("history/valid/days--zone-day.json"), headers: ["Trackex-Store-Mark": "0123abcd.7"])
@@ -105,5 +105,6 @@ struct HubStoreMarkHeaderTests {
             _ = try await client.deleteDay(day)
         }
         #expect(marks.latest == HubStoreMark(instance: "0123abcd", deletions: 8))
+        #expect(stub.requests.count >= 2)
     }
 }

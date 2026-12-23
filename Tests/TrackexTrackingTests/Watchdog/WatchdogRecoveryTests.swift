@@ -177,7 +177,7 @@ import TrackexCore
         #expect(changes == [true])
         #expect(await dog.handleTap(.notRunningWhileMoving) == .rearmTracking)
         #expect(dog.isStoppedEpisodeOpen, "a tap retries; only a recorded point ends the stop")
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 1))
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 362))
         #expect(!dog.isStoppedEpisodeOpen)
         #expect(changes == [true, false])
     }
@@ -198,7 +198,7 @@ import TrackexCore
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: -1))
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
         #expect(store.isStoppedEpisodeOpen())
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 1))
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 362))
         #expect(!store.isStoppedEpisodeOpen())
         await dog.notificationsSettled()
         #expect(centre.delivered.isEmpty)
