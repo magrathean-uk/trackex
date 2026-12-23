@@ -114,17 +114,11 @@ struct DayMapScreen: View {
         }
         .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: noticeHeight) } }
         // N1: Back is the system's glass back control, as on every other pushed screen. The date and the readings
-        // are the bar's title and subtitle. The day steps and Day details sit in a 44 pt row above the home
-        // indicator: the system bottom toolbar reports a 36 pt cell, which is short of the 44 pt target.
+        // are the bar's title and subtitle; the day steps and Day details are bottom toolbar items. The map runs
+        // under both bars, which the system draws in glass.
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { DayToolbar(model: model) }
-        .toolbarColorScheme(.dark, for: .navigationBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            // Day details covers this row at every detent, as it covered the bottom toolbar.
-            if !showDetails {
-                DayBottomBar(model: model, step: step, openDetails: openDetails)
-            }
-        }
+        .toolbar { DayToolbar(model: model, step: step, openDetails: openDetails) }
+        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             // Keyed on the date: its scrub and list position start afresh, while the sheet itself stays presented.
             DayDetailsSheet(model: model, gpx: gpx, step: step, done: { showDetails = false }, purpose: chooserPurpose)

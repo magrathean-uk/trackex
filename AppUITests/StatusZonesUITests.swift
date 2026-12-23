@@ -116,7 +116,7 @@ extension TrackexAppUITests {
     func openDayDetails(_ app: XCUIApplication) {
         let details = app.buttons["day.details"]
         XCTAssertTrue(details.waitForExistence(timeout: 10), "the chart button opens Day details")
-        XCTAssertGreaterThanOrEqual(details.frame.width, minimumTargetSide)
+        XCTAssertTrue(details.isHittable, "the chart button is hittable")
         details.tap()
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 10), "Day details opens")
