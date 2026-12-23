@@ -165,7 +165,7 @@ trackex-hub status
 Prints the hub's state as one line of JSON. It takes no lock and changes nothing, so it is safe beside a running hub.
 
 ```text
-{"version":"1.2.0","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"state":"running","schema_version":20,"schema_latest":20,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1,"last_backup":"2026-01-01T03:15:00Z"}
+{"version":"1.2.0","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"state":"running","schema_version":22,"schema_latest":22,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1,"last_backup":"2026-01-01T03:15:00Z"}
 ```
 
 | Field | Meaning |
@@ -228,7 +228,7 @@ trackex-hub migrate
 Applies pending database changes. Normally you never run it: `serve` does it at start. It needs the configured address free, so it refuses while a hub runs, and it takes a snapshot first when `backup_before_upgrade` is on.
 
 ```text
-applied 1 migration(s); schema version 20
+applied 2 migration(s); schema version 22
 ```
 
 A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its history first and records the upgrade as one witnessed revision ([maintenance.md](maintenance.md#managed-schema-upgrades)).
@@ -288,11 +288,12 @@ Offline commands for a hub with a `[recovery]` section. Managed recovery is expe
 | `snapshot <directory> <name>` | Write a witnessed snapshot |
 | `stage <package> <directory> <name>` | Build a private stage from the anchored history |
 | `activate <staged.sqlite>` | Publish the verified stage |
+| `prune-deltas <package>` | Remove the accepted input files, coordinates of deleted points included, that only packages older than this one need |
 | `resume-activation` | Finish an interrupted activation |
 | `settle` | Finish an interrupted revision that can be proved |
 | `abort-prepare` | Abort an interrupted revision whose database still holds its predecessor |
 | `reenrol-v1` | Re-enrol a history proved under the retired version 1 digest |
-| `status` | Print the settled generation and revision |
+| `status` | Print the settled generation and revision, and warn about replay records or input files missing from `deltas` |
 
 Managed recovery is experimental in 1.0. On a managed hub only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `new-identity` and `recovery` run; `status` and `devices` only read, and `revoke` works as described [above](#revoke). Other commands, such as `backup`, refuse with `recovery-managed history is available only through verified serving operations`.
 

@@ -1977,8 +1977,10 @@ mod tests {
                     path.extend([(cx, cy + 5_000.0), (cx + bend, cy), (cx, cy - 5_000.0)]);
                     let n = path.len() as i64;
                     for (k, (px, py)) in path.into_iter().enumerate() {
-                        // Over 600 s before the walk, so the flight is a segment of its own.
-                        let at = ts - 660_000 - (n - k as i64) * 60_000;
+                        // Over 600 s before the walk, so the flight is a segment of its own. A
+                        // step of up to 110 km takes 400 s: at more than 340 m/s the jump rule
+                        // would cut the line apart.
+                        let at = ts - 660_000 - (n - k as i64) * 400_000;
                         insert_point(&tx, &fix(source, at, 0, at_m(px, py))).unwrap();
                     }
                 }

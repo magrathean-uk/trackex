@@ -6,7 +6,7 @@ You need macOS 13 or later on Apple silicon or Intel, and a Mac that stays on wh
 
 ## Install
 
-1. Download `Trackex-Hub-<version>.dmg`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the DMG: `shasum -a 256 -c SHA256SUMS --ignore-missing` must print `OK`.
+1. The newest Mac app is 1.0.2 ([newer versions are on PyPI only](README.md#choose-an-install)). Download `Trackex-Hub-<version>.dmg`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the DMG: `shasum -a 256 -c SHA256SUMS --ignore-missing` must print `OK`.
 2. Open the DMG and drag **Trackex Hub** to **Applications**. The app will not set up from the DMG itself; open the copy in Applications.
 3. Open Trackex Hub. Its icon appears in the menu bar and it offers to set up the hub. Choose **Set Up Hub**.
 4. macOS asks whether `trackex-hub` may accept incoming network connections. Choose **Allow**, or your phone cannot reach it.
@@ -21,7 +21,7 @@ You need macOS 13 or later on Apple silicon or Intel, and a Mac that stays on wh
 
 ## The menu
 
-- The status line says whether the hub itself answers. If another program holds its port, or the hub stopped with an error, the line says that and the last line of the hub's log stands below it. The next lines show the hub's address and how many phones are paired.
+- The status line says whether the hub itself answers. If another program holds its port, or the hub stopped with an error, the line says that and the last line of the hub's log stands below it. While it says **Hub updating its database**, do not stop the hub. The next lines show the hub's address, how many phones are paired and when the hub was [last backed up](#back-up-every-night).
 - **Pair a Phone** shows a new one-time QR code. **New Code** and closing the window cancel the code before it, and any other invitation that has not been used. If the hub cannot cancel it, the code still ends by itself after 15 minutes.
 - **Stop Hub** and **Start Hub**. A stopped hub stays stopped at login until you start it again.
 - **Keep Mac Awake While Hub Runs** stops idle sleep while the hub runs, so uploads are not missed. A closed MacBook lid still sleeps.
@@ -40,6 +40,42 @@ The hub's own command is inside the app and uses the same config by default:
 ```
 
 If the hub was installed with `pipx` and `trackex-hub setup`, the app leaves that service alone and its menu says **Managed by trackex-hub setup**; see [pipx and the app together](install-pipx.md#macos-pipx-and-the-trackex-hub-app-together).
+
+## Back up every night
+
+This makes a snapshot in `~/Backups/trackex` at 03:15 every night and keeps the newest 14. Paste it into Terminal once:
+
+```sh
+mkdir -p ~/Backups/trackex ~/Library/LaunchAgents
+job=~/Library/LaunchAgents/com.magrathean.trackex.hub.backup.plist
+cat > "$job" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.magrathean.trackex.hub.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Applications/Trackex Hub.app/Contents/MacOS/trackex-hub</string>
+    <string>backup</string>
+    <string>--out</string><string>$HOME/Backups/trackex</string>
+    <string>--keep</string><string>14</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>15</integer></dict>
+</dict>
+</plist>
+EOF
+launchctl bootstrap "gui/$(id -u)" "$job"
+launchctl kickstart "gui/$(id -u)/com.magrathean.trackex.hub.backup"
+```
+
+The last line makes the first backup now; a time missed while the Mac slept is made up when it wakes. `status` then shows when the last one was written as `last_backup`, and so does the app's menu. Hubs up to 1.2.0 do not know `--keep`: leave that line out there and delete old snapshots yourself. What else to keep is in [maintenance.md](maintenance.md#back-up). To end the schedule:
+
+```sh
+launchctl bootout "gui/$(id -u)/com.magrathean.trackex.hub.backup"
+rm ~/Library/LaunchAgents/com.magrathean.trackex.hub.backup.plist
+```
 
 ## If something is wrong
 

@@ -49,6 +49,8 @@ private struct MenuCase {
                      "Another program uses the hub's port", false),
             MenuCase(snapshot(read: .answered(status(running: false, state: "not_ready"))), .notReady,
                      "Hub answering, history not available", false),
+            MenuCase(snapshot(read: .answered(status(running: false, state: "migrating"))), .migrating,
+                     "Hub updating its database", false),
             MenuCase(snapshot(read: .failed), .unavailable, "Hub loaded, status not available", false),
             MenuCase(snapshot(read: .answered(status())), .answering, "Hub answering", true)
         ]
@@ -116,6 +118,24 @@ private struct MenuCase {
         #expect(HubMenuPlan.devicesLine(snapshot(read: .failed)) == nil)
         #expect(HubMenuPlan.devicesLine(snapshot(read: .checking)) == nil)
         #expect(!titles(HubMenuPlan.make(snapshot(read: .failed), now: now)).contains { $0.contains("paired device") })
+    }
+
+    @Test func theLastBackupIsDatedAndANeverBackedUpHubSaysSo() throws {
+        func line(_ json: String) throws -> String? {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let text = #"{"version":"1.0.0","hub_url":"https://hub.example.test:8443","lan":true,"running":true,"tls_pin":null,"#
+            let status = try decoder.decode(HubStatus.self, from: Data((text + json + "}").utf8))
+            return HubMenuPlan.backupLine(snapshot(read: .answered(status)))
+        }
+        #expect(try line(#""devices_active":1,"last_backup":null"#) == "No backup yet")
+        let dated = try line(#""devices_active":1,"last_backup":"2026-06-16T03:15:00Z""#)
+        #expect(dated?.hasPrefix("Last backup: ") == true && dated?.contains("2026") == true)
+        // A managed hub reports neither its devices nor a backup, and no answer says nothing at all.
+        #expect(try line(#""devices_active":null,"last_backup":null"#) == nil)
+        #expect(HubMenuPlan.backupLine(snapshot(read: .failed)) == nil)
+        let plan = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
+        #expect(titles(plan).contains("No backup yet"))
     }
 
     @Test func managementElsewhereIsSeparateFromReadiness() {

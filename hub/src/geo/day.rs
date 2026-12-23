@@ -192,8 +192,7 @@ fn parse_boxed(text: &str) -> Option<Vec<(Line, Option<[f64; 4]>)>> {
 }
 
 /// Rebuilds all four levels of `day` from its stored points, all or nothing (a savepoint, so it
-/// also works inside a caller's transaction); a day without points loses its rows. Deletion
-/// (interface 5) calls this for every affected day.
+/// also works inside a caller's transaction); a day without points loses its rows.
 pub fn rebuild_day(conn: &Connection, day: &str) -> Result<(), StoreError> {
     conn.execute_batch("SAVEPOINT rebuild_day")?;
     match write_levels(conn, day) {

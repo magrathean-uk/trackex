@@ -3,11 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
-use hub::api::{ApiState, recovery_gate::RecoveryGate};
+use hub::api::{ApiState, Clock, recovery_gate::RecoveryGate};
 use hub::auth::token;
 use hub::config::RecoveryConfig;
 use hub::recovery::witness::Witness;
@@ -88,7 +89,10 @@ fn fixture(tag: &str) -> Fixture {
 }
 
 fn app(fixture: &Fixture) -> axum::Router {
-    let clock = Arc::new(|| NOW);
+    app_at(fixture, Arc::new(|| NOW))
+}
+
+fn app_at(fixture: &Fixture, clock: Clock) -> axum::Router {
     hub::api::managed_router(
         ApiState::with_clock(fixture.database.clone(), clock),
         RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone()),
@@ -411,6 +415,64 @@ async fn managed_credentials_can_rotate_and_revoke_after_verified_admission() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(app);
     std::fs::remove_dir_all(&fixture.dir).unwrap();
+}
+
+/// The managed gate lets a replaced bearer whose successor nobody presented through to the rotation,
+/// and to nothing else, also after the grace window.
+#[tokio::test]
+async fn a_managed_hub_lets_a_replaced_bearer_fetch_its_lost_successor_only() {
+    const DAY: i64 = 86_400_000;
+    for (tag, presented) in [("lost-used", true), ("lost-expired", false)] {
+        let fixture = fixture(tag);
+        let now = Arc::new(AtomicI64::new(NOW));
+        let reader = Arc::clone(&now);
+        let app = app_at(&fixture, Arc::new(move || reader.load(Ordering::SeqCst)));
+        let (old, identity, generation) = pair(&app, &fixture.old_invitation).await;
+        let auth = |bearer: &str| aware_headers(bearer, &identity, &generation);
+        let (status, _, body) = send(&app, "POST", "/v1/device/rotate", auth(&old), "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let successor = body["token"].as_str().unwrap().to_owned();
+
+        now.store(NOW + 3 * DAY, Ordering::SeqCst);
+        for (method, path) in [
+            ("GET", "/v1/history/status"),
+            ("GET", "/v1/days"),
+            ("POST", "/v1/device/revoke"),
+        ] {
+            let (status, _, body) = send(&app, method, path, auth(&old), "").await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {body}");
+            assert_eq!(body["error"]["code"], "rotation_pending", "{path}");
+        }
+        let mut delete = auth(&old);
+        delete.insert(
+            "Trackex-Operation-Id",
+            HeaderValue::from_static("delete-operation-1"),
+        );
+        delete.insert("Trackex-History-Revision", HeaderValue::from_static("0"));
+        let (status, _, body) = send(&app, "DELETE", "/v1/days/2026-06-14", delete, "").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "rotation_pending");
+
+        let (status, _, body) = send(&app, "POST", "/v1/device/rotate", auth(&old), "").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body["token"] == successor.as_str(), "the successor changed");
+
+        // It ends with the first use of the successor, or with its own expiry.
+        if presented {
+            let (status, _, body) =
+                send(&app, "GET", "/v1/history/status", auth(&successor), "").await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(body["revision"], 0);
+        } else {
+            now.store(NOW + 30 * DAY, Ordering::SeqCst);
+        }
+        for (method, path) in [("GET", "/v1/history/status"), ("POST", "/v1/device/rotate")] {
+            let (status, _, body) = send(&app, method, path, auth(&old), "").await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}: {body}");
+        }
+        drop(app);
+        std::fs::remove_dir_all(&fixture.dir).unwrap();
+    }
 }
 
 /// HUB-03 (review 1209): credential changes never advance the history revision, so a database

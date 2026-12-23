@@ -7,7 +7,7 @@ Pairing gives your phone the hub's address, the hub's certificate fingerprint (w
 | Hub | How |
 | --- | --- |
 | pipx | `trackex-hub invite --qr` (`trackex-hub setup` also ends with a code) |
-| Mac app | menu bar > **Pair a Phone** (the window shows the QR code; **New Code** makes another) |
+| Mac app | menu bar > **Pair a Phone** (the window shows the QR code; **New Code** makes another). **New Code** and closing the window cancel the code before it, so keep the window open until the phone is paired |
 | Debian | `sudo trackex-hub invite --qr` |
 | Docker | `docker compose exec hub trackex-hub invite --qr` |
 
@@ -31,7 +31,7 @@ trackex-hub: certificate fingerprint 9F 2C 41 D0 <28 more pairs>
 ## 2. Scan it in Trackex
 
 1. Trackex shows **Pair with your hub** until it is paired.
-2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. Trackex then shows the hub's host, the start of its certificate fingerprint and how long the invitation stays valid, the same review as first setup; compare them with your hub. **Edit** shows the raw text. **Pair** stays greyed out until the invitation reads as a valid, unexpired one, and an expired invitation says so. If a photo holds several Trackex invitations, Trackex asks which one.
+2. Choose **Scan QR Code** and point the camera at the QR code, or choose **Paste Invitation** to paste the line. **Choose Photo** reads the QR code from a screenshot or photo instead. Trackex then shows the hub's host, the first half of its certificate fingerprint and how long the invitation stays valid, the same review as first setup; compare them with your hub. **Edit** shows the raw text. **Pair** stays greyed out until the invitation reads as a valid, unexpired one, and an expired invitation says so. If a photo holds several Trackex invitations, Trackex asks which one.
 3. Choose **Pair**. Trackex pairs and starts uploading.
 4. When iPhone asks whether Trackex may find devices on your local network, choose **Allow**. Without it the phone cannot reach a hub on your LAN.
 

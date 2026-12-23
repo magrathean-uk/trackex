@@ -106,6 +106,8 @@ pub(crate) mod fault {
         BeforeDatabaseSync,
         BeforeJournalCommit,
         BeforeSettledAuthority,
+        /// An activation has made its private copy and the authority does not name it yet.
+        BeforeReservation,
     }
 
     #[cfg(test)]
@@ -1434,6 +1436,9 @@ impl Witness {
             }
             let mut held = previous.clone();
             held.journal_tip = record_hash(&prepare);
+            if let Some((error, _)) = fault::hit(&self.db_path, fault::Step::BeforeReservation) {
+                return Err(error);
+            }
             let mut authority = self.read_authority()?;
             if authority.pending.is_some() || authority.enrolling || authority.head != previous {
                 return Err(err("recovery authority changed"));

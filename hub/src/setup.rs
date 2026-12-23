@@ -378,14 +378,6 @@ fn system_hardening(layout: &Layout) -> String {
     settings
 }
 
-/// The service definition `setup` writes for `layout`.
-pub fn service_definition(exe: &Path, layout: &Layout) -> String {
-    match layout.os {
-        Os::MacOs => launch_agent_plist(exe, layout),
-        Os::Linux => systemd_unit(exe, layout, None),
-    }
-}
-
 /// The program an installed service definition runs: the first `<string>` of the plist's
 /// `ProgramArguments`, or the first word of the unit's `ExecStart`.
 pub fn service_program(definition: &str) -> Option<PathBuf> {

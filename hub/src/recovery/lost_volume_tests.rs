@@ -1,6 +1,6 @@
 //! The database volume is lost while a revision or a restore is unsettled, and an older copy of it
 //! is put back. The witnessed package, the authority and the deltas root must still lead back to a
-//! serving hub. Synthetic history only.
+//! serving hub. Also the copy an activation leaves when it fails. Synthetic history only.
 
 use std::path::PathBuf;
 
@@ -227,4 +227,45 @@ fn a_restore_lost_with_its_volume_is_replaced_under_a_new_generation() {
         assert_eq!((head.generation, head.revision), (2, 3), "{published}");
         assert_eq!(point_times(&f), [DAY + 1], "{published}");
     }
+}
+
+/// The private copies of a stage that activations left beside the database.
+fn activation_copies(f: &Fixture) -> Vec<PathBuf> {
+    std::fs::read_dir(&f.recovery.journal)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            name.starts_with(".trackex-activation-") && name.ends_with(".sqlite")
+        })
+        .collect()
+}
+
+/// An activation fails while the authority cannot be read. The authority may name the copy it made,
+/// so the copy stays; the next activation sees that nothing does and removes it.
+#[test]
+fn a_failed_activation_keeps_its_copy_while_the_authority_cannot_be_read() {
+    let (f, package) = packaged();
+    let staged = stage(&f, &package, "staged").unwrap();
+    let authority = f.recovery.authority.join("authority.json");
+    let aside = f.recovery.authority.join("aside.json");
+    let (mut conn, mut witness) = open(&f);
+    let reached = fault::pause(&f.database, Step::BeforeReservation);
+    let refused = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            reached.wait();
+            std::fs::rename(&authority, &aside).unwrap();
+            reached.wait();
+        });
+        witness.prepare_activation(&mut conn, &staged).is_err()
+    });
+    assert!(refused, "reserved without an authority");
+    let left = activation_copies(&f);
+    assert_eq!(left.len(), 1, "the copy may be the reserved one");
+
+    std::fs::rename(&aside, &authority).unwrap();
+    witness.prepare_activation(&mut conn, &staged).unwrap();
+    let reserved = activation_copies(&f);
+    assert_eq!(reserved.len(), 1, "the abandoned copy was left behind");
+    assert_ne!(reserved, left);
 }

@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, ApiState, DeviceTag};
-use crate::store::auth::{self as store_auth, BearerKind, NewDevice, Rotation};
+use crate::store::auth::{self as store_auth, Admission, BearerKind, NewDevice, Rotation};
 
 /// Largest `POST /v1/pair` body.
 pub const PAIR_BODY_LIMIT: usize = 4096;
@@ -177,7 +177,9 @@ pub(crate) fn bearer_from(headers: &HeaderMap) -> Option<&str> {
 
 /// Middleware: every `/v1/` route except `/v1/pair` needs a current or grace bearer of a
 /// device that is not revoked; otherwise 401 `unauthorized`, whatever else is wrong with the
-/// request. The device is added to the request extensions as [`Device`].
+/// request. The device is added to the request extensions as [`Device`]. A replaced bearer past its
+/// grace window whose successor nobody presented reaches `POST /v1/device/rotate` and nothing else:
+/// elsewhere it gets 503 `rotation_pending`, because a 401 would make the phone drop the pairing.
 pub async fn require_bearer(
     State(state): State<ApiState>,
     mut request: Request,
@@ -189,13 +191,20 @@ pub async fn require_bearer(
     let Some(token) = bearer_from(request.headers()).map(str::to_owned) else {
         return ApiError::unauthorized().into_response();
     };
+    let rotates = request.method() == Method::POST && request.uri().path() == "/v1/device/rotate";
     let hash = token::sha256(token.as_bytes());
     let clock = state.clock();
     let found = state
-        .with_store(move |store| store_auth::authenticate(store.conn(), &hash, &*clock))
+        .with_store(move |store| store_auth::admit(store.conn(), &hash, &*clock))
         .await;
     match found {
-        Ok(Some(device)) => {
+        Ok(Admission::RotateOnly(_)) if !rotates => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "rotation_pending",
+            "this bearer was replaced; rotate it again to get its successor",
+        )
+        .into_response(),
+        Ok(Admission::Valid(device) | Admission::RotateOnly(device)) => {
             let tag = DeviceTag(device.device_id.clone());
             request.extensions_mut().insert(Device {
                 device_id: device.device_id,
@@ -206,7 +215,7 @@ pub async fn require_bearer(
             response.extensions_mut().insert(tag);
             response
         }
-        Ok(None) => ApiError::unauthorized().into_response(),
+        Ok(Admission::Refused) => ApiError::unauthorized().into_response(),
         Err(e) => e.into_response(),
     }
 }

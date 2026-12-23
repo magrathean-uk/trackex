@@ -71,7 +71,7 @@ listing="$(ls -l "$work/box")"
 out="$(PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/box" "$script")" || die "remote newest failed: $out"
 echo "$out" | grep -qx "check-backup: ok $(basename "$snap") points 3 schema $schema age 0h" || die "remote: unexpected output: $out"
 [ "$(ls -l "$work/box")" = "$listing" ] || die "the box directory changed"
-allowed='^vps\|sudo -n (sh -c .cd -- "\$1" \|\| exit 1; ls -1 -- trackex-\*\.sqlite \*/trackex-\*\.sqlite 2>/dev/null; exit 0. sh [A-Za-z0-9/._-]+|cat -- [A-Za-z0-9/._-]+)$'
+allowed='^trackex-hub\|sudo -n (sh -c .cd -- "\$1" \|\| exit 1; ls -1 -- trackex-\*\.sqlite \*/trackex-\*\.sqlite 2>/dev/null; exit 0. sh [A-Za-z0-9/._-]+|cat -- [A-Za-z0-9/._-]+)$'
 if grep -v -E "$allowed" "$work/ssh.log"; then die "a remote command other than ls/cat ran"; fi
 ok "remote: newest snapshot copied and checked; only ls and cat ran on the box"
 

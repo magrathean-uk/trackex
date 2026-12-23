@@ -498,12 +498,6 @@ fn unknown_as_minus_one(v: Option<f64>) -> f64 {
     }
 }
 
-/// 0001-01-01T00:00:00Z. The phone's calendar starts at year 1, so a point of an earlier UTC or
-/// local day (a client that sends an unset date) would make every summary naming it unreadable
-/// there. A key deletion still takes year 0000 ([`parse_timestamp`]), for a point an older hub
-/// stored.
-const YEAR_ONE_MS: i64 = -62_135_596_800_000;
-
 /// Longest stretch of request text a validation message repeats.
 const ECHO_CHARS: usize = 64;
 
@@ -542,7 +536,9 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         return Err(format!("latitude {lat} out of range"));
     }
     let (ts_ms, utc_offset_min) = parse_timestamp(&p.timestamp)?;
-    if ts_ms.min(ts_ms + i64::from(utc_offset_min) * 60_000) < YEAR_ONE_MS {
+    // Here and not in `parse_timestamp`: a key deletion still takes year 0000, for a point an older
+    // hub stored.
+    if crate::geo::is_before_first_date(ts_ms, utc_offset_min) {
         return Err(format!(
             "timestamp {} falls before 0001-01-01",
             echo(&p.timestamp)
@@ -824,10 +820,6 @@ mod tests {
     /// first instant of year 1 on both clocks is not.
     #[test]
     fn a_point_dated_before_year_one_is_refused() {
-        assert_eq!(
-            parse_timestamp("0001-01-01T00:00:00Z").unwrap().0,
-            YEAR_ONE_MS
-        );
         let body = |ts: &str| {
             format!(
                 r#"{{"locations":[{{"type":"Feature","geometry":{{"type":"Point","coordinates":[10,50]}},"properties":{{"timestamp":"{ts}"}}}}]}}"#

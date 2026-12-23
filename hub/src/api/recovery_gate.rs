@@ -284,8 +284,6 @@ impl RecoveryGate {
         .map_err(|e| format!("recovery admission task failed: {e}"))?
     }
 
-    /// Whether a presented bearer belongs to a current or grace device, read through a read-only
-    /// connection so an unproved database is neither migrated, created nor written.
     /// Whether a pairing code names a redeemable invitation, read through a read-only connection
     /// so an unproved database is neither migrated, created nor written.
     async fn invitation_open(
@@ -306,6 +304,9 @@ impl RecoveryGate {
         .ok()?
     }
 
+    /// Whether a presented bearer belongs to a current or grace device, or may still ask for the
+    /// successor of a rotation (`require_bearer` then lets it do only that), read through a
+    /// read-only connection so an unproved database is neither migrated, created nor written.
     async fn recognises(&self, database: PathBuf, bearer: &str, clock: Clock) -> Option<bool> {
         let hash = crate::auth::token::sha256(bearer.as_bytes());
         tokio::task::spawn_blocking(move || {
@@ -314,7 +315,7 @@ impl RecoveryGate {
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .ok()?;
-            crate::store::auth::recognises(&conn, &hash, &*clock).ok()
+            crate::store::auth::recognises_for_rotation(&conn, &hash, &*clock).ok()
         })
         .await
         .ok()?

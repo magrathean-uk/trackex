@@ -7,11 +7,14 @@ struct HubStatus: Decodable, Equatable {
     let hubUrl: String
     let lan: Bool
     let running: Bool
-    /// Why `running` is false. "port_taken" (another program answers on the port) and "not_ready" (the hub
-    /// answers but cannot serve its history) have a headline of their own; any other word reads as starting.
+    /// Why `running` is false. "port_taken" (another program answers on the port), "not_ready" (the hub answers
+    /// but cannot serve its history) and "migrating" (its database is being brought up to date) have a headline
+    /// of their own; any other word reads as starting.
     var state: String?
     let devicesActive: Int?
     let tlsPin: String?
+    /// When the hub's `backup` last wrote a copy, in UTC; nil when it never did or the hub cannot tell.
+    var lastBackup: String?
 }
 
 /// How far the status read has got for one snapshot.
@@ -63,6 +66,8 @@ struct HubSnapshot: Equatable {
         case failing
         /// Loaded, and the hub does not answer yet.
         case starting
+        /// Loaded, and the hub is changing its database to a new version. It must not be stopped.
+        case migrating
         /// The hub answers but cannot serve its history.
         case notReady
         /// Loaded, and the hub command could not tell: it may be slow or busy.
@@ -81,7 +86,12 @@ struct HubSnapshot: Equatable {
         switch statusRead {
         case .notAsked, .checking: return .checking
         case .failed: return .unavailable
-        case .answered(let status): return status.state == "not_ready" ? .notReady : .starting
+        case .answered(let status):
+            switch status.state {
+            case "not_ready": return .notReady
+            case "migrating": return .migrating
+            default: return .starting
+            }
         }
     }
 }
@@ -122,6 +132,7 @@ struct HubMenuPlan: Equatable {
         case .portTaken: return PairAvailability(enabled: false, reason: "Quit the program that uses the hub's port.")
         case .failing: return PairAvailability(enabled: false, reason: "The hub must run to pair a phone.")
         case .starting: return PairAvailability(enabled: false, reason: "The hub is not answering yet.")
+        case .migrating: return PairAvailability(enabled: false, reason: "Wait until the update is done. Do not stop the hub.")
         case .notReady: return PairAvailability(enabled: false, reason: "The hub cannot serve its history. See its log.")
         case .unavailable: return PairAvailability(enabled: false, reason: "The hub did not report. Try again shortly.")
         case .answering: return PairAvailability(enabled: true, reason: nil)
@@ -140,6 +151,7 @@ struct HubMenuPlan: Equatable {
         case .portTaken: "Another program uses the hub's port"
         case .failing: "Hub stopped with an error, trying again"
         case .starting: "Hub starting, not answering yet"
+        case .migrating: "Hub updating its database"
         case .notReady: "Hub answering, history not available"
         case .unavailable: "Hub loaded, status not available"
         case .answering: answeringTitle
@@ -171,6 +183,15 @@ struct HubMenuPlan: Equatable {
         return devices == 1 ? "1 paired device" : "\(devices) paired devices"
     }
 
+    /// When the hub was last backed up, or that it never was. Nothing for a hub that did not report its devices
+    /// either: one with managed history makes its copies another way.
+    static func backupLine(_ snapshot: HubSnapshot) -> String? {
+        guard let status = snapshot.status else { return nil }
+        guard let text = status.lastBackup else { return status.devicesActive == nil ? nil : "No backup yet" }
+        guard let date = ISO8601DateFormatter().date(from: text) else { return nil }
+        return "Last backup: \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
     /// The last line of the hub's log, cut to a width a menu can have; the whole line is its tooltip.
     static func logEntry(_ line: String) -> Entry {
         let title = line.count > logLineLimit ? String(line.prefix(logLineLimit)) + "…" : line
@@ -197,7 +218,8 @@ struct HubMenuPlan: Equatable {
         }
         if let status = snapshot.status {
             entries.append(Entry(id: .note, title: "Address: \(status.hubUrl)", enabled: false))
-            if let devices = devicesLine(snapshot) { entries.append(Entry(id: .note, title: devices, enabled: false)) }
+            entries += [devicesLine(snapshot), backupLine(snapshot)].compactMap { $0 }
+                .map { Entry(id: .note, title: $0, enabled: false) }
         }
         entries.append(.separator)
         let pair = pairAvailability(snapshot)

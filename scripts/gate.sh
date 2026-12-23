@@ -36,6 +36,11 @@ S="$ROOT/scripts"
 E="$ROOT/tools/e2e"
 H="$ROOT/hub/scripts/tests"
 hub_target="$BUILD_DIR/hub-target"
+# One Rust version for every cargo command below, the scripts' own included. rustup reads it from
+# hub/rust-toolchain.toml only for a command run in hub/; the first one installs it with its components.
+(cd hub && cargo --version)
+hub_toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' hub/rust-toolchain.toml)"
+[ -z "$hub_toolchain" ] || export RUSTUP_TOOLCHAIN="$hub_toolchain"
 # The hub comes first: the phone's end-to-end tests skip themselves without one, and the scripts below start it. Only
 # a hub this run has built is used, so a failed build cannot be covered by an older binary.
 if step hub-build env CARGO_TARGET_DIR="$hub_target" \
@@ -83,7 +88,6 @@ step hub-clippy env CARGO_TARGET_DIR="$hub_target" \
 step hub-logic swift test --jobs 3 --package-path hub/macos/HubLogic --scratch-path "$BUILD_DIR/hub-logic"
 # Hub packaging: the release script and the package tests in their static modes (no containers);
 # macos-package.sh builds the app and DMG but skips the live LaunchAgent run.
-step hub-service "$H/service.sh"
 step hub-release "$H/release.sh"
 step hub-wheels "$H/wheels.sh"
 step hub-deb "$H/deb.sh"

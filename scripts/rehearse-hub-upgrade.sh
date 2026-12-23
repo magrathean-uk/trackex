@@ -173,10 +173,10 @@ for spec in "1.0.2:$H102" "1.1.0:$H110"; do
   label=${spec%%:*}; bin=${spec#*:}
   for cmd in migrate serve; do
     "$bin" --config "$newer/config.toml" $cmd >"$newer/out.txt" 2>"$newer/err.txt"; code=$?
-    check "$label $cmd refuses schema 20 (exit $code)" test "$code" -ne 0
+    check "$label $cmd refuses the newer schema (exit $code)" test "$code" -ne 0
     check "$label $cmd names the newer schema" grep -q "newer than this hub supports" "$newer/err.txt"
     check "$label $cmd leaves the database byte-identical" eq "$(shasum -a 256 "$newer/trackex.sqlite" | cut -c1-16)" "$sum"
-    echo "$label $cmd on schema 20: exit $code, $(tr '\n' ' ' < "$newer/err.txt" | cut -c1-140)"
+    echo "$label $cmd on the newer schema: exit $code, $(tr '\n' ' ' < "$newer/err.txt" | cut -c1-140)"
   done
 done
 

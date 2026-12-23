@@ -50,7 +50,7 @@ If you lose the certificate and key (for example by restoring the database witho
 
 - Every request except pairing and the health checks (`/healthz`, `/readyz`) needs a bearer token.
 - Each phone has its own token. Tokens are random and stored by the hub only as SHA-256 hashes.
-- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours. If the reply with the new token is lost, the old one can still fetch that same new token, and do nothing else, until the old one would have expired or somebody uses the new one, so a phone that was away for days is not locked out. At 180 days the phone has to pair again.
+- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours. If the reply with the new token is lost, the old one can still fetch that same new token, and do nothing else, until the old one would have expired or somebody uses the new one, so a phone that was away for days is not locked out: when the hub refuses its token, the app asks for the successor once before it says that you have to pair again. At 180 days the phone has to pair again.
 - `trackex-hub revoke <device-id>` ends a token at once. `trackex-hub devices` lists the device ids. When you pair a phone again or choose **Unpair**, the app also tries to revoke its previous token on that hub; if that fails, the old token stays valid until it expires, so revoke it with `trackex-hub revoke`.
 
 Worked example, removing a lost phone. Run on the hub computer:

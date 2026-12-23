@@ -35,11 +35,14 @@ MAX_DROPPED_TURN_DEG = (180.0, 60.0, 60.0, 60.0)
 CURVE_GUARD_FLOOR = 0.5
 # A Watch privacy gap breaks a later same-day edge only within this span (the longest UTC span of a local day).
 WATCH_GAP_DAY_SPAN_MS = 52 * 3600 * 1000
-# Accepted instants: 0001-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, epoch ms. The phone has no year 0.
+# Instants of accepted points: 0001-01-01T00:00:00.000Z to 9999-12-31T23:59:59.999Z, epoch ms. The phone has no
+# year 0; a key deletion may still name a point of year 0000 that an older hub stored.
 MIN_INSTANT_MS = -62_135_596_800_000
 MAX_INSTANT_MS = 253_402_300_799_999
-# A request body must arrive in full within this many seconds, or the reply is 408 request_timeout.
-BODY_READ_DEADLINE_S = 15
+# A request body may pause for at most the first and take at most the second in all, or the reply is
+# 408 request_timeout.
+BODY_IDLE_DEADLINE_S = 15
+BODY_TOTAL_DEADLINE_S = 120
 SOURCE_PRIORITY = ("phone", "watch", "health", "gpx", "timeline", "overland")
 # gpx and timeline share the "files" rank.
 SOURCE_RANK = {"phone": 0, "watch": 1, "health": 2, "gpx": 3, "timeline": 3, "overland": 4}
@@ -92,7 +95,7 @@ def epoch_ms(p):
 
 def instant_in_range(ms, offset_min=0):
     """Whether an instant (epoch ms, after applying its offset) lies in years 0001 to 9999 UTC and its local date is
-    not before 0001-01-01; the hub refuses any other timestamp as invalid_body, also when its local year is 9999."""
+    not before 0001-01-01; the hub refuses a point with any other timestamp as invalid_body, also when its local year is 9999."""
     return MIN_INSTANT_MS <= ms <= MAX_INSTANT_MS and ms + offset_min * 60_000 >= MIN_INSTANT_MS
 
 

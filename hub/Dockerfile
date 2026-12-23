@@ -32,7 +32,7 @@ USER trackex
 WORKDIR /var/lib/trackex-hub
 VOLUME ["/var/lib/trackex-hub"]
 EXPOSE 8443
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/bin/sh", "-c", "trackex-hub status | grep -q '\"running\":true'"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve"]
