@@ -60,11 +60,21 @@ public protocol HealthRouteSource: Sendable {
     func routes(since anchor: Data?) async throws -> HealthRouteBatch
     /// Every point of one route, in any order.
     func points(ofRoute id: UUID) async throws -> [HealthRoutePoint]
+    /// The time zone the route's workout was done in; nil when Health does not have it.
+    func timeZone(ofRoute id: UUID) async throws -> TimeZone?
+    /// Told of an error the background delivery reports after it was registered, and whether it ends the delivery.
+    /// Set before `startBackgroundDelivery`.
+    func setDeliveryErrorHandler(_ handler: @escaping @Sendable (_ error: HealthImportError, _ ended: Bool) -> Void)
     /// Registers background delivery for workout routes. `onChange` runs for every delivery and must
     /// call its argument once the work is finished.
     func startBackgroundDelivery(
         onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
     ) async throws
+}
+
+extension HealthRouteSource {
+    public func timeZone(ofRoute id: UUID) async throws -> TimeZone? { nil }
+    public func setDeliveryErrorHandler(_ handler: @escaping @Sendable (_ error: HealthImportError, _ ended: Bool) -> Void) {}
 }
 
 /// The anchor and imported-route record, kept in the phone store.
@@ -73,6 +83,22 @@ public protocol HealthImportStateStoring: Sendable {
     func setHealthAnchor(_ anchor: Data) async throws
     func isRouteImported(_ uuid: UUID) async throws -> Bool
     func markRouteImported(_ uuid: UUID, source: PointSource) async throws
+    /// Counts a failed read of the route and returns how many count so far. A state that keeps no count answers 1,
+    /// so the route is tried again at every run.
+    func routeReadFailed(_ uuid: UUID) async throws -> Int
+    /// Takes over an anchor and routes recorded elsewhere, without replacing what is recorded here.
+    func adoptHealthState(anchor: Data?, routes: [UUID]) async throws
+}
+
+extension HealthImportStateStoring {
+    public func routeReadFailed(_ uuid: UUID) async throws -> Int { 1 }
+
+    public func adoptHealthState(anchor: Data?, routes: [UUID]) async throws {
+        for route in routes { try await markRouteImported(route, source: .health) }
+        if let anchor, try await healthAnchor() == nil { try await setHealthAnchor(anchor) }
+    }
 }
 
 extension PhoneStore: HealthImportStateStoring {}
+
+extension GRDBPointSink: HealthImportStateStoring {}

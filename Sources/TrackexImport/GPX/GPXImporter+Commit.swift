@@ -12,6 +12,7 @@ extension GPXImporter {
     private struct Tally {
         var receipt = PointSinkReceipt()
         var done = 0
+        var overlapping = 0
 
         mutating func add(_ r: PointSinkReceipt) {
             receipt.stored += r.stored
@@ -37,9 +38,15 @@ extension GPXImporter {
             let origin = Self.origin(fileID, index)
             let before = tally.done
             do {
+                let cut = try await RecordingCut.committing(points, source: .gpx, to: sink)
                 end = try await Self.commit(
-                    points, origin: origin, to: sink, rules: rules, rulesUnchanged: rulesUnchanged, into: &tally
+                    cut.points, origin: origin, to: sink, rules: rules, rulesUnchanged: rulesUnchanged, into: &tally
                 ) { progress?(GPXImportProgress(done: $0, total: totalPoints)) }
+                if end == .whole, cut.overlapping > 0 {
+                    tally.overlapping += cut.overlapping
+                    tally.done += cut.overlapping
+                    progress?(GPXImportProgress(done: tally.done, total: totalPoints))
+                }
             } catch {
                 if tally.done > before { await Self.endTrack(origin, sink, into: &tally) }
                 guard tally.done > 0 else { throw error }
@@ -56,7 +63,7 @@ extension GPXImporter {
         return GPXImportSummary(
             tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: tally.receipt,
             skippedPoints: parsed.skipped, tracksImported: imported, pointsDone: tally.done,
-            cancelled: end == .cancelled, rulesChanged: end == .rulesChanged)
+            overlappingPoints: tally.overlapping, cancelled: end == .cancelled, rulesChanged: end == .rulesChanged)
     }
 
     // Commits one track a block at a time; before each block a cancel or changed rules stop it.

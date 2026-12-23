@@ -37,4 +37,37 @@ extension PhoneStore {
                 arguments: [uuid.uuidString, source.rawValue, nowMs])
         }
     }
+
+    /// Takes over an anchor and a route list that were kept elsewhere, in one transaction. What is stored here
+    /// already is newer and stays.
+    public func adoptHealthState(anchor: Data?, routes: [UUID]) async throws {
+        let nowMs = clock().storeMilliseconds
+        try await writer.write { db in
+            if let anchor {
+                try db.execute(
+                    sql: "INSERT INTO health_anchor (id, anchor) VALUES (1, ?) ON CONFLICT (id) DO NOTHING", arguments: [anchor])
+            }
+            let insert = try db.cachedStatement(sql: """
+                INSERT INTO imported_route (uuid, source, imported_ms) VALUES (?, 'health', ?) ON CONFLICT (uuid) DO NOTHING
+                """)
+            for route in routes { try insert.execute(arguments: [route.uuidString, nowMs]) }
+        }
+    }
+}
+
+/// The same record through the store's sink, which is what the app hands to imports.
+extension GRDBPointSink {
+    public func healthAnchor() async throws -> Data? { try await store.healthAnchor() }
+
+    public func setHealthAnchor(_ anchor: Data) async throws { try await store.setHealthAnchor(anchor) }
+
+    public func isRouteImported(_ uuid: UUID) async throws -> Bool { try await store.isRouteImported(uuid) }
+
+    public func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
+        try await store.markRouteImported(uuid, source: source)
+    }
+
+    public func adoptHealthState(anchor: Data?, routes: [UUID]) async throws {
+        try await store.adoptHealthState(anchor: anchor, routes: routes)
+    }
 }

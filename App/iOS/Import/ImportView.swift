@@ -108,6 +108,7 @@ struct ImportView: View {
             while !Task.isCancelled {
                 await model.refreshRuns()
                 await model.refreshZoneGate()
+                await model.refreshHealthDelivery()
                 let seconds = ImportRefreshPolicy.seconds(
                     importActive: refreshKey.importActive, runs: model.runs, zonesSettled: model.zonesSettled)
                 try? await Task.sleep(for: .seconds(seconds))
@@ -126,7 +127,7 @@ struct ImportView: View {
             }
         }
         if let plan = model.previews.health {
-            Section("Health import preview") {
+            Section {
                 if plan.routeIDs.isEmpty {
                     Text("No workout routes yet.")
                         .foregroundStyle(MagraColor.text)
@@ -141,6 +142,10 @@ struct ImportView: View {
                         confirm: { Task { await model.confirmHealthPreview() } },
                         cancel: { model.cancelHealthPreview() })
                 }
+            } header: {
+                Text("Health import preview")
+            } footer: {
+                if let note = plan.preview.zoneNote { Text(note) }
             }
         }
     }
@@ -185,7 +190,7 @@ struct ImportView: View {
                     text, fraction: fileFraction, cancelling: model.fileCancelling,
                     copy: (
                         note: "If Trackex closes, choose the same GPX files again to finish the import.",
-                        cancelHint: "Stops the file import after the current track. What is already imported is kept."
+                        cancelHint: "Stops the file import after the points in hand. What is already imported is kept."
                     )
                 ) { model.cancelFiles() }
             }
@@ -291,6 +296,10 @@ extension ImportView {
             CountLine(title: "Dropped by deletions", value: p.receipt.droppedByTombstone.formatted()),
             CountLine(title: "Duplicates", value: p.receipt.duplicates.formatted())
         ]
+        if p.overlapping > 0 {
+            lines.append(CountLine(title: ImportResultSummary.overlappingTitle, value: p.overlapping.formatted()))
+        }
+        if p.unreadable > 0 { lines.append(CountLine(title: "Routes that could not be read", value: p.unreadable.formatted())) }
         if p.skipped > 0 { lines.append(CountLine(title: "Skipped (unusable or inaccurate)", value: p.skipped.formatted())) }
         return lines
     }
@@ -324,9 +333,9 @@ extension ImportView {
             if let note = ImportScreenPlan.blockedNote(for: .health, zonesSettled: model.zonesSettled) {
                 Text(note).accessibilityIdentifier("import.health.blocked")
             } else if model.healthAvailable, model.healthAsked {
-                if model.healthWorked {
-                    Text("New workout routes are added automatically in the background.")
-                } else {
+                if let text = model.automatic.footer(worked: model.healthWorked) {
+                    Text(text)
+                } else if !model.healthWorked {
                     Text("Trackex cannot tell whether Health access was allowed. If no routes appear, check "
                         + "Settings > Health > Data Access & Devices > Trackex.")
                 }

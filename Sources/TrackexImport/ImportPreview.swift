@@ -2,9 +2,36 @@ import Foundation
 import TrackexCore
 import TrackexStore
 
+/// What an import has to know of the points already stored. `GRDBPointSink` is the implementation; a conformer that
+/// holds nothing keeps the defaults.
+public protocol HeldRecordingReading: Sendable {
+    /// The stored points of `source` in that time, oldest first.
+    func heldPoints(of source: PointSource, from first: Date, through last: Date) async throws -> [HeldRecordingPoint]
+    /// The UTC offset in minutes the phone or the Watch recorded near `date`; nil when neither recorded then.
+    func recordedOffsetMinutes(near date: Date) async throws -> Int?
+}
+
+extension HeldRecordingReading {
+    public func heldPoints(of source: PointSource, from first: Date, through last: Date) async throws -> [HeldRecordingPoint] {
+        []
+    }
+
+    public func recordedOffsetMinutes(near date: Date) async throws -> Int? { nil }
+}
+
+extension GRDBPointSink: HeldRecordingReading {}
+
+/// A sink that can be asked what it holds, so an import leaves out the part of a recording that overlaps another.
+public protocol RecordingSink: PointSink, HeldRecordingReading {
+    /// Gives the stored points of `source` at these times a break before them.
+    func startLines(of source: PointSource, at milliseconds: [Int64]) async throws
+}
+
+extension GRDBPointSink: RecordingSink {}
+
 /// The dry run an import preview needs from the store: what one commit would do now, writing nothing.
 /// `GRDBPointSink` is the implementation; tests may use a scripted conformer.
-public protocol ImportPreviewing: Sendable {
+public protocol ImportPreviewing: HeldRecordingReading {
     func preview(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, excluding seen: Set<StoredPointKey>
     ) async throws -> CommitPreview
@@ -76,6 +103,12 @@ public struct ImportPreview: Sendable, Hashable {
     public var lastDay: LocalDay?
     /// `stored` is what would be added; the rest is what zones, deletions and duplicates would drop.
     public var receipt: PointSinkReceipt
+    /// Points left out because another recording of the same trip is held already (`RecordingCut`).
+    public var overlapping = 0
+    /// Health routes that could not be read now; a later import tries them again.
+    public var unreadable = 0
+    /// Health routes with no time zone of their own and nothing recorded near them: they take this iPhone's.
+    public var assumedZone = 0
 
     public init(
         routes: Int = 0, points: Int = 0, skipped: Int = 0, firstDay: LocalDay? = nil, lastDay: LocalDay? = nil,
@@ -88,16 +121,64 @@ public struct ImportPreview: Sendable, Hashable {
         self.lastDay = lastDay
         self.receipt = receipt
     }
+
+    /// Says when routes are filed under a time zone nobody recorded; nil when every one has its own.
+    public var zoneNote: String? {
+        guard assumedZone > 0 else { return nil }
+        let which = assumedZone == 1 ? "1 route has no time zone of its own and is"
+            : "\(assumedZone.formatted()) routes have no time zone of their own and are"
+        return "\(which) filed under the time zone this iPhone is in now, so one made elsewhere can land on another hour or day."
+    }
 }
 
-/// Builds an `ImportPreview` route by route, carrying the keys earlier routes would store so a point
-/// repeated across routes counts as a duplicate, as it would in the real commits. `seen` starts with the
-/// keys of earlier files of the same preview, so several files share one duplicate set.
+/// What the earlier routes of a preview would store: a point repeated across routes counts as a duplicate, and one
+/// that overlaps an earlier route as an overlap, as they would in the real commits. Several files previewed
+/// together share one.
+public struct PreviewedPoints: Sendable {
+    private(set) var keys: Set<StoredPointKey> = []
+    /// The points themselves, one list per route, each oldest first.
+    private var routes: [[HeldRecordingPoint]] = []
+
+    public init() {}
+
+    mutating func add(_ cut: RecordingCut, stored: [StoredPointKey]) {
+        keys.formUnion(stored)
+        let new = Set(stored)
+        var route: [HeldRecordingPoint] = []
+        // A point the commit would leave out breaks the line, as it does in the store; one held already does not.
+        var gap = false
+        for point in cut.points.sorted(by: { $0.timestamp < $1.timestamp }) {
+            var held = HeldRecordingPoint(point)
+            guard new.contains(StoredPointKey(point)) else {
+                gap = gap || !cut.repeated.contains(held.milliseconds)
+                continue
+            }
+            guard held.milliseconds != route.last?.milliseconds else { continue }
+            held.breakBefore = held.breakBefore || gap
+            gap = false
+            route.append(held)
+        }
+        if !route.isEmpty { routes.append(route) }
+    }
+
+    /// The points from `first` to `last`, together with `stored`, oldest first.
+    func points(from first: Int64, through last: Int64, with stored: [HeldRecordingPoint]) -> [HeldRecordingPoint] {
+        let near = routes.filter { route in
+            guard let start = route.first, let end = route.last else { return false }
+            return start.milliseconds <= last && end.milliseconds >= first
+        }
+        guard !near.isEmpty else { return stored }
+        let earlier = near.joined().filter { $0.milliseconds >= first && $0.milliseconds <= last }
+        return (stored + earlier).sorted { $0.milliseconds < $1.milliseconds }
+    }
+}
+
+/// Builds an `ImportPreview` route by route. `seen` starts with what earlier files of the same preview would store.
 struct ImportPreviewTally {
     private(set) var preview = ImportPreview()
-    private(set) var seen: Set<StoredPointKey>
+    private(set) var seen: PreviewedPoints
 
-    init(seen: Set<StoredPointKey> = []) {
+    init(seen: PreviewedPoints = PreviewedPoints()) {
         self.seen = seen
     }
 
@@ -111,12 +192,21 @@ struct ImportPreviewTally {
             if preview.firstDay.map({ p.day < $0 }) ?? true { preview.firstDay = p.day }
             if preview.lastDay.map({ p.day > $0 }) ?? true { preview.lastDay = p.day }
         }
-        guard !points.isEmpty else { return }
-        let r = try await previewer.preview(points, origin: origin, endOfStream: true, excluding: seen)
+        guard let span = RecordingCut.span(of: points) else { return }
+        let stored = try await previewer.heldPoints(of: origin.source, from: span.lowerBound, through: span.upperBound)
+        let cut = RecordingCut(points, beside: seen.points(
+            from: span.lowerBound.epochMilliseconds, through: span.upperBound.epochMilliseconds, with: stored))
+        preview.overlapping += cut.overlapping
+        guard !cut.points.isEmpty else { return }
+        let r = try await previewer.preview(cut.points, origin: origin, endOfStream: true, excluding: seen.keys)
         preview.receipt.stored += r.receipt.stored
         preview.receipt.droppedInZone += r.receipt.droppedInZone
         preview.receipt.droppedByTombstone += r.receipt.droppedByTombstone
         preview.receipt.duplicates += r.receipt.duplicates
-        seen.formUnion(r.keys)
+        seen.add(cut, stored: r.keys)
     }
+
+    mutating func addUnreadable() { preview.unreadable += 1 }
+
+    mutating func addAssumedZone() { preview.assumedZone += 1 }
 }

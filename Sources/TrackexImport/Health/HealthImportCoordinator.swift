@@ -2,60 +2,6 @@ import Foundation
 import Synchronization
 import TrackexCore
 
-public enum HealthImportTrigger: String, Sendable {
-    case launch
-    case backgroundDelivery = "health-background-delivery"
-    case protectedDataAvailable = "protected-data-available"
-    case manual
-    /// A hub was paired: a catch-up the unpaired gate deferred runs now (review round 3).
-    case paired = "hub-paired"
-}
-
-public enum HealthImportOutcome: Sendable, Hashable {
-    /// The run ended or was cancelled (`cancelled` set); the report has what it imported.
-    case imported(HealthImportReport)
-    /// The Health store was inaccessible; the anchor is unchanged and a retry is armed. The report has
-    /// what was imported before that.
-    case deferred(HealthImportReport)
-    /// The run stopped on an error; the report has what was imported before it.
-    case failed(String, HealthImportReport)
-}
-
-/// What the coordinator tells the screen about run `run`: it has started, how far it has got, and
-/// how it ended (imported, cancelled, deferred or failed). Runs are numbered from 1 in the order they
-/// start, whatever started them.
-public struct HealthImportUpdate: Sendable, Hashable {
-    public enum Event: Sendable, Hashable {
-        case started
-        case progress(HealthImportProgress)
-        case finished(HealthImportOutcome)
-    }
-
-    public var run: Int
-    public var event: Event
-
-    public init(run: Int, _ event: Event) {
-        self.run = run
-        self.event = event
-    }
-
-    public var progress: HealthImportProgress? { if case let .progress(p) = event { p } else { nil } }
-    public var outcome: HealthImportOutcome? { if case let .finished(o) = event { o } else { nil } }
-    public var finished: Bool { outcome != nil }
-}
-
-public typealias HealthProgressTracker = ImportRunTracker<HealthImportProgress>
-
-extension ImportRunTracker where Progress == HealthImportProgress {
-    public mutating func apply(_ update: HealthImportUpdate) {
-        switch update.event {
-        case .started: start(update.run)
-        case let .progress(step): progress(update.run, step)
-        case .finished: finish(update.run)
-        }
-    }
-}
-
 /// Runs the Health route import at launch, on every background delivery and when protected data
 /// becomes available again. Runs never overlap; triggers that arrive during a run cause one more.
 public actor HealthImportCoordinator {
@@ -92,8 +38,10 @@ public actor HealthImportCoordinator {
     /// is a plain run, so they share one fresh query that starts once the runs before it have ended,
     /// cancelled or not; behind a confirmed preview's run it queues a run of its own.
     private var queued: [Slot] = []
-    /// True while enablement is in flight or after it has succeeded.
+    /// True while enablement is in flight or after it has succeeded, until Health reports that the delivery ended.
     private var registered = false
+    /// Whether Health is asked to report new routes in the background; nil while that is being set up.
+    public var deliversInBackground: Bool? { registration == nil ? registered : nil }
     private var registration: Task<Void, any Error>?
     private var stopped = false
     private var slots = 0
@@ -105,9 +53,9 @@ public actor HealthImportCoordinator {
     private var runCount = 0
     /// Test seam: told of every trigger as `run` receives it, before it queues or starts anything.
     private var triggerObserver: (@Sendable (HealthImportTrigger) -> Void)?
-    /// The zone gate (DEC-055): while it is shut every run defers without reading Health, so the anchor does
-    /// not move and nothing is lost. Nil runs ungated.
-    private let zonesSettled: (@Sendable () async -> Bool)?
+    /// What holds an import back now (the zones, the hub, sample data): while there is something every run defers
+    /// without reading Health, so the anchor does not move and nothing is lost. Nil runs ungated.
+    private let heldBack: (@Sendable () async -> HealthImportHold?)?
     /// Told of every Health background delivery as it arrives, before anything else runs: such a delivery
     /// can be the only wake a running app gets, so the shell runs its Location check on it (R1-ALERTS). The
     /// delivery reports completion only once the check has returned or `wakeLimit` has passed, so iOS does
@@ -118,10 +66,10 @@ public actor HealthImportCoordinator {
     public init(
         source: any HealthRouteSource, importer: HealthRouteImporter, diagnostics: (any DiagnosticsLog)? = nil,
         center: NotificationCenter = .default, protectedDataName: Notification.Name = HealthImportCoordinator.protectedDataName,
-        zonesSettled: (@Sendable () async -> Bool)? = nil, wake: (@Sendable () async -> Void)? = nil,
+        heldBack: (@Sendable () async -> HealthImportHold?)? = nil, wake: (@Sendable () async -> Void)? = nil,
         wakeLimit: Duration = .seconds(5)
     ) {
-        self.zonesSettled = zonesSettled
+        self.heldBack = heldBack
         self.wake = wake
         self.wakeLimit = wakeLimit
         self.source = source
@@ -175,6 +123,9 @@ public actor HealthImportCoordinator {
             }
         }
         let source = source
+        source.setDeliveryErrorHandler { [weak self] error, ended in
+            Task { await self?.deliveryFailed(error, ended: ended) }
+        }
         let registration = Task { [weak self] in
             try await source.startBackgroundDelivery { [weak self] finished in
                 Task {
@@ -194,6 +145,11 @@ public actor HealthImportCoordinator {
             log(.wake, .launch, ["error": .string(String(describing: error)), "stage": .string("register")])
         }
         self.registration = nil
+    }
+
+    private func deliveryFailed(_ error: HealthImportError, ended: Bool) {
+        if ended { registered = false }
+        log(.wake, .backgroundDelivery, ["error": .string(String(describing: error)), "stage": .string("observe")])
     }
 
     /// Imports exactly the routes of a confirmed preview (`HealthRouteImporter.importRoutes(of:)`) as a
@@ -268,16 +224,16 @@ public actor HealthImportCoordinator {
     private func execute(
         _ id: Int, _ trigger: HealthImportTrigger, plan: HealthImportPlan?, onStart: (@Sendable () -> Void)?
     ) async -> HealthImportOutcome {
-        // The zone gate is read before `onStart`, so a deferred run consumes no preview and confirms nothing; a
+        // The hold is read before `onStart`, so a deferred run consumes no preview and confirms nothing; a
         // preview whose zones or deletions changed since confirms nothing either (the run then imports nothing).
-        let zonesOpen = await zonesSettled?() ?? true
-        let rulesUnchanged = if zonesOpen { await plan?.rulesUnchanged() ?? true } else { false }
+        let hold = await heldBack?()
+        let rulesUnchanged = if hold == nil { await plan?.rulesUnchanged() ?? true } else { false }
         if stopped {
             if current?.id == id { current = nil }
             return .imported(Self.notStarted)
         }
         if rulesUnchanged { onStart?() }
-        let outcome = await runOnce(trigger, plan: plan, zonesOpen: zonesOpen)
+        let outcome = await runOnce(trigger, plan: plan, hold: hold)
         if current?.id == id {
             current = nil
             currentRun = nil
@@ -292,24 +248,26 @@ public actor HealthImportCoordinator {
         return report
     }
 
-    private func runOnce(_ trigger: HealthImportTrigger, plan: HealthImportPlan?, zonesOpen: Bool) async -> HealthImportOutcome {
+    private func runOnce(_ trigger: HealthImportTrigger, plan: HealthImportPlan?, hold: HealthImportHold?) async -> HealthImportOutcome {
         runCount += 1
         let number = runCount
         currentRun = number
         updates?(HealthImportUpdate(run: number, .started))
-        let outcome = await importOnce(trigger, plan: plan, run: number, zonesOpen: zonesOpen)
+        let outcome = await importOnce(trigger, plan: plan, run: number, hold: hold)
         updates?(HealthImportUpdate(run: number, .finished(outcome)))
         return outcome
     }
 
     private func importOnce(
-        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int, zonesOpen: Bool
+        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int, hold: HealthImportHold?
     ) async -> HealthImportOutcome {
         let updates = updates
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
-        if !zonesOpen {
-            log(.wake, trigger, ["result": .string("deferred"), "error": .string("zones not restored")])
-            return .deferred(HealthImportReport())
+        if let hold {
+            log(.wake, trigger, ["result": .string("deferred"), "error": .string(hold.logText)])
+            var report = HealthImportReport()
+            report.hold = hold
+            return .deferred(report)
         }
         let clock = ContinuousClock()
         let started = clock.now

@@ -31,12 +31,12 @@ import TrackexStore
 
     @Test func aResultIsOneHeadlineWithItsCountsBehindIt() {
         let result = ImportResultSummary(
-            title: "walk.gpx", readUnit: "points", read: 130, kept: 100, droppedInZone: 10, droppedByTombstone: 5,
-            duplicates: 12, skipped: 3)
-        #expect(result.headline == "100 points added, 30 left out")
+            title: "walk.gpx", readUnit: "points", read: 147, kept: 100, droppedInZone: 10, droppedByTombstone: 5,
+            duplicates: 12, overlapping: 20, skipped: 3)
+        #expect(result.headline == "100 points added, 50 left out")
         #expect(result.counts.map(\.title) == [
             "Read (points)", "Kept", "Dropped in zones", "Dropped by deletions", "Duplicates",
-            "Skipped (unusable or inaccurate)"
+            "Overlaps a route you already have", "Skipped (unusable or inaccurate)"
         ])
         let partial = ImportResultSummary(
             title: "b.gpx", readUnit: "points", read: 1, kept: 1, droppedInZone: 0, droppedByTombstone: 0, duplicates: 0,
@@ -76,9 +76,15 @@ import TrackexStore
             == ImportRefreshPolicy.idleSeconds)
     }
 
-    @Test func thePhoneMaySleepOnceNothingIsRunningOrChecked() {
-        #expect(!ImportWakePolicy.keepsAwake(healthImporting: false, filesImporting: false, healthChecking: false, filesChecking: false))
-        #expect(ImportWakePolicy.keepsAwake(healthImporting: false, filesImporting: true, healthChecking: false, filesChecking: false))
-        #expect(ImportWakePolicy.keepsAwake(healthImporting: false, filesImporting: false, healthChecking: true, filesChecking: false))
+    @Test func thePhoneMaySleepOnceNothingIsRunningCheckedOrUndone() {
+        func awake(filesImporting: Bool = false, healthChecking: Bool = false, undoing: Bool = false) -> Bool {
+            ImportWakePolicy.keepsAwake(
+                healthImporting: false, filesImporting: filesImporting, healthChecking: healthChecking, filesChecking: false,
+                undoing: undoing)
+        }
+        #expect(!awake())
+        #expect(awake(filesImporting: true))
+        #expect(awake(healthChecking: true))
+        #expect(awake(undoing: true))
     }
 }

@@ -12,7 +12,7 @@ struct ImportRunsSection: View {
 
     var body: some View {
         Section {
-            ForEach(model.runs) { run in
+            ForEach(model.listedRuns) { run in
                 // Each row asks for its own run, so exactly one dialog presents.
                 runRow(run)
                     .confirmationDialog(
@@ -26,6 +26,11 @@ struct ImportRunsSection: View {
                     } message: { run in
                         Text(ImportUndoText.confirmationMessage(run))
                     }
+            }
+            if model.hasOlderRuns {
+                Button("Show All") { Task { await model.showAllRuns() } }
+                    .accessibilityHint("Lists the older imports too.")
+                    .accessibilityIdentifier("import.showAllRuns")
             }
         } header: {
             Text("Recent imports")
@@ -55,6 +60,9 @@ struct ImportRunsSection: View {
             if let state = ImportUndoText.state(for: run, inFlight: model.undoGuard.isUndoing(run.id)) {
                 MagraStatus(state.word, tone: tone(state.tone))
                 Text(state.text).font(MagraType.caption).foregroundStyle(MagraColor.text2)
+            }
+            if let text = ImportUndoText.incompleteText(for: run, importing: model.fileRunning || model.healthRunning) {
+                Text(text).font(MagraType.caption).foregroundStyle(MagraColor.warning)
             }
             if let note = model.undoGuard.note(for: run.id) {
                 Text(note).font(MagraType.caption).foregroundStyle(MagraColor.text2)

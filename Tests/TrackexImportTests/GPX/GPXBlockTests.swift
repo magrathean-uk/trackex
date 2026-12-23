@@ -61,6 +61,10 @@ import TrackexStore
         let runs = try await store.importRuns()
         #expect(runs.map(\.pointCount) == [Self.count - Self.block, Self.block])
         #expect(runs.allSatisfy { $0.completion != .unfinished })
+        // The second import carries on the line the first one left, without a break where it was cut off.
+        #expect(again.overlappingPoints == 0)
+        let points = try await store.pendingPoints()
+        #expect(RouteSegments.split(points).count == 1)
     }
 
     @Test func aFailureInsideATrackReportsThePointsOfItsBlocks() async throws {

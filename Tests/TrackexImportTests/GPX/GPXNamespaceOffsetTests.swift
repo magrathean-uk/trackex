@@ -54,6 +54,27 @@ import TrackexCore
             == GPXImporter.parse(original, utcOffsetMinutes: { _ in 0 }))
     }
 
+    /// Only a prefix bound to a GPX namespace, wherever it is declared, costs the file a second pass.
+    @Test func onlyAFileWithAGPXPrefixIsRewritten() throws {
+        let gpx11 = "http://www.topografix.com/GPX/1/1"
+        let text = try #require(String(bytes: gpxFixture("two-segments-1.1.gpx"), encoding: .utf8))
+        func declaring(_ declaration: String, on element: String = "gpx") -> Data {
+            Data(text.replacingOccurrences(of: "<\(element)>", with: "<\(element) >")
+                .replacingOccurrences(of: "<\(element) ", with: "<\(element) \(declaration) ").utf8)
+        }
+        let schema = "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:schemaLocation=\"\(gpx11) \(gpx11)/gpx.xsd\""
+        #expect(!GPXNamespace.mayPrefixGPX(declaring(schema)))
+        let export = try #require(GPXExporter.data(for: nearMidnight()[0].day, points: nearMidnight(), clipCircles: []))
+        #expect(String(bytes: export, encoding: .utf8)?.contains("xmlns:trackex=") == true)
+        #expect(!GPXNamespace.mayPrefixGPX(export))
+
+        #expect(GPXNamespace.mayPrefixGPX(declaring("xmlns:g=\"\(gpx11)\"")))
+        #expect(GPXNamespace.mayPrefixGPX(declaring("xmlns:g = '\(gpx11)'", on: "trk")))
+        let written = gpx11.replacingOccurrences(of: "http", with: "&#104;ttp")
+        #expect(GPXNamespace.mayPrefixGPX(declaring("xmlns:g=\"\(written)\"")))
+        #expect(GPXNamespace.mayPrefixGPX(Data([0xFE, 0xFF, 0x00, 0x3C])))
+    }
+
     /// The rewrite may repeat a namespace name on every element, so a small file could grow without bound.
     @Test func aRewriteThatGrowsPastItsLimitIsRefused() throws {
         let file = try prefixed("two-segments-1.1.gpx", namespace: "http://www.topografix.com/GPX/1/1")

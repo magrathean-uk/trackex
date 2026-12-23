@@ -14,7 +14,7 @@ import TrackexStore
         let importer = HealthRouteImporter(
             source: health, state: store, sink: store.pointSink, utcOffsetMinutes: { _ in 0 }, requestUpload: {})
         let coordinator = HealthImportCoordinator(
-            source: health, importer: importer, center: NotificationCenter(), zonesSettled: { paired() })
+            source: health, importer: importer, center: NotificationCenter(), heldBack: { paired() ? nil : .hub(.notPaired) })
         return (store, coordinator)
     }
 

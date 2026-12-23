@@ -9,26 +9,26 @@ extension GPXImporter {
     /// keeps the parsed tracks, so `importPlan` commits exactly what was previewed without reading the file
     /// again. A cancelled task stops between tracks with `CancellationError`.
     public func prepare(at url: URL, fileID: String, previewer: any ImportPreviewing) async throws -> GPXImportPlan {
-        var seen: Set<StoredPointKey> = []
+        var seen = PreviewedPoints()
         return try await prepare(at: url, fileID: fileID, previewer: previewer, seen: &seen)
     }
 
-    /// `prepare` for one of several files previewed together: `seen` holds the keys the earlier files would
-    /// store (they count as duplicates here, as they would when the files are committed in order) and gets
-    /// this file's keys added.
+    /// `prepare` for one of several files previewed together: `seen` holds the points the earlier files would
+    /// store (they count as duplicates or overlaps here, as they would when the files are committed in order) and gets
+    /// this file's points added.
     public func prepare(
-        at url: URL, fileID: String, previewer: any ImportPreviewing, seen: inout Set<StoredPointKey>
+        at url: URL, fileID: String, previewer: any ImportPreviewing, seen: inout PreviewedPoints
     ) async throws -> GPXImportPlan {
         try await prepare(Self.read(url), fileID: fileID, previewer: previewer, seen: &seen)
     }
 
     public func prepare(_ data: Data, fileID: String, previewer: any ImportPreviewing) async throws -> GPXImportPlan {
-        var seen: Set<StoredPointKey> = []
+        var seen = PreviewedPoints()
         return try await prepare(data, fileID: fileID, previewer: previewer, seen: &seen)
     }
 
     public func prepare(
-        _ data: Data, fileID: String, previewer: any ImportPreviewing, seen: inout Set<StoredPointKey>
+        _ data: Data, fileID: String, previewer: any ImportPreviewing, seen: inout PreviewedPoints
     ) async throws -> GPXImportPlan {
         let parsed = try Self.parseCounting(data, utcOffsetMinutes: utcOffsetMinutes)
         return try await Self.plan(fileID: fileID, parsed: parsed, previewer: previewer, seen: &seen)
@@ -37,7 +37,7 @@ extension GPXImporter {
     /// The plans previewed again in order, sharing one duplicate set, under the zones and deletions in force
     /// now: what `importPlan` asks for when they changed since the preview. Nothing is read from the files.
     public func refreshed(_ plans: [GPXImportPlan], previewer: any ImportPreviewing) async throws -> [GPXImportPlan] {
-        var seen: Set<StoredPointKey> = []
+        var seen = PreviewedPoints()
         var result: [GPXImportPlan] = []
         for plan in plans {
             result.append(try await Self.plan(fileID: plan.fileID, parsed: plan.parsed, previewer: previewer, seen: &seen))
@@ -47,7 +47,7 @@ extension GPXImporter {
 
     /// The revision goes first: a zone or deletion changed during the dry run makes the plan stale.
     private static func plan(
-        fileID: String, parsed: Parsed, previewer: any ImportPreviewing, seen: inout Set<StoredPointKey>
+        fileID: String, parsed: Parsed, previewer: any ImportPreviewing, seen: inout PreviewedPoints
     ) async throws -> GPXImportPlan {
         let revision = try await previewer.rulesRevision()
         var tally = ImportPreviewTally(seen: seen)

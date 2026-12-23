@@ -71,14 +71,18 @@ public struct GPXImportSummary: Sendable, Hashable {
     public var tracksImported: Int
     /// Points committed of `parsedPoints`, the blocks of a track not finished included (`receipt` counts those).
     public var pointsDone: Int
+    /// Points left out because another recording of the same time is held already (`RecordingCut`).
+    public var overlappingPoints: Int
     public var cancelled: Bool
     /// The zones or deletions changed since the preview, so the import stopped before the next block.
     public var rulesChanged: Bool
 
     public init(
         tracks: Int, segments: Int, parsedPoints: Int, receipt: PointSinkReceipt, skippedPoints: Int = 0,
-        tracksImported: Int? = nil, pointsDone: Int? = nil, cancelled: Bool = false, rulesChanged: Bool = false
+        tracksImported: Int? = nil, pointsDone: Int? = nil, overlappingPoints: Int = 0, cancelled: Bool = false,
+        rulesChanged: Bool = false
     ) {
+        self.overlappingPoints = overlappingPoints
         self.pointsDone = pointsDone ?? parsedPoints
         self.tracksImported = tracksImported ?? tracks
         self.cancelled = cancelled

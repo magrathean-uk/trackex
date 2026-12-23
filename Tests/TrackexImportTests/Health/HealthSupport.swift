@@ -9,10 +9,13 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
     private let failFirstRegistration: Bool
     private var saved: [(id: UUID, points: [HealthRoutePoint])] = []
     private var locked = false
+    private var unreadable: Set<UUID> = []
+    private var zones: [UUID: TimeZone] = [:]
     private(set) var pointReads: [UUID] = []
     /// How many anchored queries were made.
     private(set) var routeQueries = 0
     private(set) var deliveryHandler: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
+    private(set) var deliveryErrorHandler: (@Sendable (HealthImportError, Bool) -> Void)?
     private(set) var registrations = 0
     /// When set, registration opens `entered` and waits for `release` (first-time setup still running).
     var registrationHold: (entered: Latch, release: Latch)?
@@ -23,6 +26,10 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
 
     func save(_ id: UUID, _ points: [HealthRoutePoint]) { lock.withLock { saved.append((id, points)) } }
     func setLocked(_ value: Bool) { lock.withLock { locked = value } }
+    /// Every read of these routes fails, as for one damaged route in Health.
+    func setUnreadable(_ ids: Set<UUID>) { lock.withLock { unreadable = ids } }
+    func setTimeZone(_ zone: TimeZone, of id: UUID) { lock.withLock { zones[id] = zone } }
+    func timeZone(ofRoute id: UUID) async throws -> TimeZone? { lock.withLock { zones[id] } }
 
     func routes(since anchor: Data?) async throws -> HealthRouteBatch {
         try lock.withLock {
@@ -38,8 +45,16 @@ final class FakeHealth: HealthRouteSource, @unchecked Sendable {
         try lock.withLock {
             if locked { throw HealthImportError.storeInaccessible }
             pointReads.append(id)
-            return saved.first { $0.id == id }?.points ?? []
+            // As the real source: only a route its query returned can be read.
+            guard !unreadable.contains(id), let route = saved.first(where: { $0.id == id }) else {
+                throw HealthImportError.readFailed("route \(id)")
+            }
+            return route.points
         }
+    }
+
+    func setDeliveryErrorHandler(_ handler: @escaping @Sendable (_ error: HealthImportError, _ ended: Bool) -> Void) {
+        lock.withLock { deliveryErrorHandler = handler }
     }
 
     func startBackgroundDelivery(

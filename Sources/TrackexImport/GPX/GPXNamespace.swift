@@ -1,7 +1,7 @@
 import Foundation
 
 /// CoreGPX matches literal element names, so a file whose GPX elements carry a namespace prefix
-/// (`<g:gpx xmlns:g="http://www.topografix.com/GPX/1/1">`) would read as having no tracks. Such a file is
+/// (`<g:gpx xmlns:g="http://www.topografix.com/GPX/1/1">`) would read as having no tracks. Such a file, and no other, is
 /// rewritten once, namespace-aware, with every GPX element under the default namespace and every other
 /// element, attribute and prefix declaration kept as it was, so CoreGPX and the raw pass read it like the
 /// equivalent unprefixed file.
@@ -17,9 +17,7 @@ enum GPXNamespace {
     /// is not well-formed. Throws `namespacesTooLarge` as soon as a rewrite that is needed passes `limit` bytes,
     /// or on a namespace name over `maximumURIBytes`.
     static func unprefixed(_ data: Data, limit: Int = maximumBytes) throws -> Data? {
-        // Do not build a second XML document for files without namespace prefixes.
-        // A zero byte may indicate UTF-16 or UTF-32, which need the XML parser.
-        guard data.prefix(4).contains(0) || data.range(of: Data("xmlns:".utf8)) != nil else { return nil }
+        guard mayPrefixGPX(data) else { return nil }
         let writer = Writer(limit: limit)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
@@ -29,6 +27,29 @@ enum GPXNamespace {
         guard !writer.tooLarge else { throw GPXImportError.namespacesTooLarge }
         guard parsed, writer.rewrites else { return nil }
         return Data(writer.out.utf8)
+    }
+
+    /// Whether a prefix may be bound to a GPX namespace, from the bytes alone. Most files declare prefixes for other
+    /// namespaces only (`xsi`, a vendor's, Trackex's own): none of their elements needs rewriting, so no second
+    /// document is built for them. Every declaration is looked at, not only the root's. When in doubt the answer is
+    /// yes: a name written with a character reference, one over `maximumURIBytes`, which the rewrite refuses, and a
+    /// zero byte at the start, which may mean UTF-16 or UTF-32.
+    static func mayPrefixGPX(_ data: Data) -> Bool {
+        guard !data.prefix(4).contains(0) else { return true }
+        let declaration = Data("xmlns:".utf8)
+        let quotes: Set<UInt8> = [UInt8(ascii: "\""), UInt8(ascii: "'")]
+        // Room for the prefix and the spaces around the equals sign.
+        let longestPrefix = 1_000
+        var from = data.startIndex
+        while let found = data.range(of: declaration, in: from..<data.endIndex) {
+            from = found.upperBound
+            guard let open = data[from...].prefix(longestPrefix).firstIndex(where: quotes.contains) else { return true }
+            let value = data[(open + 1)...].prefix(maximumURIBytes + 1)
+            guard let close = value.firstIndex(of: data[open]) else { return true }
+            let name = String(bytes: data[(open + 1)..<close], encoding: .utf8) ?? "&"
+            if name.contains("&") || uris.contains(name) { return true }
+        }
+        return false
     }
 
     private final class Writer: NSObject, XMLParserDelegate {

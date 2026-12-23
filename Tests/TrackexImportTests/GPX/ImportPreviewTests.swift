@@ -73,8 +73,8 @@ let march1 = 1_772_366_400.0
         let importer = makeImporter(health, store)
         _ = try await importer.run()
         let anchor = try await store.healthAnchor()
-        // A second route repeats two of the first route's timestamps (duplicates) and adds one unusable fix.
-        var second = healthRoute(count: 5, start: healthStart.addingTimeInterval(40))
+        // A second route repeats the last two points of the first (duplicates) and adds one unusable fix.
+        var second = healthRoute(count: 5, lon: 40.0004, start: healthStart.addingTimeInterval(40))
         second.append(HealthRoutePoint(timestamp: healthStart.addingTimeInterval(500), latitude: 95, longitude: 0))
         let secondID = UUID()
         health.save(secondID, second)
@@ -83,7 +83,7 @@ let march1 = 1_772_366_400.0
         #expect(preview.routes == 1)
         #expect(preview.points == 5)
         #expect(preview.skipped == 1)
-        #expect(preview.receipt.duplicates == 2)
+        #expect(preview.receipt.duplicates == 2 && preview.overlapping == 0)
         #expect(try await store.healthAnchor() == anchor)
         #expect(try await !store.isRouteImported(secondID))
         #expect(try await store.pendingPoints().count == 6)

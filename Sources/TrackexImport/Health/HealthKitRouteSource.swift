@@ -1,25 +1,24 @@
 #if os(iOS)
-import CoreLocation
 import Foundation
 import HealthKit
 
 /// HealthKit behind `HealthRouteSource`: an anchored query over `HKSeriesType.workoutRoute()`, each
-/// route read with `HKWorkoutRouteQuery`, and an observer query with immediate background delivery.
+/// route read with `HKWorkoutRouteQuery`, and an observer query with immediate background delivery. What needs no
+/// HealthKit is in `HealthQueryParts.swift`, where the tests reach it.
 public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable {
     private let store: HKHealthStore
     private let routeType = HKSeriesType.workoutRoute()
     private let lock = NSLock()
     private var routes: [UUID: HKWorkoutRoute] = [:]
     private var observerQuery: HKObserverQuery?
+    private var deliveryFailed: (@Sendable (HealthImportError, Bool) -> Void)?
 
     public init(store: HKHealthStore = HKHealthStore()) {
         self.store = store
     }
 
     public func routes(since anchor: Data?) async throws -> HealthRouteBatch {
-        let hkAnchor = try anchor.flatMap {
-            try NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0)
-        }
+        let hkAnchor = try HealthAnchorCoding.anchor(HKQueryAnchor.self, from: anchor)
         // A cancel stops the query and the read ends at once; a late answer is ignored.
         let once = ResumeOnce<HealthRouteBatch>()
         let query = HKAnchoredObjectQuery(
@@ -29,11 +28,11 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
             if let error { return once.resume(.failure(Self.map(error))) }
             let found = (added ?? []).compactMap { $0 as? HKWorkoutRoute }
             do {
-                let data = try NSKeyedArchiver.archivedData(withRootObject: newAnchor as Any, requiringSecureCoding: true)
+                let data = try HealthAnchorCoding.data(newAnchor)
                 lock.withLock { for route in found { routes[route.uuid] = route } }
                 once.resume(.success(HealthRouteBatch(routeIDs: found.map(\.uuid), newAnchor: data)))
             } catch {
-                once.resume(.failure(HealthImportError.readFailed(String(describing: error))))
+                once.resume(.failure(Self.map(error)))
             }
         }
         return try await run(query, once)
@@ -53,10 +52,37 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         return try await run(query, once)
     }
 
+    /// The time zone of the workout the route belongs to. A route does not name its workout, so it is the one the same
+    /// app saved over the same time. Only a locked store is an error: without the zone the import has other ways.
+    public func timeZone(ofRoute id: UUID) async throws -> TimeZone? {
+        guard let route = lock.withLock({ routes[id] }) else { return nil }
+        if let own = Self.timeZone(in: route.metadata) { return own }
+        let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+            HKQuery.predicateForSamples(withStart: route.startDate, end: route.endDate),
+            HKQuery.predicateForObjects(from: route.sourceRevision.source)
+        ])
+        let once = ResumeOnce<TimeZone?>()
+        let query = HKSampleQuery(
+            sampleType: HKObjectType.workoutType(), predicate: predicate, limit: HKObjectQueryNoLimit, sortDescriptors: nil
+        ) { _, samples, error in
+            if let error {
+                let mapped = Self.map(error)
+                return once.resume(mapped == .storeInaccessible ? .failure(mapped) : .success(nil))
+            }
+            once.resume(.success((samples ?? []).lazy.compactMap { Self.timeZone(in: $0.metadata) }.first))
+        }
+        return try await run(query, once)
+    }
+
+    private static func timeZone(in metadata: [String: Any]?) -> TimeZone? {
+        (metadata?[HKMetadataKeyTimeZone] as? String).flatMap(TimeZone.init(identifier:))
+    }
+
     /// Executes `query` and returns what its handler passes to `once`. A cancel stops the query and
     /// ends the read at once; a cancel that comes first means the query is never executed.
     private func run<T: Sendable>(_ query: HKQuery, _ once: ResumeOnce<T>) async throws -> T {
-        let gate = QueryGate(store: store, query: query)
+        let store = store
+        let gate = QueryGate(start: { store.execute(query) }, stop: { store.stop(query) })
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 once.attach(continuation)
@@ -68,11 +94,30 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         }
     }
 
+    public func setDeliveryErrorHandler(_ handler: @escaping @Sendable (_ error: HealthImportError, _ ended: Bool) -> Void) {
+        lock.withLock { deliveryFailed = handler }
+    }
+
+    /// A locked store is a passing state; any other error ends the observer query, so the next registration makes
+    /// a new one.
+    private func deliveryStopped(_ error: any Error) {
+        let mapped = Self.map(error)
+        let ended = mapped != .storeInaccessible
+        let handler = lock.withLock { () -> (@Sendable (HealthImportError, Bool) -> Void)? in
+            if ended { observerQuery = nil }
+            return deliveryFailed
+        }
+        handler?(mapped, ended)
+    }
+
     public func startBackgroundDelivery(
         onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
     ) async throws {
-        let query = HKObserverQuery(sampleType: routeType, predicate: nil) { _, completion, error in
-            guard error == nil else { return completion() }
+        let query = HKObserverQuery(sampleType: routeType, predicate: nil) { [weak self] _, completion, error in
+            if let error {
+                self?.deliveryStopped(error)
+                return completion()
+            }
             nonisolated(unsafe) let finish = completion
             onChange { finish() }
         }
@@ -95,56 +140,8 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         try await store.disableBackgroundDelivery(for: routeType)
     }
 
-    private static func map(_ error: Error) -> HealthImportError {
-        if let hk = error as? HKError, hk.code == .errorDatabaseInaccessible { return .storeInaccessible }
-        return .readFailed(String(describing: error))
-    }
-}
-
-/// Executes a query unless it was cancelled first, and stops it on cancel; the two never interleave.
-private final class QueryGate: @unchecked Sendable {
-    private let store: HKHealthStore
-    private let query: HKQuery
-    private let lock = NSLock()
-    private var cancelled = false
-    private var executed = false
-
-    init(store: HKHealthStore, query: HKQuery) {
-        self.store = store
-        self.query = query
-    }
-
-    func execute() {
-        lock.withLock {
-            guard !cancelled else { return }
-            executed = true
-            store.execute(query)
-        }
-    }
-
-    func cancel() {
-        lock.withLock {
-            cancelled = true
-            if executed { store.stop(query) }
-        }
-    }
-}
-
-private final class LocationCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var points: [HealthRoutePoint] = []
-
-    /// Returns every point once `done` is true, nil before.
-    func add(_ locations: [CLLocation], done: Bool) -> [HealthRoutePoint]? {
-        lock.withLock {
-            points += locations.map {
-                HealthRoutePoint(
-                    timestamp: $0.timestamp, latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude,
-                    altitude: $0.verticalAccuracy >= 0 ? $0.altitude : nil, horizontalAccuracy: $0.horizontalAccuracy,
-                    speed: $0.speed, course: $0.course)
-            }
-            return done ? points : nil
-        }
+    private static func map(_ error: any Error) -> HealthImportError {
+        .reading(error, lockedDomain: HKError.errorDomain, lockedCode: HKError.Code.errorDatabaseInaccessible.rawValue)
     }
 }
 #endif

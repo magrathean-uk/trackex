@@ -44,7 +44,7 @@ import TrackexStore
     @Test func overlappingFilesAfterAFailureAreNotCommitted() async throws {
         let store = try PhoneStore.inMemory()
         let importer = GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 0 })
-        var seen: Set<StoredPointKey> = []
+        var seen = PreviewedPoints()
         let first = try await importer.prepare(
             syntheticGPX([(march1, 12)]), fileID: "a.gpx", previewer: store.pointSink, seen: &seen)
         let second = try await importer.prepare(
@@ -72,7 +72,7 @@ import TrackexStore
                    altitude: nil, horizontalAccuracy: 5, speed: 1, course: 0, source: .phone, event: nil)],
             origin: .phone, endOfStream: true)
         var plans: [GPXImportPlan] = []
-        var seen: Set<StoredPointKey> = []
+        var seen = PreviewedPoints()
         for (name, start) in [("a.gpx", march1), ("b.gpx", march1 + 3_600)] {
             let importer = GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 0 })
             plans.append(try await importer.prepare(
