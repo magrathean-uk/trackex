@@ -104,6 +104,7 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 - **A stolen bearer token.** The hub cannot tell which device presents a token. Whoever holds one and can reach the hub over your private network can read the whole history, upload points, delete days or areas, and rotate or revoke that token. It cannot pair other devices, read other tokens, or reach the hub from the internet. Revoke it and pair again.
 - **An unlocked phone.** It shows the map and days and can delete history through the app. Trackex has no app lock of its own; it relies on the iPhone passcode.
 - **A locked phone.** The local database is protected by iOS data protection (available after the first unlock since the phone started) and the token is in the Keychain. Revoke the phone on the hub; points already on it stay there.
+- **A lost Watch.** It holds the centre and radius of each of your zones (often home and work), the points it has not handed over yet and a recent position of its own, saved even while it is only Armed. watchOS keeps the files encrypted only until the first unlock after a restart. It has no hub token, so it cannot read your history or reach the hub. Reset Trackex on the iPhone erases it only when it next connects, so erase a lost Watch with Apple's Find My.
 
 ## What is not protected
 

@@ -2,7 +2,7 @@
 
 This page says what each hub release provides for checking what you downloaded, and how to check it. It also says plainly what a release does not provide.
 
-The iPhone and Watch apps are coming to the App Store. Apple signs and checks apps it distributes; there is nothing for you to verify.
+The iPhone and Watch apps are on the App Store. Apple signs and checks apps it distributes; there is nothing for you to verify.
 
 ## What a hub release contains
 

@@ -97,8 +97,8 @@ run_case() { # binary label, fixture schema, mode, path
     "$bin" --config "$cfg" migrate >"$dir/out.txt" 2>"$dir/err.txt"; exit_code=$?
   else
     "$bin" --config "$cfg" serve >"$dir/out.txt" 2>"$dir/err.txt" & pid=$!
-    # `status` reports the listener as soon as `serve` holds the address, which can be before it has
-    # migrated. The hub's own "listening on" line comes after the migrations.
+    # `serve` holds the address before it has migrated: from 1.2.0 `status` then says "state":"migrating" with
+    # running false, older hubs already say running true. The "listening on" line comes after the migrations.
     local i; for i in $(seq 1 120); do grep -q 'listening on' "$dir/err.txt" && break; sleep 0.5; done
     check "$label $fix/$mode/$path: hub reports listening" grep -q 'listening on' "$dir/err.txt"
     after=$("$bin" --config "$cfg" status | grep -o '"running":[a-z]*' | cut -d: -f2)

@@ -18,7 +18,7 @@
 # TRACKEX_SHOTS_START_LOAD (default 12, checked every 60 s for at most TRACKEX_SHOTS_GATE_TIMEOUT, default 3600 s,
 # exit 75 on timeout), then a fixed TRACKEX_SHOTS_WARMUP_MIN (default 300 s) and a settle wait until the load is
 # at most TRACKEX_SHOTS_SETTLE_LOAD (default 12) for at most 600 s. The trap shuts down and deletes the device
-# on EXIT, INT, TERM and HUP. Run it inside a host slot.
+# on EXIT, INT, TERM and HUP. Heavy: run no other build beside it.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

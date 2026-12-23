@@ -18,7 +18,7 @@ An iPhone with iOS 26.4 or later, and a computer at home that stays on: a Mac, a
 The pipx install is the shortest and works on Mac and Linux. The Mac app suits a Mac with no terminal. The Debian package suits an always-on Debian or Ubuntu machine or a Raspberry Pi. Docker suits a machine that already runs containers. See [getting-started.md](getting-started.md).
 
 **Do the app and the hub need the same version?**
-They share one version number. Keep them on the same release ([versioning](../releases/versioning.md)).
+No. The app and the hub have separate version numbers. Keep both up to date ([versioning](../releases/versioning.md)).
 
 ## Recording
 
@@ -60,13 +60,13 @@ Only private addresses: loopback, your home network, Tailscale (100.64/10) and I
 Use a VPN into your home network: Tailscale or WireGuard ([away-from-home.md](../hub/away-from-home.md)). Never forward a router port to the hub or put a proxy in front of it. Without a VPN nothing is lost: the phone keeps its points and uploads them when it is home.
 
 **Where is my data?**
-On the hub, in a SQLite database in its data folder, and on your phone until the hub confirms it. The data folder is private to the user that runs the hub ([install-pipx.md](../hub/install-pipx.md#where-things-are)).
+On the hub, in a SQLite database in its data folder, and on your phone. The phone keeps the points it recorded or imported until you delete them, use Reset Trackex or delete the app. The hub's data folder is private to the user that runs the hub ([install-pipx.md](../hub/install-pipx.md#where-things-are)).
 
 **How do I back it up?**
 `trackex-hub backup --out <folder>`, and keep the certificate and key too ([maintenance.md](../hub/maintenance.md#back-up)). Losing the certificate means every phone must pair again.
 
 **How do I move the hub to another computer?**
-Install the hub there, restore from a verified backup with the same certificate and key, and start it ([maintenance.md](../hub/maintenance.md#restore)). If the address changes, pair the phones again.
+Install the hub there, restore from a verified backup with the same certificate and key, and start it ([maintenance.md](../hub/maintenance.md#restore)). If the address changes, pair the phones again. A phone may also have to pair again if the backup is older than its current key, and a phone you revoked after the backup must be [revoked again](../hub/maintenance.md#check-the-paired-phones) before the hub starts.
 
 **How do I update the hub?**
 [maintenance.md](../hub/maintenance.md#upgrade). There are no automatic updates.

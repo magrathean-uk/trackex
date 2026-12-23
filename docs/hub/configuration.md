@@ -97,7 +97,7 @@ deltas = "/srv/trackex/deltas"
 | `journal` | the working journal and the active database |
 | `deltas` | accepted input deltas, copied write-once |
 
-What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate` and `recovery` commands run.
+What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and the `recovery` commands run.
 
 ## What is not configurable
 

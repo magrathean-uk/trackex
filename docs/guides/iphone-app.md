@@ -46,7 +46,7 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 
 The Days tab lists every day you have recorded, newest first, in month groups. Each row has the date, a thumbnail of the route and three readings: distance, duration and top speed. Pull down to refresh.
 
-At the top a summary shows **This month**, **This year** and **Records**: **Longest day**, **Fastest** and **Most days in a row**. While the hub is catching up a figure reads **Updating**.
+At the top a summary shows **This month**. Tap **This year and records** below it for **This year**, **Longest day**, **Fastest** and **Most days in a row**. While the hub has not confirmed the deletion of an area, the summary reads **Updating**.
 
 If the hub cannot be reached, Days shows **Showing saved days** with the reason and when the copy was saved. Pairing problems add **Open Settings > Hub**.
 
@@ -66,9 +66,9 @@ The round chart button at the bottom right opens **Day details**:
 - **Date**, and **Saved copy** when the day comes from the copy on the phone.
 - **Speed over time**: a chart for the day. Drag across it to read the speed at that moment. The speed key sits below it.
 - **Export GPX**: saves or shares the day as a file ([import-and-export.md](import-and-export.md#export-a-day-as-gpx)).
-- **Delete This Day**: asks **Delete this day?** and says every point of the day is removed from this phone and from the hub ([import-and-export.md](import-and-export.md#delete-a-day)).
+- **Delete This Day**: asks first, naming the date (**Delete <date>?**), and says every point of the day is removed from this phone and from the hub ([import-and-export.md](import-and-export.md#delete-a-day)).
 
-Choose **Done** to close the sheet.
+Tap the close button at the top right to close the sheet.
 
 ## Settings
 
@@ -80,7 +80,12 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 
 | It says | Meaning |
 | --- | --- |
-| **Recording** | Location tracking is on |
+| **Recording** | A point has been saved since tracking started. The line under it says when the last one was |
+| **Location received** | A location has arrived, but no point has been saved yet |
+| **Waiting for a location** | Tracking is on, but no location has arrived yet |
+| **Starting** | Tracking is restarting. This can take up to half a minute |
+| **No location received** | Tracking restarted but no location arrived. **Fix** tries again |
+| **Not started** | Tracking has not started on this iPhone |
 | **Sleeping in a zone** | You are inside a zone. Recording resumes when you leave |
 | **Recording on hold** | Trackex is waiting for your zones; nothing is recorded until they are back or you start without them |
 | **Checking tracking** | The app is reading the phone's tracking state |
@@ -89,15 +94,15 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 
 **Tracking**
 
-- **Watch**: the Apple Watch's state, when it last reported and how many batches it has sent that are not yet saved ([apple-watch.md](apple-watch.md)).
+- **Watch**: the Apple Watch's state, when it last reported and how many groups of points it has sent that are not yet saved ([apple-watch.md](apple-watch.md)).
 - **Zones**: how many places are never recorded ([zones-and-privacy.md](zones-and-privacy.md)).
 - **Stop alerts**: only shown while the notification is off or was never asked. Tap it to allow, or to open the iPhone's settings.
 
 **Sync and hub**
 
 - **Hub**: shows **Paired**, or why it is not. Open it for the hub's **Address** (with a copy button), the **Pairing** state and when the current term ends (a pairing renews itself while you use it), **Test Connection**, and **Pair Again**. Pair Again asks first and removes the pairing from this iPhone only; your history on the hub is not touched, and you need a new invitation. **Unpair** (in red) does the same without starting a new pairing, after asking.
-- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **Queue**, **Last upload**, **History** and **Pending deletions**. If the hub refused something, a **Not sent** group lists **Points not sent**, **Operations not sent** and the hub's reason, and offers **Send Again**.
-- A line saying **Cannot reach your hub. Check your VPN.** appears when points are waiting and the hub has been unreachable for ten minutes ([away-from-home.md](../hub/away-from-home.md)).
+- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **From Apple Watch** (points the Watch has not handed over), **On this iPhone** (points and uploads waiting for the hub), **Deletions waiting**, **Last upload** and **History**. If the hub refused something, a **Not sent** group lists **Points**, **Operations** and the **Hub reason**, and offers **Send Again** for the points.
+- A line saying **Cannot reach your hub.** and what to check appears when points are waiting and the hub has been unreachable for ten minutes. A VPN is mentioned only when the hub's address is not on your local network ([away-from-home.md](../hub/away-from-home.md)).
 
 **Data**
 
@@ -109,7 +114,7 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 
 **About**
 
-- **Version** (for example `1.0.2 (1)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
+- **Version** (for example `2027.1.0 (8)`), **Licences** (every open-source component), **Privacy**, **Support** and **Source code** (the public repository). The last three open in Safari.
 
 **Reset**
 

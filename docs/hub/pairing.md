@@ -67,4 +67,4 @@ The app's messages and their fixes are in [troubleshooting.md](../guides/trouble
 - **Expired or already used**: make a new invitation.
 - **Cannot reach the hub**: the phone must be on the same network as the hub or connected through your VPN, and Local Network access must be on (iPhone Settings > Privacy & Security > Local Network > Trackex).
 - **Too many attempts**: after repeated wrong codes from one address the hub makes that address wait before it tries again. A correct, unused invitation always works.
-- **The hub's address changed**: phones connect to the address they paired with. Give the hub a fixed address (a DHCP reservation) or a name, then pair again.
+- **The hub's address changed**: phones connect to the address they paired with. Give the hub a fixed address (a DHCP reservation) or a name. If the hub computer has a new address, put it in both `bind` (keep the port) and `advertise_host` in `config.toml`, restart the hub, then pair again ([configuration.md](configuration.md#where-the-file-is)).
