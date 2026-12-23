@@ -266,7 +266,8 @@ extension PhoneWatchdog {
                 await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
                 return
             }
-            if self.stoppedAlert.scheduled, self.stoppedAlert.generation == armed { return }
+            // Tapped or scheduled anew since the decision, or the one scheduled at the exit stands.
+            guard self.stoppedAlert.generation == armed, !self.stoppedAlert.scheduled else { return }
             let result = await centre.scheduleReporting(Self.stoppedNotification(.immediate))
             self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.
