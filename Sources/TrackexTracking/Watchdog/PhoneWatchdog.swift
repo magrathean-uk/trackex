@@ -176,7 +176,9 @@ public final class PhoneWatchdog: Watchdog {
             record("self_restarted", ["distance_m": .double(WatchdogGeometry.distance(recovery.circle.centre, point.coordinate))])
         }
         // An open episode has an alert to take back; without one, an earlier process may have left it scheduled.
+        // A held fix from before the exit that opened it says nothing about recording now and leaves both.
         if episode.isStoppedEpisodeOpen() {
+            if let since = stoppedAlert.episodeSince, point.timestamp <= since { return }
             setStoppedEpisode(false)
             episodeOwner = nil
             episodeToken += 1

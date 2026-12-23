@@ -94,6 +94,28 @@ import TrackexCore
         #expect(centre.delivered.map(\.reason) == [.notRunningWhileMoving])
     }
 
+    /// The drain of a stream that gave up can still store the fix its filter held back: recording is no less dead.
+    @Test func aHeldFixFromBeforeTheExitLeavesTheEpisodeOpen() async {
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now
+        let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()
+        let dog = PhoneWatchdog(
+            centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-200) },
+            restart: { restarts.restart($0) }, clock: { clock.now }, wait: { try await clock.wait($0) })
+        dog.regionDidExit(exit)
+        await settleTimer(1, clock, dog)
+        clock.advance(61)
+        await settle("alert") { centre.delivered.count == 1 && store.isStoppedEpisodeOpen() }
+
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0, at: 110))
+        await dog.notificationsSettled()
+        #expect(store.isStoppedEpisodeOpen())
+        #expect(centre.delivered.count == 1)
+
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 500, at: 362))
+        await dog.notificationsSettled()
+        #expect(!store.isStoppedEpisodeOpen())
+    }
+
     @Test func failedRestartWaitsThenAlertsOnceAcrossExitsTapsAndRelaunches() async {
         let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now
         let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()

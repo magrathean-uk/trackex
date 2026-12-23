@@ -72,6 +72,7 @@ extension PhoneWatchdog {
 
     func openStoppedEpisode(for generation: Int) {
         setStoppedEpisode(true)
+        stoppedAlert.episodeSince = stoppedAlert.due.addingTimeInterval(-TimeInterval(Self.graceSeconds))
         // A later episode is not the explicitly stopped recording's: the next launch keeps it.
         episode.setStopPending(false)
         episodeOwner = generation
@@ -97,6 +98,8 @@ struct StoppedAlertState {
     /// An alert may be pending or delivered without an episode that owns it: true at launch (an earlier process may
     /// have been ended during its grace period) and after each arm.
     var maybePending = true
+    /// When the grace period of the latest episode opened in this process began.
+    var episodeSince: Date?
     /// Moves on with every arm and removal.
     var generation = 0
 }
