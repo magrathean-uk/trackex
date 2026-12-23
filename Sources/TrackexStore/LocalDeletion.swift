@@ -57,8 +57,8 @@ extension PhoneStore {
             removed = db.changesCount
             // The day's positions a Watch transfer left outside `point` go too.
             let deleted = Tombstone(target: target, deletedMs: nowMs)
-            try FilterStateRows.dropCovered(by: deleted, db)
-            try HeldBatchRows.dropCovered(by: deleted, db)
+            try FilterStateRows.dropCovered(by: [deleted], db)
+            try HeldBatchRows.dropCovered(by: [deleted], db)
             // A day already deleted here and still waiting for the hub gets no second hub delete and tombstone
             // (R1-ALERTS round 3): the earlier ticket stands and its tombstone covers the day up to now. An
             // acknowledged one is sent again, since the hub may hold the day once more (another phone's upload, a

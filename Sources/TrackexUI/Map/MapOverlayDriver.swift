@@ -42,10 +42,11 @@ public final class MapOverlayDriver {
     private(set) var preparationWork: Task<Prepared?, Never>?
     /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`.
     public private(set) var fitBounds: MKMapRect?
-    /// What `tileModeBounds` worked out last, kept because it is asked for after every camera move and every tile
-    /// that arrives: the box of what the phone strokes itself, by content revision, and the box of the visible tile
-    /// segments (`TileBounds`).
-    private var localBounds: (revision: Int, rect: MKMapRect)?
+    /// The box of the lines on the phone for `tileModeBounds`, worked out with the content off the main actor: those
+    /// it strokes itself, or every loaded line while the hub sent no box of its own.
+    private(set) var localBounds = MKMapRect.null
+    /// The box of the visible tile segments, kept because `tileModeBounds` is asked for after every camera move and
+    /// every tile that arrives.
     var tileBounds: TileBounds?
     /// Called on the main actor after a content swap that was prepared off it.
     public var onApplied: (@MainActor () -> Void)?
@@ -70,9 +71,9 @@ public final class MapOverlayDriver {
                 enabled: tiled, clipCircles: clipCircles, revision: revision,
                 generation: model.drawGeneration + model.tileRepaints,
                 hiddenDays: model.hubCopiesHidden(today: MapTileMode.today()))
-            // The bounds only serve the one-off fit; with tiles on they come from the hub's tile summary,
-            // or are walked without an index from a hub without it.
-            let tileBounds = wantsBounds && tiled ? tileModeBounds(model) : nil
+            // With tiles on, the bounds come from the hub's tile summary, or are walked without an index from a hub
+            // without it.
+            let loaded = tiled && model.tileSummaryBounds == nil ? model.allDays + model.visiblePending : nil
             let nextBase = Base(generation: model.drawGeneration, level: model.displayedLevel, tiled: tiled)
             let sameBase = nextBase == base
             let previousBase = base
@@ -83,7 +84,7 @@ public final class MapOverlayDriver {
             // one is ready, so zooming does not blink.
             if !sameBase, previousBase == nil || previousBase?.generation != nextBase.generation
                 || previousBase?.tiled != nextBase.tiled {
-                apply(.empty, changedAreas: nil, bounds: nil)
+                apply(.empty, changedAreas: nil, localBounds: .null)
             }
             let previous = content
             let work = Task.detached(priority: .userInitiated) { () -> Prepared? in
@@ -93,15 +94,20 @@ public final class MapOverlayDriver {
                     days: days, clipCircles: clipCircles, revision: revision, cancelled: { Task.isCancelled })
                 else { return nil }
                 let changedAreas = sameBase ? next.changedAreas(from: previous) { Task.isCancelled } : nil
+                let localBounds = loaded.map { days in
+                    GlowOverlayContent.bounds(of: days, clipCircles: clipCircles) { Task.isCancelled }
+                } ?? next.visibleBounds
                 guard !Task.isCancelled else { return nil }
-                return Prepared(content: next, changedAreas: changedAreas, bounds: wantsBounds ? (tileBounds ?? next.visibleBounds) : nil)
+                return Prepared(content: next, changedAreas: changedAreas, localBounds: localBounds)
             }
             preparationWork = work
-            preparation = Task { [weak self] in
+            preparation = Task { [weak self, weak model] in
                 let prepared = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-                guard let self, let prepared, !Task.isCancelled, self.requested == revision else { return }
+                guard let self, let model, let prepared, !Task.isCancelled, self.requested == revision else { return }
                 MapPerf.measure(.mainPrep) {
-                    self.apply(prepared.content, changedAreas: prepared.changedAreas, bounds: prepared.bounds)
+                    self.apply(prepared.content, changedAreas: prepared.changedAreas, localBounds: prepared.localBounds)
+                    // The bounds only serve the one-off fit.
+                    if wantsBounds { self.fitBounds = self.routeBounds(model) }
                 }
                 self.onApplied?()
             }
@@ -116,13 +122,13 @@ public final class MapOverlayDriver {
     struct Prepared: Sendable {
         var content: GlowOverlayContent
         var changedAreas: [MKMapRect]?
-        var bounds: MKMapRect?
+        var localBounds: MKMapRect
     }
 
-    private func apply(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?, bounds: MKMapRect?) {
+    private func apply(_ next: GlowOverlayContent, changedAreas: [MKMapRect]?, localBounds: MKMapRect) {
         content = next
+        self.localBounds = localBounds
         glowRenderer.show(next, changedAreas: changedAreas)
-        if let bounds { fitBounds = bounds }
     }
 
     /// The camera settled at `zoomScale` (screen points per map point): tile loads for other zooms are dropped.
@@ -137,14 +143,7 @@ public final class MapOverlayDriver {
     /// The fit with tiles on: the summary's box (with what the phone strokes itself), or the loaded days.
     func tileModeBounds(_ model: MapModel) -> MKMapRect {
         let circles = model.clipCircles
-        let local: MKMapRect
-        if let localBounds, localBounds.revision == model.contentRevision {
-            local = localBounds.rect
-        } else {
-            local = GlowOverlayContent.bounds(of: model.allDays + model.visiblePending, clipCircles: circles)
-            localBounds = (model.contentRevision, local)
-        }
-        guard let box = model.tileSummaryBounds else { return local }
+        guard let box = model.tileSummaryBounds else { return localBounds }
         let corners = [
             MKMapPoint(CLLocationCoordinate2D(latitude: box.north, longitude: box.west)),
             MKMapPoint(CLLocationCoordinate2D(latitude: box.south, longitude: box.east))
@@ -159,14 +158,14 @@ public final class MapOverlayDriver {
                 MapHitTest.distance(circle.centre, Coordinate(latitude: $0.0, longitude: $0.1)) < circle.radiusMetres
             }
         }
-        if hidden { return local }
+        if hidden { return localBounds }
         // A zone that only partly covers the box would leave the hidden part in the frame: from the visible segments
         // in memory when they are all there, otherwise the box (a later "Show My Routes" finds the tiles in memory).
         if !circles.isEmpty, Self.zoneReaches(rect, masks: DayRouteFraming.masks(for: circles)),
            let tiles = model.routeTiles, let visible = visibleTileBounds(in: rect, clipCircles: circles, tiles: tiles) {
-            return visible.union(local)
+            return visible.union(localBounds)
         }
-        return rect.union(local)
+        return rect.union(localBounds)
     }
 }
 #endif

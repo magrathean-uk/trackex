@@ -98,5 +98,4 @@ public struct ImportUndoGuard: Sendable, Equatable {
 
     public func isUndoing(_ id: Int64) -> Bool { inFlight.contains(id) }
     public func note(for id: Int64) -> String? { notes[id] }
-    public mutating func clearNote(_ id: Int64) { notes[id] = nil }
 }
