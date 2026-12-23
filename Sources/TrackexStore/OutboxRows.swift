@@ -97,6 +97,7 @@ extension PhoneStore {
             try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
+            try Self.breakStoredSuccessors(of: id, db)
             let points = try Self.batchUpload(id, db)
             let gaps = try WatchPrivacyGapRows.pending(for: points, db)
             let submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
@@ -126,6 +127,7 @@ extension PhoneStore {
             try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
+            try Self.breakStoredSuccessors(of: id, db)
             let points = try Self.batchUpload(id, db)
             let pending = try WatchPrivacyGapRows.pending(for: points, db)
             let gaps = Array(pending.prefix(Contract.maxOverlandFeatures))
@@ -143,7 +145,7 @@ extension PhoneStore {
 
     /// A preliminary handoff decision; the transport reads again inside the handoff transaction.
     public func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
-        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db) }
+        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchRows(id, db), db) }
     }
 
     /// A transport that finished without the hub confirming the batch (a failed in-process send, a background task that
@@ -246,8 +248,16 @@ extension PhoneStore {
         try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
+    /// `batchRows` with the breaks and `keep` flags an area deleted since they were recorded asks for (`PurgedEdges`).
     private static func batchUpload(_ id: Int64, _ db: Database) throws -> [Point] {
-        let points: [Point] = try Row.fetchAll(db, sql: """
+        let points = try batchRows(id, db)
+        guard !points.isEmpty, let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return points }
+        return try edges.preparing(points, batch: id, db)
+    }
+
+    /// The points of one batch as stored.
+    static func batchRows(_ id: Int64, _ db: Database) throws -> [Point] {
+        try Row.fetchAll(db, sql: """
             SELECT \(PointRows.columns), import_run.token AS import_token
             FROM point JOIN pending_upload ON pending_upload.point_id = point.id
             LEFT JOIN import_run ON import_run.id = point.import_id
@@ -257,9 +267,6 @@ extension PhoneStore {
             point.importRun = row["import_token"]
             return point
         }
-        guard points.contains(where: { $0.source == .watch }),
-              let edges = try PurgedWatchEdges(Tombstone.fetchAll(db)) else { return points }
-        return try edges.preparing(points, batch: id, db)
     }
 
     /// Operations not yet acknowledged (queued, in flight or quarantined), oldest first.
@@ -337,7 +344,7 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
-            let unsent = try WatchPrivacyGapRows.pending(for: Self.batchUpload(id, db), db)
+            let unsent = try WatchPrivacyGapRows.pending(for: Self.batchRows(id, db), db)
             for gap in watchPrivacyGaps {
                 try db.execute(sql: "UPDATE watch_privacy_gap SET pending = 0 WHERE watch_install = ? AND after_ms = ?",
                                arguments: [gap.deviceID, gap.afterMilliseconds])
@@ -350,7 +357,8 @@ extension PhoneStore {
     }
 
     static func fetchOperations(_ db: Database, includeAcknowledged: Bool) throws -> [OutboxOperation] {
-        let filter = includeAcknowledged ? "" : "WHERE state != 'acknowledged'"
+        // Named one by one so that the index on the state serves it: nearly every row is acknowledged.
+        let filter = includeAcknowledged ? "" : "WHERE o.state IN ('queued', 'in_flight', 'quarantined')"
         return try fetchOperations(db, where: filter, arguments: [])
     }
 

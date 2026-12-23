@@ -2,8 +2,9 @@ import GRDB
 import TrackexCore
 
 /// An empty purge leaves the hub no key or time span to guard against delayed
-/// Watch edges. The phone retains the cutoff and the circle.
-struct PurgedWatchEdges {
+/// edges: a late Watch transfer, or phone and imported points still waiting for
+/// upload when the area was deleted. The phone retains the cutoff and the circle.
+struct PurgedEdges {
     private let areas: [(circle: ZoneCircle, cutoff: Int64)]
     private let cutoff: Int64
 
@@ -18,10 +19,14 @@ struct PurgedWatchEdges {
 
     /// An older fix can land behind an already uploaded successor. Send that
     /// successor again with the break, using the store's existing retry rules.
-    func repairSuccessors(_ points: [Point], install: String, _ db: Database) throws {
+    /// With `batch`, the points are that batch's, about to be handed off: only a
+    /// successor the hub already holds counts, the others are judged by `preparing`.
+    func repairSuccessors(_ points: [Point], install received: String?, batch: Int64? = nil, _ db: Database) throws {
         var breaks = Set<Int64>()
         for point in points where point.event == nil && point.timestamp.storeMilliseconds < cutoff {
-            guard let row = try neighbour(of: point, install: install, batch: nil, before: false, db) else { continue }
+            let install = batch == nil ? received : point.uploadDeviceID
+            guard let row = try neighbour(of: point, install: install, batch: batch, before: false, db) else { continue }
+            if batch != nil, row["pending"] as Bool { continue }
             let next = PointRows.point(row)
             if try crosses(point, next, install: next.uploadDeviceID, previous: install, db) {
                 breaks.insert(row["id"])
@@ -37,7 +42,7 @@ struct PurgedWatchEdges {
     func preparing(_ points: [Point], batch: Int64, _ db: Database) throws -> [Point] {
         try points.map { point in
             let time = point.timestamp.storeMilliseconds
-            guard point.source == .watch, point.event == nil, time < cutoff else { return point }
+            guard point.event == nil, time < cutoff else { return point }
             var result = point
             if areas.contains(where: {
                 time < $0.cutoff && ZoneGeometry.distance(from: $0.circle.centre, to: point.coordinate)
@@ -89,17 +94,28 @@ struct PurgedWatchEdges {
         let order = before ? "DESC" : "ASC"
         let comparison = before ? "<" : ">"
         let query = try db.cachedStatement(sql: """
-            SELECT \(PointRows.columns) FROM point INDEXED BY point_time_source
+            SELECT \(PointRows.columns), u.point_id IS NOT NULL AS pending
+            FROM point INDEXED BY point_time_source
             LEFT JOIN pending_upload u ON u.point_id = point.id
             LEFT JOIN outbox_operation o ON o.id = u.batch_id
-            WHERE source = 'watch' AND t_ms BETWEEN ? AND ? AND point.day = ?
+            WHERE source = ? AND t_ms BETWEEN ? AND ? AND point.day = ?
               AND event IS NULL AND upload_withdrawn = 0
               AND (u.point_id IS NULL OR u.batch_id = ? OR o.state = 'in_flight')
               AND (t_ms != ? OR COALESCE(watch_install, '') \(comparison) ?)
             ORDER BY t_ms \(order), COALESCE(watch_install, '') \(order) LIMIT 1
             """)
         return try Row.fetchOne(query, arguments: [
-            before ? time - gap : time, before ? time : time + gap, point.day.description, batch, time, install ?? ""
+            point.source.rawValue, before ? time - gap : time, before ? time : time + gap, point.day.description,
+            batch, time, install ?? ""
         ])
+    }
+}
+
+extension PhoneStore {
+    /// At a handoff, before the batch is read: a point of it can land ahead of one the hub already holds, and only a
+    /// break on that later point stops a line between the two through an area deleted since.
+    static func breakStoredSuccessors(of batch: Int64, _ db: Database) throws {
+        guard let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return }
+        try edges.repairSuccessors(batchRows(batch, db), install: nil, batch: batch, db)
     }
 }

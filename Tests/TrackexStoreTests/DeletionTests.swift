@@ -214,7 +214,7 @@ import TrackexCore
 
         let again = try await store.deleteLocally(.day(day1))
         #expect(try await store.pendingDeletes().count == 2)
-        #expect(try await store.resendCutoff(of: again.id.rawValue) == nil)
+        #expect(try await store.resendCutoff(of: again.id.rawValue) == clock.now, "the new request has its own, later cutoff")
     }
 
     /// A refused delete the owner repeats successfully no longer counts as unconfirmed or held back.

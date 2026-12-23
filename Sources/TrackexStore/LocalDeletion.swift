@@ -45,13 +45,14 @@ extension PhoneStore {
         } else {
             ownOperations = []
         }
-        let removed: Int
+        let removed: Int, latestMs: Int64?
         let day: String?, circle: ZoneCircle?
         var heldBack: [Int64: Bool] = [:]
         switch target {
         case .day(let localDay):
             day = localDay.description
             circle = nil
+            latestMs = try Int64.fetchOne(db, sql: "SELECT MAX(t_ms) FROM point WHERE day = ?", arguments: [day])
             try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day])
             removed = db.changesCount
             // The day's positions a Watch transfer left outside `point` go too.
@@ -70,7 +71,10 @@ extension PhoneStore {
         case .area(let area):
             day = nil
             circle = area
-            (removed, heldBack) = try removePoints(inside: area, db)
+            let gone = try removePoints(inside: area, db)
+            removed = gone.count
+            latestMs = gone.latestMs
+            heldBack = gone.heldBack
         }
         try store.step(.matchingPointsDeleted)
 
@@ -85,10 +89,11 @@ extension PhoneStore {
         try db.execute(
             sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
-                                              delete_radius_m, local_deleted)
-                VALUES ('delete', 'queued', ?, ?, ?, ?, ?, ?)
+                                              delete_radius_m, local_deleted, resend_before_ms)
+                VALUES ('delete', 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
-            arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed])
+            arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed,
+                        hubCutoff(target, nowMs: nowMs, latestRemovedMs: latestMs)])
         let operation = db.lastInsertedRowID
         try saveRecoveryDelete(operation, recovery: admission.0, hold: admission.1, db)
         if admission.0 != nil {
@@ -117,6 +122,15 @@ extension PhoneStore {
         return DeletionTicket(id: DeletionID(rawValue: operation), target: target, localDeleted: removed)
     }
 
+    /// The hub's `before_ms` for a new delete: up to now, or past the last point removed here should another device's
+    /// clock have dated it later. The queue is part of the phone's backup, so a delete can be sent again long after it
+    /// ran; with the cutoff it leaves what was recorded since. Nil for a day that has not begun anywhere: whatever the
+    /// hub holds there is dated wrongly, and a cutoff would keep it.
+    private static func hubCutoff(_ target: DeletionTarget, nowMs: Int64, latestRemovedMs: Int64?) -> Int64? {
+        if case .day(let day) = target, day > PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs)) { return nil }
+        return max(nowMs, latestRemovedMs.map { $0 + 1 } ?? nowMs)
+    }
+
     static func saveRecoveryDelete(
         _ operation: Int64, recovery: HubRecoveryMutation?, hold: Bool, _ db: Database
     ) throws {
@@ -136,17 +150,19 @@ extension PhoneStore {
         }
     }
 
-    /// Moves the cutoff of a repeated day delete forward, so points recorded since the first one and still on the
-    /// Watch are dropped when they arrive.
+    /// Moves the cutoff of a repeated day delete forward, here and in the request still waiting, so points recorded
+    /// since the first one are dropped when they arrive from the Watch and removed on the hub.
     private static func extendTombstone(of operation: Int64, to nowMs: Int64, _ db: Database) throws {
         try db.execute(sql: "UPDATE tombstone SET deleted_ms = ? WHERE operation_id = ? AND deleted_ms < ?",
                        arguments: [nowMs, operation, nowMs])
         // The trigger on `tombstone` sees inserts only.
         if db.changesCount > 0 { try db.execute(sql: "UPDATE rules_revision SET value = value + 1") }
+        try db.execute(sql: "UPDATE outbox_operation SET resend_before_ms = ? WHERE id = ? AND resend_before_ms < ?",
+                       arguments: [nowMs, operation, nowMs])
     }
 
     /// The newest delete of `day` still waiting for the hub, if any. One sent again after a restore is not reused:
-    /// it carries the first deletion's cutoff, so the hub would keep what was recorded since.
+    /// it carries the first deletion's cutoff, from before it was queued, so the hub would keep what was recorded since.
     private static func earlierDayDelete(_ day: LocalDay, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int64? {
         if let recovery {
             guard let generation = Int64(exactly: recovery.generation),
@@ -162,15 +178,24 @@ extension PhoneStore {
         }
         return try Int64.fetchOne(db, sql: """
             SELECT id FROM outbox_operation
-            WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight') AND resend_before_ms IS NULL
+            WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight')
+              AND (resend_before_ms IS NULL OR resend_before_ms >= created_ms)
             ORDER BY id DESC LIMIT 1
             """, arguments: [day.description])
     }
 
-    /// Removes the area's points after setting the breaks `AreaDeleteHolds` finds for points held in
-    /// batches; returns how many were removed and the held points to hold back from Send again.
-    private static func removePoints(inside circle: ZoneCircle, _ db: Database) throws -> (Int, [Int64: Bool]) {
-        let ids = try pointIDs(inside: circle, db)
+    private struct RemovedPoints {
+        let count: Int
+        /// The latest time among them.
+        let latestMs: Int64?
+        /// The held points to hold back from Send again.
+        let heldBack: [Int64: Bool]
+    }
+
+    /// Removes the area's points after setting the breaks `AreaDeleteHolds` finds for points held in batches.
+    private static func removePoints(inside circle: ZoneCircle, _ db: Database) throws -> RemovedPoints {
+        let points = try storedPoints(inside: circle, db)
+        let ids = points.map(\.id)
         var plan = AreaDeleteHolds(circle: circle, removed: Set(ids))
         try plan.run(db)
         try ZoneCoverage.scrub(areas: [circle], db)
@@ -185,7 +210,9 @@ extension PhoneStore {
             let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
             try db.execute(sql: "DELETE FROM point WHERE id IN (\(placeholders))", arguments: StatementArguments(chunk))
         }
-        return (ids.count, Dictionary(uniqueKeysWithValues: plan.held.map { ($0, plan.removedGapHolds.contains($0)) }))
+        return RemovedPoints(
+            count: ids.count, latestMs: points.map(\.tMs).max(),
+            heldBack: Dictionary(uniqueKeysWithValues: plan.held.map { ($0, plan.removedGapHolds.contains($0)) }))
     }
 
     /// Finds safe carriers for a withdrawn fix on either side of an ambiguous time tie.
@@ -297,14 +324,15 @@ extension PhoneStore {
         return [circle.centre.latitude - latSpan, circle.centre.latitude + latSpan, wraps, west, east]
     }
 
-    /// Point ids inside the circle (negative gap, as `ZoneSet`), with a bounding-box prefilter.
-    private static func pointIDs(inside circle: ZoneCircle, _ db: Database) throws -> [Int64] {
+    /// The points inside the circle (negative gap, as `ZoneSet`), with a bounding-box prefilter.
+    private static func storedPoints(inside circle: ZoneCircle, _ db: Database) throws -> [(id: Int64, tMs: Int64)] {
         let set = ZoneSet(circles: [circle])
         let rows = try Row.fetchAll(
-            db, sql: "SELECT id, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND (? OR lon BETWEEN ? AND ?)",
+            db, sql: "SELECT id, t_ms, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND (? OR lon BETWEEN ? AND ?)",
             arguments: boundingBox(of: circle))
-        return rows.compactMap { row in
-            set.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) ? row["id"] : nil
+        return rows.compactMap { row -> (id: Int64, tMs: Int64)? in
+            guard set.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) else { return nil }
+            return (id: row["id"], tMs: row["t_ms"])
         }
     }
 }

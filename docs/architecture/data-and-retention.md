@@ -18,6 +18,8 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 
 Points inside a zone are dropped as they are recorded, so they are never stored.
 
+Deleted points are overwritten, not just unlinked: the app zeroes the freed space in its database file. The first start after the update that added this also rewrites the database once, if it is no larger than 128 MB. In a larger one, or while the iPhone has no room for the copy, points deleted before the update can stay in the file's free space until new points reuse it. An iPhone backup made before the deletion still holds the points.
+
 ### On the Apple Watch
 
 | Data | How long |

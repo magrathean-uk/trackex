@@ -77,7 +77,7 @@ public final class PhoneStore: Sendable {
     ) throws {
         Self.protect(directoryOf: path)
         try self.init(
-            writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil,
+            writer: DatabaseQueue(path: path, configuration: Self.configuration()), clock: clock, zoneFilter: ZoneFilter(), fault: nil,
             migrationCommit: migrationCommit)
         Self.protect(databaseAt: path)
     }
@@ -140,6 +140,11 @@ public final class PhoneStore: Sendable {
             try migrator.migrate(writer)
         }
         try writer.write { db in try ZoneCoverage.scrub(db) }
+        // On its own, so a held batch that cannot be written never keeps the store from opening.
+        let sink = pointSink
+        let nowMs = clock().storeMilliseconds
+        try? writer.write { db in try sink.releaseOverdue(nowMs: nowMs, db) }
+        Self.overwriteFreeSpace(writer, createdNow: before.isEmpty)
     }
 
     /// True for a store this build created empty (DEC-062) that has not adopted a zone snapshot since: the only
@@ -197,7 +202,9 @@ public final class PhoneStore: Sendable {
 
     /// Opens a database file with an abort hook called at each `StoreStep`.
     convenience init(path: String, clock: @escaping @Sendable () -> Date, fault: (@Sendable (StoreStep) throws -> Void)?) throws {
-        try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: fault)
+        try self.init(
+            writer: DatabaseQueue(path: path, configuration: Self.configuration()), clock: clock, zoneFilter: ZoneFilter(),
+            fault: fault)
     }
 
     /// Migration identifiers already applied, in order.

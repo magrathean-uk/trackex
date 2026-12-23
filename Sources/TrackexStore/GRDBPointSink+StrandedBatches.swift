@@ -1,0 +1,64 @@
+import Foundation
+import GRDB
+import TrackexCore
+
+/// Watch batches held above a gap that nothing will close: the Watch was erased, replaced or lost its app before the
+/// missing batch reached the phone. Both releases write the points through the normal filters, with a break in place
+/// of each gap, and leave `acked_seq` below the gap: the Watch deletes what is acknowledged, so a missing batch is
+/// never acknowledged unseen, and one that does arrive later is still committed.
+extension GRDBPointSink {
+    /// How long a batch may wait for the one below it before it is written without it. The Watch sends an
+    /// unacknowledged batch again far sooner while it can.
+    static let heldLimit: TimeInterval = 24 * 3600
+
+    /// A batch from one Watch install releases what every other install left held: only one Watch is in use at a time.
+    func releaseReplaced(by origin: PointOrigin, nowMs: Int64, _ db: Database) throws -> PointSinkReceipt {
+        guard case .watch(let key) = origin else { return PointSinkReceipt() }
+        return try releaseHeld(where: "install_id != ?", [key.installID.uuidString], nowMs: nowMs, db)
+    }
+
+    /// Releases every held batch of an install that has one waiting longer than `heldLimit`. Runs when the store opens,
+    /// for a Watch that no other one replaced.
+    func releaseOverdue(nowMs: Int64, _ db: Database) throws {
+        _ = try releaseHeld(
+            where: "install_id IN (SELECT install_id FROM watch_held WHERE received_ms < ?)",
+            [nowMs - Int64(Self.heldLimit * 1000)], nowMs: nowMs, db)
+    }
+
+    private func releaseHeld(
+        where condition: String, _ arguments: StatementArguments, nowMs: Int64, _ db: Database
+    ) throws -> PointSinkReceipt {
+        var receipt = PointSinkReceipt()
+        let rows = try Row.fetchAll(
+            db, sql: "SELECT install_id, seq FROM watch_held WHERE \(condition) ORDER BY install_id, seq", arguments: arguments)
+        for row in rows {
+            let install: String = row["install_id"]
+            guard let installID = UUID(uuidString: install) else { continue }
+            let key = WatchBatchKey(installID: installID, seq: row["seq"])
+            guard let held = try HeldBatchRows.take(key, db) else { continue }
+            let stream = Self.streamKey(.watch(key))
+            // Points are missing between the last batch written and this one, so no line may join them.
+            if try !Self.isRecorded(WatchBatchKey(installID: installID, seq: key.seq - 1), db) {
+                try FilterStateRows.oweBreak(stream, db)
+            }
+            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: held.batch.endOfStream ?? true,
+                      inputAcceptance: held.acceptance, into: &receipt, db)
+            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            _ = try record(key, nowMs: nowMs, db)
+        }
+        return receipt
+    }
+}
+
+extension PointSinkReceipt {
+    /// This receipt with the points another Watch install's released batches stored, so the caller sends them too.
+    func adding(_ released: PointSinkReceipt) -> PointSinkReceipt {
+        var result = self
+        result.stored += released.stored
+        result.droppedInZone += released.droppedInZone
+        result.droppedByTombstone += released.droppedByTombstone
+        result.duplicates += released.duplicates
+        result.queuedGapCarrier = queuedGapCarrier || released.queuedGapCarrier
+        return result
+    }
+}

@@ -49,7 +49,7 @@ extension GRDBPointSink {
         if state.held == nil, let raw = state.previousRaw, tombstones.contains(where: { $0.covers(raw) }) {
             state.previousRaw = nil
         }
-        if !points.isEmpty, let edges = PurgedWatchEdges(tombstones) {
+        if !points.isEmpty, let edges = PurgedEdges(tombstones) {
             try edges.repairSuccessors(points, install: install, db)
         }
     }

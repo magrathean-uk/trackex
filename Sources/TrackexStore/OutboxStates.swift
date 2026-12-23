@@ -96,8 +96,7 @@ extension PhoneStore {
     /// An earlier delete of the same target that the hub refused is done once a later one is acknowledged: its
     /// tombstone follows the acknowledged operation and the refused one is retired (acknowledged with no time), so
     /// neither counts as unconfirmed or held any more. An area delete that still holds points keeps its state, since
-    /// its holds would take effect if it stopped being refused. A delete sent again after a restore covers only what
-    /// lies before its cutoff.
+    /// its holds would take effect if it stopped being refused. A delete covers only what lies before its cutoff.
     private static func settleRefusedDeletes(coveredBy id: Int64, _ db: Database) throws {
         let refused = try Row.fetchAll(db, sql: """
             SELECT t.id AS tombstone_id, q.id AS operation_id
@@ -213,7 +212,8 @@ extension PhoneStore {
     /// its place in the FIFO, with no error code and a fresh split budget; the quarantined one is retired
     /// (acknowledged with no points and no upload time). A new id means a background completion still
     /// being settled for the old one is never taken for the new send. Quarantined day and area deletes stay held
-    /// with their reason: the hub request has no time cutoff, so a late replay could delete newer points. A refused
+    /// with their reason: a hub without a store mark takes no time cutoff, so a late replay could delete newer points,
+    /// and a hub with one refused this very request. A refused
     /// import undo names only its own run's keys, so it is queued again.
     /// Points a later area delete holds back (`AreaDeleteHolds`) stay in the quarantined batch with the
     /// reason `deletedAreaCode` once the hub may have run that delete (it is no longer queued or held).
