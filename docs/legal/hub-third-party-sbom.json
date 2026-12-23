@@ -2213,7 +2213,7 @@
       "version": "0.2.1"
     },
     {
-      "bom-ref": "pkg:cargo/qrcode@0.14.1",
+      "bom-ref": "pkg:cargo/qrcode@0.15.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -2240,9 +2240,9 @@
           "value": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30; 7f865e72ab3644ea5887aa1f352aa435b36d139c35a964f47091e7dc02722e9a"
         }
       ],
-      "purl": "pkg:cargo/qrcode@0.14.1",
+      "purl": "pkg:cargo/qrcode@0.15.0",
       "type": "library",
-      "version": "0.14.1"
+      "version": "0.15.0"
     },
     {
       "bom-ref": "pkg:cargo/rcgen@0.14.12",
@@ -4022,7 +4022,7 @@
     },
     {
       "dependsOn": [],
-      "ref": "pkg:cargo/qrcode@0.14.1"
+      "ref": "pkg:cargo/qrcode@0.15.0"
     },
     {
       "dependsOn": [
@@ -4326,7 +4326,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "7bcbc26833b7ef829af13207c5761b32b9c73fc13a9fac8e326a49031289e28c"
+        "value": "7402ddba8131108de5351b0f783deac638e5c1d42368093d32940443abdea494"
       },
       {
         "name": "trackex:generator",
