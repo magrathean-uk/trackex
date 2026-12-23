@@ -108,10 +108,54 @@ fn read_record(dir: &Path, hash: &str) -> Result<Record> {
     Ok(record)
 }
 
+/// The published record named `hash`, or `None` when the store does not hold it.
+pub(crate) fn find(deltas: Option<&Path>, hash: &str) -> Result<Option<Record>> {
+    let Some(deltas) = deltas else {
+        return Ok(None);
+    };
+    let Some(dir) = records_dir(deltas, false)? else {
+        return Ok(None);
+    };
+    match fs::symlink_metadata(dir.join(hash)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        _ => read_record(&dir, hash).map(Some),
+    }
+}
+
+/// How many records of the verified `chain` the store does not hold.
+pub(crate) fn missing(deltas: &Path, chain: &Journal) -> Result<usize> {
+    let Some(dir) = records_dir(deltas, false)? else {
+        return Ok(chain.records.len());
+    };
+    let names = names(&dir)?;
+    Ok(chain
+        .records
+        .iter()
+        .filter(|record| !names.contains(&record_hash(record)))
+        .count())
+}
+
+/// The names in `dir`, from one listing.
+pub(super) fn names(dir: &Path) -> Result<HashSet<String>> {
+    let mut names = HashSet::new();
+    for entry in fs::read_dir(dir).map_err(err)? {
+        if let Ok(name) = entry.map_err(err)?.file_name().into_string() {
+            names.insert(name);
+        }
+    }
+    Ok(names)
+}
+
+/// The store's stamp just before a publication renewed it, and the stamp it left.
+pub(crate) struct Renewal {
+    pub(crate) before: Option<Stamp>,
+    pub(crate) after: Stamp,
+}
+
 /// Publish `records` write-once under the deltas root. An existing record must hold exactly the
 /// same content; anything else holds the writer. Each new file and the directory are fsynced
 /// before this returns.
-pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
+pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<Option<Renewal>> {
     let dir = records_dir(deltas, true)?.ok_or("replay record store missing")?;
     // A record already in place counts as well as one added: an earlier attempt may have landed it
     // and failed to renew the stamp, so this retry renews it rather than leave the old stamp
@@ -162,10 +206,16 @@ pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<()> {
         result?;
         renew = true;
     }
+    let mut renewal = None;
     if renew {
-        renew_stamp(&dir)?;
+        // Read as late as possible, so a change made here by anything else shows as another stamp.
+        // One that cannot be read counts as none, which no serving cache takes over.
+        let before = read_stamp(&dir).ok().flatten();
+        let after = renew_stamp(&dir)?;
+        renewal = Some(Renewal { before, after });
     }
-    File::open(&dir).and_then(|d| d.sync_all()).map_err(err)
+    File::open(&dir).and_then(|d| d.sync_all()).map_err(err)?;
+    Ok(renewal)
 }
 
 /// Publish every record of an already verified journal that the store does not hold yet.
@@ -183,11 +233,13 @@ pub(crate) fn backfill(deltas: &Path, journal: &Journal) -> Result<usize> {
 }
 
 /// The journal bytes that prove `head`: the local journal when it verifies on its own, otherwise
-/// the local journal's prefix extended by published records up to the head. The result is always
-/// fully verified against `head`.
+/// the local journal's prefix extended by published records up to the head. `ending` holds records
+/// that may not be published yet: an interrupted prepare and the record that ends it. The result
+/// is always fully verified against `head`.
 pub(crate) fn chain_to_head(
     deltas: Option<&Path>,
     local: Option<&[u8]>,
+    ending: &[Record],
     head: &TrustedHead,
 ) -> Result<(Journal, Vec<u8>)> {
     if let Some(bytes) = local
@@ -195,12 +247,14 @@ pub(crate) fn chain_to_head(
     {
         return Ok((journal, bytes.to_vec()));
     }
-    let Some(deltas) = deltas else {
-        let held = verify_journal(Some(head), local).err();
-        return Err(format!("independent journal held: {held:?}"));
+    let dir = match deltas {
+        Some(deltas) => records_dir(deltas, false)?,
+        None if ending.is_empty() => {
+            let held = verify_journal(Some(head), local).err();
+            return Err(format!("independent journal held: {held:?}"));
+        }
+        None => None,
     };
-    let dir = records_dir(deltas, false)?
-        .ok_or_else(|| format!("replay record {} is missing", head.committed_hash))?;
     // Without a local journal the store must reach genesis. One that does not parse holds: it
     // may record history the authority lacks, and discarding it would be a silent truncation. One
     // with no records has lost even its genesis, so it holds too and never counts as missing.
@@ -230,14 +284,22 @@ pub(crate) fn chain_to_head(
         if !seen.insert(hash.clone()) {
             return Err("replay record chain loops".into());
         }
-        let record = read_record(&dir, &hash)?;
+        let record = match ending.iter().find(|record| record_hash(record) == hash) {
+            Some(record) => record.clone(),
+            None => {
+                let dir = dir
+                    .as_ref()
+                    .ok_or_else(|| format!("replay record {hash} is missing"))?;
+                read_record(dir, &hash)?
+            }
+        };
         next = record.predecessor.clone();
         tail.push(record);
     };
     tail.reverse();
-    // The local journal records history beyond (or beside) the authority head. Every caller passes
-    // a settled head with no outstanding prepare, so no extra record is one the abort path covers:
-    // dropping them could bring settled deletions back. Hold instead.
+    // The local journal records history beyond (or beside) the head. Every caller passes a settled
+    // head, or for an interrupted revision the head that ends it, so no extra record is one the
+    // abort path covers: dropping them could bring settled deletions back. Hold instead.
     if keep < prefix.len() {
         let last = &prefix[prefix.len() - 1];
         return Err(format!(
@@ -274,6 +336,10 @@ pub(crate) fn store_stamp(deltas: &Path) -> Result<Option<Stamp>> {
     let Some(dir) = records_dir(deltas, false)? else {
         return Ok(None);
     };
+    read_stamp(&dir)
+}
+
+fn read_stamp(dir: &Path) -> Result<Option<Stamp>> {
     match read_file(&dir.join(STAMP)) {
         Ok(bytes) => Ok(String::from_utf8(bytes).ok().filter(|s| !s.is_empty())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -282,7 +348,7 @@ pub(crate) fn store_stamp(deltas: &Path) -> Result<Option<Stamp>> {
 }
 
 /// Replace the stamp with a fresh random value, written and fsynced before it is renamed in.
-fn renew_stamp(dir: &Path) -> Result<()> {
+fn renew_stamp(dir: &Path) -> Result<Stamp> {
     let value = crate::auth::token::new_uuid();
     let temp = dir.join(format!("{STAMP}-{value}"));
     let result = (|| {
@@ -300,17 +366,39 @@ fn renew_stamp(dir: &Path) -> Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
-    result
+    result.map(|()| value)
 }
 
-/// [`check_store`] for a serving cache: reads only the names not yet in `covered` (each must hash
-/// to its name) and gives the reason to hold on one of the head's identity that `chain` (the
-/// verified chain's record hashes) lacks. Names that pass are added to `covered`. An error means
-/// the store could not be read in full, which may pass, so the caller must not remember it.
+/// The name and exact size of the replica of each of `records`.
+pub(crate) fn replicas(records: &[Record]) -> impl Iterator<Item = (String, u64)> + '_ {
+    records.iter().map(|record| {
+        let size = record_bytes(record).map_or(0, |bytes| bytes.len() as u64);
+        (record_hash(record), size)
+    })
+}
+
+/// A replica of a record the verified chain already holds adds no evidence, so a serving proof does
+/// not read it: it must be a private file of the exact size. An offline command reads it in full.
+fn check_replica(dir: &Path, name: &str, size: u64) -> Result<()> {
+    let metadata = fs::symlink_metadata(dir.join(name)).map_err(err)?;
+    if !metadata.is_file() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(format!("replay record {name} is unreadable: not private"));
+    }
+    if metadata.len() != size {
+        return Err(format!("replay record {name} does not match its name"));
+    }
+    Ok(())
+}
+
+/// [`check_store`] for a serving cache: looks only at the names not yet in `covered` and gives the
+/// reason to hold on one of the head's identity that `chain` (the verified chain's record hashes,
+/// each with the size of its replica) lacks. A name the chain lacks is read and must hash to its
+/// content. Names that pass are added to `covered`. An error means the store could not be read in
+/// full, which may pass, so the caller must not remember it.
 pub(crate) fn check_new_records(
     deltas: &Path,
     head: &TrustedHead,
-    chain: &HashSet<String>,
+    chain: &HashMap<String, u64>,
     covered: &mut HashSet<String>,
 ) -> Result<Option<String>> {
     let Some(dir) = records_dir(deltas, false)? else {
@@ -324,8 +412,13 @@ pub(crate) fn check_new_records(
         if name.starts_with('.') || covered.contains(name) {
             continue;
         }
+        if let Some(&size) = chain.get(name) {
+            check_replica(&dir, name, size)?;
+            covered.insert(name.to_owned());
+            continue;
+        }
         let record = read_record(&dir, name)?;
-        if record.identity == head.identity && !chain.contains(name) {
+        if record.identity == head.identity {
             return Ok(Some(format!(
                 "replay record at revision {} is beyond or beside the authority head at revision {}",
                 record.revision, head.revision
@@ -422,7 +515,7 @@ mod tests {
         };
 
         // The control: the store alone proves this head when the journal is missing.
-        let (rebuilt, _) = chain_to_head(Some(&deltas), None, &head).unwrap();
+        let (rebuilt, _) = chain_to_head(Some(&deltas), None, &[], &head).unwrap();
         assert_eq!(rebuilt.records.len(), 1);
 
         let empty = serde_json::to_vec(&Journal {
@@ -430,7 +523,7 @@ mod tests {
             records: Vec::new(),
         })
         .unwrap();
-        let error = chain_to_head(Some(&deltas), Some(&empty), &head).unwrap_err();
+        let error = chain_to_head(Some(&deltas), Some(&empty), &[], &head).unwrap_err();
         assert!(error.contains("malformed"), "{error}");
         fs::remove_dir_all(&deltas).unwrap();
     }

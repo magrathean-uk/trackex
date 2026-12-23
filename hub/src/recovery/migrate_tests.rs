@@ -31,8 +31,9 @@ fn schema(conn: &Connection) -> Vec<(String, String, Option<String>)> {
 
 /// Model the previous release's database: remove every schema object the newest migration
 /// created and rewind `user_version`, then check the result is exactly a database built with the
-/// previous release's migrations. Migration 13 adds only the history change counter and its
-/// triggers, outside the logical digest, so the witnessed marker and digest still bind.
+/// previous release's migrations. This works while the newest migration changes no digested row, so
+/// that the witnessed marker and digest still bind. The upgrade from the schema hub 1.0.1 shipped is
+/// tested in `digest_tests`.
 pub(super) fn model_previous_schema(database: &std::path::Path) {
     let mut reference = Connection::open_in_memory().unwrap();
     let tx = reference.transaction().unwrap();

@@ -22,6 +22,8 @@ pub(super) const USAGE: &str = "usage: trackex-hub --config <path> recovery <com
   stage <package> <directory> <name>
                                    build a private stage from the anchored history
   activate <staged.sqlite>         reserve a generation and publish the verified stage
+  prune-deltas <package>           remove the accepted input files, coordinates of deleted
+                                   points included, that only packages older than this one need
   resume-activation                finish an interrupted verified database publication
   settle                           finish an independently proved interrupted revision
   abort-prepare                    abort an interrupted revision whose database still holds
@@ -40,6 +42,7 @@ pub enum RecoveryCommand {
     Snapshot(PathBuf, String),
     Stage(PathBuf, PathBuf, String),
     Activate(PathBuf),
+    PruneDeltas(PathBuf),
     ResumeActivation,
     Settle,
     AbortPrepare,
@@ -72,6 +75,7 @@ impl RecoveryCommand {
                 name(label)?,
             )),
             (Some("activate"), [database]) => Ok(Self::Activate(PathBuf::from(database))),
+            (Some("prune-deltas"), [package]) => Ok(Self::PruneDeltas(PathBuf::from(package))),
             (Some("resume-activation"), []) => Ok(Self::ResumeActivation),
             (Some("settle"), []) => Ok(Self::Settle),
             (Some("abort-prepare"), []) => Ok(Self::AbortPrepare),
@@ -131,7 +135,28 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
             println!("{}", package.display());
         }
         RecoveryCommand::Stage(package, out, name) => {
-            let (head, journal) = witness.independent_proof().map_err(recovery_error)?;
+            for left in replay::abandoned_stages(out) {
+                eprintln!(
+                    "trackex-hub: an interrupted stage left {}, a private copy of the history. \
+                     Delete it when no other stage is running",
+                    left.display()
+                );
+            }
+            let (head, journal, interrupted) =
+                witness.independent_proof().map_err(recovery_error)?;
+            match interrupted {
+                Some(Settlement::Committed(head)) => eprintln!(
+                    "trackex-hub: revision {} (generation {}) was interrupted; the stage \
+                     completes it",
+                    head.revision, head.generation
+                ),
+                Some(Settlement::Aborted(head)) => eprintln!(
+                    "trackex-hub: the revision after {} was interrupted, never acknowledged and \
+                     left nothing to replay; the stage leaves it out",
+                    head.revision
+                ),
+                None => {}
+            }
             let staged =
                 replay::stage_witnessed(package, &head, &journal, &recovery.deltas, out, name)
                     .map_err(recovery_error)?;
@@ -145,6 +170,16 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
                 .publish_activation(conn, ticket)
                 .map_err(recovery_error)?;
             report(witness.read(&mut active).map_err(recovery_error)?);
+        }
+        RecoveryCommand::PruneDeltas(package) => {
+            let pruned = witness
+                .prune_deltas(&mut conn, package)
+                .map_err(recovery_error)?;
+            println!(
+                "removed {} input file(s); packages from before revision {} can no longer be \
+                 staged, so keep one from that revision or later",
+                pruned.removed, pruned.revision
+            );
         }
         RecoveryCommand::ResumeActivation => {
             let mut active = witness.resume_activation(conn).map_err(recovery_error)?;
@@ -161,7 +196,12 @@ pub(super) fn run(config: &Config, command: &RecoveryCommand) -> Result<(), CliE
         RecoveryCommand::ReenrolV1 => {
             report(witness.reenrol_v1(&mut conn).map_err(recovery_error)?)
         }
-        RecoveryCommand::Status => report(witness.read(&mut conn).map_err(recovery_error)?),
+        RecoveryCommand::Status => {
+            report(witness.read(&mut conn).map_err(recovery_error)?);
+            for gap in witness.replay_gaps().map_err(recovery_error)? {
+                eprintln!("trackex-hub: warning: {gap}");
+            }
+        }
     }
     Ok(())
 }

@@ -72,6 +72,14 @@ pub struct Revision {
     pub effects: Effects,
 }
 
+/// The longest device ID a recorded run may carry. It belongs to the receipt format, so it may be
+/// raised but never lowered, whatever the ingest route accepts.
+const MAX_RUN_DEVICE_ID: usize = 128;
+const _: () = assert!(crate::api::ingest::MAX_DEVICE_ID_LEN <= MAX_RUN_DEVICE_ID);
+
+/// The hidden directory a stage is built in before it gets its name.
+const PARTIAL_STAGE: &str = ".replay-";
+
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -152,10 +160,8 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
             }
             flags(tx, changes)?;
             for run in purged_runs {
-                // The points' own device ID, so ingest's rule: any text up to its limit, or none.
-                if run.device_id.chars().count() > crate::api::ingest::MAX_DEVICE_ID_LEN
-                    || run.from_ms > run.to_ms
-                {
+                // The points' own device ID: any text up to the limit, or none.
+                if run.device_id.chars().count() > MAX_RUN_DEVICE_ID || run.from_ms > run.to_ms {
                     return Err("invalid purged run".into());
                 }
                 tx.execute(
@@ -312,6 +318,27 @@ pub fn stage_witnessed(
     stage(package, head, journal, &revisions, root, name)
 }
 
+/// The unfinished stages a killed run left in `root`. Each holds a private copy of the history that
+/// nothing else looks for, so the operator is told where they are.
+pub fn abandoned_stages(root: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(PARTIAL_STAGE))
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
 /// Stage a complete replay under `root/name`, with no replacement of an existing entry.
 /// The sanitised image is not activated and must not be served.
 pub fn stage(
@@ -353,7 +380,7 @@ pub fn stage(
     {
         return Err("incomplete or mismatched replay range".into());
     }
-    let dir = root.join(format!(".replay-{}", crate::auth::token::new_uuid()));
+    let dir = root.join(format!("{PARTIAL_STAGE}{}", crate::auth::token::new_uuid()));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)

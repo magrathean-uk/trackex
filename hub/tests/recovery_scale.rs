@@ -108,6 +108,8 @@ async fn managed_requests_stay_fast_at_a_million_points() {
             &conn,
             Arc::clone(&build_cache),
         )
+        .unwrap()
+        .with_records(&recovery.deltas)
         .unwrap();
         witness.enrol_fresh(&mut conn, true).unwrap();
         invitations::insert_invitation(
@@ -159,6 +161,12 @@ async fn managed_requests_stay_fast_at_a_million_points() {
             deltas: recovery.deltas.canonicalize().unwrap(),
         },
     );
+    let started = Instant::now();
+    gate.open_check().unwrap();
+    println!(
+        "scale: proof at start with {revisions} revisions in the record store: {:.1} ms",
+        started.elapsed().as_secs_f64() * 1e3
+    );
     let app = hub::api::managed_router(
         ApiState::with_clock(database.clone(), Arc::new(|| NOW)),
         gate.clone(),
@@ -175,7 +183,7 @@ async fn managed_requests_stay_fast_at_a_million_points() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     println!(
-        "scale: first proof (full verification at open) with pairing: {:.1} ms",
+        "scale: pairing after the proof at start: {:.1} ms",
         started.elapsed().as_secs_f64() * 1e3
     );
     let bearer = format!("Bearer {}", body["token"].as_str().unwrap());
@@ -245,6 +253,45 @@ async fn managed_requests_stay_fast_at_a_million_points() {
     if !cfg!(debug_assertions) {
         assert!(status_median < READ_TARGET && day_median < READ_TARGET);
         assert!(ingest_median < INGEST_TARGET);
+    }
+
+    // Deletions keep every removed key in the journal: about 1,400 keys for each of these days.
+    let deleted_days = env_count("TRACKEX_SCALE_DELETED_DAYS", 30);
+    {
+        let mut conn = Connection::open(&database).unwrap();
+        let mut witness = Witness::lock_cached(
+            &recovery.authority,
+            &recovery.journal,
+            &conn,
+            Arc::new(ProofCache::default()),
+        )
+        .unwrap()
+        .with_records(&recovery.deltas)
+        .unwrap();
+        for index in 0..deleted_days {
+            let day = hub::store::points::day_key(NOW - (720 - index as i64) * DAY_MS, 0);
+            witness
+                .delete_day(&mut conn, &format!("scale-delete-{index}"), &day)
+                .unwrap();
+        }
+    }
+    let journal_bytes = std::fs::metadata(recovery.journal.join("journal.json"))
+        .unwrap()
+        .len();
+    let mut after_deletions = Vec::new();
+    for index in 0..20 {
+        let started = Instant::now();
+        let (status, body) = send(&app, "GET", "/v1/history/status", &aware, String::new()).await;
+        // The first request proves the changed history in full.
+        if index > 0 {
+            after_deletions.push(started.elapsed());
+        }
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    println!("scale: journal after {deleted_days} deleted days: {journal_bytes} bytes");
+    let after_median = summary("GET /v1/history/status after them", &mut after_deletions);
+    if !cfg!(debug_assertions) {
+        assert!(after_median < READ_TARGET);
     }
     drop(app);
     std::fs::remove_dir_all(&dir).unwrap();

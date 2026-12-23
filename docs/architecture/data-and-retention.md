@@ -46,9 +46,10 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub. While a phone is paired, a missing one stops the hub from starting instead of being replaced. `trackex-hub new-identity` makes a new pair and keeps what is left of the old one beside it, renamed |
 | Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted. Until an upgrade has succeeded, the newest one at each schema version stays as well |
 | Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them. `backup --keep <n>` deletes the oldest in its folder beyond `<n>`. The time of the last backup is kept in `last-backup` beside the database |
-| With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
+| With managed recovery only: the proof files in the `authority` and `journal` directories named in `[recovery]`. They hold install identifiers and times of deleted points, no coordinates | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
+| With managed recovery only: the `deltas` directory, with every uploaded batch as it arrived, coordinates included | Kept, **also after you delete the points**, until you take a new recovery snapshot and run `trackex-hub recovery prune-deltas` with it |
 
-Deleted points are overwritten, not just unlinked: the hub zeroes the freed space in the database file and its write-ahead log, and rewrites a database an older hub wrote once, so a deleted point's coordinates cannot be read out of the file. Backups and snapshots you made before the deletion still hold the points.
+Deleted points are overwritten, not just unlinked: the hub zeroes the freed space in the database file and its write-ahead log, and rewrites a database an older hub wrote once, so a deleted point's coordinates cannot be read out of the file. Backups and snapshots you made before the deletion still hold the points, and so does the `deltas` directory of a hub with managed recovery.
 
 The database is not encrypted at rest. See the [security model](security-model.md).
 
