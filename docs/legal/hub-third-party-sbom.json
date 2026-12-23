@@ -1625,7 +1625,7 @@
       "version": "0.2.192"
     },
     {
-      "bom-ref": "pkg:cargo/libsqlite3-sys@0.40.0",
+      "bom-ref": "pkg:cargo/libsqlite3-sys@0.41.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -1655,12 +1655,12 @@
         },
         {
           "name": "trackex:bundled-sqlite-version",
-          "value": "3.54.1"
+          "value": "3.55.0"
         }
       ],
-      "purl": "pkg:cargo/libsqlite3-sys@0.40.0",
+      "purl": "pkg:cargo/libsqlite3-sys@0.41.0",
       "type": "library",
-      "version": "0.40.0"
+      "version": "0.41.0"
     },
     {
       "bom-ref": "pkg:cargo/log@0.4.35",
@@ -2309,7 +2309,7 @@
       "version": "0.17.14"
     },
     {
-      "bom-ref": "pkg:cargo/rusqlite@0.42.0",
+      "bom-ref": "pkg:cargo/rusqlite@0.44.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -2338,9 +2338,9 @@
           "value": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
         }
       ],
-      "purl": "pkg:cargo/rusqlite@0.42.0",
+      "purl": "pkg:cargo/rusqlite@0.44.0",
       "type": "library",
-      "version": "0.42.0"
+      "version": "0.44.0"
     },
     {
       "bom-ref": "pkg:cargo/rusticata-macros@4.1.0",
@@ -3936,7 +3936,7 @@
     },
     {
       "dependsOn": [],
-      "ref": "pkg:cargo/libsqlite3-sys@0.40.0"
+      "ref": "pkg:cargo/libsqlite3-sys@0.41.0"
     },
     {
       "dependsOn": [],
@@ -4051,10 +4051,10 @@
         "pkg:cargo/fallible-iterator@0.3.0",
         "pkg:cargo/fallible-streaming-iterator@0.1.9",
         "pkg:cargo/hashlink@0.12.3",
-        "pkg:cargo/libsqlite3-sys@0.40.0",
+        "pkg:cargo/libsqlite3-sys@0.41.0",
         "pkg:cargo/smallvec@1.16.7"
       ],
-      "ref": "pkg:cargo/rusqlite@0.42.0"
+      "ref": "pkg:cargo/rusqlite@0.44.0"
     },
     {
       "dependsOn": [
@@ -4327,7 +4327,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "aea0ec1f191fccd86566ee3d59b26581a679abaf8152b29c758e858a0783c574"
+        "value": "c839d1e072e008fa743824debca02ff753d0ac26796e0249253c7e693ce2da7f"
       },
       {
         "name": "trackex:generator",
