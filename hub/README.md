@@ -49,7 +49,7 @@ Package tests: `scripts/tests/wheels.sh` (static; `wheels.sh <wheel dir>` checks
 hub/scripts/release-hub.sh
 ```
 
-One command builds the notarised Mac DMG, both Debian packages, the PyPI wheels and sdist, the Docker kit (build context, compose file and guides) and an image for this machine's architecture, then adds `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `third-party-sbom.json`, `RELEASE.txt` (version and commit) and `SHA256SUMS`, all in `$CLEAN_DEV_BUILDS/trackex/hub-release/<version>/`. The Mac app and the `.deb` carry `NOTICE` and the third-party notices too.
+One command builds the notarised Mac DMG, both Debian packages, the PyPI wheels and sdist, the Docker kit (build context, compose file and guides) and an image for this machine's architecture, then adds `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `third-party-sbom.json`, `RELEASE.txt` (version and commit) and `SHA256SUMS`, all in `$CLEAN_DEV_BUILDS/trackex/hub-release/<version>/`. It ends by printing the command that signs `SHA256SUMS`; run it before anything is uploaded ([what the signature proves](../docs/releases/verification.md)). The Mac app and the `.deb` carry `NOTICE` and the third-party notices too.
 
 It needs macOS, a running docker daemon (colima) and a committed tree (`--allow-dirty` for a test build). The DMG needs a Developer ID Application certificate in the keychain and the notary profile `trackex-notary`. Without them the script builds and checksums everything else, prints the one missing step and exits 3:
 

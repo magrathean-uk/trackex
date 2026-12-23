@@ -200,6 +200,7 @@ mv "$out/.SHA256SUMS.new" "$out/SHA256SUMS"
 
 say "release in $out"
 sed 's/^/  /' "$out/SHA256SUMS"
+say "sign it before anything is uploaded (by hand): gpg --local-user A8D0E923E503293D74971EFCD36321937AEBBDAA --armor --detach-sign --output $out/SHA256SUMS.asc $out/SHA256SUMS"
 say "PyPI upload (by hand, never automatic): UV_PUBLISH_TOKEN=<token> uv publish $out/trackex_hub-$version*"
 if [ -n "$mac_missing" ]; then
   echo "release-hub: INCOMPLETE: the notarised Mac DMG was not built ($mac_missing)." >&2
