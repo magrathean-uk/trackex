@@ -74,6 +74,7 @@ extension PhoneStore {
         }
         try store.step(.matchingPointsDeleted)
 
+        try retireEmptiedLandings(db)
         try db.execute(sql: """
             DELETE FROM outbox_operation
             WHERE kind = 'batch' AND state IN ('queued', 'quarantined')

@@ -137,3 +137,45 @@ import TrackexCore
         #expect(try await store.operation(delete)?.state == .acknowledged)
     }
 }
+
+/// A refused batch may have an earlier request that ended without a reply and can still land. When a deletion, an
+/// import undo or a zone write empties that batch, a delete behind it must still wait for the request.
+@Suite struct EmptiedBatchLandingTests {
+    enum Emptied: CaseIterable { case dayDelete, importUndo, zone }
+
+    @Test(arguments: Emptied.allCases)
+    func aRefusedBatchThatIsEmptiedStillHoldsADeleteUntilItsRequestCannotLand(by emptied: Emptied) async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 3_600))
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        _ = try await store.pointSink.importing(.gpx, title: "a.gpx")
+            .commit([makePoint(0, metresNorth: 500, source: .gpx)], origin: .gpx(routeID: "a#0"), endOfStream: true)
+        let batch = try #require(try await store.formBatch()).id
+        try await store.markInFlight(batch)
+        // The first request ends with no reply; the second is refused.
+        #expect(try store.withCurrentBatch(batch) { $0.count } == 1)
+        try await store.releaseHandoff(batch)
+        let until = clock.now.addingTimeInterval(PhoneStore.landingWindow)
+        #expect(try store.withCurrentBatch(batch) { $0.count } == 1)
+        try await store.quarantine(batch, errorCode: "invalid_body")
+
+        clock.set(clock.now.addingTimeInterval(10))
+        switch emptied {
+        case .dayDelete: break
+        case .importUndo: try await store.undoImport(try #require(try await store.importRuns().first).id)
+        case .zone:
+            let circle = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 150)
+            try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: circle))
+        }
+        try await store.deleteLocally(.day(day1))
+        #expect(try await store.outboxStatus().quarantinedOperations == 0, "nothing is left to send again")
+        let deletes = try await store.operations()
+        #expect(deletes.count == (emptied == .importUndo ? 2 : 1))
+        let delete = try #require(deletes.first).id
+        #expect(try await store.landingDeadline(beforeDelete: delete) == until)
+        try await store.markInFlight(delete)
+        #expect(try await store.acknowledgeDelete(delete, hubDeleted: 0) == until, "the request may still land")
+
+        clock.set(until)
+        #expect(try await store.acknowledgeDelete(delete, hubDeleted: 1) == nil)
+    }
+}

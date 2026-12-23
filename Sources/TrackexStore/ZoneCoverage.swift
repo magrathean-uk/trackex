@@ -56,6 +56,7 @@ enum ZoneCoverage {
             try markWithdrawnBreaks(source: source, start: start, active: active, db)
         }
         // A queued or refused batch left with nothing to send is removed.
+        try PhoneStore.retireEmptiedLandings(db)
         try db.execute(sql: """
             DELETE FROM outbox_operation WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
               AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE batch_id = outbox_operation.id)

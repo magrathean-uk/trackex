@@ -159,6 +159,7 @@ extension PhoneStore {
         }
         try db.execute(sql: "DELETE FROM point WHERE import_id = ?", arguments: [id])
         let removed = db.changesCount
+        try retireEmptiedLandings(db)
         try db.execute(sql: """
             DELETE FROM outbox_operation
             WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
