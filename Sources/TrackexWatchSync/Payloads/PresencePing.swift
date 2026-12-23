@@ -4,7 +4,7 @@ import Foundation
 /// reachable, which wakes the phone app, and otherwise queues it with `transferUserInfo`, which iOS hands to the
 /// app only when it next runs (`PresenceReach`); the dictionary is the same either way. The phone answers with a
 /// `PresenceAnswer` that echoes the id and then publishes its whole context with a fresh heartbeat. It is a
-/// WatchConnectivity control message beside the interface 7 bodies, like the pilot log request: its own key,
+/// WatchConnectivity control message beside the interface 7 bodies, like the log request: its own key,
 /// never the `payload` key, so neither side mistakes it for a batch.
 public struct PresencePing: Sendable, Hashable, Codable {
     public static let key = "presence_ping"

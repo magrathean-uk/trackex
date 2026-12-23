@@ -7,7 +7,7 @@ Where each part of Trackex lives in the repository. Swift code for the apps is s
 | Path | What it is |
 | --- | --- |
 | `App/iOS/` | The iPhone app target: screens (Map, Days, Day, Import, Zones, Settings and onboarding in `Shell/`), the Watch link, app icon and `Info.plist` |
-| `App/Watch/` | The Apple Watch app: arming, tracking, zones and its screens |
+| `App/Watch/` | The Apple Watch app: arming, the tracker, the system services it uses (`System/`: location, motion, notifications, WatchConnectivity) and its screens |
 | `App/WatchWidget/` | The Watch complication |
 | `Sources/` | The Swift package with the app logic (below) |
 | `Tests/` | Swift package tests, one target per module, plus shared fixtures |
@@ -35,7 +35,7 @@ Where each part of Trackex lives in the repository. Swift code for the apps is s
 | `TrackexHubClient` | HTTPS client with certificate pinning, pairing, token rotation, the outbox and the background uploader |
 | `TrackexHistory` | Reading history back: day and track caches, route tile store, deletion scrubbing, and the sample data history |
 | `TrackexImport` | GPX and Health workout route import with preview and undo |
-| `TrackexWatchSync` | iPhone and Watch payloads, the Watch takeover policy, the Watch batch queue and the iPhone receiver |
+| `TrackexWatchSync` | iPhone and Watch payloads, the Watch takeover policy, the rules for which Watch fixes become points, the Watch batch queue, the phone's heartbeat settings and the iPhone receiver |
 | `TrackexUI` | Shared SwiftUI views: charts, Days, Map, licence screens and the design-system layer in `DesignSystem/` |
 | `TrackexDiagnostics` | The on-device diagnostic log, and the stripping that removes coordinates and zones from a shared export |
 | `TrackexE2E` | A command-line driver for end-to-end tests against a scratch hub |

@@ -1,40 +1,39 @@
 import Foundation
 import TrackexCore
-import TrackexWatchSync
 
 /// Everything the tracker keeps across launches. Points themselves live in `WatchBatchQueue`. Decoding is
 /// tolerant: a member missing from the file (one a later build added) takes its default, so an app update
 /// never resets the armed state.
-struct TrackerSnapshot: Codable {
+public struct TrackerSnapshot: Codable, Sendable {
     /// Used until the phone's first context arrives; the phone's `stale_after_s` replaces it. The phone's own default.
     static let defaultStaleAfter: TimeInterval = 300
 
-    var policy = WatchTrackingPolicy(staleAfter: TrackerSnapshot.defaultStaleAfter)
-    var phoneZones: [ZoneCircle] = []
-    var appliedConfigVersion: Int?
-    var boot: BootRecord?
-    var zoneSleep = ZoneSleepTracker()
-    var filterState = StoredFilterState()
-    var reArm = ReArmEpisode()
+    public var policy = WatchTrackingPolicy(staleAfter: TrackerSnapshot.defaultStaleAfter)
+    public var phoneZones: [ZoneCircle] = []
+    public var appliedConfigVersion: Int?
+    public var boot: BootRecord?
+    public var zoneSleep = ZoneSleepTracker()
+    public var filterState = StoredFilterState()
+    public var reArm = ReArmEpisode()
     /// Where the distance signal measures from while the phone is absent; set where the phone was last
     /// heard, moved by each signal.
-    var motionAnchor: MotionAnchor?
+    public var motionAnchor: MotionAnchor?
     /// Where the phone was left: where the watch was at the last fresh phone heartbeat (the watch's own
     /// position; no phone position is ever stored).
-    var phonePosition: MotionAnchor?
-    /// The open pilot outing's identifier, nil between outings.
-    var outingID: String?
+    public var phonePosition: MotionAnchor?
+    /// The open outing's identifier, nil between outings.
+    public var outingID: String?
 
-    var zones: ZoneSet { ZoneSet(circles: phoneZones) }
+    public var zones: ZoneSet { ZoneSet(circles: phoneZones) }
 
     private enum CodingKeys: String, CodingKey {
         case policy, phoneZones, appliedConfigVersion, boot, zoneSleep, filterState, reArm
         case motionAnchor, phonePosition, outingID
     }
 
-    init() {}
+    public init() {}
 
-    init(from decoder: any Decoder) throws {
+    public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         policy = try c.decodeIfPresent(WatchTrackingPolicy.self, forKey: .policy) ?? policy
         phoneZones = try c.decodeIfPresent([ZoneCircle].self, forKey: .phoneZones) ?? phoneZones
@@ -52,7 +51,7 @@ struct TrackerSnapshot: Codable {
 
     /// Positions inside a zone stay in memory only (round 2 review): the motion anchor and where the phone was
     /// left are written to the file only when no zone covers them.
-    func encode(to encoder: any Encoder) throws {
+    public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(policy, forKey: .policy)
         try c.encode(phoneZones, forKey: .phoneZones)
@@ -73,20 +72,20 @@ struct TrackerSnapshot: Codable {
 }
 
 /// `ZoneFilterState` as stored: the held point is persisted with the points the filter released.
-struct StoredFilterState: Codable, Hashable {
-    var previousRaw: Point?
-    var previousRawInside = false
-    var held: Point?
+public struct StoredFilterState: Codable, Hashable, Sendable {
+    public var previousRaw: Point?
+    public var previousRawInside = false
+    public var held: Point?
 
-    init() {}
+    public init() {}
 
-    init(_ state: ZoneFilterState) {
+    public init(_ state: ZoneFilterState) {
         previousRaw = state.previousRaw
         previousRawInside = state.previousRawInside
         held = state.held
     }
 
-    var state: ZoneFilterState {
+    public var state: ZoneFilterState {
         ZoneFilterState(previousRaw: previousRaw, previousRawInside: previousRawInside, held: held)
     }
 }
@@ -94,8 +93,8 @@ struct StoredFilterState: Codable, Hashable {
 /// The tracker's state file. A missing file starts a fresh state. A file that exists but cannot be read
 /// (before the first unlock after a restart) is left alone and read again later; one that cannot be decoded
 /// is moved aside, never written over.
-struct TrackerStateFile {
-    enum Loaded {
+public struct TrackerStateFile: Sendable {
+    public enum Loaded: Sendable {
         case loaded(TrackerSnapshot)
         case missing
         /// The file exists but could not be read now.
@@ -106,7 +105,9 @@ struct TrackerStateFile {
 
     let url: URL
 
-    func load() -> Loaded {
+    public init(url: URL) { self.url = url }
+
+    public func load() -> Loaded {
         let manager = FileManager.default
         guard manager.fileExists(atPath: url.path) else { return .missing }
         let data: Data
@@ -129,32 +130,38 @@ struct TrackerStateFile {
         }
     }
 
-    func save(_ snapshot: TrackerSnapshot) throws {
+    public func save(_ snapshot: TrackerSnapshot) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(snapshot).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }
 
-/// The tracker keeps its own state file and shares the pilot's sync queue and diagnostics directory, so the
-/// install identifier and its unacknowledged batches carry over from the pilot.
-enum TrackerPaths {
-    static var state: URL { PilotPaths.support.appendingPathComponent("tracker-state.json") }
-    static var sync: URL { PilotPaths.sync }
-    static var diagnostics: URL { PilotPaths.diagnostics }
+/// Where the tracker keeps its files. Installed apps already hold their install identifier, unacknowledged batches and
+/// logs under these names, so the names never change.
+public enum TrackerPaths {
+    public static var support: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base.appendingPathComponent("trackex", isDirectory: true)
+    }
+
+    public static var state: URL { support.appendingPathComponent("tracker-state.json") }
+    public static var sync: URL { support.appendingPathComponent("watch-sync.json") }
+    public static var diagnostics: URL { support.appendingPathComponent("diagnostics", isDirectory: true) }
 }
 
-struct MotionAnchor: Codable, Equatable {
-    let latitude: Double
-    let longitude: Double
+public struct MotionAnchor: Codable, Equatable, Sendable {
+    public let latitude: Double
+    public let longitude: Double
 
-    init(latitude: Double, longitude: Double) {
+    public init(latitude: Double, longitude: Double) {
         self.latitude = latitude
         self.longitude = longitude
     }
 
-    init(_ fix: WatchFix) {
+    public init(_ fix: WatchFix) {
         self.init(latitude: fix.latitude, longitude: fix.longitude)
     }
 
-    var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
+    public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
 }

@@ -3,7 +3,7 @@ import Testing
 import TrackexCore
 import TrackexWatchSync
 
-/// The watch's own path from kept fixes to the queue: `[FilterInput].replay`, from the app's linked source.
+/// The watch's own path from kept fixes to the queue: `[FilterInput].replay`.
 @Suite struct FilterInputTests {
     private let zone = ZoneCircle(centre: Coordinate(latitude: 50.0005, longitude: 10.2), radiusMetres: 40)
     /// About 260 m north, through the zone.

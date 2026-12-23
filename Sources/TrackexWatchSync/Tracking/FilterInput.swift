@@ -1,7 +1,7 @@
 import TrackexCore
 
 /// One input to `ZoneFilter`, kept in memory until the points it produces are in the queue.
-enum FilterInput: Equatable {
+public enum FilterInput: Equatable, Sendable {
     case points([Point])
     /// The end of a tracking stretch: the filter releases its held point.
     case finish
@@ -13,7 +13,7 @@ extension [FilterInput] {
     /// they would have released one by one, because `filter(a) + filter(b)` equals `filter(a + b)` when the
     /// state is carried. The fix the state saw last, replayed after a relaunch, is dropped
     /// (`ZoneFilterState.isReplay`), so no fix is released twice.
-    func replay(through filter: any ZoneFiltering, zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
+    public func replay(through filter: any ZoneFiltering, zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
         var released: [Point] = []
         for input in self {
             switch input {

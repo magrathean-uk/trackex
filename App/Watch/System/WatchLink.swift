@@ -107,7 +107,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
 
     func sendLog(_ url: URL, requestID: String) -> Bool {
         guard !erasing, let session, session.activationState == .activated else { return false }
-        session.transferFile(url, metadata: stamp([PilotLogMessage.requestKey: requestID]))
+        session.transferFile(url, metadata: stamp([WatchLogMessage.requestKey: requestID]))
         return true
     }
 
@@ -170,7 +170,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
             Task { @MainActor in self.onPresenceAnswer?(answer) }
             return
         }
-        guard let id = PilotLogMessage.requestID(in: userInfo) else { return }
+        guard let id = WatchLogMessage.requestID(in: userInfo) else { return }
         Task { @MainActor in self.onLogRequest?(id) }
     }
 
@@ -183,7 +183,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: (any Error)?) {
-        guard let id = fileTransfer.file.metadata?[PilotLogMessage.requestKey] as? String else { return }
+        guard let id = fileTransfer.file.metadata?[WatchLogMessage.requestKey] as? String else { return }
         let message = error.map { "\($0)" }
         // The transfer is over; the log itself stays in the diagnostics directory for a later retry.
         try? FileManager.default.removeItem(at: fileTransfer.file.fileURL.deletingLastPathComponent())

@@ -240,7 +240,7 @@ extension WatchTracker {
             content.body = "Open Trackex to resume tracking."
             content.sound = .default
             let request = UNNotificationRequest(
-                identifier: PilotNotifications.reArmIdentifier, content: content, trigger: nil)
+                identifier: WatchNotifications.reArmIdentifier, content: content, trigger: nil)
             do {
                 try await UNUserNotificationCenter.current().add(request)
             } catch {

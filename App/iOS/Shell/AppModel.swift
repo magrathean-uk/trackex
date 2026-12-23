@@ -6,6 +6,7 @@ import TrackexHubClient
 import TrackexImport
 import TrackexStore
 import TrackexTracking
+import TrackexWatchSync
 import UIKit
 
 /// The app shell built once per process: the `AppEnvironment` for the feature entries, the tracking
@@ -19,11 +20,11 @@ final class AppModel {
     let identity: BuildIdentity
     @ObservationIgnored let services: AppServices
     @ObservationIgnored let permissions = PermissionRequester()
-    @ObservationIgnored let settingsStore: PilotSettingsStore
+    @ObservationIgnored let settingsStore: HeartbeatSettingsStore
     @ObservationIgnored private(set) var exitInBackground: ExitInBackground!
     let router: ShellRouter
 
-    private(set) var settings: PilotSettings
+    private(set) var settings: HeartbeatSettings
     private(set) var outboxStatus: OutboxStatus?
     /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
     private(set) var hubUnreachable = false
@@ -83,7 +84,7 @@ final class AppModel {
     private init(services: AppServices) {
         self.services = services
         identity = services.environment.build
-        settingsStore = PilotSettingsStore(defaults: .standard)
+        settingsStore = HeartbeatSettingsStore(defaults: .standard)
         settings = settingsStore.current
         zonesSettled = services.zoneBackup.settled
         let hub = services.hub
@@ -295,7 +296,7 @@ final class AppModel {
 
     // MARK: Diagnostics
 
-    func update(_ change: (inout PilotSettings) -> Void) {
+    func update(_ change: (inout HeartbeatSettings) -> Void) {
         let before = settings.contextSettings
         settings = settingsStore.update(change)
         if settings.contextSettings != before { WatchFeature.settingsChanged() }
@@ -314,7 +315,7 @@ final class AppModel {
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = AppServices.watchLogDirectory()
-        return try await PilotLogExport.collect(
+        return try await LogExport.collect(
             request: { try await WatchFeature.requestLogs() },
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }

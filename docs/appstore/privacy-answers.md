@@ -41,7 +41,7 @@ Tracking (App Tracking Transparency): **No**. The app does not link data with th
 | iPhone app | User defaults | CA92.1 (the app's own settings) | app and package code using `UserDefaults.standard` |
 | iPhone app | System boot time | 35F9.1 (time between in-app events) | `Sources/TrackexTracking/Engine/LaunchReason.swift`: relaunch after a restart |
 | Watch app | User defaults | CA92.1, 1C8F.1 (App Group shared with the widget) | `App/Watch/UI/WatchStatusModel.swift`, `App/Watch/Arming/BootMirror.swift` |
-| Watch app | System boot time | 35F9.1 | `App/Watch/Pilot/PilotLogic.swift`, `App/WatchWidget/ComplicationRestart.swift` |
+| Watch app | System boot time | 35F9.1 | `App/Watch/System/BootTime.swift`, `App/WatchWidget/ComplicationRestart.swift` |
 | Watch widget | User defaults | 1C8F.1 (App Group shared with the watch app) | `App/WatchWidget/ComplicationViews.swift` |
 | Watch widget | System boot time | 35F9.1 | `App/WatchWidget/ComplicationRestart.swift` |
 

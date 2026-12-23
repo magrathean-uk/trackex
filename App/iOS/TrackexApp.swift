@@ -113,7 +113,8 @@ struct AppServices {
         return base.appendingPathComponent("Trackex", isDirectory: true)
     }
 
-    /// Where the logs received from the watch are kept (`WatchConnectivityLink`).
+    /// Where the logs received from the watch are kept (`WatchConnectivityLink`). The folder name is the first
+    /// builds' own; a reset and the report tool look for it there.
     static func watchLogDirectory() -> URL {
         supportDirectory().deletingLastPathComponent().appendingPathComponent("Pilot/watch-logs", isDirectory: true)
     }

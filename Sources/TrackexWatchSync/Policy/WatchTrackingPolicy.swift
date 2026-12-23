@@ -128,7 +128,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         isTracking && elsewhereSince != nil && !isHeartbeatStale(at: now)
     }
 
-    private var isTracking: Bool { state == .full || state == .zoneSleep }
+    public var isTracking: Bool { state == .full || state == .zoneSleep }
     private var trackingState: WatchState { insideZone ? .zoneSleep : .full }
 
     public mutating func handle(_ event: Event, at now: Date) -> [Action] {

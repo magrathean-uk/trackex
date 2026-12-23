@@ -1,9 +1,9 @@
 import Foundation
 import Testing
 import TrackexCore
-import TrackexWatchSync
+@testable import TrackexWatchSync
 
-private struct PilotZones: ZoneStoring {
+private struct NoZones: ZoneStoring {
     func zones() async throws -> [Zone] { [] }
     func save(_ zone: Zone) async throws {}
     func remove(id: UUID) async throws {}
@@ -94,11 +94,11 @@ private func waitUntil(_ condition: () async -> Bool) async throws {
     }
 }
 
-private func pilotZone(_ lat: Double) -> Zone {
+private func testZone(_ lat: Double) -> Zone {
     Zone(id: UUID(), name: "Z\(lat)", circle: ZoneCircle(centre: Coordinate(latitude: lat, longitude: 1), radiusMetres: 200))
 }
 
-private actor PilotSendStub {
+private actor FailingOnceSend {
     let sent: AsyncStream<PhoneContext>.Continuation
     private var failNext = true
 
@@ -110,17 +110,17 @@ private actor PilotSendStub {
     }
 }
 
-/// The linked sources are the app's actual platform-independent pilot wiring, compiled on the host.
-@Suite(.timeLimit(.minutes(1))) struct PilotControlsTests {
-    private func settings() -> PilotSettingsStore {
-        PilotSettingsStore(defaults: UserDefaults(suiteName: "pilot-tests-\(UUID().uuidString)")!)
+/// The phone's context as the app sends it: the zones, the settings and the acknowledgement together.
+@Suite(.timeLimit(.minutes(1))) struct ContextPublisherTests {
+    private func settings() -> HeartbeatSettingsStore {
+        HeartbeatSettingsStore(defaults: UserDefaults(suiteName: "context-publisher-tests-\(UUID().uuidString)")!)
     }
 
     @Test func diagnosticsEditsRebuildTheWholeContextWithoutRelaunch() async throws {
         let settings = settings()
         let (sent, input) = AsyncStream<PhoneContext>.makeStream()
         var contexts = sent.makeAsyncIterator()
-        let phone = ContextPublisher(zoneStore: PilotZones(), settings: settings) { input.yield($0) }
+        let phone = ContextPublisher(zoneStore: NoZones(), settings: settings) { input.yield($0) }
         defer { phone.stop(); input.finish() }
         let storedZone = ZoneCircle(centre: Coordinate(latitude: 1, longitude: 1), radiusMetres: 200)
         let ack = WatchAck(installID: UUID(), ackedSeq: 7)
@@ -172,7 +172,7 @@ private actor PilotSendStub {
     /// Issue 46 remainder: the observation's first value saw both zones, the receiver's launch then published the
     /// deletion, and only then did the observation submit its first value. The removed zone must not come back.
     @Test func theObservationsFirstValueDoesNotRestoreAZoneTheReceiverLaunchRemoved() async throws {
-        let home = pilotZone(1), work = pilotZone(2)
+        let home = testZone(1), work = testZone(2)
         let store = GatedZones([home, work])
         let sent = SentLog()
         let phone = ContextPublisher(zoneStore: store, settings: settings()) { sent.add($0) }
@@ -195,7 +195,7 @@ private actor PilotSendStub {
     /// observation's first value (read after the addition) is dropped by the generation check, so the store is read
     /// again and the added zone still reaches the watch.
     @Test func aDroppedFirstValueThatWasNewerStillPublishesTheAddedZone() async throws {
-        let home = pilotZone(1), work = pilotZone(2)
+        let home = testZone(1), work = testZone(2)
         let store = GatedZones([home])
         let sent = SentLog()
         let phone = ContextPublisher(zoneStore: store, settings: settings()) { sent.add($0) }
@@ -217,18 +217,18 @@ private actor PilotSendStub {
 
     /// A zone edit raises the version in the publisher; a relaunch must not send a lower or repeated one.
     @Test func configVersionNeverGoesBackwardsAcrossLaunches() throws {
-        let defaults = try #require(UserDefaults(suiteName: "pilot-tests-\(UUID().uuidString)"))
+        let defaults = try #require(UserDefaults(suiteName: "context-publisher-tests-\(UUID().uuidString)"))
         let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 100)
         func context(_ zones: [ZoneCircle]) -> PhoneContext {
             PhoneContext(heartbeatAt: Date(), zones: zones, staleAfterSeconds: 300, configVersion: 1, ack: nil)
         }
-        let first = LivePilotContext(store: PilotSettingsStore(defaults: defaults))
+        let first = LivePhoneContext(store: HeartbeatSettingsStore(defaults: defaults))
         let initial = first.rebuild(context([]))
         let edited = first.rebuild(context([zone]))
         #expect(edited.configVersion > initial.configVersion)
 
-        let relaunchedStore = PilotSettingsStore(defaults: defaults)
-        let relaunched = LivePilotContext(store: relaunchedStore)
+        let relaunchedStore = HeartbeatSettingsStore(defaults: defaults)
+        let relaunched = LivePhoneContext(store: relaunchedStore)
         #expect(relaunched.rebuild(context([zone])).configVersion == edited.configVersion)
         relaunchedStore.update { $0.staleAfterSeconds = 120 }
         let switched = relaunched.rebuild(context([zone]))
@@ -239,8 +239,8 @@ private actor PilotSendStub {
         let settings = settings()
         let (sent, input) = AsyncStream<PhoneContext>.makeStream()
         var contexts = sent.makeAsyncIterator()
-        let transport = PilotSendStub(sent: input)
-        let phone = ContextPublisher(zoneStore: PilotZones(), settings: settings) { context in
+        let transport = FailingOnceSend(sent: input)
+        let phone = ContextPublisher(zoneStore: NoZones(), settings: settings) { context in
             try await transport.send(context)
         }
         defer { phone.stop(); input.finish() }

@@ -1,13 +1,12 @@
 import Foundation
 import TrackexCore
-import TrackexWatchSync
 
 /// Phone side: publishes the whole interface 7 context to the watch on every launch and whenever
 /// the zones, threshold or acknowledgement change, plus a heartbeat on a timer.
-final class ContextPublisher: @unchecked Sendable {
-    let publisher: PhoneContextPublisher
+public final class ContextPublisher: @unchecked Sendable {
+    public let publisher: PhoneContextPublisher
     private let zoneStore: any ZoneStoring
-    private let settings: PilotSettingsStore
+    private let settings: HeartbeatSettingsStore
     private let lock = NSLock()
     private var tasks: [Task<Void, Never>] = []
     private var heartbeat: Task<Void, Never>?
@@ -18,8 +17,8 @@ final class ContextPublisher: @unchecked Sendable {
     private var zonesPublished = false
     private let failures: ContextFailureLog
 
-    init(
-        zoneStore: any ZoneStoring, settings: PilotSettingsStore, restored: (@Sendable () async -> Void)? = nil,
+    public init(
+        zoneStore: any ZoneStoring, settings: HeartbeatSettingsStore, restored: (@Sendable () async -> Void)? = nil,
         diagnostics: (any DiagnosticsLog)? = nil,
         send: @escaping PhoneContextPublisher.Send
     ) {
@@ -29,7 +28,7 @@ final class ContextPublisher: @unchecked Sendable {
         zonesPublished = restored == nil
         self.settings = settings
         failures = ContextFailureLog(diagnostics: diagnostics)
-        let live = LivePilotContext(store: settings)
+        let live = LivePhoneContext(store: settings)
         let initial = settings.current
         publisher = PhoneContextPublisher(
             staleAfterSeconds: initial.staleAfterSeconds, configVersion: initial.configVersion,
@@ -37,7 +36,7 @@ final class ContextPublisher: @unchecked Sendable {
     }
 
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits.
-    func launch(ack: WatchAck?) {
+    public func launch(ack: WatchAck?) {
         let publisher = publisher, store = zoneStore, restored = restored, failures = failures
         let zoneTask = Task { [weak self] in
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
@@ -81,7 +80,7 @@ final class ContextPublisher: @unchecked Sendable {
     }
 
     /// A Diagnostics edit publishes immediately; every send also reads the live controls to keep retries current.
-    func settingsChanged() {
+    public func settingsChanged() {
         let publisher = publisher, failures = failures
         if published { Task { await failures.attempt { try await publisher.publish() } } }
         restartHeartbeat()
@@ -107,7 +106,7 @@ final class ContextPublisher: @unchecked Sendable {
 
     private func markPublished() { lock.withLock { zonesPublished = true } }
 
-    func stop() {
+    public func stop() {
         lock.withLock { tasks.forEach { $0.cancel() }; tasks = []; heartbeat?.cancel(); heartbeat = nil }
     }
 }
@@ -115,16 +114,16 @@ final class ContextPublisher: @unchecked Sendable {
 /// Runs each publish and notes in the diagnostic log when they start to fail and when they work again. While no
 /// context goes out the watch counts the iPhone as absent, and neither screen says why. The heartbeat retries for as
 /// long as it fails, so only the first failure of a run is written, by the error's type, never a coordinate.
-final class ContextFailureLog: @unchecked Sendable {
+public final class ContextFailureLog: @unchecked Sendable {
     private let diagnostics: (any DiagnosticsLog)?
     private let lock = NSLock()
     private var failing = false
 
-    init(diagnostics: (any DiagnosticsLog)?) {
+    public init(diagnostics: (any DiagnosticsLog)?) {
         self.diagnostics = diagnostics
     }
 
-    func attempt(_ publish: @Sendable () async throws -> PhoneContext) async {
+    public func attempt(_ publish: @Sendable () async throws -> PhoneContext) async {
         do {
             _ = try await publish()
             if changed(toFailing: false) { record(["event": .string("watch_context_restored")]) }

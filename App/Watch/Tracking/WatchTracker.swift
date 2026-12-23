@@ -27,7 +27,7 @@ final class WatchTracker {
     @ObservationIgnored let location = WatchLocation()
     @ObservationIgnored let motion = WatchMotionMonitor()
     @ObservationIgnored let link = WatchLink()
-    @ObservationIgnored let notifications = PilotNotifications()
+    @ObservationIgnored let notifications = WatchNotifications()
     @ObservationIgnored let stateFile = TrackerStateFile(url: TrackerPaths.state)
     @ObservationIgnored let filter: any ZoneFiltering = ZoneFilter()
     @ObservationIgnored var queue: WatchBatchQueue?
@@ -137,7 +137,7 @@ final class WatchTracker {
         BootMirror.write(boot.record)
         record(.launch, [
             "reason": .string(reason), "after_restart": .bool(boot.restarted),
-            "boot_id": .string(boot.record.id), "mechanism": .string(PilotLog.mechanism),
+            "boot_id": .string(boot.record.id), "mechanism": .string(SessionLines.mechanism),
             "watch_state": .string(policy.state.rawValue)
         ])
         // A restart ends in the re-arm episode, which has its own notification.
@@ -160,7 +160,7 @@ final class WatchTracker {
         locationAccessChanged()
         refreshNotificationAccess()
         // A zone sleep stored by an earlier build may point at a zone the phone no longer sends (the removed
-        // pilot test zone): leave it now rather than at the next zone change.
+        // test zone): leave it now rather than at the next zone change.
         zonesChanged()
     }
 
@@ -306,7 +306,7 @@ final class WatchTracker {
         if before.state != policy.state {
             record(.session, [
                 "event": .string("state"), "from": .string(before.state.rawValue), "to": .string(policy.state.rawValue),
-                "mechanism": .string(PilotLog.mechanism), "reason": .string(reason)
+                "mechanism": .string(SessionLines.mechanism), "reason": .string(reason)
             ])
         }
         logSessionTransitions(from: before, reason: reason)

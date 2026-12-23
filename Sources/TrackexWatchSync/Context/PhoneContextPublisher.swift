@@ -4,7 +4,8 @@ import TrackexCore
 /// Owns every field of the interface 7 phone context and publishes it whole whenever any field
 /// changes and on every launch, so no update drops another field: a zone edit keeps the latest
 /// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones
-/// change. A publish that throws leaves the state as set; `publish()` sends it again.
+/// change; a changed threshold is put in as the context goes out (`LivePhoneContext`). A publish that
+/// throws leaves the state as set; `publish()` sends it again.
 ///
 /// Zones are unknown until they were set once (the `zones` init argument, `launch(zones:)` or `setZones`)
 /// from a successful read: until then every publish throws `ZonesUnknown`, because an empty list sent for a

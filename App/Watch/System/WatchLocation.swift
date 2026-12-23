@@ -6,8 +6,7 @@ import TrackexWatchSync
 /// every demand is a plain background location session (background mode `location`,
 /// `allowsBackgroundLocationUpdates`, started in the foreground) with a `CLServiceSession` requiring Always
 /// held beside it. No `CLBackgroundActivitySession` (DEC-049): it exists for When-In-Use apps and keeps the
-/// location indicator on screen for as long as it is held. With Always authorisation the service session is
-/// what keeps `CLLocationUpdate.liveUpdates` (`oneFix` in a background refresh) available while not in use.
+/// location indicator on screen for as long as it is held.
 ///
 /// - dormant (A, phone present): 100 m accuracy with a 50 m distance filter, enough to keep the session and
 ///   the app alive so a stale heartbeat is noticed, and to know where the phone was left.
@@ -73,29 +72,6 @@ final class WatchLocation: NSObject, CLLocationManagerDelegate {
         manager.desiredAccuracy = accuracy
         manager.distanceFilter = distanceFilter
         manager.startUpdatingLocation()
-    }
-
-    /// One fix for a background refresh task, or nil after `timeout`.
-    static func oneFix(timeout: Duration) async -> WatchFix? {
-        await withTaskGroup(of: WatchFix?.self) { group in
-            group.addTask {
-                do {
-                    for try await update in CLLocationUpdate.liveUpdates() {
-                        if let location = update.location { return WatchFix(location) }
-                    }
-                } catch {
-                    return nil
-                }
-                return nil
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {

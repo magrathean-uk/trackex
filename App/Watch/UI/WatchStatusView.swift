@@ -48,7 +48,7 @@ struct WatchStatusView: View {
     /// The glyph beside the word, baseline aligned 8 pt apart, in every state. Where the word does not fit beside
     /// the glyph on one line it breaks into two lines, still beside it ("Location" / "off" on a 42 mm watch);
     /// only where even that does not fit (the largest text sizes) does the glyph sit above the word. A one-second
-    /// hold opens the pilot diagnostics, also as a VoiceOver action, where `DiagnosticsAccess` allows it (never in
+    /// hold opens the diagnostics, also as a VoiceOver action, where `DiagnosticsAccess` allows it (never in
     /// an App Store install).
     private func state(_ status: WatchStatus) -> some View {
         let glyph = Image(systemName: status.glyph)

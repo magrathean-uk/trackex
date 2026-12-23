@@ -3,7 +3,7 @@ import TrackexCore
 import TrackexDiagnostics
 import TrackexWatchSync
 
-/// The presence ping and answer, and the pilot's session lines.
+/// The presence ping and answer, and the session lines.
 extension WatchTracker {
     /// The policy asks the phone whether it is near: `activePing` as a message that wakes the phone app while
     /// the phone is reachable, otherwise as a queued transfer (`PresenceReach.Route`); the app answers with its
@@ -137,7 +137,7 @@ extension WatchTracker {
             case .trackingStart:
                 var fields: [String: DiagnosticsValue] = [
                     "event": .string("tracking_start"), "trigger": .string("auto"),
-                    "touches": .int(0), "mechanism": .string(PilotLog.mechanism)
+                    "touches": .int(0), "mechanism": .string(SessionLines.mechanism)
                 ]
                 if let outing = snapshot.outingID { fields["outing"] = .string(outing) }
                 record(.session, fields)
@@ -160,7 +160,7 @@ extension WatchTracker {
         let outing = UUID().uuidString.lowercased()
         snapshot.outingID = outing
         let fields: [String: DiagnosticsValue] = [
-            "event": .string("outing_start"), "outing": .string(outing), "mechanism": .string(PilotLog.mechanism)
+            "event": .string("outing_start"), "outing": .string(outing), "mechanism": .string(SessionLines.mechanism)
         ]
         record(.session, fields)
     }

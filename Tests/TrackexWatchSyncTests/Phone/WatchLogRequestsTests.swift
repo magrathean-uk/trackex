@@ -1,13 +1,15 @@
 import Foundation
 import Testing
+import TrackexDiagnostics
+import TrackexWatchSync
 
-@Suite(.timeLimit(.minutes(1))) struct PilotLogRequestsTests {
+@Suite(.timeLimit(.minutes(1))) struct WatchLogRequestsTests {
     @Test func queuedRequestCompletesOnlyAfterTheMatchingWatchFileIsSaved() async throws {
-        let requests = PilotLogRequests()
+        let requests = WatchLogRequests()
         let file = URL(fileURLWithPath: "/watch-logs/export.jsonl")
         let received = try await requests.request { id in
             // The stub crosses the same request parser as the watch's WCSession delegate.
-            let requestID = PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: id])
+            let requestID = WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: id])
             #expect(requestID == id)
             Task {
                 await requests.complete(id: UUID().uuidString, result: .success(file))
@@ -18,10 +20,10 @@ import Testing
     }
 
     @Test func timeoutFailsThenANewRequestCanSucceed() async throws {
-        let requests = PilotLogRequests()
+        let requests = WatchLogRequests()
         let (sent, input) = AsyncStream<String>.makeStream()
         var ids = sent.makeAsyncIterator()
-        await #expect(throws: PilotLogRequests.Failure.timedOut) {
+        await #expect(throws: WatchLogRequests.Failure.timedOut) {
             _ = try await requests.request(timeout: .milliseconds(1)) { input.yield($0) }
         }
         let expired = try #require(await ids.next())
@@ -38,9 +40,9 @@ import Testing
     }
 
     @Test func unavailableSendAndFailedSaveFailVisiblyAndAllowRetry() async throws {
-        let requests = PilotLogRequests()
-        await #expect(throws: PilotLogRequests.Failure.unavailable) {
-            _ = try await requests.request { _ in throw PilotLogRequests.Failure.unavailable }
+        let requests = WatchLogRequests()
+        await #expect(throws: WatchLogRequests.Failure.unavailable) {
+            _ = try await requests.request { _ in throw WatchLogRequests.Failure.unavailable }
         }
         await #expect(throws: ScriptedFailure.self) {
             _ = try await requests.request { id in
@@ -54,7 +56,7 @@ import Testing
     }
 
     @Test func cancellationReleasesTheWaitingExport() async throws {
-        let requests = PilotLogRequests()
+        let requests = WatchLogRequests()
         let (sent, input) = AsyncStream<String>.makeStream()
         var ids = sent.makeAsyncIterator()
         let export = Task { try await requests.request { input.yield($0) } }
@@ -72,8 +74,8 @@ import Testing
         let watch = directory.appendingPathComponent("watch.jsonl")
         try Data().write(to: watch)
         let phone = directory.appendingPathComponent("phone.jsonl")
-        let result = try await PilotLogExport.collect(
-            request: { throw PilotLogRequests.Failure.unavailable }, phone: { phone }, watchDirectory: directory)
+        let result = try await LogExport.collect(
+            request: { throw WatchLogRequests.Failure.unavailable }, phone: { phone }, watchDirectory: directory)
         #expect(result.watchIncomplete)
         // The received watch log goes out as a stripped copy under its own name, never the file as it arrived.
         #expect(result.urls.count == 2)
@@ -90,7 +92,7 @@ import Testing
         let newest = directory.appendingPathComponent("newest.jsonl")
         try Data().write(to: older)
         try Data().write(to: newest)
-        PilotLogExport.keepOnly(newest, in: directory)
+        LogExport.keepOnly(newest, in: directory)
         let left = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         #expect(left.map(\.lastPathComponent) == ["newest.jsonl"])
     }
@@ -99,7 +101,7 @@ import Testing
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let id = UUID().uuidString
-        let parsed = try #require(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: id]))
+        let parsed = try #require(WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: id]))
         var pending: Set<String> = [parsed]
         var snapshotURL: URL?
         func snapshot() throws -> URL {
@@ -110,19 +112,19 @@ import Testing
             snapshotURL = file
             return file
         }
-        try PilotLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, _ in false })
+        try WatchLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, _ in false })
         #expect(pending == [id])
         #expect(!FileManager.default.fileExists(atPath: try #require(snapshotURL).deletingLastPathComponent().path))
-        try PilotLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, sentID in sentID == id })
+        try WatchLogTransfer.sendPending(&pending, snapshot: snapshot, send: { _, sentID in sentID == id })
         #expect(pending.isEmpty)
         #expect(FileManager.default.fileExists(atPath: try #require(snapshotURL).path))
     }
 
     @Test func rejectsMalformedRequestsWithoutTreatingBatchesAsLogRequests() {
-        #expect(PilotLogMessage.requestID(in: [:]) == nil)
-        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: "not-a-uuid"]) == nil)
-        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: 4]) == nil)
-        #expect(PilotLogMessage.requestID(in: ["body": Data()]) == nil)
-        #expect(PilotLogMessage.requestID(in: [PilotLogMessage.requestKey: UUID().uuidString, "body": Data()]) == nil)
+        #expect(WatchLogMessage.requestID(in: [:]) == nil)
+        #expect(WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: "not-a-uuid"]) == nil)
+        #expect(WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: 4]) == nil)
+        #expect(WatchLogMessage.requestID(in: ["body": Data()]) == nil)
+        #expect(WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: UUID().uuidString, "body": Data()]) == nil)
     }
 }

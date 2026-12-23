@@ -6,6 +6,7 @@ import TrackexCore
 import TrackexHistory
 import TrackexHubClient
 import TrackexStore
+import TrackexWatchSync
 @testable import Trackex
 
 final class Locked<T>: @unchecked Sendable {
@@ -264,7 +265,7 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
 
 @Suite struct SettingsTests {
     @Test func clampsTheThresholdAndBumpsTheVersionOnContextChanges() {
-        let store = PilotSettingsStore(defaults: freshDefaults())
+        let store = HeartbeatSettingsStore(defaults: freshDefaults())
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
@@ -273,13 +274,13 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
 
     @Test func persistsAcrossInstances() {
         let d = freshDefaults()
-        PilotSettingsStore(defaults: d).update { $0.staleAfterSeconds = 90 }
-        let s = PilotSettingsStore(defaults: d).current
+        HeartbeatSettingsStore(defaults: d).update { $0.staleAfterSeconds = 90 }
+        let s = HeartbeatSettingsStore(defaults: d).current
         #expect(s.staleAfterSeconds == 90)
     }
 
     @Test func heartbeatIsAThirdOfTheThresholdWithAFloor() {
-        var s = PilotSettings()
+        var s = HeartbeatSettings()
         s.staleAfterSeconds = 300
         #expect(s.heartbeatSeconds == 100)
         s.staleAfterSeconds = 30

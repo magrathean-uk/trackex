@@ -7,8 +7,8 @@ private let start = Date(timeIntervalSince1970: 1_781_604_000)
 
 private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
 
-/// The session lines and the fix summary the pilot report reads, from the app's linked pilot sources.
-@Suite struct PilotEvidenceTests {
+/// The session lines and the fix summary `tools/pilot/report.py` reads.
+@Suite struct SessionEvidenceTests {
     private func armedA() -> WatchTrackingPolicy {
         var policy = WatchTrackingPolicy(staleAfter: 180)
         _ = policy.handle(.launched(bootID: "boot-1"), at: start)

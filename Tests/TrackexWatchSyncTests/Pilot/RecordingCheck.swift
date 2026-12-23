@@ -1,1 +1,0 @@
-../../../App/Watch/Arming/RecordingCheck.swift

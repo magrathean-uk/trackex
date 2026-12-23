@@ -247,8 +247,8 @@ extension WatchTracker {
         var pending = pendingLogExports
         defer { pendingLogExports = pending }
         do {
-            try PilotLogTransfer.sendPending(&pending, snapshot: {
-                let directory = PilotPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
+            try WatchLogTransfer.sendPending(&pending, snapshot: {
+                let directory = TrackerPaths.support.appendingPathComponent("log-exports/\(UUID().uuidString)")
                 do {
                     return try log.exportFile(into: directory)
                 } catch {

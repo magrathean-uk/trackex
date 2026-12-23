@@ -2,10 +2,10 @@ import Foundation
 import UserNotifications
 import WatchKit
 
-/// Local notifications on the watch: the single re-arm notification under A, the dead-man notification that
+/// Local notifications on the watch: the single re-arm notification, and the dead-man notification that
 /// stands in for it when the app is not running. The phone never alerts for the watch.
 @MainActor
-final class PilotNotifications: NSObject, UNUserNotificationCenterDelegate {
+final class WatchNotifications: NSObject, UNUserNotificationCenterDelegate {
     nonisolated static let reArmIdentifier = "trackex.rearm"
     /// Pending during active recording and pushed forward while the recording app runs.
     nonisolated static let deadManIdentifier = "trackex.rearm.check"

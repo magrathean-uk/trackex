@@ -55,7 +55,7 @@ enum WatchFeature: FeatureEntry {
     }
 
     @MainActor static func requestLogs() async throws {
-        guard let runtime else { throw PilotLogRequests.Failure.unavailable }
+        guard let runtime else { throw WatchLogRequests.Failure.unavailable }
         _ = try await runtime.link.requestLogs()
     }
 }
@@ -160,7 +160,7 @@ struct WatchRuntime {
     let run: Task<Void, Never>
 
     static func start(
-        _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
+        _ environment: AppEnvironment, settings: HeartbeatSettingsStore, defaults: UserDefaults = .standard
     ) -> WatchRuntime {
         let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let backup = ZoneRestore.backup

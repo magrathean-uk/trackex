@@ -3,8 +3,8 @@ import Testing
 import TrackexCore
 import TrackexWatchSync
 
-/// The watch tracker's state file, from the app's linked source: an older or newer file keeps the armed
-/// state, and a file that cannot be decoded is moved aside rather than written over.
+/// The watch tracker's state file: an older or newer file keeps the armed state, and a file that cannot be decoded is
+/// moved aside rather than written over.
 @Suite struct TrackerStateFileTests {
     private func directory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("tracker-state-\(UUID().uuidString)")
@@ -109,7 +109,7 @@ import TrackexWatchSync
     }
 
     @Test func beforeTheFirstContextTheThresholdIsThePhonesDefault() {
-        #expect(TrackerSnapshot().policy.staleAfter == TimeInterval(PilotSettings.defaultStaleAfterSeconds))
+        #expect(TrackerSnapshot().policy.staleAfter == TimeInterval(HeartbeatSettings.defaultStaleAfterSeconds))
     }
 
     @Test func anUndecodableFileIsMovedAsideAndAMissingOneIsFresh() throws {
