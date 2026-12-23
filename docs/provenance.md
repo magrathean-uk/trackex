@@ -10,7 +10,7 @@ Trackex is AGPL-3.0-only, copyright Magrathean UK Ltd. `NOTICE` is the machine-r
 | tesatlas-compute | Apache-2.0 (own code) | tile rasterisation, adapted into `hub/src/geo/tiles.rs` |
 | Termex | AGPL-3.0-only (own code) | release script pattern (`tools/release/testflight.sh`) |
 
-Each copied file names its donor in a `Source:` header.
+Each copied file names its donor in a `Source:` header. The three hub client files (`HubTransport.swift`, `HubDeviceCredential.swift` and `KeychainStore.swift`) also name the donor's commit at the time of the copy, so that a security fix on either side can be compared and carried over by hand.
 
 ## Vendored packages
 

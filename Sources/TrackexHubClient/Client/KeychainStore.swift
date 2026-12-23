@@ -1,5 +1,6 @@
 // Source: teslatlas-service (app/Teslatlas/Core/Security/KeychainManager.swift), AGPL-3.0-only, lifted and trimmed
 // to the generic-password calls the hub credential needs.
+// Copied on 12 November 2026, when the donor file stood at commit 68ecfadf3 of magrathean-uk/tesatlas.
 import Foundation
 import Security
 

@@ -1,5 +1,6 @@
 // Source: teslatlas-service (app/Teslatlas/Core/Security/HubDeviceCredential.swift), AGPL-3.0-only, lifted and
 // reduced to one active record: hub URL, certificate pin, device id, bearer and expiry.
+// Copied on 12 November 2026, when the donor file stood at commit 1a206797c of magrathean-uk/tesatlas.
 import Foundation
 import TrackexCore
 
