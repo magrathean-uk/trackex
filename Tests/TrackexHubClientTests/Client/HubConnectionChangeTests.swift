@@ -3,6 +3,7 @@ import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHubClient
+import TrackexStore
 
 private let day = LocalDay(year: 2026, month: 6, day: 14)!
 private let firstBearer = "Bearer trkx_fixturetokenNOTREAL_000000000000000"
@@ -83,6 +84,53 @@ struct HubConnectionChangeTests {
         #expect(stub.requests.count == sent, "a pairing that works is left alone")
     }
 
+    /// The whole way: the 401 of a background upload flags the pairing, and settling that upload asks for the successor.
+    @Test func aRefusedBackgroundUploadRenewsThePairing() async throws {
+        let refused = try await RefusedUpload { request in
+            request.path == "/v1/device/rotate" ? .json(200, successor) : .json(404, #"{"error":{"code":"not_found","message":"no"}}"#)
+        }
+        await refused.outbox.settle(refused.batch, .failed)
+        #expect(await pairedCredential(refused.client) != nil)
+        await refused.outbox.stop()
+    }
+
+    /// The rotation got no answer, so there may be a successor: the pairing stays and the next request asks again.
+    @Test func aRefusedBackgroundUploadKeepsThePairingWhileTheRenewalHasNoAnswer() async throws {
+        let refused = try await RefusedUpload { $0.path == "/v1/device/rotate" ? .dropped : refusal }
+        await refused.outbox.settle(refused.batch, .failed)
+        await refused.outbox.stop()
+        #expect(await pairedCredential(refused.client) != nil)
+
+        refused.stub.respond { request in
+            if request.path == "/v1/device/rotate" { return .json(200, successor) }
+            return request.header("Authorization") == nextBearer ? .json(200, #"{"deleted":2}"#) : refusal
+        }
+        #expect(try await refused.client.deleteDay(day) == 2)
+    }
+
+    /// An outbox with one batch in flight whose background upload met a 401, so the uploader has flagged the pairing.
+    private struct RefusedUpload {
+        let client: HubClient
+        let stub: TLSStub
+        let outbox: StoreOutbox
+        let batch: Int64
+
+        init(_ responder: @escaping TLSStub.Responder) async throws {
+            let secure = InMemorySecureItemStore()
+            (client, stub) = try await paired(secure: secure, responder)
+            let store = try PhoneStore.inMemory()
+            _ = try await store.pointSink.commit(outboxTrack(from: 0, count: 2), origin: .phone, endOfStream: true)
+            batch = try #require(try await store.formBatch()).id
+            try await store.markInFlight(batch)
+            let records = HubCredentialStore(secureStore: secure)
+            var flagged = try #require(try records.load())
+            flagged.rePairRequired = true
+            try records.save(flagged)
+            outbox = StoreOutbox(
+                store: store, hub: client, deviceID: outboxDeviceID, sleep: { _ in try await Task.sleep(for: .seconds(600)) })
+        }
+    }
+
     private func isCertificateChanged(_ client: HubClient) async -> Bool {
         if case .certificateChanged = await client.connectionState() { return true }
         return false
@@ -98,6 +146,7 @@ struct HubStoreMarkHeaderTests {
                 ? .json(200, #"{"deleted":1}"#, headers: ["Trackex-Store-Mark": "0123abcd.8"])
                 : .file(200, fixture("history/valid/days--zone-day.json"), headers: ["Trackex-Store-Mark": "0123abcd.7"])
         }
+        defer { stub.stop() }
         let marks = HubStoreMarks()
         try await HubStoreMarks.$current.withValue(marks) {
             _ = try await client.days(from: day, to: day, cursor: nil, ifNoneMatch: nil)

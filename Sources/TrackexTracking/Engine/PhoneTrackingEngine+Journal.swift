@@ -204,15 +204,27 @@ extension PhoneTrackingEngine {
     }
 
     /// Removes every fix inside the latest zones from the journal; an entry left with nothing and no end of stream
-    /// goes. The in-memory commits keep their fixes: the sink applies the zones itself.
+    /// goes. The in-memory commits keep their fixes: the sink applies the zones itself. A break on a removed fix passes
+    /// to the next one kept, and stays owed when there is none, or a replay would join the route across it.
     func scrubJournal() {
         let zones = writeZones
         guard !zones.isEmpty else { return }
+        var passed = false
         journal = journal.compactMap { entry in
             var entry = entry
-            entry.points.removeAll { zones.contains($0) }
+            entry.points = entry.points.compactMap { fix in
+                guard !zones.contains(fix) else {
+                    passed = passed || fix.breakBefore
+                    return nil
+                }
+                var fix = fix
+                fix.breakBefore = fix.breakBefore || passed
+                passed = false
+                return fix
+            }
             return entry.points.isEmpty && !entry.endOfStream ? nil : entry
         }
+        if passed { breakOwed = true }
     }
 
     /// Follows the zone store for the life of the engine, so a zone saved while idle still scrubs the journal.

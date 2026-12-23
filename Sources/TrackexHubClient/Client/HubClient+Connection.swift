@@ -74,9 +74,19 @@ extension HubClient {
         return true
     }
 
-    /// The background uploader writes the re-pair flag itself after a 401, before anything asked for a successor.
+    /// The background uploader writes the re-pair flag itself after a 401, before anything asked for a successor. A
+    /// renewal without an answer takes the flag back, so the next request asks again as every other one does.
     func renewFlaggedPairing() async {
         guard let stored = try? credential(), stored.rePairRequired else { return }
-        _ = try? await renew(stored)
+        do {
+            _ = try await renew(stored)
+        } catch {
+            let written = try? persist(ifStill: stored) { current in
+                var current = current
+                current.rePairRequired = false
+                return current
+            }
+            if written == true { connectionSignals.send() }
+        }
     }
 }
