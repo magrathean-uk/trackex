@@ -278,6 +278,22 @@ extension ZoneExitMonitorTests {
         _ = await waitB.value
     }
 
+    @Test func aMonitorWhoseEventsEndFailsTheWaitAndTheNextOneOpensItAgain() async throws {
+        let backend = FakeZoneMonitorBackend()
+        let monitor = ZoneExitMonitor(backend: backend, dwell: {})
+        let (first, _) = startWait(monitor)
+        await settle("registered") { await backend.added == ["sleep1-zone0"] }
+        await backend.events?.finish()
+        await #expect(throws: ZoneMonitorError.monitorEnded) { try await first.value }
+
+        let (second, returned) = startWait(monitor)
+        await settle("registered again") { await backend.live == ["sleep2-zone0"] }
+        #expect(await backend.opens == 2)
+        await backend.send("sleep2-zone0", .unsatisfied)
+        try await second.value
+        #expect(returned.isSet, "the new monitor reports the exit")
+    }
+
     @Test func aMonitorRefusedByTheBudgetLeavesTheFallbackToWake() async {
         let backend = FakeZoneMonitorBackend(limit: 0)
         let monitor = ZoneExitMonitor(backend: backend, dwell: {})

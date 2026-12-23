@@ -11,6 +11,37 @@ private final class EventLog: DiagnosticsLog, @unchecked Sendable {
     var events: [DiagnosticsEvent] { lock.lock(); defer { lock.unlock() }; return stored }
 }
 
+/// "Unpair" asks the hub to revoke first, for a short time, and removes the pairing from the phone in any case.
+@Suite @MainActor struct UnpairTests {
+    private struct Refused: Error {}
+
+    @Test func revokesThenForgets() async {
+        let steps = Locked<[String]>([])
+        let note = await AppModel.unpair(
+            revoke: { steps.mutate { $0.append("revoke") } },
+            forget: { steps.mutate { $0.append("forget") }; return nil })
+        #expect(note == nil && steps.value == ["revoke", "forget"])
+    }
+
+    @Test(arguments: [false, true])
+    func aHubThatRefusesOrNeverAnswersIsForgottenAnywayWithANote(hangs: Bool) async {
+        let forgotten = Locked(0)
+        let note = await AppModel.unpair(
+            within: hangs ? .milliseconds(20) : .seconds(5),
+            revoke: {
+                if hangs { try await Task.sleep(for: .seconds(60)) }
+                throw Refused()
+            },
+            forget: { forgotten.mutate { $0 += 1 }; return nil })
+        #expect(note == AppModel.hubNotTold && forgotten.value == 1)
+    }
+
+    @Test func aPairingThatCouldNotBeRemovedIsWhatIsReported() async {
+        let note = await AppModel.unpair(revoke: { throw Refused() }, forget: { "not removed" })
+        #expect(note == "not removed")
+    }
+}
+
 @Suite @MainActor struct PairingStateLogTests {
     @Test func writesOnePairingStateEventPerChangeAndNoneWhenUnchanged() async {
         let log = EventLog()

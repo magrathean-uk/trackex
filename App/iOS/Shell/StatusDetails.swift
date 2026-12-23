@@ -63,11 +63,10 @@ struct StatusUploadDetail: View {
 }
 
 /// Settings > Hub (`settings.hubDetail`): the address with Copy, the pairing and when it renews, Pair or Pair again,
-/// which asks first before forgetting a valid pairing, and Unpair, which asks first and only forgets.
+/// which keeps the current pairing until a new one replaces it, and Unpair, which asks first, then revokes and forgets.
 struct StatusHubDetail: View {
     let model: AppModel
     @State private var showPairing = false
-    @State private var confirmPairAgain = false
     @State private var confirmUnpair = false
     @State private var copied = false
     @State private var pairingError: String?
@@ -84,15 +83,8 @@ struct StatusHubDetail: View {
             StatusGroup(notes: [SettingsText.pairingNote(model.router.pairing), pairingError]) {
                 addressRow
                 StatusValueRow(title: "Pairing", value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss))
-                Button(model.router.pairingLoss == .notPaired ? "Pair" : "Pair Again") {
-                    // Nothing to remove when the pairing is already lost: go straight to a new invitation.
-                    if model.router.pairingLoss != nil {
-                        showPairing = true
-                    } else {
-                        confirmPairAgain = true
-                    }
-                }
-                .accessibilityIdentifier("settings.pairAgain")
+                Button(model.router.pairingLoss == .notPaired ? "Pair" : "Pair Again") { showPairing = true }
+                    .accessibilityIdentifier("settings.pairAgain")
                 if model.router.isPaired {
                     testConnectionButton
                 }
@@ -110,16 +102,11 @@ struct StatusHubDetail: View {
         .navigationTitle("Hub")
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityIdentifier("settings.hubDetail")
-        .confirmationDialog("Pair again?", isPresented: $confirmPairAgain, titleVisibility: .visible) {
-            Button("Pair Again", role: .destructive) { Task { await pairAgain() } }
-        } message: {
-            Text("Your history on the hub is kept. You will need a new invitation.")
-        }
         .confirmationDialog("Unpair this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { Task { pairingError = await model.forgetPairing() } }
+            Button("Unpair", role: .destructive) { Task { pairingError = await model.unpair() } }
         } message: {
-            Text("New points stay on this iPhone until you pair again. Your history on the hub is kept. "
-                + "Pairing again needs a new invitation.")
+            Text("The hub is asked to revoke this iPhone's access. New points stay on this iPhone "
+                + "until you pair again. Your history on the hub is kept. Pairing again needs a new invitation.")
         }
         .pairingSheet(isPresented: $showPairing, model: model)
         .task { await model.router.refresh() }
@@ -128,6 +115,7 @@ struct StatusHubDetail: View {
             connectionTest = nil
             testPairing = nil
             testedAt = nil
+            if currentPairing != nil { pairingError = nil }
         }
         // The same three checks as first run, started by the row and cancelled when this page goes away.
         .task(id: testRun) {
@@ -206,11 +194,6 @@ struct StatusHubDetail: View {
         case .passed: .success
         default: nil
         }
-    }
-
-    private func pairAgain() async {
-        pairingError = await model.forgetPairing()
-        if pairingError == nil { showPairing = true }
     }
 }
 

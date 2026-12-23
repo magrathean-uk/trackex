@@ -86,6 +86,29 @@ import TrackexCore
         #expect(returned.isSet)
     }
 
+    @Test func aCoarseOrOldFixOrADepartureInsideDoesNotCancelARealExit() async throws {
+        let backend = FakeZoneMonitorBackend()
+        let dwell = DwellGate()
+        let monitor = ZoneExitMonitor(backend: backend, dwell: { try await dwell.wait() })
+        let (task, returned) = startWait(monitor)
+        await settle("registered") { await backend.added == ["sleep1-zone0"] }
+        await backend.send("sleep1-zone0", .unsatisfied)
+        await settle("dwell started") { dwell.held == 1 }
+        let now = Fix.time(100)
+        let weak: [LocationEvent] = [
+            Fix.event(at: 100, north: 300, accuracy: 150), Fix.event(at: 60, north: 300),
+            .visit(.left, Fix.sample(at: 100, north: 300))
+        ]
+        for event in weak { await monitor.noteFallback(event, in: zones, now: now) }
+        await drainTasks()
+        #expect(dwell.held == 1, "the exit is still being confirmed")
+        dwell.releaseAll()
+        try await task.value
+        #expect(returned.isSet)
+        #expect(ZoneExitHysteresis.cancelsExit(Fix.event(at: 95, north: 300), from: zones, now: now))
+        #expect(ZoneExitHysteresis.cancelsExit(.visit(.arrived, Fix.sample(at: 100, north: 300)), from: zones, now: now))
+    }
+
     @Test func aFixMustClearTheRimByItsAccuracyAndTheMargin() {
         let margin = ZoneExitHysteresis.marginMetres
         // The zone covers 200 m to 400 m north; a fix south of 200 m is outside.

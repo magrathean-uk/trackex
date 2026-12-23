@@ -7,7 +7,8 @@ import XCTest
 extension TrackexAppUITests {
     /// "Try with Sample Data" on Welcome, on the fresh phone the run starts with (named to run before
     /// `testMapDaysSettingsAndDeletion` pairs it): sample data opens on the map, "Connect your own hub" reopens
-    /// onboarding at Hub setup (Step 4 of 8), and Back returns to Welcome so the next test walks first run whole.
+    /// onboarding at Privacy (Step 2 of 8), since Location was never asked, and Back returns to
+    /// Welcome so the next test walks first run whole.
     func testFirstRunSampleDataEntryAndExit() throws {
         executionTimeAllowance = 240
         let app = XCUIApplication()
@@ -28,11 +29,11 @@ extension TrackexAppUITests {
         XCTAssertTrue(connect.waitForExistence(timeout: 10), "Settings offers Connect your own hub")
         connect.tap()
         let progress = app.descendants(matching: .any)["onboarding.progress"].firstMatch
-        XCTAssertTrue(waitForLabel(progress, "Step 4 of 8", timeout: 15), "leaving reopens onboarding at Hub setup")
+        XCTAssertTrue(waitForLabel(progress, "Step 2 of 8", timeout: 15), "leaving reopens onboarding at Privacy")
         XCTAssertFalse(tabButton(app, "tab.map", "Map").exists, "nothing of the tabs is left")
 
         let back = app.buttons["onboarding.back"]
-        for step in [3, 2, 1] {
+        for step in [1] {
             XCTAssertTrue(back.waitForExistence(timeout: 10), "Back on step \(step + 1)")
             back.tap()
             XCTAssertTrue(waitForLabel(progress, "Step \(step) of 8", timeout: 10), "Back reaches step \(step)")

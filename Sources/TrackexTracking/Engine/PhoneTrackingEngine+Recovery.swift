@@ -13,9 +13,14 @@ public enum RecoveryTrigger: String, Sendable, Hashable {
 /// after an await somewhere else (a queued shell callback, a watchdog timer): it acts only for the identity
 /// it carries (relay epoch, probe number) or on evidence newer than the engine's, never on a stale view.
 extension PhoneTrackingEngine {
+    /// A foreground activation reopens a stream that has delivered no usable fix for this long.
+    static let silentStreamSeconds: TimeInterval = 60
+    /// The same for a stream that delivered fixes, is not paused and then went silent.
+    static let silentAfterFixSeconds: TimeInterval = 120
+
     /// The shell's automatic recovery, never an authorised start: blocked after an explicit stop. Idle:
-    /// starts recording. Streaming: a foreground activation reopens only a stream that has delivered no
-    /// usable fix for `silentStreamSeconds`; `.unheardEvent` is an unheard event of unknown identity
+    /// starts recording. Streaming: a foreground activation reopens only a silent stream (`isSilent`);
+    /// `.unheardEvent` is an unheard event of unknown identity
     /// (`recover(unheard:)`). A draining or sleeping engine already has its own way forward.
     public func recover(_ trigger: RecoveryTrigger) {
         switch trigger {
@@ -28,13 +33,21 @@ extension PhoneTrackingEngine {
             case .idle:
                 start(launch: .user)
             case .streaming(let run):
-                if !run.deliveredUsable, now().timeIntervalSince(run.openedAt) >= Self.silentStreamSeconds {
-                    requestReopen(cause: trigger.rawValue)
-                }
+                if isSilent(run) { requestReopen(cause: trigger.rawValue) }
             case .draining, .sleeping:
                 break
             }
         }
+    }
+
+    /// The stream has had no usable fix for `silentStreamSeconds` since it opened, or for `silentAfterFixSeconds`
+    /// since its last one while not paused (a pause delivers none). The second is well inside the ten minutes of
+    /// the "Tracking is off" alert, so opening the app after that alert always reopens the stream it was about.
+    func isSilent(_ run: StreamRun) -> Bool {
+        guard let last = run.lastUsableAt else {
+            return now().timeIntervalSince(run.openedAt) >= Self.silentStreamSeconds
+        }
+        return !pipeline.isStationary && now().timeIntervalSince(last) >= Self.silentAfterFixSeconds
     }
 
     /// A significant-change or visit event no subscription heard (the shell forwards `LocationRelay`'s

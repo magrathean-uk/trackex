@@ -178,7 +178,7 @@ actor FakeZoneMonitorBackend: ZoneMonitorBackend {
     private(set) var added: [String] = []
     private(set) var removed: [String] = []
     private(set) var live: Set<String> = []
-    private var events: AsyncStream<ZoneConditionEvent>.Continuation?
+    private(set) var events: AsyncStream<ZoneConditionEvent>.Continuation?
     private var addGate: String?
     private var removeGate: String?
     private var heldAdds: [CheckedContinuation<Void, Never>] = []

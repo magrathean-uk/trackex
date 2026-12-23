@@ -227,6 +227,9 @@ final class DaysModel {
         days = []
         trackGeneration &+= 1
         trackTask?.cancel()
+        // The withdrawn tracks must be read again once the hold ends.
+        trackedSummaries = [:]
+        trackReadAt = [:]
     }
 
     /// The rows of an index, without the deleted days and with every figure updating while an area deletion is

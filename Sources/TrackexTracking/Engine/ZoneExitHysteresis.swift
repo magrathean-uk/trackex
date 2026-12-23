@@ -19,4 +19,21 @@ public enum ZoneExitHysteresis {
               let gap = ZoneSet(circles: circles).distanceToEdge(TrackingPipeline.point(from: sample)) else { return false }
         return gap > sample.horizontalAccuracy + marginMetres
     }
+
+    /// A fix older than this may be from before the exit, so it cannot cancel one.
+    public static let vetoFreshSeconds: TimeInterval = 15
+
+    /// Whether `event` proves the phone is still inside: a fix from about now that lies inside a circle by at least
+    /// its accuracy, as the watchdog judges it. A coarse or old fix leaves the dwell running, and a visit
+    /// departure, whose position is the place being left, never counts.
+    public static func cancelsExit(_ event: LocationEvent, from circles: [ZoneCircle], now: Date) -> Bool {
+        let sample: LocationSample
+        switch event {
+        case .sample(let fix), .visit(.arrived, let fix): sample = fix
+        default: return false
+        }
+        guard sample.horizontalAccuracy >= 0, abs(now.timeIntervalSince(sample.timestamp)) <= vetoFreshSeconds,
+              let gap = ZoneSet(circles: circles).distanceToEdge(TrackingPipeline.point(from: sample)) else { return false }
+        return gap < 0 && -gap >= sample.horizontalAccuracy
+    }
 }

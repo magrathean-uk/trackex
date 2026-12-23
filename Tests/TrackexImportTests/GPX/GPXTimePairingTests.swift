@@ -71,7 +71,9 @@ import TrackexStore
     func aPointWithoutAPositionLeavesTheOthersCorrected(version: String) throws {
         let broken = "<trkpt lat=\"0.5\"><time>2026-05-01T08:00:09Z</time></trkpt>"
         let body = Self.pt(1, "2026-05-01T10:00:00+02:00") + broken + Self.pt(2, "2026-05-01T10:00:01+02:00")
-        #expect(try Self.offsets(Self.gpx(version: version, body: body)) == [0, 1])
+        let data = Self.gpx(version: version, body: body)
+        #expect(try Self.offsets(data) == [0, 1])
+        #expect(try GPXImporter.parseCounting(data, utcOffsetMinutes: { _ in 0 }).skipped == 1, "the summary counts it")
     }
 
     @Test func aVendorPointDirectlyInASegmentKeepsItsOwnTimeAndLeavesTheOthersCorrected() throws {

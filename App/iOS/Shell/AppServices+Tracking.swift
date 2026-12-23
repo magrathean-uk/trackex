@@ -10,7 +10,8 @@ extension AppServices {
         tracking: WatchdogTrackingState, regionMonitor: CoreLocationWatchdogRegionMonitor,
         location: CoreLocationSampleSource, defaults: UserDefaults, log: any DiagnosticsLog
     ) -> PhoneWatchdog {
-        PhoneWatchdog(
+        regionMonitor.log = log
+        return PhoneWatchdog(
             centre: UserNotificationsWatchdogCentre(), episode: UserDefaultsWatchdogEpisodeStore(defaults: defaults),
             regionMonitor: regionMonitor, recentPoint: { tracking.lastRecordedAt },
             engineState: { tracking.engineState }, restart: { tracking.restart($0) },

@@ -34,7 +34,7 @@ struct DiagnosticsScreen: View {
             toolsSection
         }
         .navigationTitle("Diagnostics")
-        .sheet(isPresented: Binding(get: { flow.shareURLs != nil }, set: { if !$0 { flow.sharingEnded() } })) {
+        .sheet(isPresented: Binding(get: { flow.shareURLs != nil }, set: { if !$0 { sharingEnded() } })) {
             ActivityView(items: flow.shareURLs ?? [])
         }
         .confirmationDialog(
@@ -128,6 +128,15 @@ struct DiagnosticsScreen: View {
     private func action(_ title: String, enabled: Bool = true, _ run: @escaping () -> Void) -> some View {
         Button(title, action: run)
             .disabled(!enabled)
+    }
+
+    /// The zones file holds every zone's centre, so it goes with the share sheet. The logs stay: a watch log's URL
+    /// may be the received log itself.
+    private func sharingEnded() {
+        if case let .sharing(.zones, urls) = flow.phase {
+            for url in urls { try? FileManager.default.removeItem(at: url) }
+        }
+        flow.sharingEnded()
     }
 
     private func exportLogs() {

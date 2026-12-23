@@ -15,6 +15,8 @@ enum ZoneConditionState: Sendable, Hashable {
 enum ZoneMonitorError: Error, Equatable {
     /// The platform could not monitor one of the wait's conditions.
     case conditionLimitExceeded
+    /// The platform monitor's events ended while the process lives on; the next wait creates it again.
+    case monitorEnded
 }
 
 /// One event of the platform monitor.
@@ -38,7 +40,7 @@ extension ZoneMonitorBackend {
     func close() async {}
 }
 
-/// The zone monitor's waits (N22). One backend and one event reader for the life of the process; each
+/// The zone monitor's waits (N22). One backend and one event reader at a time; each
 /// `waitUntilOutside` call owns a token, its own uniquely named conditions, their states and its waiter.
 /// A retired wait removes only the conditions it added (a late add is removed by its own identifier)
 /// and resolves only its own continuation, so a new wait is never disturbed by an old one's cleanup.
@@ -56,10 +58,13 @@ extension ZoneMonitorBackend {
 /// condition the platform refuses (`limitExceeded`) fails the wait with
 /// `ZoneMonitorError.conditionLimitExceeded`, leaving the significant-change fallback to wake the sleep.
 ///
+/// Should the platform's events end while the process lives on, the live wait fails with
+/// `ZoneMonitorError.monitorEnded` and the next one creates the monitor again.
+///
 /// Exit hysteresis (`ZoneExitHysteresis`): every zone reporting unsatisfied makes the exit tentative and
 /// asks for one fix (`onTentativeExit`). The wait returns once the monitor has reported outside for the
-/// dwell. Any zone reporting satisfied again cancels the tentative exit, and so does a fix inside a zone
-/// (`noteFixInside`); after a fix vetoed it, only a fresh satisfied-to-unsatisfied transition (or the
+/// dwell. Any zone reporting satisfied again cancels the tentative exit, and so does a fix clearly inside
+/// a zone (`noteFixInside`); after a fix vetoed it, only a fresh satisfied-to-unsatisfied transition (or the
 /// fallback's confirmed fix) can end the wait, so a monitor that keeps estimating outside while the phone
 /// is inside does not wake the sleep again and again.
 actor ZoneExitMonitor {
@@ -114,6 +119,12 @@ actor ZoneExitMonitor {
         }
     }
 
+    /// An event the wait's fallback heard: only one that proves the phone is still inside `zones`
+    /// (`ZoneExitHysteresis.cancelsExit`) cancels the tentative exit.
+    func noteFallback(_ event: LocationEvent, in zones: [ZoneCircle], now: Date) {
+        if ZoneExitHysteresis.cancelsExit(event, from: zones, now: now) { noteFixInside() }
+    }
+
     /// Creates the monitor (and its event reader) unless it exists.
     func prepare() async {
         await open()
@@ -142,6 +153,8 @@ actor ZoneExitMonitor {
         // The await boundary: nothing is registered or retired for a wait cancelled meanwhile, or for one a
         // newer wait already replaced.
         guard !stopped, !Task.isCancelled, !waits.keys.contains(where: { $0 > token }) else { throw CancellationError() }
+        // The events ended before this wait could register: nothing would ever report its exit.
+        guard opening != nil else { throw ZoneMonitorError.monitorEnded }
         for older in waits.keys where older < token { retire(older) }
         let ids = zones.indices.map { "sleep\(token)-zone\($0)" }
         waits[token] = Wait(states: Dictionary(uniqueKeysWithValues: ids.map { ($0, .satisfied) }))
@@ -296,8 +309,12 @@ actor ZoneExitMonitor {
     }
 
     private func read(_ events: AsyncStream<ZoneConditionEvent>) async {
-        // The sequence ends only with the process; a failure leaves the significant-change backstop.
         for await event in events { handle(event) }
+        guard !stopped else { return }
+        // The sequence is meant to end only with the process. Fail the live wait, so the engine logs it and
+        // resumes tracking, and let the next wait create the monitor again.
+        opening = nil
+        for token in waits.keys { retire(token, failure: .monitorEnded) }
     }
 }
 
