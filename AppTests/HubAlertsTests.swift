@@ -4,6 +4,7 @@ import Testing
 import TrackexCore
 import TrackexHubClient
 import TrackexTracking
+import TrackexUI
 @testable import Trackex
 
 /// A notification centre that keeps what stands in it.
