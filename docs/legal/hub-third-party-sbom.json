@@ -231,7 +231,7 @@
       "version": "0.5.6"
     },
     {
-      "bom-ref": "pkg:cargo/axum-server@0.8.0",
+      "bom-ref": "pkg:cargo/axum-server@0.9.2",
       "externalReferences": [
         {
           "type": "vcs",
@@ -260,9 +260,9 @@
           "value": "ab743bd126625ce52db59a09cc55931a68f0fd57fb1cf3355743cb5199f6cb8d"
         }
       ],
-      "purl": "pkg:cargo/axum-server@0.8.0",
+      "purl": "pkg:cargo/axum-server@0.9.2",
       "type": "library",
-      "version": "0.8.0"
+      "version": "0.9.2"
     },
     {
       "bom-ref": "pkg:cargo/base64@0.23.1",
@@ -3672,11 +3672,12 @@
         "pkg:cargo/pin-project-lite@0.2.19",
         "pkg:cargo/rustls-pki-types@1.16.0",
         "pkg:cargo/rustls@0.23.49",
+        "pkg:cargo/socket2@0.6.7",
         "pkg:cargo/tokio-rustls@0.26.6",
         "pkg:cargo/tokio@1.55.0",
         "pkg:cargo/tower-service@0.3.3"
       ],
-      "ref": "pkg:cargo/axum-server@0.8.0"
+      "ref": "pkg:cargo/axum-server@0.9.2"
     },
     {
       "dependsOn": [],
@@ -4326,7 +4327,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "7402ddba8131108de5351b0f783deac638e5c1d42368093d32940443abdea494"
+        "value": "aea0ec1f191fccd86566ee3d59b26581a679abaf8152b29c758e858a0783c574"
       },
       {
         "name": "trackex:generator",
