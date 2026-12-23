@@ -23,6 +23,21 @@ extension WatchTrackingPolicy {
     /// A watch fix with a known accuracy at most this large can give the distance signal.
     public static let usableAccuracy: Double = 65
 
+    public var locationDemand: LocationDemand {
+        switch state {
+        case .idle, .stopped, .needsReArm: .none
+        case .dormant: .dormant
+        case .full: .full
+        case .zoneSleep: .sleeping
+        }
+    }
+
+    /// A quiet, armed Watch can remain suspended for hours. Only active recording merits a timeout check.
+    public var needsRecordingCheck: Bool { locationDemand == .full }
+
+    /// The watch moved and waits for the phone to answer the presence ping.
+    public var isTakeoverPending: Bool { pendingTakeoverSince != nil }
+
     /// Whether the app should count an earlier activity report as movement again: only while dormant,
     /// within `stillAfter` of the report, never for a report from before the stillness rule last ended full
     /// tracking (GPS refuted it), and at most once per `activityRefresh`. While tracking, kept points carry

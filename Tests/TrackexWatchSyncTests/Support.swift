@@ -34,6 +34,7 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private var writesLeft: Int?
     private(set) var mainWrites = 0
     private(set) var batchWrites = 0
+    private(set) var setAsideCount = 0
 
     func load() throws -> Data? { lock.withLock { data } }
 
@@ -61,6 +62,25 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
             batches[seq] = nil
         }
     }
+
+    func setAsideMain() throws {
+        try lock.withLock {
+            try allowWrite()
+            data = nil
+            setAsideCount += 1
+        }
+    }
+
+    func setAsideBatch(seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            batches[seq] = nil
+            setAsideCount += 1
+        }
+    }
+
+    /// Replaces a stored batch, as an older build or a damaged file would have left it.
+    func setBatch(_ data: Data?, seq: Int) { lock.withLock { batches[seq] = data } }
 
     /// The stored batch sequences, ascending.
     var storedBatchSeqs: [Int] { lock.withLock { batches.keys.sorted() } }

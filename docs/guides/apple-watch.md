@@ -53,9 +53,18 @@ Trackex sends a notification after a restart that says so (the iPhone app's Watc
 
 Choose **Stop** on the Watch. The Watch stops recording and the icon at the top of the watch face goes. Choose **Turn On Tracking** when you want it again. Sample data ([sample-data.md](sample-data.md)) needs the Watch stopped first.
 
+**Reset Trackex** on the iPhone stops the Watch and erases its Trackex data as well. The iPhone reaches one Watch at a time. If you use a second Watch, it keeps its data until you next use it with the iPhone. The iPhone then takes nothing recorded before the reset from it and has it erase first.
+
 ## The complication
 
-Add the Trackex complication to your watch face to see the state at a glance and to tap into the app. It shows the glyph, and the state word or the number of waiting points. It comes in circular, corner, rectangular and inline shapes.
+Add the Trackex complication to your watch face to see the state at a glance and to tap into the app. It never shows a number of points. There are four shapes:
+
+| Shape | Shows |
+| --- | --- |
+| Circular | The state's glyph alone |
+| Corner | The glyph and the state, shortened where it is long (**Zone**, **Off**, **Limited**) |
+| Rectangular | The glyph and the state. A second line says what to do, for example **Allow location in Settings**, or **Points waiting** |
+| Inline | The glyph and **Trackex · Tracking**, with the state that applies |
 
 ## On the iPhone
 

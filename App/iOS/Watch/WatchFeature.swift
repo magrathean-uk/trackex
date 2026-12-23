@@ -171,6 +171,8 @@ struct WatchRuntime {
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.presence", body) })
+        // A Watch heard before the journal kept its own list counts at the next reset as well.
+        if let install = UserDefaultsWatchInstallStore(defaults: defaults).load() { link.eraseJournal.note(install) }
         // The last watch context (its floor) is applied after the launch context and before newer deliveries.
         receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)

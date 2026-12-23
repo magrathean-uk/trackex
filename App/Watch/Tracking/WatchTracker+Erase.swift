@@ -57,7 +57,7 @@ extension WatchTracker {
         ticker = nil
         presenceTimer?.cancel()
         presenceTimer = nil
-        deadManScheduled = nil
+        recordingCheck = RecordingCheck()
 
         await chain?.value
         await recordingCheckUpdate?.value
@@ -103,7 +103,6 @@ extension WatchTracker {
         syncThrottle = WatchSyncThrottle()
         unsentPing = nil
         fixSummary = FixSummary()
-        deadManCleared = true
         lastFix = nil
         logExportStatus = nil
         pendingPoints = 0

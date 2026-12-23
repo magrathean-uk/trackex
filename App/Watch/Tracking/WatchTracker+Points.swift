@@ -16,6 +16,7 @@ extension WatchTracker {
     func received(_ fix: WatchFix) {
         guard !erasing, location.demand != .none else { return }
         let now = Date()
+        noteRecording(at: now)
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
         checkDistance(fix, at: now)
@@ -59,6 +60,13 @@ extension WatchTracker {
             insideZone: wasInside)
         noteFix(sample, demand: takenUnder.name, at: now)
         if let later = decision.later { apply(later) }
+    }
+
+    /// A fix arrived, so this process records: the recording check may move, and after a launch that found a recording
+    /// the stillness rule applies again.
+    private func noteRecording(at now: Date) {
+        recordingCheck.recorded(at: now)
+        if policy.awaitsFix == true { dispatch(.firstFix, at: now) }
     }
 
     /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.

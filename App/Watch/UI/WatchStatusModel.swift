@@ -60,8 +60,10 @@ final class WatchStatusModel {
         #if DEBUG
         if Self.capturesLocationFailure { return WatchStatus.Blocked.locationOff.fix }
         if Self.capturesTracking {
+            // The watch only tracks while the phone is away, so the picture has to say so.
             return WatchCaption.firstLine(
-                status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false)
+                status: WatchStatus(state: .full), absent: true, checking: false,
+                lastHeard: Date().addingTimeInterval(-15 * 60), far: false)
         }
         #endif
         if status.state == .needsReArm, tracker.needsOpening { return "Open Trackex to resume tracking" }

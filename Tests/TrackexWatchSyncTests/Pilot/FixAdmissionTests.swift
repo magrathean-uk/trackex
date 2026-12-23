@@ -100,7 +100,20 @@ private final class Run {
         run.receive(fix(105, north: 200), takenUnder: .full, nil)
         run.receive(fix(110, north: 250), takenUnder: .full, nil)
         #expect(run.kept == [at(60), at(105), at(110)])
-        #expect(run.persisted(zones: [zone]).first?.timestamp == at(60), "the exit fix is the outing's first stored point")
+        let stored = run.persisted(zones: [zone])
+        #expect(stored.first?.timestamp == at(60), "the exit fix is the outing's first stored point")
+        // In and out on the same side: the line outside does not cross the zone, so it is joined.
+        #expect(stored.map(\.breakBefore) == [false, false, false])
+    }
+
+    /// The fixes in the zone are gone in both cases. Only a line that would run through the zone is broken.
+    @Test func aPauseInAZoneBreaksTheLineOnlyWhereItWouldCrossTheZone() {
+        let run = Run()
+        run.keptPoints = [fix(0, north: 150), fix(60, north: -150)]
+        let through = run.persisted(zones: [zone])
+        #expect(through.contains { $0.breakBefore })
+        run.keptPoints = [fix(0, north: 150), fix(60, north: 160)]
+        #expect(!run.persisted(zones: [zone]).contains { $0.breakBefore })
     }
 
     /// The exit fix arrives after the presence deadline (30 s) but before its timer callback has run: the policy is

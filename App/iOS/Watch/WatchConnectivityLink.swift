@@ -272,7 +272,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     private func hand(_ inbound: WatchInbound, info: [String: Any], heard: Bool = false) {
         let target: PhoneWatchReceiver? = lock.withLock {
-            guard !retired, eraseJournal.allowsTraffic(sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
+            guard !retired, admits(inbound, sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
             if heard { watchContexts.noteInbound(info) }
             // An ordinary context updates the state without counting as a fresh contact.
             switch inbound {

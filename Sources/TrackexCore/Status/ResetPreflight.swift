@@ -58,6 +58,8 @@ public struct ResetPreflight: Equatable, Sendable {
     /// What erasing covers, ahead of any warning. The Apple Watch part names Trackex data only.
     public static let summary = "Erases history, zones and their iCloud Keychain copy, hub pairing and settings on this iPhone. "
         + "Also removes Trackex data from your Apple Watch, now if it is connected, otherwise the next time it connects. "
+        + "If you use more than one Apple Watch, the others keep their Trackex data until you next use each with this "
+        + "iPhone. They are erased then, before this iPhone takes any points from them. "
         + "This does not erase the watch itself. Other devices running Trackex can write their zones back. "
         + "Your history on the hub is kept."
 

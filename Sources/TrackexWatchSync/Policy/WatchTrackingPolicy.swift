@@ -53,6 +53,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         case presenceAnswer(pingID: UUID, verdict: PresenceAnswer.Verdict, proven: Bool = false)
         /// The motion sensor reports the watch is still; a pending takeover is dropped.
         case stoppedMoving
+        /// The first fix since a launch that found a recording (`awaitsFix`).
+        case firstFix
         /// A point passed the spacing filter during a tracking stretch.
         case keptPoint
         /// The user arms tracking (Diagnostics screen).
@@ -112,25 +114,13 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public private(set) var heldInZoneSince: Date?
     /// The ping a takeover at a held zone exit waits on; while it can be answered, no heartbeat ends the stretch.
     public private(set) var exitTakeoverPing: UUID?
+    /// A launch found this recording and no fix has arrived since. The process may have been gone for long, so the last
+    /// movement says nothing about stillness, which is judged again from the first fix.
+    public private(set) var awaitsFix: Bool?
 
     public init(staleAfter: TimeInterval) {
         self.staleAfter = staleAfter
     }
-
-    public var locationDemand: LocationDemand {
-        switch state {
-        case .idle, .stopped, .needsReArm: .none
-        case .dormant: .dormant
-        case .full: .full
-        case .zoneSleep: .sleeping
-        }
-    }
-
-    /// A quiet, armed Watch can remain suspended for hours. Only active recording merits a timeout check.
-    public var needsRecordingCheck: Bool { locationDemand == .full }
-
-    /// The watch moved and waits for the phone to answer the presence ping.
-    public var isTakeoverPending: Bool { pendingTakeoverSince != nil }
 
     /// The watch tracks after a takeover while the phone is in touch again, though not heard from since the
     /// takeover (for example after it answered from far away). The caption says the phone is elsewhere.
@@ -151,7 +141,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
             heard(at: now)
         case .tick, .presenceTimeout:
             break
-        case .moving, .keptPoint:
+        case .moving, .keptPoint, .firstFix:
             noteMovement(event, at: now)
         case let .presenceAnswer(pingID, verdict, proven):
             answered(pingID, verdict: verdict, proven: proven, at: now)
@@ -186,11 +176,14 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     }
 
     /// A moving signal, a kept point while tracking, or leaving a zone (a long zone sleep must not end
-    /// in the stillness rule) counts as movement.
+    /// in the stillness rule) counts as movement, and so does the first fix of a recording found at launch.
     private mutating func noteMovement(_ event: Event, at now: Date) {
         switch event {
         case .moving, .leftZone: lastMovement = now
         case .keptPoint where isTracking: lastMovement = now
+        case .firstFix:
+            if awaitsFix == true, state == .full { lastMovement = now }
+            awaitsFix = nil
         default: break
         }
     }
@@ -211,7 +204,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         guard let lastMovement, now >= lastMovement else { return [] }
         let elapsed = now.timeIntervalSince(lastMovement)
         if state == .dormant { return evaluateTakeover(moving: elapsed <= Self.movementWindow, at: now) }
-        if state == .full, elapsed >= Self.stillAfter {
+        if state == .full, awaitsFix != true, elapsed >= Self.stillAfter {
             state = .dormant
             stillSince = now
             return [.flush]
@@ -246,6 +239,7 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
         if armedAt == nil, lastHeartbeat == nil, state == .dormant || isTracking { armedAt = now }
         let restarted = bootID != nil && bootID != newBootID
         bootID = newBootID
+        awaitsFix = !restarted && state == .full ? true : nil
         guard restarted else { return [] }
         return afterRestart()
     }

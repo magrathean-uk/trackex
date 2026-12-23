@@ -8,8 +8,6 @@ import WatchKit
 extension WatchTracker {
     /// How far ahead the check sits while the Watch is actively recording outside a privacy zone.
     static let deadManDelay: TimeInterval = 60 * 60
-    /// How often the running app pushes it forward.
-    static let deadManRefresh: TimeInterval = 5 * 60
 
     /// One press from the Action button, the complication or the status screen: arms tracking, or re-arms it
     /// after a restart; already armed, a success haptic shows the press counted and nothing changes.
@@ -109,6 +107,9 @@ extension WatchTracker {
         }
     }
 
+    /// The boot this process runs in, as mirrored for the complication.
+    var bootTime: TimeInterval? { snapshot.boot?.bootTime }
+
     /// Armed: dormant, tracking or asleep in a zone.
     var isArmed: Bool {
         policy.state == .dormant || policy.state == .full || policy.state == .zoneSleep
@@ -116,16 +117,18 @@ extension WatchTracker {
 
     /// Check on an interrupted recording. Dormant or zone-sleeping watches can go hours without app execution.
     /// Keep notification changes ordered so leaving a recording withdraws even a schedule still in flight.
+    /// `RecordingCheck` decides: a tick alone neither moves nor withdraws the check of an interrupted recording.
     func refreshDeadMan(at now: Date = Date()) {
         // Until a state file that could not be read is read, the fresh state says nothing about arming.
         guard !stateLoadPending else { return }
-        if policy.needsRecordingCheck {
-            if let last = deadManScheduled, now.timeIntervalSince(last) < Self.deadManRefresh { return }
-            deadManScheduled = now
+        switch recordingCheck.step(recording: policy.needsRecordingCheck, opened: startedInForeground, at: now) {
+        case .leave:
+            return
+        case .schedule:
             let previous = recordingCheckUpdate
             recordingCheckUpdate = Task {
                 await previous?.value
-                guard deadManScheduled == now else { return }
+                guard recordingCheck.scheduled == now else { return }
                 let error = await notifications.scheduleDeadMan(after: Self.deadManDelay)
                 let access = await notifications.accessNow()
                 notificationAccess = access
@@ -135,9 +138,7 @@ extension WatchTracker {
                 fields["error"] = .string(error)
                 record(.alert, fields)
             }
-        } else if deadManScheduled != nil || !deadManCleared {
-            deadManScheduled = nil
-            deadManCleared = true
+        case .withdraw:
             let previous = recordingCheckUpdate
             recordingCheckUpdate = Task {
                 await previous?.value
@@ -147,19 +148,22 @@ extension WatchTracker {
     }
 
     /// A dead-man notification shown while the app was suspended is false once the app runs again: removed on
-    /// every tick outside a re-arm episode (in one it is the episode's notification).
+    /// every tick outside a re-arm episode (in one it is the episode's notification). It is not false while the
+    /// recording this launch found may have been interrupted.
     func removeFalseDeadMan() {
-        guard !stateLoadPending, policy.state != .needsReArm else { return }
+        guard !stateLoadPending, policy.state != .needsReArm,
+              !recordingCheck.mayBeInterrupted(recording: policy.needsRecordingCheck, opened: startedInForeground)
+        else { return }
         notifications.removeDeliveredDeadMan()
     }
 
     /// At launch: a dead-man notification that fired while the app was not running is recorded. Outside a
-    /// re-arm episode the app runs again, so it is removed; in one it stays as the episode's notification.
+    /// re-arm episode and an interrupted recording the app runs again, so it is removed (`removeFalseDeadMan`).
     func noteDeadManAtLaunch() {
         Task {
             guard await notifications.deadManDelivered() else { return }
             record(.rearm, ["event": .string("dead_man_delivered"), "watch_state": .string(policy.state.rawValue)])
-            if policy.state != .needsReArm { notifications.removeDeliveredDeadMan() }
+            removeFalseDeadMan()
         }
     }
 
