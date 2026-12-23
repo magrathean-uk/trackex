@@ -2,6 +2,6 @@
 # hub/, and the build scripts, the Dockerfile and the publishing workflow read the version from here. The
 # lowest version that compiles the hub is `rust-version` in Cargo.toml.
 [toolchain]
-channel = "1.98.1"
+channel = "1.100.1"
 profile = "minimal"
 components = ["clippy", "rustfmt"]
