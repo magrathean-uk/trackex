@@ -270,7 +270,7 @@ async fn visit_index(state: &ApiState) -> Result<(Option<Arc<VisitIndex>>, bool)
         i64::MAX
     };
     let cache = state.visit_cache();
-    let _refresh = cache.exclusive().await;
+    let mut refresh = cache.exclusive().await;
     let revision = |conn: &Connection| -> Result<i64, StoreError> {
         Ok(conn
             .prepare_cached("SELECT data_revision FROM tile_summary_state")?
@@ -279,10 +279,12 @@ async fn visit_index(state: &ApiState) -> Result<(Option<Arc<VisitIndex>>, bool)
     let mut index = None;
     for _ in 0..VISIT_REFRESHES {
         let reading = Arc::clone(&cache);
-        let (read, seen) = read_apart(state, move |conn| {
-            Ok((reading.index_within(conn, budget)?, revision(conn)?))
+        let (read, seen, held) = read_apart(state, move |conn| {
+            let read = reading.index_within(conn, budget)?;
+            Ok((read, revision(conn)?, refresh))
         })
         .await?;
+        refresh = held;
         if read.is_none() {
             warm::index_visits(state);
             return Ok((None, false));
@@ -840,6 +842,76 @@ mod tests {
         mark_deleted_gaps(conn, &day, &mut page).unwrap();
         assert!(page[0].break_before);
         drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A request whose client hung up goes on reading the history it began with. The next request
+    /// waits for that read to end, so an older day never replaces the one it has just indexed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn history_a_dropped_request_never_brings_back_a_deleted_days_visits() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("trackex-visit-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("hub.sqlite");
+        // 09:00 local on 2026-06-14 and 2026-06-16, the same place on both days.
+        for ts_ms in [1_781_420_400_000_i64, 1_781_593_200_000] {
+            let p = NewPoint {
+                device_id: "d".into(),
+                ts_ms,
+                utc_offset_min: 60,
+                lat: 50.0,
+                lon: 10.0,
+                altitude: None,
+                horizontal_accuracy: 5.0,
+                speed: 5.0,
+                course: -1.0,
+                source: Source::Phone,
+                event: None,
+                synthetic: false,
+                break_before: false,
+                keep: false,
+                import_run: None,
+            };
+            insert_point(Store::open(&db).unwrap().conn(), &p).unwrap();
+        }
+        let state = ApiState::with_clock(db.clone(), Arc::new(|| 0));
+        // The first request stops after the first day; whoever reads a day next takes its time.
+        let (reached, first_day) = mpsc::channel();
+        let (go_on, released) = mpsc::channel::<()>();
+        *state.visit_cache().after_day.lock().unwrap() = Some(Box::new(move || {
+            if reached.send(()).is_ok() && released.recv().is_err() {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }));
+        let dropped = tokio::spawn({
+            let state = state.clone();
+            async move { visit_index(&state).await.map(|_| ()) }
+        });
+        tokio::task::spawn_blocking(move || first_day.recv().map(|()| first_day))
+            .await
+            .unwrap()
+            .unwrap();
+        dropped.abort();
+        crate::api::delete::delete_day(Store::open(&db).unwrap().conn_mut(), "2026-06-16").unwrap();
+        let next = tokio::spawn({
+            let state = state.clone();
+            async move { visit_index(&state).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        go_on.send(()).unwrap();
+        drop(go_on);
+        let (index, current) = next.await.unwrap().unwrap();
+        assert!(current);
+        assert_eq!(
+            index.unwrap().visits((50.0, 10.0), (50.0, 10.0)),
+            1,
+            "the deleted day still counts as a visit"
+        );
+        *state.visit_cache().after_day.lock().unwrap() = None;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

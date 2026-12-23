@@ -127,8 +127,10 @@ async fn draw_apart(
     (z, x, y): (u8, u32, u32),
     version: u32,
 ) -> Result<(String, Built), ApiError> {
-    let _turn = DRAWING.acquire().await.expect("never closed");
+    let turn = DRAWING.acquire().await.expect("never closed");
     let (tag, built, keep) = read_apart(state, move |conn| {
+        // It goes with the drawing, which carries on after a client that hung up.
+        let _turn = turn;
         let days = tiles::touching(conn, z, x, y)?;
         let tag = validator(version, z, x, y, &days);
         let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
@@ -777,6 +779,55 @@ mod tests {
         keep_drawn(conn, (z, x, y), &tag, &drawn).unwrap();
         assert!(tiles::get(conn, z, x, y).unwrap().is_some());
         drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A map that moves on drops its tile requests, but a drawing that has begun goes on: it keeps
+    /// its place until it ends, so dropped requests never add up to more drawings at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tiles_a_dropped_request_keeps_its_place_until_its_drawing_ends() {
+        use std::sync::{Arc, mpsc};
+        let (store, dir) = temp_store("dropped");
+        drop(store);
+        let state = ApiState::with_clock(dir.join("hub.sqlite"), Arc::new(|| 0));
+        // A drawing begins with a look at the store, so holding the store stops it there.
+        let (held, holding) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let holder = tokio::spawn({
+            let state = state.clone();
+            async move {
+                state
+                    .with_store(move |_| {
+                        held.send(()).unwrap();
+                        let _ = released.recv();
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::task::spawn_blocking(move || holding.recv().unwrap())
+            .await
+            .unwrap();
+        for left in [1, 0] {
+            let state = state.clone();
+            let request =
+                tokio::spawn(async move { draw_apart(&state, tile_key(), 2).await.map(|_| ()) });
+            let begun = async {
+                while DRAWING.available_permits() > left {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(10), begun)
+                .await
+                .expect("a dropped request gave its place back too early");
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+        }
+        assert_eq!(DRAWING.available_permits(), 0);
+        release.send(()).unwrap();
+        holder.await.unwrap().unwrap();
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(10), DRAWING.acquire());
+        drop(ended.await.expect("the drawings ended").unwrap());
         let _ = std::fs::remove_dir_all(dir);
     }
 

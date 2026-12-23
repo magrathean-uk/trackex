@@ -165,7 +165,7 @@ pub struct VisitCache {
     slot: Mutex<Slot>,
     /// Held by the one request, or the one step of the background build, bringing the index up to
     /// date, so a second request waits for that instead of reading the same days again.
-    refreshing: tokio::sync::Mutex<()>,
+    refreshing: Arc<tokio::sync::Mutex<()>>,
     /// Test hook run after each day is read, to interleave a commit with a refresh.
     #[cfg(test)]
     pub(crate) after_day: Mutex<Option<Box<dyn FnMut() + Send>>>,
@@ -236,8 +236,9 @@ impl VisitCache {
     }
 
     /// Waits for any other refresh of this cache to end; the guard keeps others out until dropped.
-    pub async fn exclusive(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.refreshing.lock().await
+    /// It goes with the blocking read, which carries on after a client that hung up.
+    pub async fn exclusive(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.refreshing).lock_owned().await
     }
 
     /// The index as it stands.

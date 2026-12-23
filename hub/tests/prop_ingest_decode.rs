@@ -182,7 +182,7 @@ fn stamp() -> impl Strategy<Value = Stamp> {
 
 impl Stamp {
     /// Whether ingest takes the date: year 1 or later on the local and on the UTC calendar.
-    fn from_year_one(&self) -> bool {
+    fn is_since_year_one(&self) -> bool {
         self.year >= 1
             && parse_timestamp(&self.text()).is_ok_and(|(ms, _)| iso_utc_ms(ms).as_str() >= "0001")
     }
@@ -263,7 +263,7 @@ fn valid_batch(source: Option<&'static str>) -> impl Strategy<Value = Value> {
     let one = (
         -180.0f64..=180.0,
         -90.0f64..=90.0,
-        stamp().prop_filter("dated in year 1 or later", Stamp::from_year_one),
+        stamp().prop_filter("dated in year 1 or later", Stamp::is_since_year_one),
         optional_props(),
         "[a-z0-9-]{1,20}",
         prop::sample::select(&["phone", "watch", "overland", "gpx", "health", "timeline"][..]),
