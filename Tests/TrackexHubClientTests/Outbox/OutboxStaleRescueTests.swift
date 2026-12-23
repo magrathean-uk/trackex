@@ -167,6 +167,8 @@ extension OutboxStaleRescueTests {
         watch.source = .watch
         for install in [first, second] {
             let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            // Each Watch measures its own position.
+            watch.latitude += 0.00001
             #expect(try await rig.store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
         }
         let expected = Set([first.uuidString, second.uuidString])

@@ -66,6 +66,13 @@ import TrackexCore
         try #require(try sqlite(snapshot, keys) == expected)
         let restored = try ScratchHub(binary: source.binary, directory: work.appendingPathComponent("recovered-hub"))
         try files.copyItem(at: snapshot, to: restored.database)
+        // A paired hub does not start without the certificate and key the phones pinned.
+        let identity = ["trackex-hub-cert.pem", "trackex-hub-key.pem"]
+        for name in identity {
+            try files.copyItem(
+                at: source.directory.appendingPathComponent("data/\(name)"),
+                to: restored.directory.appendingPathComponent("data/\(name)"))
+        }
         defer { restored.stop() }
         try restored.start()
         let reader = try Phone(directory: work.appendingPathComponent("fresh-reader"))
