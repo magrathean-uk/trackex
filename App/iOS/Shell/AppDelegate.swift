@@ -229,6 +229,7 @@ final class ShellLauncher {
         if let model {
             TrackexTelemetry.recordSetup(hubPaired: model.router.isPaired, demo: model.services.demo.isOn,
                                          history: model.environment.history)
+            TelemetryNotice.showIfDue(model)
         }
     }
 
@@ -366,6 +367,8 @@ final class ShellLauncher {
         stopRetrying()
         model.launch(reason: reason)
         LaunchLocation.settle(log: model.services.log)
+        // A launch in front usually becomes active before the store is open, so the note is looked at here too.
+        TelemetryNotice.showIfDue(model)
     }
 
     private func retryLater() {
