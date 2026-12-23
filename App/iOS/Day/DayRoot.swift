@@ -272,11 +272,12 @@ struct DayToolbar: ToolbarContent {
         if model.phase == .ready, !model.dayIsGone {
             ToolbarItem(placement: .bottomBar) {
                 Button(action: openDetails) {
-                    Label("Day details", systemImage: "chart.xyaxis.line")
+                    Image(systemName: "chart.xyaxis.line")
+                        .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
+                        .contentShape(Rectangle())
                 }
                 .tint(MagraColor.text)
-                .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
-                .contentShape(Rectangle())
+                .accessibilityLabel("Day details")
                 .accessibilityIdentifier("day.details")
             }
         }
@@ -297,11 +298,12 @@ struct DayStepButton: View {
         Button {
             if let target { step(target) }
         } label: {
-            Label(direction < 0 ? "Previous day" : "Next day", systemImage: direction < 0 ? "chevron.backward" : "chevron.forward")
+            Image(systemName: direction < 0 ? "chevron.backward" : "chevron.forward")
+                .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
+                .contentShape(Rectangle())
         }
         .disabled(target == nil)
-        .frame(minWidth: MagraLayout.minimumTapTarget, minHeight: MagraLayout.minimumTapTarget)
-        .contentShape(Rectangle())
+        .accessibilityLabel(direction < 0 ? "Previous day" : "Next day")
         .accessibilityIdentifier(identifier)
     }
 }
