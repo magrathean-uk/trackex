@@ -50,6 +50,7 @@ struct FlushingPointSinkTests {
         // The filter holds the newest point back until the next one arrives, so the first commit stores nothing.
         try await record(track[0..<2], sink)
         try await eventually("the first point goes at once") { await rig.hub.stored.count == 1 && timer.running == 1 }
+        await rig.outbox.flush() // The pass that sent it has ended: a running one would take the next points along.
         try await record(track[2..<6], sink)
         try await settle()
         #expect(await rig.hub.calls == [.ingest(1)], "the rest waits for the window")
@@ -65,6 +66,7 @@ struct FlushingPointSinkTests {
         let sink = makeSink(rig, timer)
         try await record(track[0..<2], sink)
         try await eventually("the first point") { await rig.hub.stored.count == 1 }
+        await rig.outbox.flush() // The pass that sent it has ended: a running one would take the next points along.
         try await record(track[2..<5], sink)
         _ = try await sink.commit([], origin: .phone, endOfStream: true)
         try await eventually("everything recorded") { await rig.hub.stored.count == 5 }
@@ -78,6 +80,7 @@ struct FlushingPointSinkTests {
         let sink = makeSink(rig, timer)
         try await record(track[0..<2], sink)
         try await eventually("the first point") { await rig.hub.stored.count == 1 }
+        await rig.outbox.flush() // The pass that sent it has ended: a running one would take the next points along.
         try await record(track[2..<5], sink)
         try await rig.store.zoneStore.save(Zone(id: UUID(), name: "Synthetic", circle: ZoneCircle(
             centre: track[12].coordinate, radiusMetres: 20)))
@@ -94,6 +97,7 @@ struct FlushingPointSinkTests {
         let sink = makeSink(rig, timer)
         try await record(track[0..<2], sink)
         try await eventually("the first point") { await rig.hub.stored.count == 1 }
+        await rig.outbox.flush() // The pass that sent it has ended: a running one would take the next points along.
         try await record(track[2..<(2 + PointGathering.enough)], sink)
         try await eventually("sent without the timer") { await rig.hub.stored.count == 1 + PointGathering.enough }
         #expect(await rig.hub.ingestCalls == 2)
