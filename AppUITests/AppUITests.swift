@@ -48,7 +48,16 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-day-from-map")
         openDayDetails(app)
         XCTAssertTrue(app.buttons["day.exportGPX"].waitForExistence(timeout: 5), "Day details offers Export GPX")
-        XCTAssertTrue(app.buttons["day.delete"].waitForExistence(timeout: 5), "Day details offers Delete this day")
+        // The sheet opens at medium, and Delete this day sits below the chart, so the list has to scroll
+        // before that row is in the accessibility tree.
+        let deleteFromMap = app.buttons["day.delete"]
+        let detailsSheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
+        for _ in 0..<8 where !deleteFromMap.exists {
+            detailsSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: detailsSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+            sleep(1)
+        }
+        XCTAssertTrue(deleteFromMap.waitForExistence(timeout: 5), "Day details offers Delete this day")
         designShot(app, "design-day-details-from-map")
         app.buttons["day.detailsDone"].tap()
         dayBack(app).tap()
