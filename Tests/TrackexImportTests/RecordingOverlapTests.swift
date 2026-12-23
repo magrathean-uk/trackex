@@ -32,8 +32,9 @@ import TrackexStore
     private static func gpx(_ tracks: [[Fix]]) -> Data {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let body = tracks.map { track in
-            let points = track.map { fix in
+        // Named types: without them the text can be read as a database statement, which also has `joined()`.
+        let body: String = tracks.map { track -> String in
+            let points: String = track.map { fix -> String in
                 "<trkpt lat=\"\(fix.latitude)\" lon=\"\(fix.longitude)\"><time>\(iso.string(from: fix.time))</time></trkpt>"
             }.joined()
             return "<trk><trkseg>\(points)</trkseg></trk>"
