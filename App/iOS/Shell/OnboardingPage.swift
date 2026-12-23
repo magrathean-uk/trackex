@@ -396,6 +396,5 @@ struct OnboardingTextButton: View {
         .accessibilityIdentifier(identifier ?? title)
     }
 }
-
 /// The large glyph on the Settings pairing sheet (`PairingView`): the same hero as first run.
 typealias OnboardingGlyph = OnboardingHeroTile
