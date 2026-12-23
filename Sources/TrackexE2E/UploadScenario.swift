@@ -3,8 +3,8 @@ import TrackexCore
 import TrackexHubClient
 
 /// 10,000 points through the real outbox: a lost reply with a hub stop, a hub stop before a request,
-/// a restart under a foreign certificate (pin mismatch) and the restore; then the hub must hold exactly
-/// 10,000 points and match the phone store day by day.
+/// a start refused because the certificate is away, a restart under a new certificate (pin mismatch) and the
+/// restore after each; then the hub must hold exactly 10,000 points and match the phone store day by day.
 func uploadScenario(hubBinary: URL, work: URL, fault: String?) async throws {
     let total = 10_000
     let hub = try ScratchHub(binary: hubBinary, directory: work.appendingPathComponent("hub"))
@@ -18,7 +18,7 @@ func uploadScenario(hubBinary: URL, work: URL, fault: String?) async throws {
 
     phone.hub.setHooks(.init(
         beforeIngest: { call, _ in
-            if call == 6 { hub.stop(); log("hub stopped before request \(call)") }
+            if call == 6 || call == 8 { hub.stop(); log("hub stopped before request \(call)") }
         },
         afterIngest: { call, _ in
             if call == 3 {
@@ -41,12 +41,7 @@ func uploadScenario(hubBinary: URL, work: URL, fault: String?) async throws {
     try expectHub(hub, holds: 4000, "after the resend")
     try expect(try await phone.outbox.status().pendingPoints == total - 4000, "pending points after restart 1")
 
-    // Restart 2 under another certificate: the client refuses it before sending anything.
-    try hub.startWithForeignCertificate()
-    await phone.outbox.flush(trigger: .relaunch)
-    try expect(phone.hub.errors.last == .pinMismatch, "foreign certificate gave \(phone.hub.errors) not pinMismatch")
-    try expectHub(hub, holds: 4000, "under a pin mismatch")
-    try expect(try await phone.outbox.status().pendingPoints == total - 4000, "pending points after the pin mismatch")
+    try await certificateSteps(phone: phone, hub: hub, total: total)
 
     // Restore the paired certificate: everything else lands.
     try hub.restoreCertificate()
@@ -61,6 +56,31 @@ func uploadScenario(hubBinary: URL, work: URL, fault: String?) async throws {
     }
     try await compareDays(phone: phone, hub: hub, expectedTotal: total)
     print("e2e-upload: hub holds exactly \(total) points; GET /v1/days matches the phone store on every day")
+}
+
+/// The hub without its certificate, with it back, and under a new one. Starts with 4,000 points on the hub and
+/// ends with 5,000, the hub running under the new certificate.
+private func certificateSteps(phone: Phone, hub: ScratchHub, total: Int) async throws {
+    // Without its certificate the hub refuses to start, because the phone trusts only that one.
+    try hub.takeCertificateAway()
+    try hub.expectStartRefusedWithoutCertificate()
+    log("hub refused to start without its certificate")
+
+    // Restart 2 with the certificate back: the phone gets through without pairing again (batch 5 lands), and the
+    // hub stops before batch 6.
+    try hub.restoreCertificate()
+    await phone.outbox.flush(trigger: .relaunch)
+    try expect(phone.hub.errors.last == .unreachable, "batch 6 did not fail unreachable: \(phone.hub.errors)")
+    try expectHub(hub, holds: 5000, "with the certificate back")
+    try expect(try await phone.outbox.status().pendingPoints == total - 5000, "pending points after restart 2")
+
+    // Restart 3 under a new certificate: the client refuses it before sending anything.
+    try hub.takeCertificateAway()
+    try hub.startWithNewIdentity()
+    await phone.outbox.flush(trigger: .relaunch)
+    try expect(phone.hub.errors.last == .pinMismatch, "a new certificate gave \(phone.hub.errors) not pinMismatch")
+    try expectHub(hub, holds: 5000, "under a pin mismatch")
+    try expect(try await phone.outbox.status().pendingPoints == total - 5000, "pending points after the pin mismatch")
 }
 
 private func expectHub(_ hub: ScratchHub, holds expected: Int, _ moment: String) throws {

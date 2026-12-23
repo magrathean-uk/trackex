@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end upload and deletion check against a scratch hub on loopback.
-#   tools/e2e/e2e-upload.sh              10,000 points through two hub restarts and one pin mismatch
+#   tools/e2e/e2e-upload.sh              10,000 points through hub restarts, a start refused without the certificate
+#                                      and one pin mismatch
 #   tools/e2e/e2e-upload.sh --deletions  day and area deletion around queued, in-flight and late batches
 # Builds trackex-hub and TrackexE2E under $CLEAN_DEV_BUILDS/trackex, runs the scenario in a scratch
 # directory there and exits non-zero when any check fails. The scratch directory is kept on failure.
