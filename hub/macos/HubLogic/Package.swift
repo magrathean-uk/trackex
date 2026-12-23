@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.4
 import PackageDescription
 
 // Host tests for the Mac Hub menu app's logic (the menu plan, the refresh gate and the pairing window's
@@ -11,5 +11,5 @@ let package = Package(
         .target(name: "HubLogic"),
         .testTarget(name: "HubLogicTests", dependencies: ["HubLogic"])
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )

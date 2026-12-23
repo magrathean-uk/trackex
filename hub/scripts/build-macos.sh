@@ -107,7 +107,7 @@ lipo -create -output "$work/trackex-hub" \
 # 2. The menu-bar app, both architectures.
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 for arch in arm64 x86_64; do
-  xcrun --sdk macosx swiftc -O -swift-version 5 -sdk "$sdk" -target "$arch-apple-macos13.0" \
+  xcrun --sdk macosx swiftc -O -swift-version 6 -sdk "$sdk" -target "$arch-apple-macos13.0" \
     -module-name TrackexHub -o "$work/app-$arch" "$app_src"/*.swift
 done
 lipo -create -output "$work/Trackex Hub" "$work/app-arm64" "$work/app-x86_64"

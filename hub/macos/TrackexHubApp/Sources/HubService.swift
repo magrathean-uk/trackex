@@ -34,7 +34,7 @@ struct HubInvitation {
 
 /// The hub as a per-user LaunchAgent in the `gui/<uid>` domain, driven through `launchctl` and the
 /// embedded `trackex-hub` binary. Holds no mutable state, so it is safe to use from any queue.
-final class HubService {
+final class HubService: Sendable {
     static let launchctl = "/bin/launchctl"
     static let caffeinate = "/usr/bin/caffeinate"
     static let inviteMinutes = 15
