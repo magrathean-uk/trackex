@@ -120,7 +120,10 @@ struct DayMapScreen: View {
         .toolbar { DayToolbar(model: model) }
         .toolbarColorScheme(.dark, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            DayBottomBar(model: model, step: step, openDetails: openDetails)
+            // Day details covers this row at every detent, as it covered the bottom toolbar.
+            if !showDetails {
+                DayBottomBar(model: model, step: step, openDetails: openDetails)
+            }
         }
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             // Keyed on the date: its scrub and list position start afresh, while the sheet itself stays presented.
