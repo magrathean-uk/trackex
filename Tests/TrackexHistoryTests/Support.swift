@@ -104,6 +104,7 @@ actor ScriptedHub: HubAPI {
     var failure: Failure?
     /// The `Trackex-Store-Mark` every history reply carries; nil is an older hub that sends none.
     private var storeMark: HubStoreMark?
+    private var paired = false
     private var managedHistory = false
     private var position: HubRecoveryPosition?
     private(set) var requests: [Request] = []
@@ -139,6 +140,7 @@ actor ScriptedHub: HubAPI {
     // MARK: Scripting
 
     func setFailure(_ failure: Failure?) { self.failure = failure }
+    func setPaired(_ paired: Bool) { self.paired = paired }
     func setStoreMark(_ mark: HubStoreMark?) { storeMark = mark }
     func markManagedHistoryKnown() { managedHistory = true }
     func managedHistoryKnown() async -> Bool { managedHistory }
@@ -307,7 +309,10 @@ actor ScriptedHub: HubAPI {
 
     func pairingState() async -> PairingState {
         await onPairingRead()
-        return .unpaired
+        guard paired else { return .unpaired }
+        return .paired(HubCredential(
+            hubURL: URL(string: "https://hub.example")!, tlsPin: "fixture", deviceID: UUID(),
+            expiresAt: Date(timeIntervalSince1970: noonDay1 + 86_400)))
     }
     func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
     func rotate() async throws -> HubCredential { throw HubError.notPaired }

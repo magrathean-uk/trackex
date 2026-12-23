@@ -18,8 +18,12 @@ private actor HoldingTileHub: HubTileFetching {
         mostOpen = max(mostOpen, open)
         if !released { await withCheckedContinuation { waiting.append((key, $0)) } }
         open -= 1
+        if ifNoneMatch == "\"\(key)\"" { return .notModified }
         return .fresh(tilePayload(key, segments: 2), etag: "\"\(key)\"")
     }
+
+    /// Holds the requests from now on again.
+    func holdAgain() { released = false }
 
     func releaseAll() {
         released = true
@@ -296,5 +300,93 @@ private func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
         deletions.state.withLock { $0 = RouteTileDeletionState(fingerprint: "1", hasUnconfirmed: true) }
         #expect(await !tiles.checkDeletions())
         #expect(tiles.cachedTile(keyA) == nil)
+    }
+}
+
+extension RouteTileStoreQueueTests {
+    /// F-223: a draw asks for a tile whose download is running; a clear then makes that reply stale. The key is
+    /// downloaded again, with no further draw.
+    @Test func aKeyAskedForAgainWhileItsReplyGoesStaleStillArrives() async {
+        let hub = HoldingTileHub()
+        let directory = TempDirectory()
+        let tiles = store(hub, directory)
+        let draw = Task { await tiles.load([keyA]) }
+        await waitFor { await hub.open == 1 }
+        #expect(await tiles.load([keyA]).isEmpty, "already being downloaded")
+        tiles.clear()
+        await hub.releaseAll()
+        #expect(await draw.value == [keyA])
+        #expect(tiles.cachedTile(keyA)?.segmentCount == 2)
+        #expect(await hub.asked == [keyA, keyA])
+    }
+
+    /// F-223: the memory is trimmed while a tile is revalidated, so the 304 has no tile to confirm.
+    @Test func aKeyAskedForAgainWhileItsTileIsTrimmedStillArrives() async {
+        let hub = HoldingTileHub()
+        let directory = TempDirectory()
+        let tiles = store(hub, directory)
+        await hub.releaseAll()
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+        _ = await tiles.refresh()
+        await hub.holdAgain()
+        let draw = Task { await tiles.load([keyA]) }
+        await waitFor { await hub.open == 1 }
+        tiles.trimMemory()
+        #expect(await tiles.load([keyA]).isEmpty)
+        await hub.releaseAll()
+        #expect(await draw.value == [keyA])
+        #expect(tiles.cachedTile(keyA)?.segmentCount == 2)
+    }
+
+    /// F-083: a first download that fails is remembered: the map learns when to ask again, the wait grows, no draw
+    /// asks sooner, and a reload makes it due at once.
+    @Test func aFirstDownloadThatFailsIsAskedForAgainAfterAGrowingWait() async {
+        let hub = TileHub()
+        await hub.set(keyA, segments: 2, etag: "\"a\"")
+        await hub.setFailingStatus(503)
+        let directory = TempDirectory()
+        let clock = TestClock()
+        let tiles = makeStore(hub, directory, clock: clock)
+        _ = await tiles.refresh()
+        #expect(await tiles.load([keyA]).isEmpty)
+        #expect(tiles.retryDate(for: [keyA, keyB]) == clock.now.addingTimeInterval(5))
+        for _ in 0..<5 { _ = await tiles.load([keyA]) }
+        #expect(await hub.requests.count == 1, "no request before the retry is due")
+        clock.advance(5)
+        _ = await tiles.load([keyA])
+        #expect(await hub.requests.count == 2)
+        #expect(tiles.retryDate(for: [keyA]) == clock.now.addingTimeInterval(10))
+
+        // Try Again: due now. A failure there still doubles the wait.
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+        #expect(await hub.requests.count == 3)
+        #expect(tiles.retryDate(for: [keyA]) == clock.now.addingTimeInterval(20))
+        await hub.setFailingStatus(nil)
+        _ = await tiles.refresh()
+        #expect(await tiles.load([keyA]) == [keyA])
+        #expect(tiles.retryDate(for: [keyA]) == nil)
+    }
+
+    /// A long pan with the hub away fills the memory of failed tiles: the newest keeps its date, although it is due
+    /// before all the others, so the map draws it again; the one that failed longest ago goes.
+    @Test func theNewestFailureKeepsItsRetryWhenTheMemoryIsFull() async {
+        let hub = TileHub()
+        await hub.setFailingStatus(503)
+        let directory = TempDirectory()
+        let clock = TestClock()
+        let tiles = makeStore(hub, directory, clock: clock)
+        _ = await tiles.refresh()
+        let keys = row(RouteTileStore.queueLimit + 1)
+        let first = Array(keys.dropLast())
+        for key in first { _ = await tiles.load([key]) }
+        clock.advance(5)
+        for key in first { _ = await tiles.load([key]) }
+        #expect(first.allSatisfy { tiles.retryDate(for: [$0]) == clock.now.addingTimeInterval(10) })
+        _ = await tiles.load([keys[first.count]])
+        #expect(tiles.retryDate(for: [keys[first.count]]) == clock.now.addingTimeInterval(5))
+        #expect(tiles.retryDate(for: [keys[0]]) == nil)
+        #expect(tiles.retryDate(for: [keys[1]]) != nil)
     }
 }

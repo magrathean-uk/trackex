@@ -5,13 +5,15 @@ import TrackexCore
 /// The download queue of `RouteTileStore`, shared by every draw: at most `maxDownloads` requests at once,
 /// the most recently asked-for key first, a key no longer asked for within `queueLifetime` dropped.
 extension RouteTileStore {
+    /// The earliest retry of a partial or failed tile among `keys`, nil when all are complete. Asked with no keys:
+    /// when a summary revision held back by the cap comes due and every tile is asked for again (nil: none held),
+    /// kept apart because a tile that only waits for it is complete.
     public func retryDate(for keys: [RouteTileKey]) -> Date? {
-        let deferred = deferredRevalidationDate()
+        guard !keys.isEmpty else { return deferredRevalidationDate() }
         return state.withLock { state in
-            let partial = keys.compactMap { state.memory[$0]?.retryAt }.min()
-            // A summary revision held back by the cap: the drawn tiles are asked for again when it ends.
-            let held = deferred.flatMap { date in keys.contains { state.memory[$0] != nil } ? date : nil }
-            return [partial, held].compactMap(\.self).min()
+            keys.compactMap { key in
+                state.memory[key].map { $0.retryAt } ?? state.failed[key]?.retryAt
+            }.min()
         }
     }
 
@@ -72,6 +74,7 @@ extension RouteTileStore {
         state.withLock { state in
             guard !state.stopped else { return ([], [:]) }
             Self.markProbe(keys, probe: probe, &state)
+            if !probe { state.askedAgain.formUnion(state.inFlight.intersection(keys)) }
             var queued: [RouteTileKey: UInt64] = [:]
             for key in Set(keys) where !state.inFlight.contains(key) && Self.needsLoad(key, state, now: now) {
                 state.order &+= 1
@@ -102,9 +105,10 @@ extension RouteTileStore {
         }
     }
 
-    /// True when `key` is not in memory, was not checked in this generation, or is a partial tile due again.
-    private static func needsLoad(_ key: RouteTileKey, _ state: State, now: Date) -> Bool {
-        guard let entry = state.memory[key] else { return true }
+    /// True when `key` is not in memory (and no failed download waits for its retry), was not checked in this
+    /// generation, or is a partial tile due again.
+    static func needsLoad(_ key: RouteTileKey, _ state: State, now: Date) -> Bool {
+        guard let entry = state.memory[key] else { return state.failed[key].map { now >= $0.retryAt } ?? true }
         return entry.checked != state.generation || entry.retryAt.map { now >= $0 } ?? false
     }
 

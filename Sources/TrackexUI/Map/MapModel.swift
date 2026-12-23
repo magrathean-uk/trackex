@@ -58,6 +58,11 @@ public final class MapModel {
     /// but not for a change of the pending points or of today's read alone: the map then repaints only the
     /// areas those touched (M2). Read with `contentRevision`, which carries the observation.
     @ObservationIgnored public internal(set) var drawGeneration = 0
+    /// Bumped with `contentRevision` when the hub tiles alone are to be drawn again, which asks for those not in
+    /// memory (`repaintTiles`); the lines the phone strokes stay.
+    @ObservationIgnored var tileRepaints = 0
+    /// The tile memory was emptied (background, memory warning) and the overlay not drawn again since.
+    @ObservationIgnored private var tilesTrimmed = false
     /// When the last read of the tracks was answered by the hub; nil before. A read served from the
     /// saved copy does not count, so the next reload is never held back by the throttle.
     public internal(set) var lastFetchedAt: Date?
@@ -200,12 +205,14 @@ public final class MapModel {
             // loaded tracks) before anything waits on the hub.
             await loadDayDeletions()
             await checkTileDeletions()
-            trimForBackground()
+            dropUnusedLevels()
             await loadHistoryCircles()
             // Read once the deletions and the tile summary are settled, so tiles on or off decides what is
             // read: today's tracks or the coarsest level in tile mode, otherwise the zoom's level. Anything else
             // the answer asks for after the read (tiles turning off) is read by `showWantedLevel`.
             await refreshTiles()
+            // The refresh made the tiles that failed due again: a draw of their areas asks for them.
+            if tilesMissing { repaintTiles() }
             let fetched = wantedSlot
             await fetch(fetched.level, period: fetched.period, force: true)
             await showWantedLevel(skipping: fetched)
@@ -219,13 +226,33 @@ public final class MapModel {
         await checkTileDeletions()
     }
 
-    /// Drops every level but the one on screen (background, memory warning); `zoomChanged` refetches the rest.
-    /// In tile mode with the summary the one on screen holds today alone.
+    /// Background or a memory warning: drops every level but the one on screen and the tiles in memory
+    /// (`restoreTrimmedTiles` brings those in view back).
     public func trimForBackground() {
+        dropUnusedLevels()
+        routeTiles?.trimMemory()
+        tilesTrimmed = true
+    }
+
+    /// The map is active after a trim: the tile overlay is drawn again, so the tiles in view return to memory,
+    /// where a tap looks for them.
+    public func restoreTrimmedTiles() {
+        guard tilesTrimmed else { return }
+        tilesTrimmed = false
+        if drawsFromTiles { repaintTiles() }
+    }
+
+    private func repaintTiles() {
+        tileRepaints += 1
+        contentRevision += 1
+    }
+
+    /// Drops every level but the one on screen; `zoomChanged` refetches the rest. In tile mode with the summary the
+    /// one on screen holds today alone.
+    private func dropUnusedLevels() {
         loaded = loaded.filter { $0.key == displayedLevel }
         drawn = drawn.filter { $0.key == displayedLevel }
         hitIndex = hitIndex.filter { $0.key == displayedLevel }
-        routeTiles?.trimMemory()
     }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
@@ -315,8 +342,8 @@ public final class MapModel {
         }
     }
 
-    /// Chooses the level for the map's zoom and fetches it if it is not loaded yet, unless the routes are
-    /// drawn from tiles, which show the detail themselves (`wantedLevel`).
+    /// Chooses the level for the map's zoom and fetches it if it is not loaded yet: of the whole history, or of
+    /// today alone while tiles draw the rest (`wantedLevel`).
     public func zoomChanged(metresPerPoint: Double) async {
         let level = MapSimplification.level(metresPerPoint: metresPerPoint)
         guard level != requestedLevel else { return }

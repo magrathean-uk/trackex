@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHistory
@@ -66,6 +67,51 @@ import TrackexCore
         let requests = await hub.requests.count
         _ = await tiles.load([keyB])
         #expect(await hub.requests.count == requests)
+    }
+
+    /// F-006: the map's tab is left while the hub is asked, so the read is cancelled. That is no answer: nothing is
+    /// held or dropped, and the next refresh of a hub without managed recovery draws the history.
+    @Test func aCancelledStatusReadHoldsNothing() async throws {
+        let hub = TileHub()
+        await hub.set(keyA, segments: 2, etag: "\"a\"")
+        let directory = TempDirectory()
+        let interrupted = Mutex(false)
+        let tiles = RouteTileStore(
+            hub: hub, directory: directory.url, limits: .forDevice(),
+            deletionState: { RouteTileDeletionState(fingerprint: "0", hasUnconfirmed: false) },
+            historyStatus: {
+                if interrupted.withLock({ $0 }) { throw CancellationError() }
+                return .legacy
+            }, requiresRecoveryStatus: true)
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+
+        interrupted.withLock { $0 = true }
+        #expect(await tiles.refresh() == RouteTileRefresh.none)
+        #expect(tiles.cachedTile(keyA) != nil)
+        #expect(tiles.diskUsage > 0)
+
+        interrupted.withLock { $0 = false }
+        let next = await tiles.refresh()
+        #expect(next.recovery == .legacy)
+        #expect(next.tilesAllowed)
+    }
+
+    /// F-006: a hold without proof of a managed hub (a reply that did not decode) ends with the next good answer; one
+    /// of a hub known to be managed does not.
+    @Test(arguments: [false, true])
+    func aHoldEndsWithALegacyAnswerUnlessTheHubIsKnownToBeManaged(known: Bool) async throws {
+        let hub = TileHub()
+        let directory = TempDirectory()
+        let recovery = TileRecoveryFixture()
+        let tiles = makeStore(hub, directory, recovery: recovery)
+        recovery.failure.withLock { $0 = .malformedReply }
+        #expect(await tiles.refresh().recovery == .held(.cannotVerify))
+
+        recovery.failure.withLock { $0 = nil }
+        recovery.known.withLock { $0 = known }
+        let expected: RouteTileRecovery = known ? .held(.cannotVerify) : .legacy
+        #expect(await tiles.refresh().recovery == expected)
     }
 
     @Test func anInFlightLegacyTileCannotCrossIntoManagedRecovery() async throws {

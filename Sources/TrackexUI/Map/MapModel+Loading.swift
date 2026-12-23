@@ -163,6 +163,8 @@ extension MapModel {
         let previousRecovery = tileRefresh.recovery
         let areasBefore = purgedAreas
         var next = await routeTiles.refresh()
+        // Interrupted (the map went away): no answer, so what was known stays until the next load.
+        if next == RouteTileRefresh.none, Task.isCancelled { return }
         if tilesRefused != refused { next.tilesAllowed = false }
         // An area learnt while the source was asked may postdate its pending read (APP-06).
         next.pending = Self.clipPending(next.pending, to: purgedAreas.filter { !areasBefore.contains($0) })

@@ -10,14 +10,29 @@ public enum DayRouteFraming {
     /// the same projected masks, each world copy included; every edge is cut where it enters or leaves a mask, and
     /// the cut points count, so a visible stretch that starts under a mask is framed from its start.
     public static func visibleBounds(of lines: [TrackLine], clipCircles: [ZoneCircle]) -> MKMapRect {
+        // Never cancelled, so always answered.
+        visibleBounds(of: lines, clipCircles: clipCircles, cancelled: { false }) ?? .null
+    }
+
+    /// The same for work off the main actor: nil as soon as `cancelled` says so, checked at every line and every
+    /// `GlowOverlayContent.cancellationStride` visible segments (APP-10).
+    static func visibleBounds(
+        of lines: [TrackLine], clipCircles: [ZoneCircle], cancelled: () -> Bool
+    ) -> MKMapRect? {
         let masks = masks(for: clipCircles)
         var bounds = MKMapRect.null
+        var segments = 0
+        var stopped = false
         for line in lines {
+            if cancelled() { return nil }
             forEachVisibleSegment(of: line, masks: masks) { from, to in
                 bounds = bounds.union(MKMapRect(x: from.x, y: from.y, width: 0, height: 0))
                     .union(MKMapRect(x: to.x, y: to.y, width: 0, height: 0))
-                return false
+                segments += 1
+                stopped = segments % GlowOverlayContent.cancellationStride == 0 && cancelled()
+                return stopped
             }
+            if stopped { return nil }
         }
         return bounds
     }

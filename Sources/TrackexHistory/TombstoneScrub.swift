@@ -27,16 +27,16 @@ struct TombstoneScrub: Sendable {
 
     // MARK: Days list
 
-    func days(_ page: PageRecord<DaySummaryRecord>) -> PageRecord<DaySummaryRecord> {
-        var page = page
+    func days(_ original: PageRecord<DaySummaryRecord>) -> PageRecord<DaySummaryRecord> {
+        var page = original
         page.items.removeAll { hidesDay($0.date, requestedAt: page.requestedAt) }
-        return page
+        return Self.untaggedIfChanged(page, from: original)
     }
 
     // MARK: Track pages
 
-    func tracks(_ page: PageRecord<DayTrackRecord>) -> PageRecord<DayTrackRecord> {
-        var page = page
+    func tracks(_ original: PageRecord<DayTrackRecord>) -> PageRecord<DayTrackRecord> {
+        var page = original
         page.items = page.items.compactMap { track in
             guard !hidesDay(track.date, requestedAt: page.requestedAt) else { return nil }
             let circles = areaClips(for: track.date, requestedAt: page.requestedAt)
@@ -47,6 +47,17 @@ struct TombstoneScrub: Sendable {
             }
             return clipped.lines.isEmpty ? nil : clipped
         }
+        return Self.untaggedIfChanged(page, from: original)
+    }
+
+    /// A page the scrub changed is no longer the body its `ETag` names. Without the tag the next read fetches it
+    /// whole, so a 304 never confirms a page with a day missing that the hub shows again (DEC-064).
+    private static func untaggedIfChanged<Item: Equatable>(
+        _ page: PageRecord<Item>, from original: PageRecord<Item>
+    ) -> PageRecord<Item> {
+        guard page.items != original.items else { return page }
+        var page = page
+        page.etag = nil
         return page
     }
 

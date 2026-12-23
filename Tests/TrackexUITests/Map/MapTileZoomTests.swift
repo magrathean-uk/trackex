@@ -12,7 +12,7 @@ struct SpyRig {
 }
 
 /// Zooming with and without hub tiles (item 9A; the 9D spy test): tile mode never loads a finer whole-history
-/// level, and the tile decision does not change with the zoom.
+/// level (today alone follows the zoom), and the tile decision does not change with the zoom.
 @MainActor
 @Suite("Map tile mode and zoom")
 struct MapTileZoomTests {
@@ -206,8 +206,8 @@ struct MapTileZoomTests {
         }
         await model.reload()
         let calls = await rig.spy.trackCalls
-        #expect(calls.map(\.period) == [.day(today), .day(today)])
-        #expect(!calls.contains { $0.period == .all })
+        #expect(calls.map(\.level) == [3, 2, 1, 0, 3], "each level of today once, and again after a reload")
+        #expect(calls.allSatisfy { $0.period == .day(today) })
     }
 
     @Test func aSmallSummaryDrawsLocallyFromTheWholeHistory() async {
@@ -234,10 +234,10 @@ struct MapTileZoomTests {
         await model.reload()
         #expect(!model.drawsFromTiles)
         #expect(model.routesHeldForTiles)
-        #expect(model.displayedLevel == MapSimplification.coarsest)
+        #expect(model.displayedLevel == 0)
         #expect(model.locallyDrawnDays(today: today).map(\.date) == [today])
         for metresPerPoint in zoomsCoarseToFine { await model.zoomChanged(metresPerPoint: metresPerPoint) }
-        // On again: today alone is read and shown at the coarsest level.
+        // On again: today alone is read and shown.
         rig.tiles.answer.withLock { $0 = .init(tilesAllowed: true, pending: [], summary: large) }
         await model.reload()
         #expect(model.drawsFromTiles)
@@ -245,7 +245,6 @@ struct MapTileZoomTests {
         #expect(model.allDays.map(\.date) == [today])
         let calls = await rig.spy.trackCalls
         #expect(!calls.contains { $0.period == .all })
-        #expect(calls.map(\.level).allSatisfy { $0 == MapSimplification.coarsest })
     }
 
     @Test func theLocalBudgetSwitchesAtTwelveThousandVertices() async {
@@ -311,5 +310,26 @@ struct MapTileZoomTests {
         #expect(model.isStale)
         #expect(model.drawsFromTiles)
         #expect(await spy.trackCalls.allSatisfy { $0.period != .all })
+    }
+}
+
+extension MapTileZoomTests {
+    /// F-003: today is stroked over tiles that hold it at the zoom's own detail, so it is read at that level too, not
+    /// at the 60 m simplification; a reload while zoomed in keeps the level.
+    @Test func inTileModeTodayIsReadAtTheLevelTheZoomAsksFor() async {
+        let (history, today) = historyEndingToday()
+        let fine = [DayTrack(date: today, lines: [MapFixture.line([(0, 0), (250, 300), (500, 500)])])]
+        let rig = await spyModel(
+            levels: [3: history, 0: fine],
+            answer: .init(tilesAllowed: true, pending: [], summary: summary(vertices: 1_000_000)))
+        let model = rig.model
+        await model.zoomChanged(metresPerPoint: 1)
+        #expect(model.drawsFromTiles)
+        #expect(model.displayedLevel == 0)
+        #expect(model.locallyDrawnDays(today: today) == fine)
+        await model.reload()
+        let calls = await rig.spy.trackCalls
+        #expect(calls.map(\.level) == [3, 0, 0])
+        #expect(calls.allSatisfy { $0.period == .day(today) })
     }
 }

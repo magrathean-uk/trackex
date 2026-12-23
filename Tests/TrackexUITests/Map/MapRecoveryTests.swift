@@ -39,6 +39,22 @@ import TrackexCore
         #expect(live.recoveryHold == reason)
     }
 
+    /// F-006: a refresh interrupted because the map went away is no answer: what the map knew stays.
+    @Test func anInterruptedRefreshChangesNothing() async {
+        let history = MapStubHistory(levels: [MapSimplification.coarsest: bigHistory(days: 3, vertices: 20)])
+        let tiles = StubTiles(RouteTileRefresh(
+            tilesAllowed: true, pending: [], recovery: .managed(identity: "fixture", generation: 2, revision: 8)))
+        let model = MapModel(history: history, zones: nil, tiles: tiles)
+        await model.load()
+        let known = model.tileRefresh
+        tiles.answer.withLock { $0 = .none }
+        let interrupted = Task { await model.refreshTiles() }
+        interrupted.cancel()
+        await interrupted.value
+        #expect(model.tileRefresh == known)
+        #expect(!model.allDays.isEmpty)
+    }
+
     /// H4: a refresh that only reports a newer revision of the same recovery keeps the drawn history.
     @Test func aRevisionAdvanceKeepsDrawnHistory() async {
         let managed = RouteTileRefresh(

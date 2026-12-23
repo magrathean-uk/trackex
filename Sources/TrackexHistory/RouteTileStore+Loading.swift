@@ -2,14 +2,10 @@ import Foundation
 import TrackexCore
 
 extension RouteTileStore {
-    /// True when the drawn content changed, or when an old claim is rejected at a recovery boundary.
+    /// True when the drawn content changed; false also when the claim went stale (a clear or a recovery boundary
+    /// came meanwhile) and its reply was dropped. `finish` then queues the key again if a draw still wants it.
     func loadOne(_ claim: Claim) async -> Bool {
-        defer {
-            state.withLock { state in
-                state.inFlight.remove(claim.key)
-                state.running -= 1
-            }
-        }
+        defer { finish(claim) }
         guard isCurrent(claim) else { return false }
         if claim.key == Self.probeKey, state.withLock({ $0.probeOnly }) { return await probeOnce(epoch: claim.epoch) }
 
@@ -26,9 +22,27 @@ extension RouteTileStore {
             markServed(epoch: claim.epoch)
             changed = try keep(reply, for: claim) || changed
         } catch {
+            // The tile being checked may have been trimmed or evicted while the request ran: its saved copy comes back
+            // first, or the key would count as failed with nothing to draw and stay blank until its retry.
+            if isCurrent(claim) { changed = loadSavedTile(claim) || changed }
             handle(error, for: claim)
         }
         return isCurrent(claim) ? changed : false
+    }
+
+    /// Frees the claim's slot. A key asked for again meanwhile was not queued, trusting this download; when it left
+    /// no tile (a stale claim, or a 304 for a tile trimmed from memory) the key is queued now, and the caller's
+    /// next pass takes it. A failed one waits for its retry instead.
+    private func finish(_ claim: Claim) {
+        let now = clock()
+        state.withLock { state in
+            state.inFlight.remove(claim.key)
+            state.running -= 1
+            guard state.askedAgain.remove(claim.key) != nil, !state.stopped, state.recoveryVerified,
+                  state.memory[claim.key] == nil, Self.needsLoad(claim.key, state, now: now) else { return }
+            state.order &+= 1
+            state.queue[claim.key] = Queued(requestedAt: now, order: state.order)
+        }
     }
 
     private var isQuiet: Bool {
@@ -113,6 +127,7 @@ extension RouteTileStore {
             let previous = state.memory[tile.key]
             state.tick &+= 1
             state.bytes += tile.cost - (previous?.tile.cost ?? 0)
+            state.failed[tile.key] = nil
             state.memory[tile.key] = Entry(
                 tile: tile, etag: etag, checked: checked, lastUse: state.tick, retryAt: retryAt, retries: retries)
             Self.evict(&state, limits: limits, keeping: tile.key)

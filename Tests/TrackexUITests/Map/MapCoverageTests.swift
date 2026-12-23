@@ -1,4 +1,7 @@
+import CoreGraphics
 import Foundation
+import MapKit
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -130,3 +133,67 @@ struct MapCoverageTests {
         #expect(!HistoryFreshness(origin: .hub, fetchedAt: at).isConfirmedComplete)
     }
 }
+
+#if os(iOS) || os(macOS)
+/// A tile source whose requests fail until told otherwise, answering `retryDate` as `RouteTileStore` does.
+private final class FailingTiles: RouteTileProviding, Sendable {
+    let failing = Mutex(true)
+    /// When every complete tile is due for a held-back revalidation.
+    let held = Mutex<Date?>(nil)
+    private let loaded = Mutex(Set<RouteTileKey>())
+
+    func cachedTile(_ key: RouteTileKey) -> RouteTile? {
+        loaded.withLock { $0.contains(key) } ? RouteTile(key: key, segments: Data()) : nil
+    }
+    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] {
+        guard !failing.withLock({ $0 }) else { return [] }
+        loaded.withLock { $0.formUnion(keys) }
+        return keys
+    }
+    func retryDate(for keys: [RouteTileKey]) -> Date? {
+        guard !keys.isEmpty else { return held.withLock { $0 } }
+        return keys.allSatisfy { cachedTile($0) != nil } ? nil : Date(timeIntervalSinceNow: 60)
+    }
+    func refresh() async -> RouteTileRefresh { .none }
+    func trimMemory() {}
+}
+
+/// F-083, F-204: what the tile layer itself reports, from its loads.
+@Suite("Tile layer coverage")
+struct TileLayerCoverageTests {
+    @Test("A failed tile is missing until it is in, and a complete one waiting for a revalidation is not")
+    func failedThenLoadedThenHeld() async throws {
+        let tiles = FailingTiles()
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
+        renderer.invalidationHook.withLock { $0 = { _ in } }
+        renderer.show(enabled: true, clipCircles: [], revision: 1, generation: 1)
+        let reports = Mutex<[Bool]>([])
+        renderer.onTileCoverage = { missing in reports.withLock { $0.append(missing) } }
+        let key = try #require(RouteTileKey(z: 10, x: 512, y: 340))
+        let rect = RouteTileGeometry.mapRect(key)
+        let context = try #require(CGContext(
+            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        func draw() { renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context) }
+
+        draw()
+        try await requireEvent("the failed tile was reported", seconds: 10) { reports.withLock { $0.last } == true }
+        #expect(!renderer.pendingRetries.isEmpty, "and its area is drawn again later")
+
+        // It comes in while that retry still sleeps (Try Again): the notice goes at once.
+        tiles.failing.withLock { $0 = false }
+        draw()
+        try await requireEvent("the loaded tile cleared the report", seconds: 10) { reports.withLock { $0.last } == false }
+
+        // New history inside the revalidation interval: every tile waits for it, none is missing.
+        let before = reports.withLock { $0.count }
+        let scheduled = renderer.pendingRetries.count
+        tiles.held.withLock { $0 = Date(timeIntervalSinceNow: 60) }
+        draw()
+        try await requireEvent("the revalidation got its draw", seconds: 10) { renderer.pendingRetries.count > scheduled }
+        try await requireEvent("a load was reported", seconds: 10) { reports.withLock { $0.count } > before }
+        #expect(reports.withLock { $0.last } == false)
+        renderer.stopLoading()
+    }
+}
+#endif

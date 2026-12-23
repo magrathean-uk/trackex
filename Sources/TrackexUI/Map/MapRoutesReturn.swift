@@ -9,9 +9,12 @@ public enum MapRoutesReturn {
     /// Whether the control shows: there is history (`routeBounds` not null) and none of it is in view, either
     /// because the view is outside the history's box or because what is drawn there is known to be empty
     /// (`drawnInView` false; nil while that is not known yet, a tile still loading, so the control waits).
-    public static func shows(visible: MKMapRect, routeBounds: MKMapRect, drawnInView: Bool?) -> Bool {
-        guard !routeBounds.isNull, !visible.isNull, visible.width > 0 else { return false }
-        if !visible.intersects(routeBounds) { return true }
+    /// `routeBounds` can be long work, so it is asked for only when no route is known to be in view.
+    public static func shows(visible: MKMapRect, routeBounds: @autoclosure () -> MKMapRect, drawnInView: Bool?) -> Bool {
+        guard drawnInView != true else { return false }
+        let bounds = routeBounds()
+        guard !bounds.isNull, !visible.isNull, visible.width > 0 else { return false }
+        if !visible.intersects(bounds) { return true }
         return drawnInView == false
     }
 }
@@ -25,7 +28,7 @@ extension MapOverlayDriver {
     /// The box around every route the map draws now: the tile summary's with what the phone strokes itself while
     /// tiles draw the routes, otherwise the lines the glow overlay draws. Null without routes.
     public func routeBounds(_ model: MapModel) -> MKMapRect {
-        model.drawsFromTiles && model.rulesConfirmed ? Self.tileModeBounds(model) : currentContent.visibleBounds
+        model.drawsFromTiles && model.rulesConfirmed ? tileModeBounds(model) : currentContent.visibleBounds
     }
 
     /// Whether any route is drawn in `rect` at `zoomScale`: true when a line the phone strokes or a segment of a
