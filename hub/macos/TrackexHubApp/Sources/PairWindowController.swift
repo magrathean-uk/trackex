@@ -153,7 +153,10 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
     private func startTimer() {
         timer?.invalidate()
         tick()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.tick() }
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            // The timer runs on the main run loop, which is where it was scheduled.
+            MainActor.assumeIsolated { self?.tick() }
+        }
     }
 
     private func tick() {

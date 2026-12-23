@@ -30,13 +30,14 @@ extension HubSnapshot {
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var service: HubService?
     private var statusItem: NSStatusItem?
     private var snapshot = HubSnapshot()
-    /// Main thread only: one status read at a time, and none that an action has since made stale.
+    /// One status read at a time, and none that an action has since made stale.
     private var gate = HubRefreshGate()
-    /// Main thread only: what the hub action under way is called, for the menu; nil when there is none.
+    /// What the hub action under way is called, for the menu; nil when there is none.
     private var working: String?
     private var menuIsOpen = false
     private var shownPlan: HubMenuPlan?
@@ -71,20 +72,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 // hub on the new binary; a stopped hub stays stopped, and a service another install
                 // runs (trackex-hub setup) is left alone.
                 let owner = service.foreignOwner()
-                var failure: Error?
+                var refreshed = Result<Void, Error>.success(())
                 if owner == nil && service.isInstalled && service.installedPlistIsStale {
                     DispatchQueue.main.async { self.show(working: "Updating the hub service…") }
                     // The refresh stops a running hub first, so a failure can leave it stopped.
-                    do { try service.setKeepAwake(service.keepAwakeInstalled) } catch { failure = error }
+                    refreshed = Result { try service.setKeepAwake(service.keepAwakeInstalled) }
                 }
                 let first = HubSnapshot.gather(service)
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [refreshed] in
                     self.working = nil
                     self.publish(first)
                     if let owner {
                         self.alert("The hub is managed elsewhere", owner)
-                    } else if let failure {
-                        self.alert("Updating the hub service failed", "\(failure)")
+                    } else if case .failure(let error) = refreshed {
+                        self.alert("Updating the hub service failed", "\(error)")
                     } else if !first.configExists && !first.installed {
                         self.offerSetUp()
                     }
@@ -94,7 +95,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert("Trackex Hub cannot start", "\(error)")
         }
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
-            self?.refresh()
+            // The timer runs on the main run loop, which is where it was scheduled.
+            MainActor.assumeIsolated { self?.refresh() }
         }
     }
 
@@ -192,23 +194,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Runs a hub action off the main thread, then reads again; an error becomes an alert.
     /// The menu names the action `working` and offers no other meanwhile.
-    private func perform(_ title: String, working name: String, _ body: @escaping (HubService) throws -> Void,
-                         then: (() -> Void)? = nil) {
+    private func perform(_ title: String, working name: String, _ body: @escaping @Sendable (HubService) throws -> Void,
+                         then: (@MainActor () -> Void)? = nil) {
         guard let service else { return }
         gate.supersede()
         show(working: name)
         work.async {
-            var failure: Error?
-            do { try body(service) } catch { failure = error }
+            let result = Result { try body(service) }
             let next = HubSnapshot.gather(service)
             DispatchQueue.main.async {
                 self.gate.supersede()
                 self.working = nil
                 self.publish(next)
-                if let failure {
-                    self.alert(title, "\(failure)")
-                } else {
-                    then?()
+                switch result {
+                case .success: then?()
+                case .failure(let error): self.alert(title, "\(error)")
                 }
             }
         }

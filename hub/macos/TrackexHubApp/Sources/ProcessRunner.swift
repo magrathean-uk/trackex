@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 struct ProcessResult {
     let status: Int32
@@ -28,10 +29,17 @@ enum ProcessRunner {
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
 
-        var outData = Data(), errData = Data()
+        let outHandle = outPipe.fileHandleForReading, errHandle = errPipe.fileHandleForReading
+        let outData = OSAllocatedUnfairLock(initialState: Data()), errData = OSAllocatedUnfairLock(initialState: Data())
         let readers = DispatchGroup()
-        DispatchQueue.global().async(group: readers) { outData = outPipe.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global().async(group: readers) { errData = errPipe.fileHandleForReading.readDataToEndOfFile() }
+        DispatchQueue.global().async(group: readers) {
+            let data = outHandle.readDataToEndOfFile()
+            outData.withLock { $0 = data }
+        }
+        DispatchQueue.global().async(group: readers) {
+            let data = errHandle.readDataToEndOfFile()
+            errData.withLock { $0 = data }
+        }
 
         if finished.wait(timeout: .now() + timeout) == .timedOut {
             process.terminate()
@@ -44,7 +52,7 @@ enum ProcessRunner {
         }
         readers.wait()
         return ProcessResult(status: process.terminationStatus,
-                             output: String(bytes: outData, encoding: .utf8) ?? "",
-                             error: String(bytes: errData, encoding: .utf8) ?? "")
+                             output: String(bytes: outData.withLock { $0 }, encoding: .utf8) ?? "",
+                             error: String(bytes: errData.withLock { $0 }, encoding: .utf8) ?? "")
     }
 }
