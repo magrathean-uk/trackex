@@ -13,7 +13,8 @@
 # from (NOTICE), so a tree with uncommitted changes is refused unless --allow-dirty (test builds).
 # The DMG needs a Developer ID Application certificate and the notary profile (default
 # "trackex-notary"). Without them everything else is still built and checksummed, the missing
-# step is printed, and the script exits 3. Any other failure exits 1.
+# step is printed, and the script exits 3. Any other failure exits 1, before the builds when it
+# is the notary service that does not answer or refuses the profile.
 set -euo pipefail
 
 say() { echo "release-hub: $*"; }
@@ -29,7 +30,7 @@ while [ "$#" -gt 0 ]; do
     --identity) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--identity needs a value"; identity="$2"; shift 2 ;;
     --notary-profile) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--notary-profile needs a value"; profile="$2"; shift 2 ;;
     --allow-dirty) allow_dirty=1; shift ;;
-    -h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -83,14 +84,19 @@ work="$(mktemp -d "$out/.work.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # 1. Mac credentials, checked first so the one missing step is known before the long builds.
-# Only "none at all" is G's missing step; anything else (several identities, a wrong --identity,
-# a rejected notarisation) is left to release-macos.sh, which fails with its own message.
+# Only "none at all" is the missing step. A notary check that fails for another reason (no network, an
+# Apple outage, an expired password) stops here with notarytool's own message, because the builds would
+# end without a DMG. Anything else (several identities, a wrong --identity, a rejected notarisation) is
+# left to release-macos.sh, which fails with its own message.
 mac_missing=""
 if [ -z "$identity" ] \
   && ! grep -q '"Developer ID Application: ' < <(security find-identity -v -p codesigning 2>/dev/null); then
   mac_missing="no Developer ID Application certificate in the keychain"
-elif ! xcrun notarytool history --keychain-profile "$profile" --output-format json >/dev/null 2>&1; then
-  mac_missing="no notary keychain profile \"$profile\""
+elif ! notary="$(xcrun notarytool history --keychain-profile "$profile" --output-format json 2>&1)"; then
+  case "$notary" in
+    *"No Keychain password item found"*) mac_missing="no notary keychain profile \"$profile\"" ;;
+    *) die "the notary profile \"$profile\" cannot be checked, so nothing was built. notarytool says: $notary" ;;
+  esac
 fi
 mac_step="create a Developer ID Application certificate (Xcode > Settings > Accounts > Manage \
 Certificates > + > Developer ID Application), then run: xcrun notarytool store-credentials $profile \
@@ -142,7 +148,7 @@ mkdir -p "$kit"
 # A tar reader can stop at the end marker before the writer finishes its padded block.
 kit_archive="$work/kit.tar"
 (cd "$hub_dir" && COPYFILE_DISABLE=1 tar --no-xattrs -cf "$kit_archive" Dockerfile compose.yaml .dockerignore \
-  Cargo.toml Cargo.lock src migrations examples packaging/linux/docker-entrypoint.sh)
+  Cargo.toml Cargo.lock rust-toolchain.toml src migrations examples packaging/linux/docker-entrypoint.sh)
 tar -C "$kit" -xf "$kit_archive"
 rm "$kit_archive"
 cp "$repo_dir/LICENSE" "$repo_dir/NOTICE" "$kit/"
@@ -201,7 +207,8 @@ mv "$out/.SHA256SUMS.new" "$out/SHA256SUMS"
 say "release in $out"
 sed 's/^/  /' "$out/SHA256SUMS"
 say "sign it before anything is uploaded (by hand): gpg --local-user A8D0E923E503293D74971EFCD36321937AEBBDAA --armor --detach-sign --output $out/SHA256SUMS.asc $out/SHA256SUMS"
-say "PyPI upload (by hand, never automatic): UV_PUBLISH_TOKEN=<token> uv publish $out/trackex_hub-$version*"
+# The token is read without echo, so it never becomes part of a command line the shell saves.
+say "PyPI upload (by hand, never automatic): read -rs UV_PUBLISH_TOKEN; export UV_PUBLISH_TOKEN; uv publish $out/trackex_hub-$version*; unset UV_PUBLISH_TOKEN"
 if [ -n "$mac_missing" ]; then
   echo "release-hub: INCOMPLETE: the notarised Mac DMG was not built ($mac_missing)." >&2
   echo "release-hub: the one step for G: $mac_step." >&2

@@ -8,9 +8,10 @@
 #   linux-x86_64   a static musl binary, tagged manylinux2014 and musllinux_1_1, so the one wheel
 #   linux-aarch64  installs on any glibc or musl distribution (and WSL2)
 # The Linux binaries are cross-compiled on the Mac with zig (maturin --zig), so no container or
-# Linux host is needed. maturin (pinned) and its zig extra come from PyPI through uvx; the Rust
-# targets come from rustup. The crate, hub/pyproject.toml, the PyPI readme and the licence files
-# are staged into a build directory first, so nothing is written into the repository.
+# Linux host is needed. maturin (pinned) and its zig extra (fixed by a cut-off date) come from PyPI
+# through uvx; the Rust version is the one in hub/rust-toolchain.toml and its targets come from
+# rustup. The crate, hub/pyproject.toml, the PyPI readme and the licence files are staged into a
+# build directory first, so nothing is written into the repository.
 # Output: $CLEAN_DEV_BUILDS/trackex/hub-wheels/<version> unless --out is given (the old wheels of
 # the platforms being built are removed first). Heavy: it compiles the hub for every platform.
 # Nothing is uploaded: publishing is the separate command in hub/README.md.
@@ -20,6 +21,9 @@ say() { echo "build-wheels: $*"; }
 die() { echo "build-wheels: $*" >&2; exit 1; }
 
 maturin_spec="maturin[zig]==1.16.0"
+# maturin names no exact zig, and zig links the Linux binaries. Nothing uploaded to PyPI after this moment is
+# considered, so every build of a version gets the same zig. Move it on purpose, together with the maturin pin.
+tools_before="2026-12-19T00:00:00Z"
 out=""
 sdist=1
 platforms=()
@@ -28,7 +32,7 @@ while [ "$#" -gt 0 ]; do
     --out) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out="$2"; shift 2 ;;
     --no-sdist) sdist=0; shift ;;
     macos|linux-x86_64|linux-aarch64) platforms+=("$1"); shift ;;
-    -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -86,8 +90,12 @@ for remap in "${remaps[@]}"; do
 done
 export RUSTFLAGS="$rustflags" CFLAGS="$cflags"
 grep -qx 'strip = "symbols"' "$stage/Cargo.toml" || die "the release profile does not strip symbols"
+# The release toolchain, whatever the machine's default is.
+toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' "$hub_dir/rust-toolchain.toml")"
+[ -n "$toolchain" ] || die "cannot read the version from hub/rust-toolchain.toml"
+export RUSTUP_TOOLCHAIN="$toolchain"
 jobs="${TRACKEX_CARGO_JOBS:-3}"
-maturin() { (cd "$stage" && uvx --from "$maturin_spec" maturin "$@"); }
+maturin() { (cd "$stage" && uvx --exclude-newer "$tools_before" --from "$maturin_spec" maturin "$@"); }
 
 for platform in "${platforms[@]}"; do
   case "$platform" in
@@ -103,7 +111,7 @@ for platform in "${platforms[@]}"; do
       pattern="trackex_hub-$version-py3-none-*manylinux*_$arch*.whl"
       ;;
   esac
-  rustup target add "${targets[@]}" >/dev/null 2>&1 || die "rustup cannot add ${targets[*]}"
+  rustup target add "${targets[@]}" >/dev/null 2>&1 || die "rustup cannot add ${targets[*]} to Rust $toolchain (is it installed? rustup toolchain install $toolchain)"
   # shellcheck disable=SC2086 # the pattern is a glob on purpose
   rm -f "$out"/$pattern
   say "$platform"

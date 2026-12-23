@@ -15,7 +15,7 @@ If you use `[recovery]`, take a witnessed snapshot before upgrading and follow [
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
 | Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
-Read `RELEASE.txt` for the version. There are no automatic updates; to find out about a new version, watch the release list for the repository and see [Downloads](README.md#downloads) for what each release contains.
+Read `RELEASE.txt` for the version. There are no automatic updates; to find out about a new version, watch the release list for the repository and see [Downloads](README.md#downloads) for what each release contains. A new version can reach PyPI before the other installs, or alone: [Choose an install](README.md#choose-an-install) shows the newest version of each.
 
 ### Check the schema and the copy
 
@@ -102,7 +102,93 @@ What it cannot repair. The phone notices only a mark that moved backwards or cha
 
 For an independently verified recovery copy, stop all hub processes before replacing files. For pipx, `trackex-hub setup --uninstall` keeps the data. If it reports an additional system service, follow its stop command and check that `systemctl is-active trackex-hub-<user>.service` reports `inactive` or a missing unit. In the Mac app choose **Stop Hub**. For Debian use `sudo systemctl stop trackex-hub` and verify it is inactive. In Docker use `docker compose stop hub`. Check for a hub launched separately in a terminal as well.
 
-Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Before you start the hub, [check the paired phones](#check-the-paired-phones). Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+#### Put the copy back
+
+Put back only a verified copy. Three things decide whether the hub starts on it:
+
+- The live database moves aside together with its `-wal` and `-shm` files. Left beside another database they can damage it. The commands below keep all of them in a folder named `replaced-` and the time, so nothing is lost if you chose the wrong copy.
+- The copy takes the live database's name, `trackex.sqlite` in the data folder. If `database` in your `config.toml` names another path, use that one.
+- The copy belongs to the user that runs the hub, and nobody else can open it (mode 0600). With another owner the hub stops with `unable to open database file`.
+
+On a new computer, install the hub first, so that its folder and service exist. There, or whenever the certificate is lost, also put back the `*.pem` files you kept with the copy, or every phone has to pair again; each block has the command.
+
+In each block, set `copy` to your own file. Stop before the step that starts the hub, and [check the paired phones](#check-the-paired-phones). At the end `status` must show `"running":true`. A copy at an older schema is upgraded by that start.
+
+**pipx**, on Linux. On macOS use `data="$HOME/Library/Application Support/Trackex Hub"`.
+
+```sh
+copy=~/Backups/trackex/trackex-20260101T000000Z.sqlite
+data="$HOME/.local/share/trackex-hub"
+old=~/Backups/trackex/replaced-$(date +%Y%m%dT%H%M%S)
+trackex-hub setup --uninstall
+mkdir -p -m 0700 "$old"
+mv "$data"/trackex.sqlite* "$old"/
+install -m 0600 "$copy" "$data/trackex.sqlite"
+```
+
+For the certificate: `install -m 0600 ~/Backups/trackex/trackex-hub-*.pem "$data"/`. Then check the paired phones, and start the hub:
+
+```sh
+trackex-hub setup
+trackex-hub status
+```
+
+**Mac**: choose **Stop Hub** in the app, run the pipx block above without its `trackex-hub setup --uninstall` line and with the macOS `data` path, then choose **Start Hub**.
+
+**Debian**
+
+```sh
+copy=/var/backups/trackex-hub/trackex-20260101T000000Z.sqlite
+old=/var/backups/trackex-hub/replaced-$(date +%Y%m%dT%H%M%S)
+sudo systemctl stop trackex-hub
+sudo install -d -o trackex-hub -g trackex-hub -m 0700 "$old"
+sudo sh -c "mv /var/lib/trackex-hub/trackex.sqlite* '$old'/"
+sudo install -o trackex-hub -g trackex-hub -m 0600 "$copy" /var/lib/trackex-hub/trackex.sqlite
+```
+
+For the certificate: `sudo install -o trackex-hub -g trackex-hub -m 0600 <folder>/trackex-hub-cert.pem <folder>/trackex-hub-key.pem /var/lib/trackex-hub/`. Then check the paired phones, and start the hub:
+
+```sh
+sudo systemctl start trackex-hub
+sudo trackex-hub status
+```
+
+**Docker**
+
+Do not use `docker compose cp` for this: it makes the file root's, and the hub, which runs as uid 10001, cannot open it. A one-off container of the hub's own image writes the copy into the volume as the right user. Run this in the folder with `compose.yaml` and `.env`:
+
+```sh
+copy=./backups/trackex-20260101T000000Z.sqlite
+docker compose stop hub
+docker compose run --rm -T --entrypoint sh hub -euc '
+  umask 077
+  cd /var/lib/trackex-hub
+  cat > trackex.sqlite.restore
+  old=replaced-$(date +%Y%m%dT%H%M%S)
+  mkdir "$old"
+  for f in trackex.sqlite trackex.sqlite-wal trackex.sqlite-shm; do
+    if [ -e "$f" ]; then mv "$f" "$old"/; fi
+  done
+  mv trackex.sqlite.restore trackex.sqlite
+' < "$copy"
+```
+
+For the certificate, the same way, one file at a time:
+
+```sh
+for f in trackex-hub-cert.pem trackex-hub-key.pem; do
+  docker compose run --rm -T --entrypoint sh hub -euc "umask 077; cat > /var/lib/trackex-hub/$f" < "./backups/$f"
+done
+```
+
+Then check the paired phones, and start the hub:
+
+```sh
+docker compose start hub
+docker compose exec hub trackex-hub status
+```
+
+When you are sure the restored hub is the right one, delete the `replaced-` folder: it holds a full copy of your history. In Docker it is in the volume: `docker compose exec hub sh -c 'rm -r /var/lib/trackex-hub/replaced-*'`.
 
 #### Check the paired phones
 
@@ -127,7 +213,7 @@ The [recovery contract](../api/restore-recovery.md) uses a private journal with 
 
 Use distinct directories and keep `authority` and `deltas` off the database volume and out of its snapshot set.
 
-The packaged service and container can write only their state directory, so give a managed hub write access to the other roots, owned by the service user with private permissions. On Debian or the VPS unit, run `sudo systemctl edit trackex-hub` and add `[Service]` with `ReadWritePaths=<authority> <deltas>` (and `<journal>` when it is outside `/var/lib/trackex-hub`). In Docker, mount each root as its own volume or bind mount in `compose.yaml` (the commented example there), owned by uid 10001 with mode 0700, and name the container paths in the config. Without this the witness lock cannot be opened and the history stays held.
+The packaged service and container can write only their state directory, so give a managed hub write access to the other roots, owned by the service user with private permissions. On Debian, run `sudo systemctl edit trackex-hub` and add `[Service]` with `ReadWritePaths=<authority> <deltas>` (and `<journal>` when it is outside `/var/lib/trackex-hub`). In Docker, mount each root as its own volume or bind mount in `compose.yaml` (the commented example there), owned by uid 10001 with mode 0700, and name the container paths in the config. Without this the witness lock cannot be opened and the history stays held.
 
 A pairing, rotation or revocation whose `credentials.json` record cannot be written, or not within 15 seconds (a hung disk), fails (the request gets "history unavailable" and hands out no bearer; `trackex-hub revoke` exits non-zero). `revoke` refuses to run when the database does not prove against the configured `authority`, and, while the hub serves, when the configured `authority` is not the one the hub holds (`serving.lock`, which a copy cannot hold), so point it at the serving hub's config. A managed hub also holds its history when the database has lost a revocation, a redeemed invitation or a rotation that `credentials.json` recorded, or when `deltas/records/` holds history newer than the restored authority and journal: a revoked phone or a deleted day would otherwise come back. Put back the current database and authority. For a lost revocation, staging and activating a restore also clears the hold, because activation invalidates every grant. `trackex-hub status`, which the container healthcheck runs, works for a managed hub but reports only the listener and TLS, leaving the database to the service. Back up `deltas` (including `records/`) with the ordinary backups, never older than the newest witnessed package you would stage from, and keep an independently retained current copy of `authority` for host loss. After a rollback of the database volume, the stale database is held; `recovery stage` and `recovery activate` rebuild the journal from the rolled-back copy plus `deltas/records/` up to the current authority and replay to the exact current history under the same recovery identity. A missing or altered record (every record in `records/` is checked, including those the rolled-back journal already holds), or a record the current authority does not cover (for example an older `authority.json` put back), holds staging. So does a working journal that records history beyond the current authority, as when `authority` and `deltas` are restored from before a settled deletion: restore both to at least the journal's revision, never older.
 

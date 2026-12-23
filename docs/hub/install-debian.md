@@ -6,7 +6,7 @@ You need Debian 12 or later, or Ubuntu 22.04 or later, with systemd, on amd64 (`
 
 ## Install
 
-1. Download `trackex-hub_<version>_<arch>.deb`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the package: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK`.
+1. The newest package is 1.0.2 ([newer versions are on PyPI only](README.md#choose-an-install)). Download `trackex-hub_<version>_<arch>.deb`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the package: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK`.
 2. Install it:
 
    ```sh
@@ -56,7 +56,7 @@ journalctl -u trackex-hub -e
 `systemctl status` should say `active (running)`. `trackex-hub status` prints one line of JSON, for example:
 
 ```text
-{"version":"1.2.0",...,"hub_url":"https://192.168.1.20:8443","lan":true,"running":true,...,"devices_active":0}
+{"version":"1.0.2",...,"hub_url":"https://192.168.1.20:8443","lan":true,"running":true,...,"devices_active":0}
 ```
 
 ## Firewall
@@ -67,7 +67,7 @@ If the machine runs a firewall, allow the hub's port from your LAN only. With `u
 sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp
 ```
 
-Do not forward the port on your router. The hub refuses connections from outside private address ranges, and the way in from outside is a VPN ([away-from-home.md](away-from-home.md)).
+Do not forward the port on your router. The hub refuses connections whose source is outside the private address ranges, but a router that rewrites source addresses makes a stranger look private. The way in from outside is a VPN ([away-from-home.md](away-from-home.md)).
 
 ## If it does not work
 

@@ -4,7 +4,7 @@
 # Usage: release.sh          static: argument checks, then release-hub.sh against stub build
 #                            scripts, docker, git, security and xcrun (no build, no daemon, fast):
 #                            missing Mac credentials (everything else built, the one step named,
-#                            exit 3), the full release, a failing Mac release, a dirty tree, the
+#                            exit 3), a notary service that does not answer, the full release, a failing Mac release, a dirty tree, the
 #                            output directory guard, the Docker kit's contents and SHA256SUMS
 #        release.sh --live   also runs the real release-hub.sh --allow-dirty into a scratch
 #                            directory (heavy; needs docker running) and
@@ -121,7 +121,10 @@ EOF
 cat > "$stubs/xcrun" <<'EOF'
 #!/bin/sh
 case "$*" in
-  "notarytool history"*) [ -n "${STUB_PROFILE:-}" ] && echo '{"history":[]}' ;;
+  "notarytool history"*)
+    if [ -n "${STUB_NOTARY_ERROR:-}" ]; then echo "$STUB_NOTARY_ERROR" >&2; exit 1; fi
+    if [ -n "${STUB_PROFILE:-}" ]; then echo '{"history":[]}'; exit 0; fi
+    echo "Error: No Keychain password item found for profile: $4" >&2; exit 69 ;;
   *) echo "xcrun stub: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -188,6 +191,8 @@ cmp -s "$rel/THIRD-PARTY-NOTICES.md" "$repo_dir/docs/legal/hub-third-party-notic
 grep -q '^build-deb amd64$' "$tmp/calls" && grep -q '^build-deb arm64$' "$tmp/calls" || fail "both Debian packages not built"
 grep -q "^build-wheels --out $rel/.work.[A-Za-z0-9]*/pypi$" "$tmp/calls" || fail "the PyPI wheels were not built"
 grep -q "uv publish $rel/trackex_hub-$version\\*" "$tmp/log" || fail "the PyPI upload command is not printed"
+grep -q "read -rs UV_PUBLISH_TOKEN;" "$tmp/log" && ! grep -q "UV_PUBLISH_TOKEN=" "$tmp/log" \
+  || fail "the PyPI upload command puts the token on the command line"
 grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not name the PyPI files"
 pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
@@ -200,7 +205,7 @@ else
   fail "Docker kit archive is missing or incomplete"
 fi
 tar -tzf "$rel/trackex-hub-docker-$version.tar.gz" | sed "s|^trackex-hub-docker-$version/||" > "$tmp/kit"
-for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock src/main.rs migrations/ examples/ \
+for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock rust-toolchain.toml src/main.rs migrations/ examples/ \
   packaging/linux/docker-entrypoint.sh LICENSE NOTICE THIRD-PARTY-NOTICES.md README.md \
   docs/install-docker.md docs/pairing.md; do
   grep -qx -- "$f" "$tmp/kit" || fail "Docker kit lacks $f"
@@ -216,6 +221,11 @@ STUB_DEVID=1 run "$rel"
 [ "$code" = 3 ] && grep -q 'no notary keychain profile "trackex-notary"' "$tmp/log" \
   || fail "no notary profile: exit $code: $(cat "$tmp/log")"
 pass "no notary profile: exit 3 naming the profile"
+STUB_DEVID=1 STUB_NOTARY_ERROR="Error: The Internet connection appears to be offline." run "$rel"
+[ "$code" = 1 ] && grep -q "connection appears to be offline" "$tmp/log" && [ ! -s "$tmp/calls" ] \
+  || fail "notary service unreachable: exit $code: $(cat "$tmp/log")"
+! grep -q "no notary keychain profile" "$tmp/log" || fail "notary service unreachable: reported as a missing profile"
+pass "notary service unreachable: exit 1 with its message, before any build"
 
 # 4c. Everything present: the DMG joins the release.
 STUB_DEVID=1 STUB_PROFILE=1 run "$rel"

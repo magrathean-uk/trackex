@@ -4,9 +4,10 @@
 # For each hub binary and each starting schema (10, 12, 17, 19) it copies a fixture, sets the config's
 # `backup_before_upgrade` to omitted, false or true, and checks the guide's sequence: `status` for the
 # schema before, a manual `backup`, the upgrade by `migrate` and by `serve`, `status` for the schema after,
-# and that the snapshot in `pre-upgrade/` exists only when asked for and opens at the old schema with the
-# same points. It also checks that a failed migration rolls back and that an older hub refuses a newer
-# database without changing it.
+# and that the snapshot in `pre-upgrade/` exists only when asked for and opens at the old schema. "Unchanged"
+# means every column of `points` and `deleted_keys` that the starting schema has. It also checks that a failed
+# migration rolls back, that an older hub refuses a newer database without changing it, and the way back: the
+# snapshot of an upgraded hub, put back as the guide's Restore says, is served by the older hub again.
 #
 # Host-only. It reads no real configuration or database, signs and uploads nothing, and touches only the
 # empty work directory it is given. Intermediate schemas 12 and 17 are fixtures made by applying this
@@ -17,6 +18,7 @@
 # The work directory must not exist yet. The last lines are the aggregate; the exit status is 0 only when
 # every check passed.
 set -u
+umask 077 # a hub refuses a folder or a database that others can open
 
 if [ "$#" -ne 5 ]; then
   echo "usage: $0 <work-dir> <hub-1.0.0> <hub-1.0.2> <hub-1.1.0> <candidate-hub>" >&2
@@ -38,13 +40,34 @@ check() { # description, then a command that succeeds when the check holds
 eq() { [ "$1" = "$2" ]; }
 schema_of()  { sqlite3 "$1" 'PRAGMA user_version'; }
 points_of()  { sqlite3 "$1" 'SELECT COUNT(*) FROM points'; }
-keys_of()    { sqlite3 "$1" 'SELECT device_id, ts_ms, source FROM points ORDER BY 1, 2, 3' | shasum -a 256 | cut -c1-16; }
+# The columns come from a database at the starting schema, so a later schema may add some but not change or drop
+# one. `quote` prints a coordinate or speed exactly, not rounded.
+columns_of() { sqlite3 "$1" "SELECT group_concat('quote(' || name || ')', ', ') FROM pragma_table_info('$2')"; }
+history_of() { # database, database at the starting schema: a digest of the points and the deletion records
+  local table
+  for table in points deleted_keys; do
+    echo "$table"
+    sqlite3 "$1" "SELECT $(columns_of "$2" "$table") FROM $table ORDER BY device_id, ts_ms, source" || echo "unreadable"
+  done | shasum -a 256 | cut -c1-16
+}
 status_of()  { "$1" --config "$2" status | sed -n 's/.*"schema_version":\([0-9a-z]*\),.*/\1/p'; }
 latest_of()  { "$1" --config "$2" status | sed -n 's/.*"schema_latest":\([0-9]*\).*/\1/p'; }
 config() { # dir, mode, port
   local mode=""
   case $2 in false) mode='backup_before_upgrade = false' ;; true) mode='backup_before_upgrade = true' ;; esac
   printf 'bind = "127.0.0.1:%s"\nlan = false\ndatabase = "%s/trackex.sqlite"\n%s\n' "$3" "$1" "$mode" > "$1/config.toml"
+}
+start_hub() { # binary, dir: serves until it reports listening; sets HUB_PID
+  : >"$2/err.txt" # a line an earlier start wrote must not count
+  "$1" --config "$2/config.toml" serve >"$2/out.txt" 2>"$2/err.txt" & HUB_PID=$!
+  # `serve` holds the address before it has migrated: from 1.2.0 `status` then says "state":"migrating" with
+  # running false, older hubs already say running true. The "listening on" line comes after the migrations.
+  local i; for i in $(seq 1 120); do grep -q 'listening on' "$2/err.txt" && break; sleep 0.5; done
+}
+stop_hub() { # binary, dir: stops the hub start_hub started; sets HUB_EXIT
+  kill -TERM "$HUB_PID" 2>/dev/null; wait "$HUB_PID" 2>/dev/null; HUB_EXIT=$?
+  # A stopping hub can hold the database for a moment; wait for its lock to go.
+  local i; for i in $(seq 1 20); do "$1" --config "$2/config.toml" status 2>/dev/null | grep -q '"running":false' && break; sleep 0.25; done
 }
 apply_sql() { # database, first, last: apply migration files first..last and set user_version
   local db=$1 first=$2 last=$3 n
@@ -66,13 +89,15 @@ INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('11111111-1111-4111-
 PRAGMA wal_checkpoint(TRUNCATE);
 SQL
 
-SEED_POINTS=$(points_of "$FIX/10/trackex.sqlite"); SEED_KEYS=$(keys_of "$FIX/10/trackex.sqlite")
+SEED_POINTS=$(points_of "$FIX/10/trackex.sqlite"); SEED=$(history_of "$FIX/10/trackex.sqlite" "$FIX/10/trackex.sqlite")
+check "the seed has 3 points and 1 deletion record" eq "$SEED_POINTS|$(sqlite3 "$FIX/10/trackex.sqlite" 'SELECT COUNT(*) FROM deleted_keys')" "3|1"
 for s in 12 17; do mkdir -p "$FIX/$s"; cp "$FIX/10/trackex.sqlite" "$FIX/$s/"; apply_sql "$FIX/$s/trackex.sqlite" 11 "$s"; done
 mkdir -p "$FIX/19"; cp "$FIX/10/trackex.sqlite" "$FIX/19/"; config "$FIX/19" omitted 19000
 "$H102" --config "$FIX/19/config.toml" migrate >/dev/null || { echo "1.0.2 migrate failed" >&2; exit 2; }
 for s in 10 12 17 19; do
   check "fixture $s has user_version $s" eq "$(schema_of "$FIX/$s/trackex.sqlite")" "$s"
-  check "fixture $s keeps the seed points" eq "$(keys_of "$FIX/$s/trackex.sqlite")" "$SEED_KEYS"
+  check "fixture $s keeps the seed points and deletion records" \
+    eq "$(history_of "$FIX/$s/trackex.sqlite" "$FIX/10/trackex.sqlite")" "$SEED"
 done
 echo "fixtures: schema 10 (1.0.0 binary), 12 and 17 (this checkout's migrations on 10), 19 (1.0.2 binary); $SEED_POINTS synthetic points each"
 
@@ -83,42 +108,38 @@ run_case() { # binary label, fixture schema, mode, path
   PORT=$((PORT + 1)); port=$PORT
   mkdir -p "$dir"; cp "$FIX/$fix/trackex.sqlite" "$dir/"; db=$dir/trackex.sqlite
   config "$dir" "$mode" "$port"
-  local cfg=$dir/config.toml latest before after expect_snap=0 snap pid exit_code
+  local cfg=$dir/config.toml start=$FIX/$fix/trackex.sqlite want latest before after expect_snap=0 snap exit_code
+  want=$(history_of "$start" "$start")
   latest=$(latest_of "$bin" "$cfg")
   before=$(status_of "$bin" "$cfg")
   check "$label $fix/$mode/$path: status shows schema $fix before" eq "$before" "$fix"
   # The guide's manual copy, taken first.
   mkdir -p "$dir/manual"; chmod 700 "$dir/manual"
   local manual; manual=$("$bin" --config "$cfg" backup --out "$dir/manual" 2>/dev/null | tail -1)
-  check "$label $fix/$mode/$path: manual backup opens at schema $fix with the points" \
-    eq "$(sqlite3 "$manual" 'PRAGMA integrity_check' 2>&1)|$(schema_of "$manual")|$(keys_of "$manual")" "ok|$fix|$SEED_KEYS"
+  check "$label $fix/$mode/$path: manual backup opens at schema $fix with the points and deletion records" \
+    eq "$(sqlite3 "$manual" 'PRAGMA integrity_check' 2>&1)|$(schema_of "$manual")|$(history_of "$manual" "$start")" "ok|$fix|$want"
   # The upgrade.
   if [ "$path" = migrate ]; then
     "$bin" --config "$cfg" migrate >"$dir/out.txt" 2>"$dir/err.txt"; exit_code=$?
   else
-    "$bin" --config "$cfg" serve >"$dir/out.txt" 2>"$dir/err.txt" & pid=$!
-    # `serve` holds the address before it has migrated: from 1.2.0 `status` then says "state":"migrating" with
-    # running false, older hubs already say running true. The "listening on" line comes after the migrations.
-    local i; for i in $(seq 1 120); do grep -q 'listening on' "$dir/err.txt" && break; sleep 0.5; done
+    start_hub "$bin" "$dir"
     check "$label $fix/$mode/$path: hub reports listening" grep -q 'listening on' "$dir/err.txt"
     after=$("$bin" --config "$cfg" status | grep -o '"running":[a-z]*' | cut -d: -f2)
     check "$label $fix/$mode/$path: status shows the listener up while serving" eq "$after" true
-    kill -TERM "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; exit_code=0
-    # A stopping hub can hold the database for a moment; wait for its lock to go.
-    for i in $(seq 1 20); do "$bin" --config "$cfg" status 2>/dev/null | grep -q '"running":false' && break; sleep 0.25; done
+    stop_hub "$bin" "$dir"; exit_code=$HUB_EXIT
   fi
   check "$label $fix/$mode/$path: upgrade exits 0" eq "$exit_code" 0
   after=$(status_of "$bin" "$cfg")
   check "$label $fix/$mode/$path: status shows the latest schema $latest after" eq "$after" "$latest"
-  check "$label $fix/$mode/$path: points unchanged" eq "$(keys_of "$db")" "$SEED_KEYS"
+  check "$label $fix/$mode/$path: points and deletion records unchanged" eq "$(history_of "$db" "$start")" "$want"
   # The automatic snapshot: only when asked for, and only when a migration was pending.
   [ "$mode" = true ] && [ "$fix" -lt "$latest" ] && expect_snap=1
   snap=$(ls "$dir/pre-upgrade" 2>/dev/null | grep -c 'sqlite$')
   check "$label $fix/$mode/$path: $expect_snap automatic snapshot(s)" eq "$snap" "$expect_snap"
   if [ "$expect_snap" = 1 ]; then
     local f; f=$(ls "$dir/pre-upgrade"/*.sqlite | head -1)
-    check "$label $fix/$mode/$path: snapshot opens at schema $fix with the points" \
-      eq "$(sqlite3 "$f" 'PRAGMA integrity_check' 2>&1)|$(schema_of "$f")|$(keys_of "$f")" "ok|$fix|$SEED_KEYS"
+    check "$label $fix/$mode/$path: snapshot opens at schema $fix with the points and deletion records" \
+      eq "$(sqlite3 "$f" 'PRAGMA integrity_check' 2>&1)|$(schema_of "$f")|$(history_of "$f" "$start")" "ok|$fix|$want"
   fi
   printf '%-7s schema %-2s -> %-2s  flag %-7s %-7s snapshots %s\n' "$label" "$before" "$after" "$mode" "$path" "$snap"
 }
@@ -138,10 +159,10 @@ check "1.0.0 status reads schema 10 and latest 10" eq "$(status_of "$H100" "$WOR
 # ---- a failed migration rolls back; a newer database is refused ------------------------------------
 fail=$WORK/cases/failed-migration; mkdir -p "$fail"; cp "$FIX/19/trackex.sqlite" "$fail/"; config "$fail" true 19091
 sqlite3 "$fail/trackex.sqlite" 'CREATE VIEW store_mark AS SELECT 1 AS singleton'   # makes migration 20 fail
-before=$(sqlite3 "$fail/trackex.sqlite" "SELECT COUNT(*) FROM points")
 "$CAND" --config "$fail/config.toml" migrate >"$fail/out.txt" 2>"$fail/err.txt"; code=$?
 check "failed migration exits non-zero (exit $code)" test "$code" -ne 0
-check "failed migration leaves schema 19 and the points" eq "$(schema_of "$fail/trackex.sqlite")|$(keys_of "$fail/trackex.sqlite")" "19|$SEED_KEYS"
+check "failed migration leaves schema 19, the points and the deletion records" \
+  eq "$(schema_of "$fail/trackex.sqlite")|$(history_of "$fail/trackex.sqlite" "$FIX/10/trackex.sqlite")" "19|$SEED"
 check "failed migration keeps the snapshot it took first" test "$(ls "$fail/pre-upgrade" | grep -c 'sqlite$')" -eq 1
 echo "failed migration: exit $code, $(tr '\n' ' ' < "$fail/err.txt" | cut -c1-200)"
 
@@ -158,6 +179,36 @@ for spec in "1.0.2:$H102" "1.1.0:$H110"; do
     echo "$label $cmd on schema 20: exit $code, $(tr '\n' ' ' < "$newer/err.txt" | cut -c1-140)"
   done
 done
+
+# ---- the way back: the older hub on the snapshot the upgrade took ----------------------------------
+pin_of() { sed -n 's/.*tls_pin \([0-9a-f]\{64\}\).*/\1/p' "$1/err.txt" | head -1; }
+rollback_case() { # older binary, label
+  local old=$1 label=$2 dir=$WORK/cases/rollback-$2 pin snap suffix
+  PORT=$((PORT + 1))
+  mkdir -p "$dir"; cp "$FIX/19/trackex.sqlite" "$dir/"; config "$dir" true "$PORT"
+  # The older hub runs first, so the certificate is the one its phones have pinned.
+  start_hub "$old" "$dir"; pin=$(pin_of "$dir"); stop_hub "$old" "$dir"
+  check "$label rollback: the older hub shows a certificate pin" test -n "$pin"
+  start_hub "$CAND" "$dir"; stop_hub "$CAND" "$dir"
+  check "$label rollback: the upgrade reached the latest schema" \
+    eq "$(schema_of "$dir/trackex.sqlite")" "$(latest_of "$CAND" "$dir/config.toml")"
+  snap=$(ls "$dir/pre-upgrade"/*.sqlite 2>/dev/null | head -1)
+  check "$label rollback: the upgrade left a snapshot" test -n "$snap"
+  # The guide's Restore: the database and its side files go aside together, then the copy takes its place.
+  mkdir "$dir/replaced"
+  for suffix in '' -wal -shm; do [ ! -e "$dir/trackex.sqlite$suffix" ] || mv "$dir/trackex.sqlite$suffix" "$dir/replaced/"; done
+  install -m 0600 "$snap" "$dir/trackex.sqlite"
+  start_hub "$old" "$dir"
+  check "$label rollback: the older hub listens on the snapshot" grep -q 'listening on' "$dir/err.txt"
+  check "$label rollback: the certificate is the one the phones pinned" eq "$(pin_of "$dir")" "$pin"
+  stop_hub "$old" "$dir"
+  check "$label rollback: the older hub stops with exit 0" eq "$HUB_EXIT" 0
+  check "$label rollback: schema 19 with the points and deletion records" \
+    eq "$(schema_of "$dir/trackex.sqlite")|$(history_of "$dir/trackex.sqlite" "$FIX/10/trackex.sqlite")" "19|$SEED"
+  echo "$label on the snapshot of an upgraded hub: exit $HUB_EXIT, schema $(schema_of "$dir/trackex.sqlite")"
+}
+rollback_case "$H102" 1.0.2
+rollback_case "$H110" 1.1.0
 
 echo "aggregate: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

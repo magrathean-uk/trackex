@@ -50,7 +50,7 @@ Run everything from the repository root. Every `scripts/` command in the table, 
 
 - `.clean-development.json` names the preferred host and the exact Rust version of each hub check. Hub tests read `fixtures/`, so send that folder along when they run on another machine.
 - The gate runs the hub's tests, Clippy and the static packaging checks with the toolchain on the Mac; `scripts/gate.sh` lists the steps. It also builds the hub and runs the phone's end-to-end tests against it, and the tests of the tools. It does not run `AppTests`, `AppUITests` or the Release build; its last line names everything it did not run.
-- GitHub runs its own code scanning and, while it is switched on, the hub publishing workflow (`publish-hub.yml`), which builds and tests the wheels it uploads. Nothing there replaces a local check.
+- GitHub runs its own code scanning and, while it is switched on, the hub publishing workflow (`publish-hub.yml`), which runs the hub's tests, then builds and checks the wheels it uploads. Nothing there replaces a local check.
 - The scripts that run Xcode restore `Package.resolved` when they end, because Xcode rewrites it and the licence check hashes it. If a build was killed, run `git diff Package.resolved` at the root before you commit.
 - Markdown and interface text use plain UK English and no em dash. `scripts/lint.sh` fails on an em dash in Markdown.
 

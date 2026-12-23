@@ -1,6 +1,7 @@
 # cargo-fuzz targets for the hub's untrusted wire decoders and recovery journal. Separate workspace,
 # nightly only (pin it by date, see ../../fuzz/README.md):
-#   cargo +nightly-YYYY-MM-DD fuzz run <target>
+#   cargo +nightly-YYYY-MM-DD fuzz run <target> corpus/<target> ../../fuzz/seeds/<target>
+# Without the seeds a run starts from random bytes, which rarely get past the JSON parser.
 # The harness logic lives in harness/ so the AFL++ binaries (afl/) share it with these targets.
 # Seeds: ../../fuzz/seeds/<target>/ (cargo run --example make_seeds, stable, regenerates them).
 [package]
