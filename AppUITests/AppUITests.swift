@@ -147,7 +147,7 @@ final class TrackexAppUITests: XCTestCase {
     }
 
     /// At the largest accessibility text size: the remembered tab comes back on launch, the day bar keeps
-    /// every control in its own 44 pt cell, Day details reaches every reading and action
+    /// its system steps hittable, Day details reaches every reading and action
     /// (`DayBarUITests.swift`), and Settings and Zones stay reachable. Runs after the deletion test
     /// (alphabetical order, which is also what leaves the app paired), so it opens 2025-06-15, the latest day
     /// left, and changes nothing.

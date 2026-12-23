@@ -47,20 +47,18 @@ extension TrackexAppUITests {
         let export = app.buttons["day.exportGPX"]
         let delete = app.buttons["day.delete"]
         // B4 put the five speed bands above the actions, so at this size they sit several screens down. The
-        // swipe starts in the leading margin beside the cards: on the speed chart a drag reads the chart, not
-        // scrolls, and the trailing edge is the scroll indicator's lane, where a held press grabs the indicator
-        // and the drag scrubs the sheet back towards its top. Export sits above Delete, so it is checked
-        // before the scroll continues and the lazy list drops it.
-        let window = app.windows.firstMatch
+        // drag runs in the sheet's own side margin, the same path the deletion test uses: on the speed chart a
+        // drag reads the chart, and a window-edge drag at the large detent does not move this list. Export sits
+        // above Delete, so it is checked before the scroll continues and the lazy list drops it.
         for _ in 0..<14 where !export.exists {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
-                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.3)))
+            details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
             sleep(1)
         }
         XCTAssertTrue(export.exists, "Export GPX is reachable at the largest text size")
         for _ in 0..<14 where !delete.exists || !screen.contains(delete.frame) {
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
-                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.3)))
+            details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
             sleep(1)
         }
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is reachable at the largest text size")
