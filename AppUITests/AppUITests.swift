@@ -99,17 +99,18 @@ final class TrackexAppUITests: XCTestCase {
         // details, and the day view returns to Days once the hub confirms; ui-test.sh then asks the hub.
         openDayDetails(app)
         let delete = app.buttons["day.delete"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), "Day details offers Delete this day")
         let screen = app.windows.firstMatch.frame
         // The drag runs in the sheet's own side margin (the screen padding inside its scroll view): on the speed
         // chart a drag reads the chart, and beside the sheet it pans the map. The first drag lifts the sheet to
-        // its large detent, the next ones scroll it.
+        // its large detent, the next ones scroll it. Delete sits below the chart, so the row is not in the tree
+        // until the list has scrolled.
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
-        for _ in 0..<8 where !screen.contains(delete.frame) {
+        for _ in 0..<8 where !delete.exists || !screen.contains(delete.frame) {
             sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
                 .press(forDuration: 0.05, thenDragTo: sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
             sleep(1)
         }
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "Day details offers Delete this day")
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is on screen")
         designShot(app, "design-day-details")
         delete.tap()
