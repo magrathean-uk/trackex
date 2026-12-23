@@ -939,16 +939,50 @@ fn refuse_delete(why: &str) -> CliError {
     ))
 }
 
-/// The databases whose lock `--delete-data` takes: the per-user one, and the one the config
-/// names when it points elsewhere.
-fn databases(layout: &Layout) -> Vec<PathBuf> {
-    let mut list = vec![layout.database.clone()];
-    if let Ok(config) = Config::load(&layout.config)
-        && !list.contains(&config.database)
-    {
-        list.push(config.database);
+/// The databases whose lock `--delete-data` takes, each file once: the per-user one, the one the
+/// config names when it points elsewhere, and every other one beside the per-user one that has a
+/// lock, since a running hub keeps the database it started with when the config changes later. The
+/// key is read without [`Config::load`]: a hub started before the config stopped loading still
+/// holds the database it names.
+fn databases(layout: &Layout) -> Result<Vec<PathBuf>, CliError> {
+    let mut found = vec![layout.database.clone()];
+    found.extend(
+        std::fs::read_to_string(&layout.config)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|table| table.get("database")?.as_str().map(PathBuf::from)),
+    );
+    let unread = |e: std::io::Error| {
+        refuse_delete(&format!(
+            "cannot list the databases in {} ({e})",
+            layout.data_dir.display()
+        ))
+    };
+    match std::fs::read_dir(&layout.data_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(unread)?.path();
+                let locked = path.with_extension("");
+                // Setup's own lock on the config is no database's.
+                if path.extension().is_some_and(|e| e == "lock")
+                    && locked != layout.config
+                    && locked.is_file()
+                {
+                    found.push(locked);
+                }
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(unread(e)),
     }
-    list
+    let mut seen = Vec::new();
+    found.retain(|path| {
+        let file = cli::resolved_database(path).unwrap_or_else(|_| path.clone());
+        let new = !seen.contains(&file);
+        seen.push(file);
+        new
+    });
+    Ok(found)
 }
 
 /// Who holds `sidecar` open, best effort (`lsof`, then `ps` for the command lines).
@@ -992,7 +1026,7 @@ fn lock_data(
     targets: &[Target],
 ) -> Result<Vec<cli::DatabaseLock>, CliError> {
     let mut locks = Vec::new();
-    for database in databases(layout) {
+    for database in databases(layout)? {
         let Some(parent) = database.parent().filter(|p| p.is_dir()) else {
             continue;
         };
@@ -1128,7 +1162,15 @@ fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliE
             )));
         }
     };
-    let table = text.parse::<toml::Table>().unwrap_or_default();
+    // A config that is no TOML names nothing that can be checked or locked, and a hub started
+    // before it broke may still run.
+    let table = text.parse::<toml::Table>().map_err(|e| {
+        refuse_delete(&format!(
+            "cannot tell where the hub keeps its data until {} is corrected ({})",
+            layout.config.display(),
+            e.message()
+        ))
+    })?;
     let mut reasons = Vec::new();
     let mut left = Vec::new();
     // Without the key the hub uses the default database, which only counts when it is there.

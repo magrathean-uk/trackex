@@ -1061,6 +1061,121 @@ fn setup_delete_data_refuses_a_relative_database_a_legacy_hub_holds() {
     }
 }
 
+/// A hub started before its config stopped loading still holds the database that config names, under
+/// a name of its own beside the default one. `--delete-data` must lock that database too, and
+/// delete nothing when the config is no TOML at all, so it names nothing that could be locked.
+#[test]
+fn setup_delete_data_keeps_a_live_database_a_broken_config_names() {
+    for (tag, broken, reason) in [
+        (
+            "value",
+            "bind = \"192.168.77.20\"",
+            "is in use by a running hub",
+        ),
+        (
+            "syntax",
+            "bind = 192.168.77.20:18443",
+            "cannot tell where the hub keeps its data",
+        ),
+    ] {
+        for os in [Os::MacOs, Os::Linux] {
+            let home = scratch(&format!("broken-config-{tag}-{os:?}"));
+            let host = host(os, &home);
+            let layout = Layout::for_host(&host);
+            let exe = exe(&home);
+            let mut fake = Fake::linux();
+            setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+            std::fs::write(&layout.database, "synthetic default").unwrap();
+            let live = layout.data_dir.join("history.sqlite");
+            std::fs::write(&live, "synthetic live").unwrap();
+            let line = format!("database = \"{}\"", live.display());
+            edit_config(&layout, "database", &line, "");
+            hub::config::Config::load(&layout.config).unwrap();
+            let _held = cli::lock_database(&live).unwrap();
+            edit_config(&layout, "bind", broken, "");
+            hub::config::Config::load(&layout.config).unwrap_err();
+
+            let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+                .expect_err("the data of a live hub was deleted")
+                .to_string();
+            assert!(error.contains(reason), "{error}");
+            assert!(live.exists() && layout.database.exists() && layout.config.exists());
+        }
+    }
+}
+
+/// A running hub keeps the database it started with when the config is pointed at another one, so
+/// `--delete-data` refuses while any database in the data folder is held.
+#[test]
+fn setup_delete_data_keeps_a_live_database_the_config_no_longer_names() {
+    for os in [Os::MacOs, Os::Linux] {
+        let home = scratch(&format!("renamed-database-{os:?}"));
+        let host = host(os, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        let live = layout.data_dir.join("history.sqlite");
+        std::fs::write(&live, "synthetic live").unwrap();
+        let held = cli::lock_database(&live).unwrap();
+        let line = format!("database = \"{}\"", layout.database.display());
+        edit_config(&layout, "database", &line, "");
+        hub::config::Config::load(&layout.config).unwrap();
+
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .expect_err("the data of a live hub was deleted")
+            .to_string();
+        assert!(error.contains("is in use by a running hub"), "{error}");
+        assert!(live.exists() && layout.config.exists());
+
+        // Once that hub has stopped, its lock file alone stops nothing.
+        drop(held);
+        setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
+        assert!(!layout.data_dir.exists());
+    }
+}
+
+/// TOML has more than one way to write the `[recovery]` table, and the config loads with each. None
+/// lets `--delete-data` or `remove-data` delete a recovery-managed history.
+#[test]
+fn deleting_data_refuses_a_managed_history_however_its_config_spells_it() {
+    for (tag, spelling) in [
+        (
+            "dotted",
+            "recovery.authority = \"ROOT/a\"\nrecovery.journal = \"ROOT/j\"\nrecovery.deltas = \"ROOT/d\"",
+        ),
+        (
+            "quoted",
+            "[\"recovery\"]\nauthority = \"ROOT/a\"\njournal = \"ROOT/j\"\ndeltas = \"ROOT/d\"",
+        ),
+    ] {
+        let home = scratch(&format!("managed-{tag}"));
+        let host = host(Os::Linux, &home);
+        let layout = Layout::for_host(&host);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "synthetic managed").unwrap();
+        let roots = spelling.replace("ROOT", &home.join("recovery").display().to_string());
+        edit_config(&layout, "no such key", "", &roots);
+        let config = hub::config::Config::load(&layout.config).unwrap();
+        assert!(config.recovery.is_some());
+
+        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
+            .expect_err("a managed history was deleted")
+            .to_string();
+        assert!(error.contains("recovery-managed history"), "{error}");
+        let error = cli::run(&cli::Invocation {
+            config: layout.config.clone(),
+            command: Command::RemoveData,
+        })
+        .expect_err("a managed history was deleted")
+        .to_string();
+        assert!(error.contains("recovery-managed history"), "{error}");
+        assert!(layout.database.exists() && layout.config.exists());
+    }
+}
+
 /// F-068: `remove-data` (the Mac app's Delete Hub and Data) knows the files setup leaves in the data
 /// folder: its lock on the config and the system unit of the sudo fallback.
 #[test]

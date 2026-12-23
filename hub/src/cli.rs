@@ -554,7 +554,12 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Whether the config `text` names a recovery-managed history, in any way TOML can write the key
+/// (`[recovery]`, `recovery.journal = ...`, `["recovery"]`), or by its look when it does not parse.
 pub(crate) fn config_mentions_recovery(text: &str) -> bool {
+    if let Ok(table) = text.parse::<toml::Table>() {
+        return table.contains_key("recovery");
+    }
     text.lines().any(|line| {
         let line = line.split('#').next().unwrap_or_default().trim();
         let table = line.trim_start_matches('[').trim_end_matches(']').trim();
