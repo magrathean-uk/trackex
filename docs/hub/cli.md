@@ -242,7 +242,7 @@ trackex-hub backup --out <dir> [--keep <n>]
 
 Writes a consistent snapshot of the database into `<dir>` (created, private to you, if it does not exist) and prints its path. The hub can keep running. It never overwrites a snapshot, and it leaves no partial file if it fails.
 
-With `--keep <n>` it then deletes the oldest snapshots in `<dir>` until `<n>` are left. It touches only files with the name a snapshot has, and never the one it has just written. The newest copy made before a schema change is among the `<n>` and goes last. Use it for a scheduled backup, because every snapshot is a full copy.
+With `--keep <n>` it then deletes the oldest snapshots in `<dir>` until `<n>` are left. It touches only files with the name a snapshot has, and never the one it has just written. It deletes nothing, and says so, when the hub's own database is in `<dir>` under such a name. The newest copy made before a schema change is among the `<n>` and goes last. Use it for a scheduled backup, because every snapshot is a full copy.
 
 ```sh
 trackex-hub backup --out ~/Backups/trackex --keep 14

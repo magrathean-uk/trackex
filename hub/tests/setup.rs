@@ -307,6 +307,39 @@ fn setup_system_unit_can_write_the_database_the_config_names() {
     assert!(line.ends_with(" \"-/srv/100%%/hub\""), "{line}");
 }
 
+/// SQLite keeps the sidecars of a linked database beside the file the link leads to, and `pre-upgrade`
+/// can be a link as well, so those folders are writable for the confined system service.
+#[cfg(unix)]
+#[test]
+fn setup_system_unit_can_write_a_database_behind_a_link() {
+    let home = scratch("unit-link");
+    let layout = Layout::for_host(&host(Os::Linux, &home));
+    let disk = home.join("disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    std::fs::create_dir_all(&layout.data_dir).unwrap();
+    std::fs::write(disk.join("trackex.sqlite"), "").unwrap();
+    std::os::unix::fs::symlink(disk.join("trackex.sqlite"), &layout.database).unwrap();
+    let copies = home.join("copies");
+    std::fs::create_dir_all(&copies).unwrap();
+    std::os::unix::fs::symlink(&copies, layout.data_dir.join("pre-upgrade")).unwrap();
+    std::fs::write(
+        &layout.config,
+        format!(
+            "bind = \"192.168.77.20:8443\"\ndatabase = \"{}\"\n",
+            layout.database.display()
+        ),
+    )
+    .unwrap();
+    let unit = setup::systemd_unit(Path::new("/opt/hub"), &layout, Some("ann"));
+    let line = unit
+        .lines()
+        .find(|line| line.starts_with("ReadWritePaths="))
+        .unwrap();
+    for dir in [&disk, &copies] {
+        assert!(line.contains(&format!("\"-{}\"", dir.display())), "{line}");
+    }
+}
+
 /// The hub accepts connections from the network, so `setup` never makes a service of it for root.
 #[test]
 fn setup_refuses_root_before_it_writes_anything() {

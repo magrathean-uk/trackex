@@ -342,6 +342,32 @@ fn cli_backup_keeps_the_newest_and_status_shows_the_last_one() {
     assert!(printed.contains(&stamp), "{printed} is not from {last}");
 }
 
+/// A restored hub can run on a snapshot under its own name; `--keep` never takes that one for a copy.
+#[test]
+fn cli_backup_never_deletes_the_database_it_copies() {
+    let hub = Hub::new("backup-live");
+    let live = hub.dir.join("trackex-20260101T000000Z.sqlite");
+    drop(Store::open(&live).unwrap());
+    let config = format!(
+        "bind = \"127.0.0.1:{}\"\ndatabase = \"{}\"\n",
+        free_port(),
+        live.display()
+    );
+    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
+
+    let dir = hub.dir.to_str().unwrap();
+    let out = hub.run(&["backup", "--out", dir, "--keep", "1"]);
+    assert!(live.exists(), "{}", text(&out.stderr));
+    // The copy is there; only the clearing up is refused, with the reason.
+    assert_eq!(out.status.code(), Some(1));
+    assert!(Path::new(text(&out.stdout).trim()).exists());
+    assert!(
+        text(&out.stderr).contains("no older one was removed"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// Review residual: a pairing whose bearer validity has ended is not listed as active.
 #[test]
 fn cli_devices_labels_a_pairing_with_no_valid_bearer_expired() {
@@ -1697,4 +1723,33 @@ fn serve_refuses_a_lost_certificate_once_a_phone_is_paired() {
     let again = hub.run(&["new-identity", "--yes"]);
     assert_eq!(again.status.code(), Some(1));
     assert_eq!(hub::tls::load(&cert, &key).unwrap().pin(), pin);
+}
+
+/// `new-identity` run as root (the Debian package) leaves nothing that the hub's own user cannot open:
+/// `serve` needs the certificate, the key and the lock that guards them.
+#[cfg(unix)]
+#[test]
+fn new_identity_as_root_leaves_every_file_to_the_hubs_user() {
+    use std::os::unix::fs::{MetadataExt, chown};
+    const HUB_USER: u32 = 65_534;
+
+    let hub = Hub::new("identity-owner");
+    drop(Store::open(&hub.db()).unwrap());
+    add_device(&hub.db(), "phone-1");
+    // Only root can give files away; anybody else has nothing to hand over.
+    if chown(&hub.dir, Some(HUB_USER), Some(HUB_USER)).is_err() {
+        return;
+    }
+    for entry in std::fs::read_dir(&hub.dir).unwrap() {
+        chown(entry.unwrap().path(), Some(HUB_USER), Some(HUB_USER)).unwrap();
+    }
+
+    // The database came back from a backup without the certificate and its key.
+    let accepted = hub.run(&["new-identity", "--yes"]);
+    assert!(accepted.status.success(), "{}", text(&accepted.stderr));
+    for entry in std::fs::read_dir(&hub.dir).unwrap() {
+        let path = entry.unwrap().path();
+        let owner = std::fs::metadata(&path).unwrap().uid();
+        assert_eq!(owner, HUB_USER, "{} is not the hub's", path.display());
+    }
 }

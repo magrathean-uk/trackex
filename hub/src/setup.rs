@@ -356,6 +356,17 @@ fn system_hardening(layout: &Layout) -> String {
     let mut writable = vec![layout.data_dir.clone()];
     if let Ok(config) = Config::load(&layout.config) {
         writable.extend(config.database.parent().map(Path::to_path_buf));
+        // SQLite writes beside the file a linked database leads to, and the copies made before an
+        // upgrade can be kept elsewhere through a link too.
+        if config.database.is_symlink()
+            && let Ok(file) = config.database.canonicalize()
+        {
+            writable.extend(file.parent().map(Path::to_path_buf));
+        }
+        let copies = config.database.with_file_name("pre-upgrade");
+        if copies.is_symlink() {
+            writable.extend(copies.canonicalize());
+        }
         if let Some(recovery) = config.recovery {
             writable.extend([recovery.authority, recovery.journal, recovery.deltas]);
         }

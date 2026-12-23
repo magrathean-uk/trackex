@@ -541,6 +541,20 @@ fn backup(config: &Config, out: &Path, keep: Option<usize>) -> Result<(), CliErr
         eprintln!("trackex-hub: status will not show this backup: {e}");
     }
     if let Some(keep) = keep {
+        let live = resolved_database(&config.database)?;
+        if live.parent() == Some(out.canonicalize()?.as_path())
+            && live
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_snapshot_file)
+        {
+            // It is the hub's own database under a snapshot's name, so it would be counted and deleted.
+            return Err(CliError(format!(
+                "the snapshot was written, but no older one was removed: the hub's database {} is in \
+                 that folder and has a snapshot's name; use another folder with --keep",
+                live.display()
+            )));
+        }
         for old in backup::prune(out, keep, &path, true)? {
             eprintln!("trackex-hub: removed older snapshot {}", old.display());
         }
@@ -2454,7 +2468,9 @@ fn new_identity(config: &Config) -> Result<(), CliError> {
     let _lock = lock_database(&config.database)?;
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::replace(&cert, &key, &config.certificate_names())?;
-    for file in [&cert, &key] {
+    // The lock on the pair too: the hub's own user cannot start without opening it.
+    let pair_lock = state_dir(&config.database).join(tls::IDENTITY_LOCK_FILE);
+    for file in [&cert, &key, &pair_lock] {
         give_to_database_owner(&File::open(file)?, &config.database);
     }
     println!(
