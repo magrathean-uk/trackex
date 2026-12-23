@@ -28,7 +28,7 @@ let package = Package(
         .target(name: "TrackexStore", dependencies: [
             "TrackexCore", .product(name: "GRDB", package: "GRDB.swift")
         ]),
-        .target(name: "TrackexTracking", dependencies: ["TrackexCore", "TrackexDiagnostics"]),
+        .target(name: "TrackexTracking", dependencies: ["TrackexCore"]),
         .target(name: "TrackexHubClient", dependencies: ["TrackexCore", "TrackexStore"]),
         .target(name: "TrackexHistory", dependencies: ["TrackexCore", "TrackexStore"]),
         .target(name: "TrackexImport", dependencies: [

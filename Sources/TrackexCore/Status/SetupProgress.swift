@@ -26,25 +26,6 @@ public struct PairingIdentity: Hashable, Sendable {
     }
 }
 
-/// A finished result and when it was reached, bound to the pairing it was reached for. It reads back only
-/// while that pairing is still the current one, so a result from before an unpair or replacement is never
-/// shown and a late reply cannot be applied to a new hub.
-public struct PairingBound<Value: Equatable & Sendable>: Equatable, Sendable {
-    public let pairing: PairingIdentity
-    public let value: Value
-    public let at: Date
-
-    public init(pairing: PairingIdentity, value: Value, at: Date) {
-        self.pairing = pairing
-        self.value = value
-        self.at = at
-    }
-
-    public func current(for pairing: PairingIdentity?) -> Self? {
-        pairing == self.pairing ? self : nil
-    }
-}
-
 /// How a connection check stands. A cancelled check goes back to `idle`; only `passed` is a success.
 public enum CheckRunPhase: Equatable, Sendable {
     case idle, running, passed, failed

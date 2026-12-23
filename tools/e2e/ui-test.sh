@@ -7,10 +7,15 @@
 # filter changes the visible day count, the speed switch shows the legend, a tapped route opens its day and
 # delete-this-day removes it. Afterwards it asks the hub whether that day is gone.
 #
+# The suite ends with Reset Trackex. The script then looks at what the reset left in the app's data container
+# (tools/e2e/reset_check.py), allows Location for real, plays a synthetic route into the simulator and starts one
+# more test on the same device: the app pairs again with a new invitation, must not bring the old zone back, and
+# records the route. The hub must hold points of it at the end. TRACKEX_UI_ONLY without the reset test leaves this out.
+#
 # Load safety (DEC-021): the script builds for testing first, then boots the prepared device once and
 # waits for `simctl bootstatus -b`; the device is erased only when TRACKEX_UI_FRESH=1 or the script just
 # created it (otherwise the app is uninstalled and the simulator Keychain reset, so pairing starts empty).
-# Parallel testing is off and the test call has per-test timeouts. TRACKEX_UI_TIMEOUT (default 900 s)
+# Parallel testing is off and the test call has per-test timeouts. TRACKEX_UI_TIMEOUT (default 1500 s)
 # bounds the whole run and kills the xcodebuild child. A sampler records the 1-minute load every 5 s; on
 # exit the script prints `ui-test: peak load N` and fails when the peak after settle exceeds
 # TRACKEX_UI_MAX_LOAD (default 30). The trap covers EXIT, INT, TERM and HUP and shuts the device down on
@@ -58,7 +63,7 @@ fi
 BUILD="$CLEAN_DEV_BUILDS/trackex"
 BUNDLE_ID="com.magrathean.trackex"
 SIM_NAME="${TRACKEX_UI_SIM_NAME:-trackex-ui-test}"
-TIMEOUT="${TRACKEX_UI_TIMEOUT:-900}"
+TIMEOUT="${TRACKEX_UI_TIMEOUT:-1500}"
 MAX_LOAD="${TRACKEX_UI_MAX_LOAD:-30}"
 START_LOAD="${TRACKEX_UI_START_LOAD:-12}"
 SETTLE_LOAD="${TRACKEX_UI_SETTLE_LOAD:-12}"
@@ -68,16 +73,22 @@ GATE_TIMEOUT="${TRACKEX_UI_GATE_TIMEOUT:-3600}"
 FRESH="${TRACKEX_UI_FRESH:-0}"
 SHOTS="${TRACKEX_UI_SHOTS:-}"
 only_testing=(-only-testing:TrackexAppUITests)
+after_reset=(-only-testing:TrackexAppUITests/TrackexAppUITests/testAfterResetTheAppRecordsAndUploads)
 expect_day_deleted=1
+expect_reset=1
 # TRACKEX_UI_ONLY narrows the run to named tests, comma-separated (e.g. TrackexAppUITests/testStatesAndFocus).
 if [ -n "${TRACKEX_UI_ONLY:-}" ]; then
   only_testing=()
   expect_day_deleted=0
+  expect_reset=0
   IFS=, read -r -a only_names <<<"$TRACKEX_UI_ONLY"
   for name in "${only_names[@]}"; do
     only_testing+=("-only-testing:TrackexAppUITests/$name")
     case "$name" in
       TrackexAppUITests|TrackexAppUITests/testMapDaysSettingsAndDeletion) expect_day_deleted=1 ;;
+    esac
+    case "$name" in
+      TrackexAppUITests|TrackexAppUITests/testZResetTrackexReturnsToWelcome) expect_reset=1 ;;
     esac
   done
 fi
@@ -245,7 +256,7 @@ run_logged "$build_log" xcodebuild build-for-testing \
   -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
   -derivedDataPath "$BUILD/xcode" -clonedSourcePackagesDirPath "$BUILD/xcode-packages" \
   -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-  "${only_testing[@]}" -quiet \
+  "${only_testing[@]}" "${after_reset[@]}" -quiet \
   || { tail -n 40 "$build_log" >&2; fail "xcodebuild build-for-testing"; }
 
 # 4. Boot once and wait for it. Erase only on request or for a device created just now; otherwise clear
@@ -442,25 +453,36 @@ case "${TRACKEX_UI_APPEARANCE:-}" in
   light | dark) xcrun simctl ui "$udid" appearance "$TRACKEX_UI_APPEARANCE" || fail "could not set the appearance" ;;
   *) fail "TRACKEX_UI_APPEARANCE must be light or dark" ;;
 esac
+# run_ui_tests <log> <NAME=value> <-only-testing arguments...>: one test call; $status is its exit status.
+# NAME=value goes to the test runner, which reads it without the TEST_RUNNER_ prefix.
+run_ui_tests() {
+  local log="$1" variable="$2"
+  shift 2
+  status=0
+  run_logged "$log" env "$variable" xcodebuild test-without-building \
+    -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
+    -derivedDataPath "$BUILD/xcode" "$@" ${shots_args[@]+"${shots_args[@]}"} \
+    -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+    -maximum-test-execution-time-allowance 300 || status=$?
+}
+# require_tests <log>: fails when the test call before it failed, else names the last results.
+require_tests() {
+  if [ "$status" -ne 0 ]; then
+    grep -E "error:|failed|Test Case" "$1" | tail -n 30 >&2 || tail -n 30 "$1" >&2
+    fail "AppUITests (log $1)"
+  fi
+  grep -E "Test Case .* (passed|failed)" "$1" | tail -n 5
+}
 test_log="$work/xcodebuild-test.log"
 shots_args=()
 [ -z "$SHOTS" ] || shots_args=(-resultBundlePath "$work/run.xcresult")
-status=0
-run_logged "$test_log" env TEST_RUNNER_TRACKEX_INVITE="$app_invite" xcodebuild test-without-building \
-  -project Trackex.xcodeproj -scheme Trackex -destination "id=$udid" \
-  -derivedDataPath "$BUILD/xcode" "${only_testing[@]}" ${shots_args[@]+"${shots_args[@]}"} \
-  -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
-  -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
-  -maximum-test-execution-time-allowance 300 || status=$?
+run_ui_tests "$test_log" TEST_RUNNER_TRACKEX_INVITE="$app_invite" "${only_testing[@]}"
 shots_ok=1
 if [ -n "$SHOTS" ]; then
   export_shots "$work/run.xcresult" "$SHOTS" || shots_ok=0
 fi
-if [ "$status" -ne 0 ]; then
-  grep -E "error:|failed|Test Case" "$test_log" | tail -n 30 >&2 || tail -n 30 "$test_log" >&2
-  fail "AppUITests (log $test_log)"
-fi
-grep -E "Test Case .* (passed|failed)" "$test_log" | tail -n 5
+require_tests "$test_log"
 [ "$shots_ok" = 1 ] || fail "could not export the screenshots to $SHOTS (TRACKEX_UI_SHOTS)"
 
 # 9. The hub confirms the selected tests' data changes. A reset-only run keeps all six days.
@@ -476,4 +498,47 @@ if os.environ["EXPECT_DAY_DELETED"] == "0":
 assert days == expected, days
 print("ui-test: hub holds", len(days), "expected days")
 PY
+
+# 10. What the reset left on the phone. The app is stopped first, so its store is not being written.
+if [ "$expect_reset" = 1 ]; then
+  xcrun simctl terminate "$udid" "$BUNDLE_ID" >/dev/null 2>&1 || true
+  container="$(xcrun simctl get_app_container "$udid" "$BUNDLE_ID" data)" || fail "the app has no data container"
+  python3 -I -B "$ROOT/tools/e2e/reset_check.py" "$container" \
+    --mark "127.0.0.1:$port" \
+    --mark "$(printf '%s' "$app_invite" | python3 -c 'import json,sys;print(json.load(sys.stdin)["tls_pin"])')" \
+    || fail "the reset left data on the phone"
+fi
+
+# 11. A phone that starts again records and uploads: Location set to Always for real, a synthetic drive of about
+#     18 minutes from the fixture route's start, and an invitation of its own. The app's own points are the only
+#     ones after 2025 on this hub, so any day from 2026 on is the drive.
+if [ "$expect_reset" = 1 ]; then
+  after_invite="$("$hub_bin" --config "$HUB_CFG" invite)"
+  xcrun simctl privacy "$udid" grant location-always "$BUNDLE_ID" || fail "could not allow Location"
+  xcrun simctl location "$udid" start --speed=14 --interval=1 51.5000,-0.1400 51.6200,-0.0200 \
+    || fail "could not play the route"
+  after_log="$work/xcodebuild-after-reset.log"
+  shots_args=()
+  run_ui_tests "$after_log" TEST_RUNNER_TRACKEX_INVITE_AFTER_RESET="$after_invite" "${after_reset[@]}"
+  xcrun simctl location "$udid" clear || true
+  require_tests "$after_log"
+  TOKEN="$(cat "$work/token")" HUB_URL="https://127.0.0.1:$port" python3 -I - <<'PY' || fail "the app's own recording did not reach the hub"
+import json, os, ssl, sys, time, urllib.request
+ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
+
+def get(path):
+    req = urllib.request.Request(os.environ["HUB_URL"] + path, headers={"Authorization": "Bearer " + os.environ["TOKEN"]})
+    return json.loads(urllib.request.urlopen(req, context=ctx, timeout=20).read())
+
+for attempt in range(12):  # an upload the app handed to the system can land after the test
+    for day in get("/v1/days?from=2026-01-01&to=9999-12-31")["days"]:
+        points = get("/v1/days/" + day["date"])["points"]
+        on_route = [p for p in points if 51.49 < p["lat"] < 51.63 and -0.15 < p["lon"] < -0.01]
+        if len(on_route) >= 2:
+            print("ui-test: hub holds", len(on_route), "points the app recorded")
+            sys.exit(0)
+    time.sleep(5)
+sys.exit("ui-test: the hub holds no points of the route")
+PY
+fi
 ok=1

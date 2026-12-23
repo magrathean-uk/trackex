@@ -74,6 +74,7 @@ New to Trackex? Read [Getting started](guides/getting-started.md) first. It take
 | [Release 1 acceptance](acceptance/release-1.md) | Acceptance record for release 1, with the earlier [build 10 record](acceptance/release-1-build-10.md) and its [notes](acceptance/release-notes.md) |
 | [Pilot protocol](pilot/protocol.md) | How the pilot builds were tested on the devices |
 | [Map benchmark](perf/v11-bench.md) | Map performance at scale |
+| [Checks on request](perf/on-request.md) | Measurements and pictures no other run starts, with the command for each |
 | [App Store submission](appstore/README.md) | Metadata, review notes, privacy answers and screenshots |
 
 ## Project and legal

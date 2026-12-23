@@ -27,8 +27,6 @@ public struct UploadBreakdown: Equatable, Sendable {
     }
 
     public var pendingDeletions: Int? { outbox?.pendingDeletions }
-    public var refusedPoints: Int? { outbox?.quarantinedPoints }
-    public var refusedOperations: Int? { outbox?.quarantinedOperations }
 
     public struct Row: Equatable, Sendable {
         public var title: String
@@ -80,12 +78,9 @@ public struct UploadBreakdown: Equatable, Sendable {
 
     // MARK: Times
 
-    /// "Last upload" is the last acknowledgement of points. A deletion's acknowledgement is its own line, so one
-    /// never looks like the other.
-    public var lastPointUpload: Date? { outbox?.lastUploadAt }
-
     /// The latest hub acknowledgement of any kind, shown only when a deletion made it newer than the last
-    /// point upload.
+    /// point upload. "Last upload" is the last acknowledgement of points and has a line of its own, so one never
+    /// looks like the other.
     public var lastAcknowledgement: Date? {
         guard let acknowledged = outbox?.lastAcknowledgementAt, acknowledged != outbox?.lastUploadAt else { return nil }
         return acknowledged

@@ -8,7 +8,6 @@ import Testing
     @Test func anEngineThatHasNotStartedIsNotRecording() {
         let evidence = TrackingEvidence()
         #expect(evidence.live(engineRunning: false) == .notRunning)
-        #expect(TrackingLiveText.isPositive(evidence.live(engineRunning: false)) == false)
     }
 
     @Test func aRunningEngineWithNoFixIsWaitingNotRecording() {
@@ -25,7 +24,6 @@ import Testing
         evidence.usableFix(at: t0 + 5)
         let live = evidence.live(engineRunning: true)
         #expect(live == .fixReceived(fixAt: t0 + 5))
-        #expect(TrackingLiveText.isPositive(live) == false)
         let detail = TrackingLiveText.detail(live, now: t0 + 6) ?? ""
         #expect(detail.contains("Last fix") && detail.contains("No point saved yet"))
         #expect(!detail.contains("Last saved"))

@@ -255,5 +255,3 @@ enum MapFeature: FeatureEntry {
     static func entry(_ environment: AppEnvironment) -> some View { MapRoot(history: environment.history) }
 }
 ```
-
-The M00-T01 stubs (`static var entry: some View`, called without an environment) predate this signature. Each stub adopts `FeatureEntry` in the first task that edits its file, and the shell switches to `launch` and `entry(_:)` when it first builds an `AppEnvironment`; until then the stubs stay as they are and still compile.

@@ -40,17 +40,6 @@ import Testing
         #expect(ConnectionHeading.title(.passed) == "Connection confirmed")
     }
 
-    @Test func aResultReadsBackOnlyForThePairingItWasReachedFor() {
-        let device = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
-        let old = PairingIdentity(deviceID: device, hubURL: URL(string: "https://hub.example.test")!, tlsPin: "aa")
-        let replaced = PairingIdentity(
-            deviceID: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, hubURL: old.hubURL, tlsPin: "aa")
-        let result = PairingBound(pairing: old, value: CheckRunPhase.passed, at: Date(timeIntervalSince1970: 1_800_000_000))
-        #expect(result.current(for: old) == result)
-        #expect(result.current(for: replaced) == nil)
-        #expect(result.current(for: nil) == nil)
-    }
-
     @Test func aRenewedBearerIsTheSamePairingAndAnUnpairedStateHasNone() {
         let device = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
         let url = URL(string: "https://hub.example.test")!

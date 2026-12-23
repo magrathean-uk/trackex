@@ -1,6 +1,6 @@
 # Pilot protocol
 
-History: since M04-T05 (20 Nov 2026) mechanism A is the only one built and the pilot test zone is gone; steps below that set the mechanism or a watch or phone test zone describe the pilot builds only. Zone checks now use a real zone from the Zones screen.
+History: since M04-T05 (20 Nov 2026) mechanism A is the only one built and the pilot test zone is gone; steps below that set the mechanism or a watch or phone test zone describe the pilot builds only. The same goes for Q3: a background refresh of the released app takes no fix of its own. Zone checks now use a real zone from the Zones screen.
 
 This protocol is for G, on the iPhone and Apple Watch Ultra 2 running the instrumented pilot build. It gives phases and conditions only. There are no durations or schedules: G decides when a phase has produced enough to judge, and moves on, repeats it or skips it.
 

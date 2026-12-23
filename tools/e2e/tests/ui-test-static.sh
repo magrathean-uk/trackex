@@ -44,8 +44,8 @@ for flag in "-test-timeouts-enabled YES" "-default-test-execution-time-allowance
 done
 expect "build-for-testing carries no test timeouts" \
   "! awk '/build-for-testing \\\\/,/-quiet/' \"\$SCRIPT\" | grep -qF -- '-test-timeouts-enabled'"
-expect "defaults: timeout 900, max load 30, start load 12" \
-  '[[ "$src" == *'"'"'TRACKEX_UI_TIMEOUT:-900}'"'"'* && "$src" == *'"'"'TRACKEX_UI_MAX_LOAD:-30}'"'"'* && "$src" == *'"'"'TRACKEX_UI_START_LOAD:-12}'"'"'* ]]'
+expect "defaults: timeout 1500, max load 30, start load 12" \
+  '[[ "$src" == *'"'"'TRACKEX_UI_TIMEOUT:-1500}'"'"'* && "$src" == *'"'"'TRACKEX_UI_MAX_LOAD:-30}'"'"'* && "$src" == *'"'"'TRACKEX_UI_START_LOAD:-12}'"'"'* ]]'
 for sig in EXIT INT TERM HUP; do
   expect "trap covers $sig" "grep -qE '^trap .* $sig\$' \"\$SCRIPT\""
 done
@@ -453,9 +453,9 @@ expect "-resultBundlePath appears once, only in the TRACKEX_UI_SHOTS branch" \
 expect "the test call passes the shots arguments and the build call does not" \
   "awk '/test-without-building/,/\\|\\| status=/' \"\$SCRIPT\" | grep -qF 'shots_args[@]' && ! awk '/build-for-testing \\\\/,/-quiet/' \"\$SCRIPT\" | grep -qF 'shots_args'"
 expect "the export runs after the tests, only with TRACKEX_UI_SHOTS, via xcresulttool export attachments" \
-  '[ "$(grep -n "maximum-test-execution-time-allowance 300 || status=" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "  export_shots \"\$work/run.xcresult\" \"\$SHOTS\"" "$SCRIPT" | cut -d: -f1)" ] && grep -B1 "  export_shots \"\$work/run.xcresult\"" "$SCRIPT" | grep -qxF "if [ -n \"\$SHOTS\" ]; then" && grep -qF "xcrun xcresulttool export attachments --path \"\$1\" --output-path" "$SCRIPT"'
+  '[ "$(grep -n "^run_ui_tests \"\$test_log\"" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "  export_shots \"\$work/run.xcresult\" \"\$SHOTS\"" "$SCRIPT" | cut -d: -f1)" ] && grep -B1 "  export_shots \"\$work/run.xcresult\"" "$SCRIPT" | grep -qxF "if [ -n \"\$SHOTS\" ]; then" && grep -qF "xcrun xcresulttool export attachments --path \"\$1\" --output-path" "$SCRIPT"'
 expect "a failed export fails the run after the test result" \
-  '[ "$(grep -n "Test Case .* (passed|failed)" "$SCRIPT" | tail -n 1 | cut -d: -f1)" -lt "$(grep -n "could not export the screenshots" "$SCRIPT" | cut -d: -f1)" ]'
+  '[ "$(grep -nxF "require_tests \"\$test_log\"" "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n "could not export the screenshots" "$SCRIPT" | cut -d: -f1)" ]'
 setup 1.00 1
 touch "$STUB/not-a-dir"
 run TRACKEX_UI_SHOTS="$STUB/not-a-dir"
@@ -469,6 +469,24 @@ setup 1.00 1
 run
 expect "without TRACKEX_UI_SHOTS no xcodebuild call names a result bundle and nothing is exported" \
   'has build-for-testing && ! has resultBundlePath && ! has xcresulttool'
+
+# After the reset: the container is checked before the app starts again, Location is allowed only then (the suite
+# itself runs without it), and the second test call pairs with an invitation of its own.
+at() { grep -n -- "$1" "$SCRIPT" | head -n 1 | cut -d: -f1; }
+expect "the reset check runs after the suite and before the app starts again" \
+  '[ "$(at "^run_ui_tests \"\$test_log\"")" -lt "$(at "tools/e2e/reset_check.py\" \"\$container\"")" ] && [ "$(at "tools/e2e/reset_check.py\" \"\$container\"")" -lt "$(at "run_ui_tests \"\$after_log\"")" ]'
+expect "Location is allowed and the route started once, after the reset check" \
+  '[ "$(count "grant location-always")" -eq 1 ] && [ "$(at "tools/e2e/reset_check.py\" \"\$container\"")" -lt "$(at "grant location-always")" ] && [ "$(at "simctl location \"\$udid\" start")" -lt "$(at "run_ui_tests \"\$after_log\"")" ]'
+expect "the second call gets a second invitation" \
+  '[ "$(count " invite)\"")" -eq 3 ] && grep -qF "TEST_RUNNER_TRACKEX_INVITE_AFTER_RESET=\"\$after_invite\"" "$SCRIPT"'
+expect "the test it starts exists and reads that invitation" \
+  'grep -qF "func $(sed -n "s/^after_reset=.*TrackexAppUITests\/\(test[A-Za-z]*\))$/\1/p" "$SCRIPT")()" "$ROOT/AppUITests/AfterResetUITests.swift" && grep -qF "TRACKEX_INVITE_AFTER_RESET" "$ROOT/AppUITests/AfterResetUITests.swift"'
+if out="$(python3 -I -B "$ROOT/tools/e2e/tests/test_reset_check.py" 2>&1)"; then
+  pass "the reset check tells a clean container from one with something left"
+else
+  printf '%s\n' "$out" >&2
+  fail "test_reset_check.py"
+fi
 
 # export_shots on its own, against an xcrun stand-in that exports a fixture manifest and files.
 awk '/^export_shots\(\) \{$/,/^}$/' "$SCRIPT" >"$base/export_shots.sh"

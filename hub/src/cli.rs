@@ -1,10 +1,10 @@
 //! Command line: `trackex-hub [--config <path>] <command>`.
 //!
 //! Commands: `init`, `serve`, `invite [--qr] [--minutes <n>]`, `invite --cancel`, `status`, `devices`,
-//! `revoke <device-id>`, `migrate`, `backup --out <dir> [--keep <n>]`, `new-identity --yes` and
-//! `--version`. `serve` runs HTTPS
-//! with the hub's self-signed certificate (created on first start) and also answers
-//! `GET /readyz` with database readiness.
+//! `revoke <device-id>`, `migrate`, `backup --out <dir> [--keep <n>]`,
+//! `export --from <date> --to <date> [--out <file>]`, `new-identity --yes` and `--version`.
+//! `serve` runs HTTPS with the hub's self-signed certificate (created on first start) and also
+//! answers `GET /readyz` with database readiness.
 //!
 //! The commands packaging relies on: `init` (writes a LAN-mode config for a public install),
 //! `serve`, `invite --qr` (or `invite --minutes 15` for an app that draws its own QR code from
@@ -33,6 +33,7 @@ use crate::config::{self, Config};
 use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
+mod export;
 #[cfg(unix)]
 mod log_file;
 mod recovery_commands;
@@ -134,6 +135,10 @@ commands:
   backup --out <dir> [--keep <n>]
                         write a consistent snapshot of the database into <dir>; with
                         --keep, then delete the oldest snapshots there beyond <n>
+  export --from <date> --to <date> [--out <file.gpx>]
+                        write the days from one date to the other (YYYY-MM-DD) as
+                        GPX 1.1 into a new file, private to you, or to standard
+                        output without --out
   new-identity --yes    make a new certificate and key when one of them is lost for
                         good (every phone must pair again); refused while both exist
   recovery <command>   offline witnessed recovery. See `recovery help` for commands.
@@ -174,6 +179,11 @@ pub enum Command {
     Backup {
         out: PathBuf,
         keep: Option<usize>,
+    },
+    Export {
+        from: String,
+        to: String,
+        out: Option<PathBuf>,
     },
     NewIdentity,
     Recovery(RecoveryCommand),
@@ -238,6 +248,7 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
         }
         ("revoke", _) => return Err("revoke takes exactly one device id".to_owned()),
         ("backup", rest) => parse_backup(rest)?,
+        ("export", rest) => export::parse(rest)?,
         ("new-identity", [flag]) if flag == "--yes" => Command::NewIdentity,
         ("new-identity", _) => return Err("new-identity needs --yes".to_owned()),
         ("recovery", rest) => Command::Recovery(RecoveryCommand::parse(rest)?),
@@ -471,6 +482,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
                 | Command::Devices
                 | Command::Revoke { .. }
                 | Command::Migrate
+                | Command::Export { .. }
                 | Command::Recovery(_)
         )
     {
@@ -514,6 +526,7 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
         Command::Backup { out, keep } => backup(&config, out, *keep),
+        Command::Export { from, to, out } => export::run(&config, from, to, out.as_deref()),
     }
 }
 

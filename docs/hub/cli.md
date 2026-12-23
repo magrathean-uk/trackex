@@ -41,6 +41,7 @@ Which prefix to type depends on how you installed the hub:
 | [`revoke`](#revoke) | Stop one device from uploading or reading |
 | [`migrate`](#migrate) | Apply pending database changes |
 | [`backup`](#backup) | Write a consistent copy of the database |
+| [`export`](#export) | Write a range of days as GPX |
 | [`new-identity`](#new-identity) | Make a new certificate and key when one of them is lost |
 | [`remove-data`](#remove-data) | Delete the config, database and certificate directory |
 | [`recovery`](#recovery) | Offline recovery of a managed history |
@@ -217,7 +218,7 @@ revoked 3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b
 
 Revoking a device that is already revoked says `<id> was already revoked at <time>`. An id that does not exist fails with `unknown device`.
 
-On a managed hub, `trackex-hub revoke <device-id>` first proves the database against the configured recovery authority and checks the independent credential record, and revokes nothing if either fails. While the hub is serving, it waits up to 10 seconds for the hub's witness lock, so the revocation lands between two requests and the next request rechecks its bearer. If the credential record cannot be raised after the revocation, the command exits non-zero: the device is revoked, and the hub raises the record when it next admits a request (until then a volume rollback could revive the device). Managed recovery is experimental in 1.0.
+On a managed hub, `trackex-hub revoke <device-id>` first proves the database against the configured recovery authority and checks the independent credential record, and revokes nothing if either fails. While the hub is serving, it waits up to 10 seconds for the hub's witness lock, so the revocation lands between two requests and the next request rechecks its bearer. If the credential record cannot be raised after the revocation, the command exits non-zero: the device is revoked, and the hub raises the record when it next admits a request (until then a volume rollback could revive the device). Managed recovery is experimental.
 
 ## migrate
 
@@ -253,6 +254,20 @@ trackex-hub backup --out ~/Backups/trackex --keep 14
 
 The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`. A backup that is killed can leave a hidden partial file in the folder; the next backup into it removes the file.
 
+## export
+
+```sh
+trackex-hub export --from <date> --to <date> [--out <file.gpx>]
+```
+
+Writes the local days from one date to the other, both included, as one GPX 1.1 file: a track for each day and a segment for each stretch the phone draws, with the same breaks. Use the first and last day of a month, a year or your whole history. Dates are `YYYY-MM-DD`. With `--out` it makes a new file that only you can read and prints its path; it never replaces a file, and it leaves no partial file if it fails. Without `--out` the GPX goes to standard output. The hub can keep running, and nothing is changed. A range without history fails with `no history from <date> to <date>`.
+
+```sh
+trackex-hub export --from 2026-01-01 --to 2026-12-31 --out ~/trackex-2026.gpx
+```
+
+The file holds your exact routes, so keep it as private as the database. Points in your zones never reached the hub and deleted points are gone from it, so neither is in the file. In Docker, use standard output: `docker compose exec -T hub trackex-hub export --from 2026-01-01 --to 2026-12-31 > trackex-2026.gpx`. A managed hub proves its history first and exports nothing it cannot prove.
+
 ## new-identity
 
 ```sh
@@ -279,7 +294,7 @@ Deletes the directory that holds the config and the database, including snapshot
 trackex-hub --config <path> recovery <command>
 ```
 
-Offline commands for a hub with a `[recovery]` section. Managed recovery is experimental in 1.0. Stop the hub first: they refuse a running hub. They are explained, with the order to run them in, in [maintenance.md](maintenance.md#managed-recovery); `trackex-hub recovery help` prints the list.
+Offline commands for a hub with a `[recovery]` section. Managed recovery is experimental. Stop the hub first: they refuse a running hub. They are explained, with the order to run them in, in [maintenance.md](maintenance.md#managed-recovery); `trackex-hub recovery help` prints the list.
 
 | Command | Purpose |
 | --- | --- |
@@ -295,7 +310,7 @@ Offline commands for a hub with a `[recovery]` section. Managed recovery is expe
 | `reenrol-v1` | Re-enrol a history proved under the retired version 1 digest |
 | `status` | Print the settled generation and revision, and warn about replay records or input files missing from `deltas` |
 
-Managed recovery is experimental in 1.0. On a managed hub only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `new-identity` and `recovery` run; `status` and `devices` only read, and `revoke` works as described [above](#revoke). Other commands, such as `backup`, refuse with `recovery-managed history is available only through verified serving operations`.
+Managed recovery is experimental. On a managed hub only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `export`, `new-identity` and `recovery` run; `status`, `devices` and `export` only read, and `revoke` works as described [above](#revoke). Other commands, such as `backup`, refuse with `recovery-managed history is available only through verified serving operations`.
 
 ## If it does not work
 

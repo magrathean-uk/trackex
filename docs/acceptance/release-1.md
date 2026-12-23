@@ -3,6 +3,8 @@ commit: ea4ffe68e52923976d090fc823bde7e17079ea5d
 
 # Release 1 acceptance
 
+**Closed on 19 December 2026.** The owner accepted release 1 on that day. What follows is the record as it stood on 1 December, not a list of open work.
+
 Baseline recorded 1 December 2026 at 17:56 GMT. The build and commit above identify the latest recorded private installation on 28 November. The next device candidate will get its own build number and receipt after the synthetic migration and restore rehearsals. The [build-10 report](release-1-build-10.md) is dated evidence for that earlier candidate.
 
 | Evidence | Baseline |
