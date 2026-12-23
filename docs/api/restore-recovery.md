@@ -1,6 +1,6 @@
 # Hub restore recovery contract
 
-**Experimental in 1.0.** Managed recovery holds history rather than serve a copy it cannot prove, but a rollback can still revive: a pairing, revocation or rotation in the moment between its credential commit and its credential record (a crash there); and any earlier state when the authority root is restored together with the database volume.
+**Experimental.** Managed recovery holds history rather than serve a copy it cannot prove, but a rollback can still revive: a pairing, revocation or rotation in the moment between its credential commit and its credential record (a crash there); and any earlier state when the authority root is restored together with the database volume. It stays experimental until the first of these is closed. The second cannot be detected, so it stays a limit.
 
 Recovery-aware v1 serving uses the managed `[recovery]` configuration. The legacy v1 service and flat backups have no independent recovery authority. This contract covers the Hub and phone acceptance for W09 and W10.
 

@@ -1,6 +1,7 @@
 // Source: teslatlas-service (app/Teslatlas/Networking/Hub/HubTransport.swift), AGPL-3.0-only, lifted: one
 // ephemeral session per request so no pooled connection skips the pin check, pin compared on the server-trust
 // challenge before any HTTP byte is sent, redirects refused.
+// Copied on 12 November 2026, when the donor file stood at commit a5cf74acb of magrathean-uk/tesatlas.
 import CryptoKit
 import Foundation
 import os
