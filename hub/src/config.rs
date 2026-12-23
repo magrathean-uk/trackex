@@ -320,7 +320,9 @@ pub fn is_allowed_bind(ip: IpAddr) -> bool {
 /// True for a source address a LAN-mode hub serves: loopback, the private ranges (RFC 1918,
 /// the shared range 100.64.0.0/10 that Tailscale uses, IPv6 unique local addresses) and
 /// link-local addresses, which are never routed, so the peer is on the same link. Anything
-/// else, including a port-forwarded connection from the internet, is closed.
+/// else is closed. Only the immediate peer is seen: a port-forwarded connection from the internet is
+/// closed when it arrives with its real source address, but not behind a proxy, a router that
+/// rewrites addresses or Docker's bridge, which present it from a private one.
 pub fn is_private_peer(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => private_peer_v4(v4),

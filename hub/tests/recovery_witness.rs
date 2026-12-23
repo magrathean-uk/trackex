@@ -249,8 +249,7 @@ fn a_refused_stage_named_like_an_abandoned_copy_is_preserved() {
 
     let error = witness
         .prepare_activation(&mut f.db, &staged)
-        .err()
-        .expect("a stage inside the journal root was accepted");
+        .expect_err("a stage inside the journal root was accepted");
     assert_eq!(
         error.to_string(),
         "staged database must be outside the active journal root"

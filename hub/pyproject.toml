@@ -29,7 +29,9 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://magrathean.uk/solutions/trackex/"
-Documentation = "https://magrathean.uk/solutions/trackex/"
+Documentation = "https://magrathean.uk/solutions/trackex/docs/"
+Source = "https://github.com/magrathean-uk/trackex"
+Issues = "https://github.com/magrathean-uk/trackex/issues"
 
 [tool.maturin]
 bindings = "bin"
