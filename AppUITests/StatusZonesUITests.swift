@@ -96,8 +96,13 @@ extension TrackexAppUITests {
     }
 
     /// Scrolls Settings until the row is reachable, opens it and waits for its title.
+    /// After Diagnostics the list sits at the build row, so a row nearer the top is found by scrolling back up.
     func openSettingsRow(_ app: XCUIApplication, _ identifier: String, title: String) {
         let row = app.buttons[identifier]
+        for _ in 0..<8 where !row.isHittable {
+            app.swipeDown()
+            sleep(1)
+        }
         for _ in 0..<8 where !row.isHittable {
             app.swipeUp()
             sleep(1)

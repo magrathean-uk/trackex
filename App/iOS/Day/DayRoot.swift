@@ -114,11 +114,14 @@ struct DayMapScreen: View {
         }
         .overlay(alignment: .topLeading) { if DemoMode.isOnNow { SampleDataDayChip(barHeight: noticeHeight) } }
         // N1: Back is the system's glass back control, as on every other pushed screen. The date and the readings
-        // are the bar's title and subtitle; the day steps and Day details are bottom toolbar items. The map runs
-        // under both bars, which the system draws in glass.
+        // are the bar's title and subtitle. The day steps and Day details sit in a 44 pt row above the home
+        // indicator: the system bottom toolbar reports a 36 pt cell, which is short of the 44 pt target.
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { DayToolbar(model: model, step: step, openDetails: openDetails) }
-        .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
+        .toolbar { DayToolbar(model: model) }
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            DayBottomBar(model: model, step: step, openDetails: openDetails)
+        }
         .sheet(isPresented: $showDetails, onDismiss: { settledSheetHeight = nil }, content: {
             // Keyed on the date: its scrub and list position start afresh, while the sheet itself stays presented.
             DayDetailsSheet(model: model, gpx: gpx, step: step, done: { showDetails = false }, purpose: chooserPurpose)
@@ -253,40 +256,49 @@ struct DayMapScreen: View {
     }
 }
 
-/// The Day's bars (docs/design/DESIGN.md, "Day view"): the date and its three readings as the navigation bar's
-/// title, then Previous day and Next day grouped at the leading end of the bottom toolbar and Day details at
-/// its trailing end. Every item is the system's own glass toolbar button.
+/// The Day's navigation bar (docs/design/DESIGN.md, "Day view"): the date and its three readings as the title.
 struct DayToolbar: ToolbarContent {
+    let model: DayModel
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .principal) { DayTitle(model: model) }
+    }
+}
+
+/// Previous day and Next day at the leading end, Day details at the trailing end. Each control is a 44 pt
+/// glass button. Day details covers this row at its medium height, so the sheet's own bar repeats the steps.
+struct DayBottomBar: View {
     let model: DayModel
     let step: (LocalDay) -> Void
     let openDetails: () -> Void
 
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .principal) { DayTitle(model: model) }
-        // Monochrome items over the colourful routes (HIG "Toolbars").
-        ToolbarItemGroup(placement: .bottomBar) {
-            DayStepButton(model: model, direction: -1, step: step, identifier: "day.previous").tint(MagraColor.text)
-            DayStepButton(model: model, direction: 1, step: step, identifier: "day.next").tint(MagraColor.text)
-        }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        if model.phase == .ready, !model.dayIsGone {
-            ToolbarItem(placement: .bottomBar) {
+    var body: some View {
+        HStack(spacing: MagraSpace.s) {
+            DayStepButton(model: model, direction: -1, step: step, identifier: "day.previous")
+                .buttonStyle(.glass)
+            DayStepButton(model: model, direction: 1, step: step, identifier: "day.next")
+                .buttonStyle(.glass)
+            Spacer(minLength: MagraSpace.s)
+            if model.phase == .ready, !model.dayIsGone {
                 Button(action: openDetails) {
                     Image(systemName: "chart.xyaxis.line")
                         .frame(width: MagraLayout.minimumTapTarget, height: MagraLayout.minimumTapTarget)
                         .contentShape(Rectangle())
                 }
+                .buttonStyle(.glass)
                 .tint(MagraColor.text)
                 .accessibilityLabel("Day details")
                 .accessibilityIdentifier("day.details")
             }
         }
+        .padding(.horizontal, TrackexLayout.mapEdgeInset)
+        .frame(minHeight: MagraLayout.minimumTapTarget)
+        .environment(\.colorScheme, .dark)
     }
-
 }
 
-/// Previous day or Next day as a toolbar button, disabled at the ends of the recorded days. The Day's bottom
-/// toolbar and the Day details sheet's bar (which covers the bottom toolbar at medium height) both carry it.
+/// Previous day or Next day, disabled at the ends of the recorded days. The Day's bottom row and the Day
+/// details sheet's bar both carry it.
 struct DayStepButton: View {
     let model: DayModel
     let direction: Int
