@@ -130,13 +130,22 @@ final class WatchStatusModel {
             _ = tracker.policy.isTakeoverPending
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.refresh()
+                self?.mirror()
                 self?.observe()
             }
         }
     }
 
+    /// Once per launch, after the tracker's start: mirrors the status and follows up a missing session at once. A
+    /// background wake for a phone update can end before the first tick, so the notice must not wait for it. Later
+    /// changes only mirror; the ticks follow up again.
     func refresh() {
+        mirror()
+        guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
+        tracker.followMissingSession()
+    }
+
+    private func mirror() {
         guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
         adoptShiftedBoot()
         ComplicationMirror.write(status: status, waiting: waitingPoints)
@@ -193,7 +202,7 @@ extension WatchTracker {
         dispatch(.tick)
     }
 
-    /// On every tick: in the background the owner is asked once to open the app. An armed state that was first
+    /// At launch and on every tick: in the background the owner is asked once to open the app. An armed state that was first
     /// read while the app is open starts its session instead.
     func followMissingSession() {
         guard needsOpening else { return }
@@ -215,7 +224,9 @@ extension WatchTracker {
                 reArmNotice = nil
             }
             let access = await notifications.accessNow()
-            guard !erasing, needsOpening, access.alertsEnabled else { return }
+            // The app may be opening by now (a launch posts too): its session starts when it becomes active.
+            guard !erasing, needsOpening, access.alertsEnabled,
+                  WKApplication.shared().applicationState == .background else { return }
             let content = UNMutableNotificationContent()
             content.title = "Tracking paused"
             content.body = "Open Trackex to resume tracking."
