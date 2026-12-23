@@ -171,6 +171,98 @@ fn interrupted_restore_finishes_only_the_reserved_published_image() {
     );
 }
 
+/// An activation killed before its reservation leaves a full copy of the history beside the
+/// database. The next activation removes it, and never the copy the authority has reserved.
+#[test]
+fn an_activation_removes_the_copy_an_earlier_one_abandoned() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = staged_copy(&f);
+    let abandoned = [
+        ".trackex-activation-abandoned.sqlite",
+        ".trackex-activation-abandoned.sqlite-journal",
+    ]
+    .map(|name| f.journal.join(name));
+    for copy in &abandoned {
+        fs::copy(&staged, copy).unwrap();
+    }
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    for copy in &abandoned {
+        assert!(!copy.exists(), "{}", copy.display());
+    }
+    let authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(f.authority.join("authority.json")).unwrap()).unwrap();
+    let reserved = f
+        .journal
+        .join(authority["activation"]["candidate_name"].as_str().unwrap());
+    assert!(reserved.is_file());
+
+    // A second activation is refused while one is reserved, and leaves its copy alone.
+    assert!(witness.prepare_activation(&mut f.db, &staged).is_err());
+    assert!(reserved.is_file());
+}
+
+/// An authority older than the journal does not name the copy a later reservation needs. The
+/// activation it holds must leave that copy, so the current authority can still finish.
+#[test]
+fn an_activation_held_by_an_older_authority_keeps_the_reserved_copy() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = staged_copy(&f);
+    let authority = f.authority.join("authority.json");
+    let older = fs::read(&authority).unwrap();
+    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
+    let current = fs::read(&authority).unwrap();
+    let held: serde_json::Value = serde_json::from_slice(&current).unwrap();
+    let reserved = f
+        .journal
+        .join(held["activation"]["candidate_name"].as_str().unwrap());
+
+    fs::write(&authority, older).unwrap();
+    let error = witness
+        .prepare_activation(&mut f.db, &staged)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("recovery journal held"), "{error}");
+    assert!(reserved.is_file(), "the reserved copy was removed");
+
+    fs::write(&authority, current).unwrap();
+    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
+    f.db = witness.resume_activation(old_db).unwrap();
+    let head = witness.read(&mut f.db).unwrap();
+    assert_eq!((head.generation, head.revision), (1, 1));
+}
+
+/// A stage inside the journal root is refused even when it is named like an abandoned copy, and
+/// the refusal leaves the supplied file in place.
+#[test]
+fn a_refused_stage_named_like_an_abandoned_copy_is_preserved() {
+    let mut f = Fixture::new();
+    let mut witness = f.lock();
+    witness.enrol_fresh(&mut f.db, true).unwrap();
+    let staged = f.journal.join(".trackex-activation-synthetic.sqlite");
+    fs::rename(staged_copy(&f), &staged).unwrap();
+    let before = fs::read(&staged).unwrap();
+    let authority = fs::read(f.authority.join("authority.json")).unwrap();
+
+    let error = witness
+        .prepare_activation(&mut f.db, &staged)
+        .err()
+        .expect("a stage inside the journal root was accepted");
+    assert_eq!(
+        error.to_string(),
+        "staged database must be outside the active journal root"
+    );
+    assert!(staged.is_file(), "the refused stage was removed");
+    assert_eq!(fs::read(&staged).unwrap(), before);
+    assert_eq!(
+        fs::read(f.authority.join("authority.json")).unwrap(),
+        authority
+    );
+}
+
 /// HUB-06 (review 1209): an activation interrupted after its reservation, with the working
 /// journal lost, must resume from the replay record store; and when the predecessor chain cannot
 /// be rebuilt, resume must hold before it replaces the active database.
@@ -255,13 +347,22 @@ fn unsafe_enrolment_and_missing_or_bad_proof_hold() {
     w.enrol_fresh(&mut f.db, true).unwrap();
     let authority = f.authority.join("authority.json");
     let saved = fs::read(&authority).unwrap();
+    // Private like the witness's own files, so each hold below is for the proof, not the mode.
+    let write_private = |bytes: &[u8]| {
+        fs::write(&authority, bytes).unwrap();
+        fs::set_permissions(&authority, fs::Permissions::from_mode(0o600)).unwrap();
+    };
     fs::remove_file(&authority).unwrap();
-    assert!(w.read(&mut f.db).is_err());
-    fs::write(&authority, b"{").unwrap();
-    assert!(w.read(&mut f.db).is_err());
-    fs::write(&authority, saved).unwrap();
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("No such file"), "{error}");
+    write_private(b"{");
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("EOF while parsing"), "{error}");
+    write_private(&saved);
+    w.read(&mut f.db).unwrap();
     fs::remove_file(f.journal.join("journal.json")).unwrap();
-    assert!(w.read(&mut f.db).is_err());
+    let error = w.read(&mut f.db).unwrap_err().to_string();
+    assert!(error.contains("No such file"), "{error}");
     assert!(w.enrol_fresh(&mut f.db, true).is_err());
 }
 

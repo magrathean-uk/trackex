@@ -152,7 +152,10 @@ fn apply(tx: &Transaction<'_>, effects: &Effects) -> Result<()> {
             }
             flags(tx, changes)?;
             for run in purged_runs {
-                if !crate::store::points::is_run_token(&run.device_id) || run.from_ms > run.to_ms {
+                // The points' own device ID, so ingest's rule: any text up to its limit, or none.
+                if run.device_id.chars().count() > crate::api::ingest::MAX_DEVICE_ID_LEN
+                    || run.from_ms > run.to_ms
+                {
                     return Err("invalid purged run".into());
                 }
                 tx.execute(
@@ -359,6 +362,7 @@ pub fn stage(
         let db_path = dir.join("staged.sqlite");
         copy_replay_image(package, &base, &db_path)?;
         let mut db = Connection::open(&db_path).map_err(err)?;
+        crate::store::scrub_deletes(&db).map_err(err)?;
         let mut state =
             verify_binding_state(&mut db, base_record).map_err(|e| format!("held: {e:?}"))?;
         let mode: String = db
@@ -429,6 +433,8 @@ pub fn stage(
             return Err("sanitised digest mismatch".into());
         }
         tx.commit().map_err(err)?;
+        // The package may itself hold deleted rows in its free space.
+        db.execute_batch("VACUUM").map_err(err)?;
         db.close().map_err(|(_, e)| err(e))?;
         File::open(&dir).and_then(|f| f.sync_all()).map_err(err)?;
         let lock = File::open(root).map_err(err)?;

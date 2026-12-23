@@ -14,8 +14,8 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use hub::recovery::{
-    DeletionReceipt, ImportUndoReceipt, InputReceipt, MigrationReceipt, PointKey, Record,
-    RecordState, UndoFlag, record_hash, verify_journal,
+    DeletionReceipt, ImportUndoReceipt, InputReceipt, MigrationReceipt, PointKey, PurgedRun,
+    Record, RecordState, UndoFlag, record_hash, verify_journal,
 };
 
 use crate::recovery_journal::{check_prefixes, head_of};
@@ -49,6 +49,7 @@ enum Kind {
         removed: u8,
         suppressed: u8,
         flags: u8,
+        purged_runs: u8,
     },
     Input {
         received: u16,
@@ -152,6 +153,7 @@ impl Builder {
                 removed,
                 suppressed,
                 flags,
+                purged_runs,
             } => {
                 p.digest = new_digest;
                 let key = |i: u8| PointKey {
@@ -175,6 +177,14 @@ impl Builder {
                             old_keep: true,
                             new_break: true,
                             new_keep: false,
+                        })
+                        .collect(),
+                    purged_runs: (0..purged_runs % 3)
+                        .map(|i| PurgedRun {
+                            // A client may send any text as its device ID, or none.
+                            device_id: ["", "my_phone"][usize::from(i)].into(),
+                            from_ms: 1_781_000_000_000,
+                            to_ms: 1_781_000_000_000 + i64::from(i),
                         })
                         .collect(),
                 });
@@ -255,6 +265,10 @@ impl Builder {
         if !abort && let Some(m) = &settled.migration_receipt {
             self.schema = Some(m.to);
         }
+        if prepare.generation != self.last.generation {
+            // A restore may leave any schema, so the next migration starts where the plan says.
+            self.schema = None;
+        }
         self.records.push(prepare);
         self.records.push(settled.clone());
         self.last_hash = record_hash(&settled);
@@ -328,6 +342,7 @@ fn tamper_field(r: &mut Record, field: u8) {
                     removed: Vec::new(),
                     suppressed: Vec::new(),
                     flags: Vec::new(),
+                    purged_runs: Vec::new(),
                 });
             }
         }
