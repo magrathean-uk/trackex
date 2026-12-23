@@ -1,6 +1,8 @@
 import Foundation
 import MagratheanTelemetry
 import TrackexCore
+import TrackexUI
+import UIKit
 import WatchConnectivity
 
 /// Trackex's crash reports and usage statistics (magrathean-telemetry). Always on and anonymous; only Magrathean's
@@ -74,5 +76,46 @@ enum TrackexTelemetry {
         if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             try? FileManager.default.removeItem(at: support.appendingPathComponent("CrashDiagnostics", isDirectory: true))
         }
+    }
+}
+
+/// The one-time note about the crash reports and usage counts for people who updated. Only first run's Privacy
+/// page names them, and an update never shows that page.
+@MainActor
+enum TelemetryNotice {
+    /// Set once the note was answered, or once first run was seen to open at or before its Privacy page.
+    static let settledKey = "trackex.telemetry.noticeSettled"
+
+    /// Call once the shell is built and on every return to the front: the note waits for a window in front with
+    /// nothing presented over it, and comes back until it is answered.
+    static func showIfDue(_ model: AppModel) {
+        guard !model.router.defaults.bool(forKey: settledKey) else { return }
+        Task {
+            if model.router.onboardingFinished {
+                present(for: model)
+                return
+            }
+            // First run can resume after the Privacy page (a pairing kept from before): then the note is still due.
+            let facts = await model.onboardingFacts()
+            let firstRun = OnboardingFlowState(saved: model.router.savedOnboarding, facts: facts)
+            if firstRun.page.rawValue <= OnboardingPageID.privacy.rawValue { settle(model) }
+        }
+    }
+
+    private static func settle(_ model: AppModel) {
+        model.router.defaults.set(true, forKey: settledKey)
+    }
+
+    private static func present(for model: AppModel) {
+        let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene
+        guard let root = scene?.keyWindow?.rootViewController, root.presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: OnboardingCopy.UpdateNotice.title, message: OnboardingCopy.UpdateNotice.message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: OnboardingCopy.Privacy.privacyNotice, style: .default) { _ in
+            settle(model)
+            UIApplication.shared.open(TrackexLegal.privacyURL)
+        })
+        alert.addAction(UIAlertAction(title: OnboardingCopy.UpdateNotice.dismiss, style: .cancel) { _ in settle(model) })
+        root.present(alert, animated: true)
     }
 }

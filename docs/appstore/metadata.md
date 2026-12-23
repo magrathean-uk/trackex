@@ -1,6 +1,6 @@
 # App Store metadata
 
-Locale: English (U.K.), the primary language. Each `##` section is one App Store Connect field; the text in its fenced block is the exact value. `scripts/check-appstore-readiness.sh` checks the lengths and URLs. Set in App Store Connect on 10 December 2026.
+Locale: English (U.K.), the primary language. Each `##` section is one App Store Connect field; the text in its fenced block is the exact value. `scripts/check-appstore-readiness.sh` checks the lengths and URLs. Set in App Store Connect on 10 December 2026, except the promotional text and What's New below, which are still to be set. The promotional text can change at any time. What's New and the description change only with a new version, so set the description again with it.
 
 ## Name
 
@@ -19,8 +19,16 @@ Self-hosted location history
 ## Promotional text
 
 ```text
-Your location history on one map, coloured by speed, stored on a hub you run.
+See every route on one map and keep your history on a hub you own. The app sends Magrathean only anonymous crash reports and usage counts, never your location.
 ```
+
+## What's New
+
+```text
+From version 2027.1.0 the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers. They never include your location, routes or zones, and there is no setting for them. The notes for 2027.1.0 should have said so.
+```
+
+<!-- For the first version after 2027.1.0 (8). -->
 
 ## Description
 

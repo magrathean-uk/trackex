@@ -74,6 +74,15 @@ enum OnboardingCopy {
         ]
     }
 
+    /// The one-time note for people who updated, who never see the Privacy page (`TelemetryNotice`).
+    enum UpdateNotice {
+        static let title = "Crash reports and usage counts"
+        static let message = "From version 2027.1.0 the iPhone app sends anonymous crash reports and daily usage counts "
+            + "to Magrathean's own servers. They never include your location, routes or zones, and there is no "
+            + "setting for them."
+        static let dismiss = "OK"
+    }
+
     /// Every string above, for the checks on dashes.
     static var allText: [String] {
         let pages: [[String]] = [
@@ -81,7 +90,8 @@ enum OnboardingCopy {
             [Tracking.title, Tracking.message ?? "", Tracking.primary, Tracking.secondary, Tracking.openSettings,
              Tracking.blockedTitle, Tracking.deferNote, Tracking.unchanged],
             [Notifications.title, Notifications.message, Notifications.primary, Notifications.secondary],
-            [Privacy.title, Privacy.message, Privacy.primary, Privacy.privacyNotice]
+            [Privacy.title, Privacy.message, Privacy.primary, Privacy.privacyNotice],
+            [UpdateNotice.title, UpdateNotice.message, UpdateNotice.dismiss]
         ]
         let facts = Tracking.facts + Privacy.facts
         return pages.flatMap { $0 } + facts.flatMap { [$0.title, $0.detail ?? ""] }
