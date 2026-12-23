@@ -458,6 +458,19 @@ async fn incomplete_import_undo_cannot_commit_after_revocation() {
     .await;
 }
 
+/// F-193: an upload whose body is still arriving when its device is revoked stores nothing.
+#[tokio::test]
+async fn incomplete_upload_cannot_commit_after_revocation() {
+    incomplete_delete_after_revocation(
+        "revoke-upload",
+        "/v1/ingest/overland",
+        r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,51]},"properties":{"timestamp":"2026-06-14T11:00:10Z","device_id":"synthetic"}}]}"#,
+    )
+    .await;
+}
+
+/// Revokes the device between the headers and the body of a `path` request: 401, and the one point
+/// stored before stays the only one.
 async fn incomplete_delete_after_revocation(tag: &str, path: &str, body: &str) {
     let hub = Hub::start(tag).await;
     let (id, bearer) = hub.pair().await;
@@ -683,6 +696,56 @@ async fn auth_repeated_use_does_not_write_the_expiry_each_time() {
     hub.set_time(later);
     assert_eq!(hub.probe(&bearer).await, 404);
     assert_eq!(stored_expiry(&hub, &bearer), later + 30 * DAY);
+}
+
+/// F-019: a slide that cannot be written (another writer holds the database, a full disk) leaves
+/// the bearer valid and the read answered, without waiting for the writer.
+#[tokio::test]
+async fn auth_a_failed_expiry_slide_does_not_refuse_the_request() {
+    let hub = Hub::start("slide-busy").await;
+    let (_, bearer) = hub.pair().await;
+    let paired = stored_expiry(&hub, &bearer);
+    let later = T0 + 2 * 3_600_000;
+    hub.set_time(later);
+
+    let writer = hub.db();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let started = std::time::Instant::now();
+    let read = hub
+        .send(
+            "GET",
+            "/v1/days?from=2026-06-01&to=2026-06-30",
+            Some(&bearer),
+            "",
+        )
+        .await;
+    let waited = started.elapsed();
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(read.status, 200, "{}", read.raw);
+    assert!(
+        waited < std::time::Duration::from_secs(4),
+        "waited {waited:?}"
+    );
+    assert_eq!(stored_expiry(&hub, &bearer), paired);
+
+    // The next use writes it.
+    assert_eq!(hub.probe(&bearer).await, 404);
+    assert_eq!(stored_expiry(&hub, &bearer), later + 30 * DAY);
+}
+
+/// F-210: a rotation while the hub's clock is far behind keeps the later expiry the pairing had.
+#[tokio::test]
+async fn auth_rotation_under_a_late_clock_keeps_the_expiry() {
+    let hub = Hub::start("rotate-late-clock").await;
+    let (_, bearer) = hub.pair().await;
+    hub.set_time(T0 - 40 * DAY);
+    let rotated = hub.rotate(&bearer).await;
+    assert_eq!(rotated.status, 200, "{}", rotated.raw);
+    let successor = rotated.field("token");
+    assert_ne!(successor, bearer);
+    assert_eq!(rotated.field("expires_at"), "2026-07-14T11:00:00Z");
+    hub.set_time(T0);
+    assert_eq!(hub.probe(&successor).await, 404);
 }
 
 /// Review residual: a revoke acts only while the bearer it was called with still holds, even if

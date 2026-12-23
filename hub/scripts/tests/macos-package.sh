@@ -113,6 +113,9 @@ plutil -lint -s "$work/default.plist" || die "plist is invalid"
   "$HOME/Library/Application Support/Trackex Hub/config.toml" ] || die "default config path"
 [ "$(plist_get "$work/default.plist" ProgramArguments.3)" = serve ] || die "not serve"
 [ "$(plist_get "$work/default.plist" RunAtLoad)" = true ] || die "RunAtLoad"
+# F-067: the version in the plist is what tells an app updated in place to restart the hub.
+[ "$(plist_get "$work/default.plist" EnvironmentVariables.TRACKEX_HUB_APP_VERSION)" = \
+  "$version-$(plist_get "$info" CFBundleVersion)" ] || die "app version not in the plist"
 [ "$(plist_get "$work/default.plist" KeepAlive.SuccessfulExit)" = false ] || die "KeepAlive"
 [ "$(plist_get "$work/default.plist" Umask)" = 63 ] || die "Umask"
 [ "$(plist_get "$work/default.plist" AssociatedBundleIdentifiers.0)" = com.magrathean.trackex.hub ] \

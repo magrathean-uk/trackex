@@ -8,14 +8,14 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, ApiState, device_prefix, log_stderr, recovery_gate};
 use crate::auth::Device;
 use crate::store::points::{self, Event, NewPoint, Source};
-use crate::store::{StoreError, geometry};
+use crate::store::{StoreError, auth as store_auth, geometry};
 
 /// Largest request body (`payload_too_large` above it).
 pub const BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -112,9 +112,24 @@ pub async fn overland(
             )),
         )
     } else {
+        let hash = device.bearer_hash();
+        let clock = state.clock();
         let counts = state
-            .with_store(move |store| store_batch_with_gaps(store.conn_mut(), &batch, &gaps))
-            .await?;
+            .with_store(move |store| {
+                // The grant is checked again under the writer lock, as for deletions: it may have
+                // been revoked while the body arrived.
+                let tx = store
+                    .conn_mut()
+                    .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if !store_auth::recognises(&tx, &hash, &*clock)? {
+                    return Ok(None);
+                }
+                let (counts, _) = store_batch_tx(&tx, &batch, &gaps)?;
+                tx.commit()?;
+                Ok(Some(counts))
+            })
+            .await?
+            .ok_or_else(ApiError::unauthorized)?;
         (counts, None)
     };
     state.nudge_warmer(Vec::new());
@@ -262,16 +277,8 @@ pub fn store_batch_counts(
     conn: &mut Connection,
     batch: &[NewPoint],
 ) -> Result<BatchCounts, StoreError> {
-    store_batch_with_gaps(conn, batch, &[])
-}
-
-fn store_batch_with_gaps(
-    conn: &mut Connection,
-    batch: &[NewPoint],
-    gaps: &[WatchPrivacyGap],
-) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
-    let (counts, _) = store_batch_tx(&tx, batch, gaps)?;
+    let (counts, _) = store_batch_tx(&tx, batch, &[])?;
     tx.commit()?;
     Ok(counts)
 }
@@ -827,7 +834,9 @@ mod tests {
             device_id: "dev".into(),
             after_ms: gap,
         }];
-        store_batch_with_gaps(&mut conn, &[], &gaps).unwrap();
+        let tx = conn.transaction().unwrap();
+        store_batch_tx(&tx, &[], &gaps).unwrap();
+        tx.commit().unwrap();
         for day in ["2026-06-14", "2026-06-15"] {
             assert!(
                 !geometry::has(&conn, day, 0).unwrap(),

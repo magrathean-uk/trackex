@@ -8,7 +8,9 @@
 # advertising TRACKEX_ADVERTISE_HOST or, when that is empty, the publish address, and listening on
 # all interfaces whatever that address is: 0.0.0.0, or [::] for an IPv6 one, which on Linux also
 # takes the IPv4 connections Docker forwards; an existing config that binds loopback is rewritten
-# the same way. Every other command (invite, status, backup...) is passed through.
+# the same way. The settings are written once, so a later start whose TRACKEX_PORT differs from the
+# config's port is refused (the published port would reach nothing), and one with another
+# advertised host is warned about. Every other command (invite, status, backup...) is passed through.
 set -eu
 
 bin="${TRACKEX_HUB_BIN:-/usr/bin/trackex-hub}"
@@ -74,14 +76,14 @@ is_private() {
   esac
 }
 
-# Reads the TOML config file $2 for its top-level `bind` key and, with $1 `get`, prints its value
-# when the file holds exactly one; with $1 `set`, prints the file with that value replaced by $3.
+# Reads the TOML config file $3 for its top-level key $2 and, with $1 `get`, prints its value
+# when the file holds exactly one; with $1 `set`, prints the file with that value replaced by $4.
 # A hand-edited file is parsed, not matched line for line: spacing round the key and `=`, a bare,
 # basic or literal key, a basic or literal string and a trailing comment are all read, while
-# comment lines and keys under a table header (where `bind` would mean something else) are never
+# comment lines and keys under a table header (where the key would mean something else) are never
 # taken. Every other line is printed unchanged.
-toml_bind() {
-  awk -v mode="$1" -v new="${3:-}" '
+toml_value() {
+  awk -v mode="$1" -v key="$2" -v new="${4:-}" '
     function ltrim(s) { sub(/^[ \t]+/, "", s); return s }
     BEGIN { top = 1; found = 0; sq = sprintf("%c", 39) }
     {
@@ -91,8 +93,8 @@ toml_bind() {
         top = 0
       } else if (top) {
         rest = ""
-        if (s ~ /^bind[ \t]*=/) rest = substr(s, 5)
-        else if (s ~ /^"bind"[ \t]*=/ || index(s, sq "bind" sq) == 1) rest = substr(s, 7)
+        if (index(s, key) == 1) rest = substr(s, length(key) + 1)
+        else if (index(s, "\"" key "\"") == 1 || index(s, sq key sq) == 1) rest = substr(s, length(key) + 3)
         rest = ltrim(rest)
         if (substr(rest, 1, 1) == "=") {
           rest = ltrim(substr(rest, 2))
@@ -105,7 +107,7 @@ toml_bind() {
             if ((tail == "" || substr(tail, 1, 1) == "#") && (q == sq || index(value, "\\") == 0)) {
               found++
               if (tail != "") tail = " " tail
-              line = "bind = \"" new "\"" tail
+              line = key " = \"" new "\"" tail
             }
           }
         }
@@ -113,12 +115,12 @@ toml_bind() {
       if (mode == "set") print line
     }
     END { if (mode == "get" && found == 1) print value }
-  ' "$2"
+  ' "$3"
 }
 
 # The bind address in the config file $1.
 bind_of() {
-  toml_bind get "$1"
+  toml_value get bind "$1"
 }
 
 # Rewrites the bind of the config file $1 to all interfaces of its family on the same port: Docker
@@ -133,7 +135,7 @@ listen_all() {
     *) any="0.0.0.0:${bind##*:}" ;;
   esac
   cp -p "$1" "$1.new"
-  toml_bind set "$1" "$any" > "$1.new"
+  toml_value set bind "$1" "$any" > "$1.new"
   mv "$1.new" "$1"
 }
 
@@ -170,6 +172,19 @@ if [ "$1" = serve ]; then
     case "$(bind_of "$config")" in
       127.* | \[::1\]:* | \[0:0:0:0:0:0:0:1\]:*) listen_all "$config" ;;
     esac
+    # Compose publishes TRACKEX_PORT to the same port inside, where nothing would listen.
+    bind="$(bind_of "$config")"
+    if [ -n "${TRACKEX_PORT:-}" ] && [ -n "$bind" ] && [ "${bind##*:}" != "$port" ]; then
+      echo "trackex-hub: TRACKEX_PORT is $port but the config written on the first start listens on" \
+        "port ${bind##*:}: set TRACKEX_PORT=${bind##*:}, or change \`bind\` in $config" >&2
+      exit 64
+    fi
+    advertised="$(toml_value get advertise_host "$config" | tr '[:upper:]' '[:lower:]')"
+    wanted="$(publish_host "${TRACKEX_ADVERTISE_HOST:-$host}" | tr '[:upper:]' '[:lower:]')"
+    if [ -n "$advertised" ] && [ "${advertised%.}" != "${wanted%.}" ]; then
+      echo "trackex-hub: warning: phones are still sent to $advertised, the \`advertise_host\` written" \
+        "on the first start, not to $wanted; to change it edit $config, then pair the phones again" >&2
+    fi
   fi
 fi
 

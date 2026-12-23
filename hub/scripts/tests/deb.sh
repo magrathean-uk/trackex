@@ -98,6 +98,13 @@ out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" invite --qr)"
 [ "$out" = "$(printf 'runuser -u trackex-hub --\nreal invite --qr')" ] || fail "root invite not run as trackex-hub: $out"
 out="$(PATH="$tmp/bin:$PATH" sh "$tmp/wrapper" --config /etc/trackex-hub/config.toml init --advertise-host hub.lan)"
 [ "$out" = "real --config /etc/trackex-hub/config.toml init --advertise-host hub.lan" ] || fail "root init not run as root: $out"
+# From cron, whose PATH is /usr/bin:/bin, runuser is still found in /usr/sbin (F-113).
+mkdir "$tmp/cron" "$tmp/sbin"
+cp "$tmp/bin/id" "$tmp/bin/getent" "$tmp/cron/"
+cp "$tmp/bin/runuser" "$tmp/sbin/"
+sed "s|/usr/sbin|$tmp/sbin|" "$tmp/wrapper" > "$tmp/wrapper-cron"
+out="$(PATH="$tmp/cron" /bin/sh "$tmp/wrapper-cron" status)" || true
+[ "$out" = "$(printf 'runuser -u trackex-hub --\nreal status')" ] || fail "root status under cron's PATH: $out"
 # A root init under a strict umask still writes a config the service user can read (P3), and a
 # command run as the service user keeps the caller's directory for relative paths (P4).
 printf '#!/bin/sh\necho "real $* $(umask) $(pwd)"\n' > "$tmp/real"

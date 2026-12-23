@@ -2,8 +2,9 @@
 # Tests hub/scripts/check-backup.sh: a fresh snapshot from `trackex-hub backup` passes (locally and
 # through a stub `ssh` standing in for the box, flat and in the nightly <stamp>/ layout, newest by
 # snapshot name); names carrying shell metacharacters are ignored and never run on the box; a
-# non-SQLite file, a truncated snapshot, a missing file, an empty remote directory and an unsafe
-# remote directory fail. The scratch root must be empty afterwards.
+# non-SQLite file, a truncated snapshot, a missing file, a snapshot without points, an old newest
+# snapshot, an empty remote directory and an unsafe remote directory fail. The scratch root must be
+# empty afterwards.
 set -euo pipefail
 
 hub_dir="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -32,9 +33,10 @@ sqlite3 "$work/hub.sqlite" "INSERT INTO points (device_id, ts_ms, utc_offset_min
   ('d', 3, 0, '1970-01-01', 1, 1, 5, 1, 0, 'phone', 0, 0, 0);"
 snap="$(cargo run -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub -- --config "$work/hub.toml" backup --out "$work/box")"
 before="$(shasum -a 256 "$snap")"
+schema="$(sqlite3 "$work/hub.sqlite" 'PRAGMA user_version;')"
 
 out="$("$script" "$snap")" || die "fresh snapshot failed: $out"
-echo "$out" | grep -qx "check-backup: ok $(basename "$snap") points 3" || die "unexpected output: $out"
+echo "$out" | grep -qx "check-backup: ok $(basename "$snap") points 3 schema $schema" || die "unexpected output: $out"
 [ "$(shasum -a 256 "$snap")" = "$before" ] || die "the local snapshot was modified"
 ok "fresh local snapshot passes with its point count"
 
@@ -43,6 +45,14 @@ expect_fail "non-SQLite file" "$script" "$work/not-sqlite.sqlite"
 head -c 3000 "$snap" > "$work/truncated.sqlite"
 expect_fail "truncated snapshot" "$script" "$work/truncated.sqlite"
 expect_fail "missing file" "$script" "$work/absent.sqlite"
+
+# F-156: a hub started on an empty new database still makes sound snapshots, with nothing in them.
+printf 'bind = "127.0.0.1:8443"\ndatabase = "%s"\n' "$work/empty.sqlite" > "$work/empty.toml"
+cargo run -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub -- --config "$work/empty.toml" migrate >/dev/null
+empty="$(cargo run -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub -- --config "$work/empty.toml" backup --out "$work/empty")"
+expect_fail "snapshot without points" "$script" "$empty"
+TRACKEX_BACKUP_ALLOW_EMPTY=1 "$script" "$empty" >/dev/null || die "TRACKEX_BACKUP_ALLOW_EMPTY=1 refused an empty hub"
+ok "a snapshot without points passes only when that is allowed"
 
 # The remote path, against a stub ssh that serves $work/box and logs every remote command.
 mkdir -p "$work/bin"
@@ -59,7 +69,7 @@ older="$work/box/trackex-19700101T000000Z.sqlite"
 cp "$work/not-sqlite.sqlite" "$older"
 listing="$(ls -l "$work/box")"
 out="$(PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/box" "$script")" || die "remote newest failed: $out"
-echo "$out" | grep -qx "check-backup: ok $(basename "$snap") points 3" || die "remote: unexpected output: $out"
+echo "$out" | grep -qx "check-backup: ok $(basename "$snap") points 3 schema $schema age 0h" || die "remote: unexpected output: $out"
 [ "$(ls -l "$work/box")" = "$listing" ] || die "the box directory changed"
 allowed='^vps\|sudo -n (sh -c .cd -- "\$1" \|\| exit 1; ls -1 -- trackex-\*\.sqlite \*/trackex-\*\.sqlite 2>/dev/null; exit 0. sh [A-Za-z0-9/._-]+|cat -- [A-Za-z0-9/._-]+)$'
 if grep -v -E "$allowed" "$work/ssh.log"; then die "a remote command other than ls/cat ran"; fi
@@ -74,7 +84,7 @@ sqlite3 "$work/hub.sqlite" "INSERT INTO points (device_id, ts_ms, utc_offset_min
 nested="$(cargo run -q --manifest-path "$hub_dir/Cargo.toml" --bin trackex-hub -- --config "$work/hub.toml" backup --out "$work/box/20000101T000000Z")"
 nested_rel="20000101T000000Z/$(basename "$nested")"
 out="$(PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/box" "$script")" || die "remote nested failed: $out"
-echo "$out" | grep -qx "check-backup: ok $nested_rel points 4" || die "remote nested: unexpected output: $out"
+echo "$out" | grep -qx "check-backup: ok $nested_rel points 4 schema $schema age 0h" || die "remote nested: unexpected output: $out"
 ok "remote: newest snapshot in a <stamp>/ subdirectory is picked by snapshot name"
 
 # Hostile names on the box: a quote-carrying file name that sorts newest and a valid snapshot name
@@ -85,7 +95,7 @@ cp "$work/not-sqlite.sqlite" "$work/box/x;touch PWNED2/trackex-29990101T000000Z.
 mkdir -p "$work/run"
 : > "$work/ssh.log"
 out="$(cd "$work/run" && PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/box" "$script" 2>&1)" || die "remote hostile names failed: $out"
-echo "$out" | grep -qx "check-backup: ok $nested_rel points 4" || die "remote hostile names: unexpected output: $out"
+echo "$out" | grep -qx "check-backup: ok $nested_rel points 4 schema $schema age 0h" || die "remote hostile names: unexpected output: $out"
 echo "$out" | grep -q "ignoring unexpected name: trackex-3';touch PWNED;'Z.sqlite" || die "quote name not reported: $out"
 echo "$out" | grep -q "ignoring unexpected name: x;touch PWNED2/" || die "unsafe subdirectory not reported: $out"
 [ -z "$(find "$work" -name 'PWNED*')" ] || die "a hostile name ran on the box: $(find "$work" -name 'PWNED*')"
@@ -95,6 +105,14 @@ ok "remote: names with shell metacharacters are ignored and never reach a remote
 expect_fail "relative remote directory" env PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="box" "$script"
 expect_fail "unsafe remote directory" env PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/box;touch PWNED3" "$script"
 [ -z "$(find "$work" -name 'PWNED*')" ] || die "an unsafe remote directory ran: $(find "$work" -name 'PWNED*')"
+
+# F-245: the newest snapshot on the box is sound but 40 hours old, so the nightly backup stopped.
+mkdir -p "$work/old-box"
+cp "$snap" "$work/old-box/trackex-$(sqlite3 :memory: "SELECT strftime('%Y%m%dT%H%M%SZ', 'now', '-40 hours');").sqlite"
+expect_fail "remote newest is old" env PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/old-box" "$script"
+out="$(PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/old-box" TRACKEX_BACKUP_MAX_AGE_HOURS=48 "$script")" || die "a raised age limit failed: $out"
+[[ "$out" == *" age 40h" ]] || die "old snapshot: unexpected output: $out"
+ok "remote: an old newest snapshot passes only under a raised limit"
 
 mkdir -p "$work/empty-box"
 expect_fail "remote with no snapshot" env PATH="$work/bin:$PATH" TRACKEX_BACKUP_DIR="$work/empty-box" "$script"
