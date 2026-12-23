@@ -6,15 +6,17 @@ import TrackexHubClient
 @testable import TrackexStore
 
 /// Issues #276 and #280: a hub copy made before a confirmed deletion is put back in place of the live database,
-/// with a real loopback hub and the real phone store and outbox. The restored copy is a historical copy: what
-/// the phone repairs is the deletion, not the history recorded after the copy (maintenance.md, Restore).
+/// with a real loopback hub and the real phone store and outbox. The restored copy is a historical copy: the phone
+/// repeats the deletion and sends what it still stores of the history recorded after the copy.
 ///
-/// `TRACKEX_TEST_HUB_BINARY` is the hub under test. It may be an older hub that sends no store mark, which must
-/// behave as the guide says an older hub does. `TRACKEX_TEST_OLD_HUB_BINARY` (a published 1.0.2) enables the
-/// upgrade-order case. Neither is a skip in a run that records them: the lead's record names the cases that ran.
+/// `TRACKEX_TEST_HUB_BINARY` is the hub under test. A current hub must send a store mark. For an older hub that sends
+/// none, set `TRACKEX_TEST_HUB_IS_OLD=1`: it must behave as the guide says an older hub does.
+/// `TRACKEX_TEST_OLD_HUB_BINARY` (a published 1.0.2) enables the upgrade-order case. Neither is a skip in a run that
+/// records them: the lead's record names the cases that ran.
 @Suite struct HubRestoreHostTests {
     private static var hubBinary: String? { ProcessInfo.processInfo.environment["TRACKEX_TEST_HUB_BINARY"] }
     private static var oldHubBinary: String? { ProcessInfo.processInfo.environment["TRACKEX_TEST_OLD_HUB_BINARY"] }
+    private static var hubIsOld: Bool { ProcessInfo.processInfo.environment["TRACKEX_TEST_HUB_IS_OLD"] == "1" }
 
     /// What one history read saw: the day counts, the hub's store mark if it sent one, and whether the phone took the
     /// mark as a restore and repaired.
@@ -30,7 +32,15 @@ import TrackexHubClient
         let marks = HubStoreMarks()
         let counts = try await HubStoreMarks.$current.withValue(marks) { try await hubDayCounts(phone.client) }
         guard let mark = marks.latest else { return ReadResult(counts: counts, mark: nil, repaired: false) }
-        return ReadResult(counts: counts, mark: mark, repaired: try await phone.store.observeHubStore(mark, requestedAt: started))
+        return ReadResult(counts: counts, mark: mark, repaired: try await phone.store.repairAfterRestore(mark, requestedAt: started))
+    }
+
+    /// Whether the hub sends a store mark; one that a current hub leaves out fails the test instead of passing as old.
+    private func readsTheExpectedMark(_ phone: Phone) async throws -> Bool {
+        let marked = try await read(phone).mark != nil
+        try #require(marked != Self.hubIsOld,
+                     "a current hub sends Trackex-Store-Mark; set TRACKEX_TEST_HUB_IS_OLD=1 only for a hub from before it")
+        return marked
     }
 
     private func newHub(_ binary: String, _ work: URL) throws -> ScratchHub {
@@ -49,6 +59,10 @@ import TrackexHubClient
     private func hubDays(_ hub: ScratchHub) throws -> [String: Int] {
         Dictionary(uniqueKeysWithValues: try sqlite(hub.database, "SELECT day, COUNT(*) FROM points GROUP BY day")
             .map { ($0[0], Int($0[1]) ?? -1) })
+    }
+
+    private func schemaVersion(_ hub: ScratchHub) throws -> Int {
+        try sqlite(hub.database, "PRAGMA user_version").first?.first.flatMap { Int($0) } ?? 0
     }
 
     /// The same hub binary before and after: delete a day, restore the pre-delete copy, read, flush.
@@ -72,7 +86,7 @@ import TrackexHubClient
         try #require(try hubDays(hub) == [kept[0].day.description: 3, doomedDay: 3])
 
         // The phone has read the hub once, so it holds the hub's mark before anything is deleted.
-        let marked = try await read(phone).mark != nil
+        let marked = try await readsTheExpectedMark(phone)
         let preDelete = try backup(hub, into: work.appendingPathComponent("backups"))
 
         _ = try await phone.coordinator.delete(.day(doomed[0].day))
@@ -104,9 +118,8 @@ import TrackexHubClient
             #expect(try await hubDayCounts(phone.client)[doomedDay] == nil)
             #expect(try await hubTrackLines(phone.client, doomed[0].day, level: 3) == .complete([]))
             #expect(try hubDays(hub)[kept[0].day.description] == 3)
-            // History recorded after the copy is not recovered by the repair (the guide says so). The phone
-            // still holds it locally; it is not on this hub.
-            #expect(try hubDays(hub)[laterDay] == nil)
+            // The phone still holds what it recorded after the copy, and the same flush sent it again.
+            #expect(try hubDays(hub)[laterDay] == 3)
             #expect(try sqlite(phone.database, "SELECT COUNT(*) FROM point WHERE day = '\(laterDay)'") == [["3"]])
         } else {
             // An older hub sends no mark: nothing is repaired and the deleted day stays visible on the hub.
@@ -138,7 +151,7 @@ import TrackexHubClient
     }
 
     /// Upgrade order: the phone confirms a deletion with a 1.0.2 hub (no mark, schema 19), the hub is upgraded in
-    /// place to the build under test (schema 20, a new mark), and the schema 19 copy from before the deletion is
+    /// place to the build under test (a later schema, a new mark), and the schema 19 copy from before the deletion is
     /// then restored. The copy migrates again and carries a new instance, which the phone must read as a restore.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TRACKEX_TEST_HUB_BINARY"] != nil
                    && ProcessInfo.processInfo.environment["TRACKEX_TEST_OLD_HUB_BINARY"] != nil))
@@ -167,7 +180,7 @@ import TrackexHubClient
         // The upgrade: the build under test migrates the live database and gives it a mark.
         hub.switchBinary(to: URL(fileURLWithPath: candidate))
         try hub.start()
-        try #require(try sqlite(hub.database, "PRAGMA user_version") == [["20"]])
+        try #require(try schemaVersion(hub) > 19)
         try await Task.sleep(for: .milliseconds(50))
         let upgraded = try await read(phone)
         let upgradedMark = try #require(upgraded.mark)
@@ -178,7 +191,7 @@ import TrackexHubClient
         // The schema 19 copy is restored in place and migrates on start.
         try hub.replaceDatabase(with: schema19)
         try hub.start()
-        try #require(try sqlite(hub.database, "PRAGMA user_version") == [["20"]])
+        try #require(try schemaVersion(hub) > 19)
         #expect(try hubDays(hub)[doomedDay] == 3, "the restored copy brings the deleted day back")
         try await Task.sleep(for: .milliseconds(50))
         let restored = try await read(phone)

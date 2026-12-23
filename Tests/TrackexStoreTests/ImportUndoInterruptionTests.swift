@@ -91,6 +91,42 @@ import TrackexCore
         #expect(try await store.historyUndoneKeys(on: day1).allSatisfy { $0.confirmedAt != nil })
     }
 
+    /// Every hub delete of an undo counts from the first transaction, also those whose points are still stored: the map
+    /// draws no hub tile until all are confirmed, and a reader of the undone days that has seen the first deletes
+    /// has seen the days of the others too.
+    @Test(arguments: [0, 2_500])
+    func anUndoStillRemovingPointsAlreadyNamesAllItsDaysAndHoldsTheTilesBack(key: Int) async throws {
+        let database = try TempDatabase()
+        let run = try await prepare(database)
+        let store = try database.open(clock: Self.clock)
+        #expect(try await cutOff(store, undoing: run, atKey: key) == key / 2_000 * 2_000)
+        let deletes = try await store.pendingDeletes().map(\.id)
+        try #require(deletes.count == 6)
+        for delete in deletes.dropLast() {
+            #expect(try await store.routeTileDeletionState().hasUnconfirmed)
+            try await store.markInFlight(delete)
+            try await store.acknowledgeDelete(delete, hubDeleted: 1_000)
+        }
+        #expect(try await store.routeTileDeletionState().hasUnconfirmed, "the last delete has no undone keys yet")
+        let days = try await store.historyUndoneDays(confirmedSince: .distantPast)
+        let later = try await store.historyUndoneDays(confirmedSince: .distantPast, after: deletes[1])
+        #expect(Set(days.map(\.operation)) == Set(deletes))
+        #expect(Set(days.map(\.day)) == [day1, day2])
+        #expect(Set(later.map(\.operation)) == Set(deletes[2...]))
+        #expect(days.filter { $0.confirmedAt == nil }.map(\.operation).allSatisfy { $0 == deletes[5] })
+
+        try await store.markInFlight(deletes[5])
+        try await store.acknowledgeDelete(deletes[5], hubDeleted: 500)
+        #expect(try await store.routeTileDeletionState().hasUnconfirmed == false)
+        let confirmed = try await store.historyUndoneDays(confirmedSince: .distantPast)
+        #expect(confirmed.count == days.count && confirmed.allSatisfy { $0.confirmedAt != nil })
+        // The stopped removal goes on at the next start and changes nothing of it.
+        try store.close()
+        let reopened = try database.open(clock: Self.clock)
+        #expect(try await reopened.finishImportUndos() == 5_500 - key / 2_000 * 2_000)
+        #expect(Set(try await reopened.historyUndoneDays(confirmedSince: .distantPast)) == Set(confirmed))
+    }
+
     /// A break set on an undone point that is still stored would queue it behind the delete that names it.
     @Test func anUndonePointStillStoredIsNeverQueuedAgain() async throws {
         let database = try TempDatabase()

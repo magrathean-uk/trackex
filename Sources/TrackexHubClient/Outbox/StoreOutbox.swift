@@ -208,8 +208,7 @@ public actor StoreOutbox: Outbox {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {
                     signals.send()
-                    let count = try await store.batchPoints(formed.id).count
-                    diagnostics.record("batch_formed", operation: formed.id, fields: ["point_count": .int(count)])
+                    diagnostics.record("batch_formed", operation: formed.id, fields: ["point_count": .int(formed.pointCount)])
                     try await step(.batchFormed(formed.id))
                 } else {
                     succeeded()

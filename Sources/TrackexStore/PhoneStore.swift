@@ -129,8 +129,9 @@ public final class PhoneStore: Sendable {
         self.zoneFilter = zoneFilter
         self.fault = fault
         let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
-        // An earlier build's store is never a fresh install, even an empty one (DEC-062); the migration records it.
-        let migrator = Schema.migrator(upgrading: !before.isEmpty && !before.contains(Schema.zoneRecordsMigration))
+        // An earlier build's store is never a fresh install, even an empty one (DEC-062); the migration records it. A
+        // first install cut off part way is still one.
+        let migrator = try Schema.migrator(opening: writer)
         if let migrationCommit {
             let observer = MigrationCommitObserver(hook: migrationCommit)
             writer.add(transactionObserver: observer, extent: .observerLifetime)

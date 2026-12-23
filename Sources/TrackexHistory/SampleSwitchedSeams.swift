@@ -178,6 +178,11 @@ public struct SampleSwitchedDeletions: DeletionCoordinator {
         let pending = try await real.pending()
         return sampleData.isOn ? [] : pending
     }
+    /// None while sample data is on, as `pending`: the days are the owner's.
+    public func refusedDays() async throws -> [DeletionTicket] {
+        let refused = try await real.refusedDays()
+        return sampleData.isOn ? [] : refused
+    }
 }
 
 /// Route tiles while sample data is on: off. No tile is read from memory, disk or the hub and none is drawn, so

@@ -163,7 +163,8 @@ extension StoreOutbox {
 
     /// A delete's reply: acknowledged, or, should an upload ahead of it still be able to land (`PhoneStore
     /// .acknowledgeDelete`; `waitForLandings` normally prevents that), kept in flight and sent again once it cannot.
-    /// Everything behind it waits meanwhile, since a resend has no time cutoff and would remove newer points.
+    /// Everything behind it waits meanwhile, since a hub without a store mark takes no time cutoff and
+    /// a resend would remove newer points.
     func settleDelete(_ operation: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
         if let again = try await store.acknowledgeDelete(operation, hubDeleted: hubDeleted, hubKept: hubKept) {
             diagnostics.record("delete_unsettled", operation: operation, fields: [

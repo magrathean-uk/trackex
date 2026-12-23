@@ -231,14 +231,12 @@ public struct GRDBPointSink: PointSink {
         }
         try store.step(.pointsWritten)
 
-        for (id, event) in markers {
-            try db.execute(sql: "INSERT INTO marker (point_id, event) VALUES (?, ?)", arguments: [id, event.rawValue])
-        }
+        let marker = try db.cachedStatement(sql: "INSERT INTO marker (point_id, event) VALUES (?, ?)")
+        for (id, event) in markers { try marker.execute(arguments: [id, event.rawValue]) }
         try store.step(.markersWritten)
 
-        for id in ids {
-            try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)", arguments: [id])
-        }
+        let pending = try db.cachedStatement(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)")
+        for id in ids { try pending.execute(arguments: [id]) }
         try store.step(.pendingRowsWritten)
         try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
 

@@ -141,12 +141,14 @@ import TrackexCore
         var updates = switched.forReaders.updates().makeAsyncIterator()
         #expect(await updates.next() == [])
         #expect(try await deletions.pending().isEmpty)
+        #expect(try await deletions.refusedDays().isEmpty)
         // The watch and the zone gates still read the owner's zones.
         #expect(try await switched.zones() == [zone])
 
         sampleData.set(false)
         #expect(try await switched.forReaders.zones() == [zone])
         #expect(try await deletions.pending().count == 1)
+        #expect(try await deletions.refusedDays().count == 1, "the days the hub refused reach Settings")
     }
 
     @Test func nothingIsStoredUploadedDeletedOrZonedWhileSampleDataIsOn() async throws {
@@ -374,4 +376,5 @@ private struct RecordingDeletions: DeletionCoordinator {
     func pending() async throws -> [DeletionTicket] {
         pendingDay.map { [DeletionTicket(id: DeletionID(rawValue: 2), target: .day($0), localDeleted: 0)] } ?? []
     }
+    func refusedDays() async throws -> [DeletionTicket] { try await pending() }
 }

@@ -77,6 +77,21 @@ import TrackexCore
         }
     }
 
+    /// The first launch is ended while the empty store is still being made: the next one still opens a fresh install,
+    /// which waits for its zones (`InterruptedInstallTests` holds the rule for every migration).
+    @Test(arguments: [0, 5]) func aStoreWhoseFirstLaunchWasCutOffOpensAsAFreshInstall(cutoff: Int) throws {
+        let temporary = try TempDatabase()
+        #expect(throws: Interrupted.self) {
+            try PhoneStore(path: temporary.path, migrationCommit: { index in
+                if index == cutoff { throw Interrupted() }
+            })
+        }
+        #expect(try Self.schema(at: temporary.path).applied.contains(Schema.zoneRecordsMigration) == false)
+        let store = try temporary.open()
+        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+        #expect(try store.isFreshInstall())
+    }
+
     @Test func interruptedPointIdentityUpgradePreservesReferencesAndRetriesOnReopen() throws {
         let temporary = try TempDatabase()
         try Self.olderStore(at: temporary.path)

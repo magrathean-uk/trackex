@@ -290,8 +290,9 @@ public actor HistoryStore: HistoryReading {
         let (origin, cause, incomplete) = (fetched.origin, fetched.cause, fetched.incomplete)
         lastCacheCause = cause
         // A hub restored from an older copy no longer vouches for the deletions it confirmed: they apply again
-        // (and go to the hub again) before this read is scrubbed. Older hubs send no mark.
-        if let mark = storeMarks.latest, try await store.observeHubStore(mark, requestedAt: startedAt), let outbox {
+        // (and go to the hub again, with the points this phone stores) before this read is scrubbed. Older hubs send
+        // no mark.
+        if let mark = storeMarks.latest, try await store.repairAfterRestore(mark, requestedAt: startedAt), let outbox {
             // The restored hub is repaired now, not at the next unrelated upload. Not awaited: a flush can wait on
             // the network and this read must not.
             Task { await outbox.flush() }

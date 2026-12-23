@@ -82,7 +82,9 @@ public struct HistoryUndoneDay: Sendable, Hashable {
 extension PhoneStore {
     /// The days import undos removed points from, for the undos stored after `operation` that the hub has not
     /// confirmed or confirmed at `since` or later. A key has no UTC offset, so it stands for every local day its
-    /// instant can fall on within the days its import covers: for a file of one day that is exactly the day.
+    /// instant can fall on within the days its import covers: for a file of one day that is exactly the day. An undo
+    /// that is still removing its points has their keys only in the run's own history yet (`undoImport`); its days are
+    /// all here from the start, so a reader that goes on from the last operation it saw never passes over one.
     public func historyUndoneDays(confirmedSince since: Date, after operation: Int64 = 0) async throws -> [HistoryUndoneDay] {
         let sinceMs = since.storeMilliseconds
         return try await writer.read { db in
@@ -95,7 +97,17 @@ extension PhoneStore {
                 CROSS JOIN import_run r ON r.id = k.import_id
                 WHERE o.delete_import IS NOT NULL AND o.id > ?
                   AND (o.state != 'acknowledged' OR o.acked_ms IS NULL OR o.acked_ms >= ?)
-                """, arguments: [operation, sinceMs])
+                UNION ALL
+                SELECT DISTINCT o.id, o.state, o.acked_ms, r.source, k.t_ms / 3600000, r.first_day, r.last_day
+                FROM import_run r
+                CROSS JOIN outbox_operation o ON o.delete_import = r.id AND o.delete_first_ms >= r.undo_next_ms
+                CROSS JOIN import_run_key k ON k.import_id = r.id AND k.t_ms >= o.delete_first_ms
+                  AND k.t_ms < IFNULL((SELECT MIN(n.delete_first_ms) FROM outbox_operation n
+                                       WHERE n.delete_import = r.id AND n.delete_first_ms > o.delete_first_ms),
+                                      9223372036854775807)
+                WHERE r.undo_next_ms IS NOT NULL AND o.id > ?
+                  AND (o.state != 'acknowledged' OR o.acked_ms IS NULL OR o.acked_ms >= ?)
+                """, arguments: [operation, sinceMs, operation, sinceMs])
             var days = Set<HistoryUndoneDay>()
             while let row = try rows.next() {
                 guard let source = PointSource(rawValue: row["source"]),

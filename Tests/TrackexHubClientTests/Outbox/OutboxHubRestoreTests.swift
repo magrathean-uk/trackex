@@ -27,7 +27,7 @@ import TrackexStore
         rig.clock.advance(60)
         await rig.outbox.flush()
         #expect(await rig.hub.stored.isEmpty)
-        #expect(await rig.hub.cutoffs == [nil], "the first send is the plain request")
+        #expect(await rig.hub.cutoffs == [deletedAt], "the first send carries the time the owner deleted")
         #expect(try await rig.store.pendingDeletes().isEmpty)
 
         // The hub is restored from the copy made before the deletion; recording goes on and uploads to it.
@@ -44,7 +44,7 @@ import TrackexStore
         await rig.outbox.flush()
         let kept = await rig.hub.stored.values.map(\.timestamp).sorted()
         #expect(kept == afterDeletion.map(\.timestamp), "only what was recorded after the deletion stays")
-        #expect(await rig.hub.cutoffs == [nil, deletedAt])
+        #expect(await rig.hub.cutoffs == [deletedAt, deletedAt])
         #expect(try await rig.store.pendingDeletes().isEmpty)
     }
 
