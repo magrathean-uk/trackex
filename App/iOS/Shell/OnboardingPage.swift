@@ -391,6 +391,8 @@ struct OnboardingTextButton: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.large)
+        .frame(minHeight: MagraLayout.minimumTapTarget)
+        .contentShape(Rectangle())
         .accessibilityIdentifier(identifier ?? title)
     }
 }

@@ -19,6 +19,8 @@ extension ZoneEditorView {
                     ScrollView { editorWithMessages }
                         .scrollBounceBehavior(.basedOnSize)
                         .scrollDismissesKeyboard(.interactively)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("zones.editor")
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("zones.editor")
@@ -72,6 +74,8 @@ extension ZoneEditorView {
             messages
             editor
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("zones.editor")
     }
 
     private func resultLine(_ offer: PurgeOffer) -> some View {

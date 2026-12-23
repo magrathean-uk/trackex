@@ -28,6 +28,7 @@ struct DaysContent<Destination: Hashable>: View {
         List {
             if days.phase == .ready { ready }
         }
+        .accessibilityIdentifier("days.list")
         .overlay { state }
         .refreshable {
             announceNext = true
@@ -41,7 +42,6 @@ struct DaysContent<Destination: Hashable>: View {
             let text = days.phase == .failed ? unavailable.title : "Days updated"
             AccessibilityNotification.Announcement(text).post()
         }
-        .accessibilityIdentifier("days.list")
     }
 
     /// Loading, unavailable or empty over the empty list, so pull to refresh keeps working.
