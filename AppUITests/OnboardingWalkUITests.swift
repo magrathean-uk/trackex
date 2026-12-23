@@ -106,13 +106,13 @@ extension TrackexAppUITests {
         case 5 where !typed:
             typed = pasteInvitation(app, invite: invite, shots: shots)
         case 7:
-            // A fresh install waits for its zones (DEC-062): "Start without zones", then "Skip for Now" on Health,
+            // A fresh install waits for its zones (DEC-062): "Start Without Zones", then "Skip for Now" on Health,
             // so no Health import in the UI test. Each is the page's secondary action.
             // The two ways to go on without zones have the same effect, so the page offers one. Counted before the
             // page is read, so a page that moves on in between is not counted against it.
-            let without = NSPredicate(format: "label == %@ OR label == %@", "Start without zones", "No zones to restore")
+            let without = NSPredicate(format: "label == %@ OR label == %@", "Start Without Zones", "No Zones to Restore")
             let offered = app.buttons.matching(without).count
-            if primary.exists, primary.label == "Choose places" {
+            if primary.exists, primary.label == "Choose Places" {
                 XCTAssertEqual(offered, 1, "start without zones is offered once")
             }
             if secondary.exists { secondary.tap() }
