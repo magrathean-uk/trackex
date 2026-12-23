@@ -73,7 +73,10 @@ iPhone and Apple Watch apps
 - Settings shows where the history stands without waiting for the Map to open.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
-- Undoing or importing a large file no longer blocks recording while it runs. An import that was cut off is recognised as unfinished.
+- Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
+- Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
+- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
+- The Import screen says when the last automatic Health import failed or is held back, and why.
 - Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
 
 Hub (`trackex-hub`)
