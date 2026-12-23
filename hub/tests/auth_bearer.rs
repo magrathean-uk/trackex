@@ -255,8 +255,9 @@ async fn auth_pair_refuses_unknown_expired_and_malformed_requests() {
     assert_eq!(ok.status, 200, "{}", ok.raw);
 }
 
+/// Every malformed header shape, over HTTP. `route_gate.rs` goes through the whole route table.
 #[tokio::test]
-async fn auth_every_v1_route_refuses_missing_wrong_and_revoked_bearers() {
+async fn auth_refuses_missing_wrong_malformed_and_revoked_bearers() {
     let hub = Hub::start("gate").await;
     let (device_id, bearer) = hub.pair().await;
     let routes = [

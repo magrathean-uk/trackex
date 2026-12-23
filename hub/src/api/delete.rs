@@ -3,11 +3,16 @@
 //! Both run in one transaction: they remove the matching points, record each removed point's
 //! idempotency key (device, timestamp, source; no coordinates) in `deleted_keys` so ingest never
 //! recreates it, set `break_before` on every remaining point that followed a removed point in its
-//! source sequence, and rebuild the geometry and take the bounds of every day that changed; every
+//! source sequence, and clear the geometry and take the bounds of every day that changed; every
 //! other local day a new tombstone falls inside (any UTC offset) has its geometry cleared and its
-//! generation raised. Delete-area also sets
+//! generation raised. The background warmer builds the cleared days again, so no deletion holds
+//! the store lock for a build. Delete-area also sets
 //! `break_before` where a remaining raw edge crosses the circle and `keep` per interface 3 rule 5
 //! against the circle. The circle itself is never stored or logged.
+//!
+//! An area deletion has to look at every stored point. On a plain hub it reads them from a
+//! snapshot of its own before it takes the writer lock ([`AreaRead`]), so sign-in, uploads and
+//! history reads go on meanwhile.
 //!
 //! The neighbour relation is the one of `tools/contract/reference.py`: points grouped by source
 //! across all days and devices, each group in (timestamp, device) order. Geometry is drawn per
@@ -15,7 +20,9 @@
 //! in that order, and a point of another source between two points stops them being joined only
 //! until an import undo removes it. Delete-area therefore also checks every pair of consecutive
 //! points of one source on each day near the circle and applies the same break and `keep` rule to
-//! it (interface 5), so no line at any level enters the cleared circle.
+//! it (interface 5), so no line at any level enters the cleared circle. With a cutoff
+//! (`before_ms`) neither rule touches an edge that reaches a point recorded at or after it: the
+//! deletion was made before that route existed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,11 +38,8 @@ use super::delete_keys::{delete_keys_tx, parse_keys};
 use super::ingest::BODY_LIMIT;
 use super::{ApiError, ApiState, log_stderr, recovery_gate};
 use crate::auth::Device;
-use crate::geo::day::rebuild_day;
 use crate::geo::gaps::DeletedGaps;
-use crate::geo::{
-    KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, SEGMENT_GAP_MS, edge_circle_gap, parse_date, project,
-};
+use crate::geo::{KEEP_MARGIN_M, MAX_CIRCLE_RADIUS_M, SEGMENT_GAP_MS, edge_circle_gap, parse_date};
 use crate::recovery::PointKey;
 use crate::store::points::Source;
 use crate::store::{StoreError, auth, geometry, tiles};
@@ -70,19 +74,6 @@ impl Circle {
     /// Gap from the edge `a`-`b` (lat, lon) to the rim; negative when the edge enters.
     fn edge_gap(&self, a: (f64, f64), b: (f64, f64)) -> f64 {
         edge_circle_gap(a, b, (self.lat, self.lon), self.radius_m)
-    }
-
-    /// Planar metres of `(lat, lon)` in the projection the gaps are measured in.
-    fn xy(&self, (lat, lon): (f64, f64)) -> (f64, f64) {
-        project(self.lat, self.lon, lat, lon)
-    }
-
-    /// Gap from a box of [`Circle::xy`] coordinates (`[min x, min y, max x, max y]`) to the rim:
-    /// a lower bound for the gap of every edge between points inside it.
-    fn box_gap(&self, b: [f64; 4]) -> f64 {
-        let dx = (b[0].max(0.0) - b[2].min(0.0)).max(0.0);
-        let dy = (b[1].max(0.0) - b[3].min(0.0)).max(0.0);
-        dx.hypot(dy) - self.radius_m
     }
 }
 
@@ -201,15 +192,10 @@ pub async fn area(
         )
     } else {
         let (circle, before_ms) = parse_area(&bytes)?;
-        let deleted = with_delete_transaction(&state, &device, move |tx| {
-            Ok(
-                apply_tx(tx, Target::Area(circle), &BTreeSet::new(), before_ms)?
-                    .removed
-                    .len(),
-            )
-        })
-        .await?;
-        (deleted, None)
+        (
+            area_beside_requests(&state, &device, circle, before_ms).await?,
+            None,
+        )
     };
     state.nudge_warmer(Vec::new());
     log_stderr(&format!("trackex-hub: delete area deleted={deleted}"));
@@ -251,6 +237,44 @@ pub(super) async fn legacy_keys(
         reply.deleted, reply.kept
     ));
     Ok(Json(reply))
+}
+
+/// How often an area deletion reads the history outside the store lock before it reads it under
+/// the lock instead: each upload near the circle (or another deletion) meanwhile spoils one read.
+const AREA_READS: usize = 3;
+
+/// An area deletion on a plain hub: the history is read beside the other requests, and the lock is
+/// held only to check that read against what arrived since and to write the result.
+async fn area_beside_requests(
+    state: &ApiState,
+    device: &Device,
+    circle: Circle,
+    before_ms: Option<i64>,
+) -> Result<usize, ApiError> {
+    for _ in 0..AREA_READS {
+        let mut read = state
+            .with_snapshot(move |conn| AreaRead::new(conn, circle, before_ms))
+            .await?;
+        let deleted = with_delete_transaction(state, device, move |tx| {
+            if !read.still_holds(tx, circle, before_ms)? {
+                return Ok(None);
+            }
+            let effects = apply_plan(tx, Target::Area(circle), before_ms, read.plan)?;
+            Ok(Some(effects.removed.len()))
+        })
+        .await?;
+        if let Some(deleted) = deleted {
+            return Ok(deleted);
+        }
+    }
+    with_delete_transaction(state, device, move |tx| {
+        Ok(
+            apply_tx(tx, Target::Area(circle), &BTreeSet::new(), before_ms)?
+                .removed
+                .len(),
+        )
+    })
+    .await
 }
 
 async fn with_delete_transaction<T: Send + 'static>(
@@ -469,6 +493,8 @@ struct Row {
     day: String,
     lat: f64,
     lon: f64,
+    /// A visit point (`arrived` or `left`): never a vertex of a drawn line.
+    visit: bool,
     break_before: bool,
     keep: bool,
 }
@@ -484,6 +510,19 @@ struct Pending {
     near: bool,
 }
 
+/// The last remaining point of one local day in the current source sequence that the day can draw
+/// an edge from.
+struct Drawn {
+    id: i64,
+    day: String,
+    ts_ms: i64,
+    lat: f64,
+    lon: f64,
+    /// The first removed point of the source later than this one: its tombstone splits the day's
+    /// edge to any point after it.
+    removed_ms: Option<i64>,
+}
+
 /// What the scan decided; written after the scan finishes.
 #[derive(Default)]
 struct Plan {
@@ -491,9 +530,9 @@ struct Plan {
     set_break: Vec<i64>,
     set_keep: Vec<i64>,
     days: BTreeSet<String>,
-    /// Delete-area only: per local day, the box of its remaining points in the circle's
-    /// projection, so only days that can draw near the circle are checked edge by edge.
-    boxes: BTreeMap<String, [f64; 4]>,
+    /// Delete-area only: the days that can draw an edge near the circle between two points that
+    /// are not neighbours in source order, which [`guard_drawn_edges`] has to judge.
+    guard: BTreeSet<String>,
     /// Rows the scan read.
     scanned: usize,
     /// Delete-area only: per install, the time span of each run of removed points in its source
@@ -538,14 +577,25 @@ impl DeleteEffects {
 /// `protected` holds keys a managed deletion must keep although they match (input accepted after
 /// the authorised revision); they stay in the scan, so breaks and area flags still treat them as
 /// remaining points. `before_ms` (plain hub only, issue #216): a point with `ts_ms` at or after it never
-/// matches, so a re-sent deletion leaves what was recorded since the first one.
+/// matches and no edge to it is judged, so a re-sent deletion leaves what was recorded since the
+/// first one as it is, apart from the break after a removed point.
 fn apply_tx(
     tx: &rusqlite::Transaction<'_>,
     target: Target<'_>,
     protected: &BTreeSet<PointKey>,
     before_ms: Option<i64>,
 ) -> Result<DeleteEffects, StoreError> {
-    let mut plan = scan(tx, target, protected, before_ms)?;
+    let plan = scan(tx, target, protected, before_ms)?;
+    apply_plan(tx, target, before_ms, plan)
+}
+
+/// Writes what the scan of `target` decided.
+fn apply_plan(
+    tx: &rusqlite::Transaction<'_>,
+    target: Target<'_>,
+    before_ms: Option<i64>,
+    mut plan: Plan,
+) -> Result<DeleteEffects, StoreError> {
     let mut effects = DeleteEffects::default();
     {
         let mut key = tx.prepare(
@@ -587,8 +637,8 @@ fn apply_tx(
         }
     }
     if let Target::Area(c) = target {
-        for (day, b) in &plan.boxes {
-            if c.box_gap(*b) <= KEEP_MARGIN_M && guard_drawn_edges(tx, &c, day, &mut effects)? {
+        for day in &plan.guard {
+            if guard_drawn_edges(tx, &c, day, before_ms, &mut effects)? {
                 plan.days.insert(day.clone());
             }
         }
@@ -608,7 +658,6 @@ fn apply_tx(
     }
     for day in &plan.days {
         geometry::clear_day(tx, day)?;
-        rebuild_day(tx, day)?;
         tiles::retake_bounds(tx, day)?;
     }
     // A new purged run breaks edges of every install and source whose end times touch or span it
@@ -640,13 +689,12 @@ fn apply_tx(
     }
     for day in &run_days {
         geometry::clear_day(tx, day)?;
-        rebuild_day(tx, day)?;
         geometry::bump_generation(tx, day)?;
     }
     plan.days.extend(run_days);
     // A day none of whose rows changed can still hold remaining points of a source on both sides
     // of a new tombstone (mixed UTC offsets near midnight); it is drawn split now, so its geometry
-    // and summary are rebuilt too.
+    // and summary go too.
     let mut keys: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for (_, _, ts_ms, source) in &plan.deleted {
         keys.entry(source.as_str()).or_default().push(*ts_ms);
@@ -654,7 +702,7 @@ fn apply_tx(
     for (source, mut ts) in keys {
         ts.sort_unstable();
         for day in geometry::days_spanning(tx, source, &ts)?.difference(&plan.days) {
-            rebuild_day(tx, day)?;
+            geometry::clear_day(tx, day)?;
             geometry::bump_generation(tx, day)?;
         }
     }
@@ -722,7 +770,8 @@ fn scan(
     Ok(scan.into_plan())
 }
 
-const COLUMNS: &str = "id, device_id, ts_ms, source, day, lat, lon, break_before, keep";
+const COLUMNS: &str =
+    "id, device_id, ts_ms, source, day, lat, lon, event IS NOT NULL, break_before, keep";
 
 impl Row {
     fn from_sql(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -734,10 +783,68 @@ impl Row {
             day: r.get(4)?,
             lat: r.get(5)?,
             lon: r.get(6)?,
-            break_before: r.get(7)?,
-            keep: r.get(8)?,
+            visit: r.get(7)?,
+            break_before: r.get(8)?,
+            keep: r.get(9)?,
         })
     }
+}
+
+/// An area scan of one snapshot, read outside the store lock, with what tells whether the history
+/// it was read from still stands once the deletion holds the lock.
+struct AreaRead {
+    plan: Plan,
+    /// The highest row id: a point stored later has a higher one, as long as nothing was removed.
+    newest: i64,
+    /// The points ever removed (`tile_summary_state`, kept by a trigger).
+    removals: i64,
+}
+
+impl AreaRead {
+    /// Reads the plan for `circle`; `conn` must be in one read transaction.
+    fn new(conn: &Connection, circle: Circle, before_ms: Option<i64>) -> Result<Self, StoreError> {
+        Ok(Self {
+            newest: conn.query_row("SELECT coalesce(max(id), 0) FROM points", [], |r| r.get(0))?,
+            removals: removals(conn)?,
+            plan: scan(conn, Target::Area(circle), &BTreeSet::new(), before_ms)?,
+        })
+    }
+
+    /// Whether the plan also holds for the history `conn` (the deletion's transaction) sees: no
+    /// point was removed since, and each point stored since lies outside the circle with edges
+    /// that need no flag the plan does not set. The days of those points are judged again as drawn.
+    fn still_holds(
+        &mut self,
+        conn: &Connection,
+        circle: Circle,
+        before_ms: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        if removals(conn)? != self.removals {
+            return Ok(false);
+        }
+        let none = BTreeSet::new();
+        let mut added = Scan::new(Target::Area(circle), &none, before_ms);
+        let days = added.feed_added(conn, self.newest)?;
+        let added = added.into_plan();
+        let unplanned = |ids: &[i64], planned: &[i64]| ids.iter().any(|id| !planned.contains(id));
+        if added.deleted.iter().any(|(id, ..)| *id > self.newest)
+            || unplanned(&added.set_break, &self.plan.set_break)
+            || unplanned(&added.set_keep, &self.plan.set_keep)
+        {
+            return Ok(false);
+        }
+        self.plan.guard.extend(days);
+        Ok(true)
+    }
+}
+
+/// The number of points ever removed from the store.
+fn removals(conn: &Connection) -> Result<i64, StoreError> {
+    Ok(conn.query_row(
+        "SELECT deletions FROM tile_summary_state WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 /// The state of one [`scan`]: rows arrive grouped by source, each source in (timestamp, device)
@@ -756,6 +863,8 @@ struct Scan<'a> {
     /// the source's next kept point (any install) and before a removed point more than
     /// `SEGMENT_GAP_MS` after its last one.
     runs: BTreeMap<String, (i64, i64)>,
+    /// Delete-area only: the last drawable point of each local day within `SEGMENT_GAP_MS`.
+    drawn: Vec<Drawn>,
 }
 
 impl<'a> Scan<'a> {
@@ -769,7 +878,17 @@ impl<'a> Scan<'a> {
             pending: None,
             removed_before: false,
             runs: BTreeMap::new(),
+            drawn: Vec::new(),
         }
+    }
+
+    /// Ends the current sequence: the next point fed has no neighbour before it.
+    fn restart(&mut self) {
+        self.close_runs();
+        self.plan.finish(self.pending.take());
+        self.removed_before = false;
+        self.source = None;
+        self.drawn.clear();
     }
 
     /// Ends every open run (at the end of a source).
@@ -791,6 +910,44 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 
+    /// Feeds each point stored after row `newest` between its two neighbours in its source, every
+    /// such triple as a sequence of its own; returns the local days of those points.
+    fn feed_added(
+        &mut self,
+        conn: &Connection,
+        newest: i64,
+    ) -> Result<BTreeSet<String>, StoreError> {
+        let added: Vec<Row> = conn
+            .prepare(&format!("SELECT {COLUMNS} FROM points WHERE id > ?1"))?
+            .query_map([newest], Row::from_sql)?
+            .collect::<Result<_, _>>()?;
+        let mut before = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM points
+             WHERE source = ?1 AND ts_ms <= ?2 AND (ts_ms < ?2 OR device_id < ?3)
+             ORDER BY ts_ms DESC, device_id DESC LIMIT 1"
+        ))?;
+        let mut after = conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM points
+             WHERE source = ?1 AND ts_ms >= ?2 AND (ts_ms > ?2 OR device_id > ?3)
+             ORDER BY ts_ms, device_id LIMIT 1"
+        ))?;
+        let mut days = BTreeSet::new();
+        for row in added {
+            let previous = before
+                .query_row(params![row.source, row.ts_ms, row.device_id], Row::from_sql)
+                .optional()?;
+            let next = after
+                .query_row(params![row.source, row.ts_ms, row.device_id], Row::from_sql)
+                .optional()?;
+            days.insert(row.day.clone());
+            for row in previous.into_iter().chain([row]).chain(next) {
+                self.feed(row);
+            }
+            self.restart();
+        }
+        Ok(days)
+    }
+
     fn is_protected(protected: &BTreeSet<PointKey>, row: &Row) -> bool {
         !protected.is_empty()
             && protected.contains(&PointKey {
@@ -800,30 +957,26 @@ impl<'a> Scan<'a> {
             })
     }
 
-    fn into_plan(self) -> Plan {
-        let mut this = self;
-        this.close_runs();
-        let mut plan = this.plan;
-        plan.finish(this.pending);
-        plan
+    fn into_plan(mut self) -> Plan {
+        self.restart();
+        self.plan
     }
 
     fn feed(&mut self, row: Row) {
         self.plan.scanned += 1;
         if self.source.as_deref() != Some(row.source.as_str()) {
-            self.close_runs();
-        }
-        let plan = &mut self.plan;
-        if self.source.as_deref() != Some(row.source.as_str()) {
-            plan.finish(self.pending.take());
-            self.removed_before = false;
+            self.restart();
             self.source = Some(row.source.clone());
         }
+        let plan = &mut self.plan;
         let here = (row.lat, row.lon);
+        // Points arrive in time order, so an edge whose later end is before the cutoff has both
+        // ends before it.
+        let covered = self.before_ms.is_none_or(|before| row.ts_ms < before);
         let removed = match self.target {
             Target::Day(day) => row.day == day,
             Target::Area(c) => c.edge_gap(here, here) < 0.0,
-        } && self.before_ms.is_none_or(|before| row.ts_ms < before)
+        } && covered
             && !Self::is_protected(self.protected, &row);
         if removed {
             if matches!(self.target, Target::Area(_)) {
@@ -840,6 +993,11 @@ impl<'a> Scan<'a> {
                     }
                 }
             }
+            for last in &mut self.drawn {
+                if last.removed_ms.is_none() && last.ts_ms < row.ts_ms {
+                    last.removed_ms = Some(row.ts_ms);
+                }
+            }
             plan.days.insert(row.day);
             plan.deleted
                 .push((row.id, row.device_id, row.ts_ms, row.source));
@@ -852,10 +1010,35 @@ impl<'a> Scan<'a> {
         }
         let mut brk = self.removed_before;
         let mut near = false;
-        if let Target::Area(c) = self.target {
-            let (x, y) = c.xy(here);
-            let b = plan.boxes.entry(row.day.clone()).or_insert([x, y, x, y]);
-            *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+        if let Target::Area(c) = self.target
+            && covered
+        {
+            if !row.visit {
+                self.drawn
+                    .retain(|last| row.ts_ms - last.ts_ms <= SEGMENT_GAP_MS);
+                let here = Drawn {
+                    id: row.id,
+                    day: row.day.clone(),
+                    ts_ms: row.ts_ms,
+                    lat: row.lat,
+                    lon: row.lon,
+                    removed_ms: None,
+                };
+                if let Some(last) = self.drawn.iter_mut().find(|last| last.day == row.day) {
+                    // The edge from the point just before in the source is judged below.
+                    let judged = self.pending.as_ref().is_some_and(|p| p.id == last.id);
+                    let split = last.removed_ms.is_some_and(|removed| removed < row.ts_ms);
+                    if !judged
+                        && !split
+                        && c.edge_gap((last.lat, last.lon), (here.lat, here.lon)) <= KEEP_MARGIN_M
+                    {
+                        plan.guard.insert(row.day.clone());
+                    }
+                    *last = here;
+                } else {
+                    self.drawn.push(here);
+                }
+            }
             near = c.edge_gap(here, here) <= KEEP_MARGIN_M;
             if let Some(prev) = self.pending.as_mut() {
                 let gap = c.edge_gap((prev.lat, prev.lon), here);
@@ -935,11 +1118,13 @@ fn capture_flag(
 /// within `KEEP_MARGIN_M` keeps both ends. Such a pair need not be neighbours in source order
 /// (another local day's point can lie between them with mixed UTC offsets), nor drawn joined yet
 /// (a point of another source between them is displayed until an import undo removes it).
+/// An edge whose later point is at or after `before_ms` is left alone, as in the scan.
 /// Returns whether any flag changed.
 fn guard_drawn_edges(
     conn: &Connection,
     c: &Circle,
     day: &str,
+    before_ms: Option<i64>,
     effects: &mut DeleteEffects,
 ) -> Result<bool, StoreError> {
     let (ids, points): (Vec<i64>, Vec<_>) = geometry::day_points_with_ids(conn, day)?
@@ -963,6 +1148,7 @@ fn guard_drawn_edges(
         };
         let a = &points[i];
         if b.break_before
+            || before_ms.is_some_and(|before| b.ts_ms >= before)
             || b.ts_ms - a.ts_ms > SEGMENT_GAP_MS
             || gaps.between(b.source, a.ts_ms, b.ts_ms)
             || gaps.purged_between(a, b)
@@ -993,7 +1179,7 @@ fn guard_drawn_edges(
 mod tests {
     use super::*;
     use crate::geo::EARTH_RADIUS_M;
-    use crate::geo::day::cached_lines;
+    use crate::geo::day::{cached_lines, rebuild_day};
     use crate::store::Store;
     use crate::store::points::{NewPoint, Source, insert_point};
 
@@ -1104,6 +1290,95 @@ mod tests {
     impl Drop for TempStore {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// `(ts_ms, break_before, keep)` of every point, in time order.
+    fn flags(t: &TempStore) -> Vec<(i64, bool, bool)> {
+        t.store
+            .conn()
+            .prepare("SELECT ts_ms, break_before, keep FROM points ORDER BY ts_ms, device_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// A deletion sent again with a cutoff judges only what was recorded before it: an older edge
+    /// across the circle breaks, a later route through the circle keeps its edges and flags.
+    #[test]
+    fn a_cutoff_leaves_the_edges_of_later_points() {
+        let mut t = TempStore::new("cutoff-edges");
+        let c = circle_m(0.0, 0.0, 100.0);
+        let hour = 3_600_000;
+        for (ts, x) in [
+            (0, -300.0),
+            (10_000, 300.0),
+            (hour, -300.0),
+            (hour + 10_000, 0.0),
+            (hour + 20_000, 300.0),
+        ] {
+            insert_point(
+                t.store.conn(),
+                &fix(Source::Phone, T0 + ts, 0, at_m(x, 0.0)),
+            )
+            .unwrap();
+        }
+        // On the later route's day another day's fix lies between two of its points in source
+        // order, so the drawn edge between them is judged apart: it stays as well.
+        insert_point(
+            t.store.conn(),
+            &fix(Source::Phone, T0 + hour + 15_000, -60, at_m(0.0, 500.0)),
+        )
+        .unwrap();
+        let tx = t.store.conn_mut().transaction().unwrap();
+        let effects = apply_tx(&tx, Target::Area(c), &BTreeSet::new(), Some(T0 + hour)).unwrap();
+        tx.commit().unwrap();
+        assert!(effects.removed.is_empty());
+        let later = |ts: i64| (T0 + hour + ts, false, false);
+        assert_eq!(
+            flags(&t),
+            [
+                (T0, false, true),
+                (T0 + 10_000, true, true),
+                later(0),
+                later(10_000),
+                later(15_000),
+                later(20_000),
+            ]
+        );
+    }
+
+    /// A plan read outside the store lock is used only while it still says what a new read would:
+    /// not after a removal, nor after a point arrived inside the circle or with an edge across it.
+    #[test]
+    fn an_area_read_holds_only_while_nothing_it_decides_has_changed() {
+        let c = circle_m(0.0, 0.0, 100.0);
+        for (case, late, removed, holds) in [
+            ("nothing", None, None, true),
+            ("far away", Some((40_000, 5_000.0)), None, true),
+            ("inside the circle", Some((40_000, 0.0)), None, false),
+            ("an edge across it", Some((40_000, -300.0)), None, false),
+            // It lies between a kept point and one the plan removes: nothing new to decide.
+            ("beside a removed point", Some((5_000, -400.0)), None, true),
+            ("a removal", None, Some(30_000), false),
+        ] {
+            let t = TempStore::new("area-read");
+            let conn = t.store.conn();
+            for (ts, x) in [(0, -400.0), (10_000, 0.0), (20_000, 400.0), (30_000, 800.0)] {
+                insert_point(conn, &fix(Source::Phone, T0 + ts, 0, at_m(x, 0.0))).unwrap();
+            }
+            let mut read = AreaRead::new(conn, c, None).unwrap();
+            assert_eq!(read.plan.deleted.len(), 1);
+            if let Some((ts, x)) = late {
+                insert_point(conn, &fix(Source::Phone, T0 + ts, 0, at_m(x, 0.0))).unwrap();
+            }
+            if let Some(ts) = removed {
+                conn.execute("DELETE FROM points WHERE ts_ms = ?1", [T0 + ts])
+                    .unwrap();
+            }
+            assert_eq!(read.still_holds(conn, c, None).unwrap(), holds, "{case}");
         }
     }
 

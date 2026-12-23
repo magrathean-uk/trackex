@@ -602,8 +602,12 @@ async fn delete_area_with_a_cutoff_keeps_later_points_and_breaks_the_first() {
     let left = detail(&hub, DAY).await;
     assert_eq!(left.len(), 5);
     assert!(left[0].break_before);
-    // The kept points sit inside the circle, so the area rules (a raw edge entering it breaks) still apply to them.
-    assert!(left[1..].iter().all(|p| p.break_before));
+    // The later points sit inside the circle too, but the deletion was made before they were
+    // recorded: their edges stay, so the route keeps its line.
+    assert!(left[1..].iter().all(|p| !p.break_before));
+    assert!(left.iter().all(|p| !p.keep));
+    let drawn = tracks(&hub, DAY, 0).await;
+    assert_eq!(drawn.features[0].geometry.coordinates.len(), 1);
     assert_eq!(deleted_key_count(&hub.db()), 5);
 
     // Without it every point inside goes, as before.

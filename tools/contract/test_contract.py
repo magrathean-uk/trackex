@@ -330,6 +330,26 @@ class DeleteAreaTests(unittest.TestCase):
         day = ref.by_day(remaining)["2026-06-14"]
         self.assertEqual([p["break_before"] for p in day], [False, False])
 
+    def test_a_cutoff_leaves_the_edges_of_later_points(self):
+        """A deletion sent again with a cutoff removes and judges only what was recorded before it. A
+        route recorded through the area since keeps its edges and flags; its first point breaks,
+        because it directly follows a removed one."""
+        circle = {"lat": 50.0, "lon": 10.0, "radius_m": 100.0}
+        track = lambda hour: [self.fix(f"2026-06-14T{hour}:00:{k * 10:02d}Z", 0, x, 0)
+                              for k, x in enumerate((-300, -20, 20, 300))]
+        crossing = [self.fix("2026-06-14T09:00:00Z", 0, -300, 0), self.fix("2026-06-14T09:00:10Z", 0, 300, 0)]
+        inside = self.fix("2026-06-14T10:00:00Z", 0, 0, 0)
+        later = track(12)
+        before_ms = ref.epoch_ms(later[0])
+        remaining, deleted = ref.delete_area(crossing + [inside] + later, circle, (), before_ms)
+        self.assertEqual(deleted, 1)
+        self.assertEqual([p["break_before"] for p in remaining], [False, True, True, False, False, False])
+        self.assertEqual([p["keep"] for p in remaining], [True, True, False, False, False, False])
+        self.assertEqual([len(s) for s in ref.segments(remaining)], [1, 1, 4])
+        # Without the cutoff the later route loses its middle as before.
+        remaining, deleted = ref.delete_area(track(12), circle)
+        self.assertEqual((deleted, len(remaining)), (2, 2))
+
     def test_late_fixes_across_a_purged_run_break(self):
         """Issue #270: the purge keeps no circle, only the time run it removed per install, so two
         late Watch fixes outside the circle but inside that run are never joined (the tombstones lie

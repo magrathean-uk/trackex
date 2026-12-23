@@ -14,15 +14,16 @@ pub mod warm;
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::{Body, Bytes};
+use axum::body::{Body, Bytes, HttpBody};
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use axum::{Json, Router, middleware};
 use serde::Serialize;
 
@@ -30,34 +31,76 @@ use crate::auth;
 use crate::geo::visits::VisitCache;
 use crate::store::{Store, StoreError};
 
-/// Time allowed to receive the complete body of a mutation.
-const BODY_READ_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long a request body may take to arrive.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyDeadline {
+    /// Longest wait for the next bytes: a client that stalls is let go after it.
+    pub idle: Duration,
+    /// Longest time for the whole body, however steadily it arrives.
+    pub total: Duration,
+}
+
+impl Default for BodyDeadline {
+    /// 15 s without a byte, 120 s in all. A full batch from the phone is about 260 kB, so a link
+    /// of 20 kbit/s still delivers it, and the open app gives a request up after 120 s as well.
+    fn default() -> Self {
+        Self {
+            idle: Duration::from_secs(15),
+            total: Duration::from_secs(120),
+        }
+    }
+}
+
 /// How often an idle hub retries a WAL truncate a reader held back (issue #271).
 const WAL_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
+/// Reads a request body of at most `limit` bytes within the default [`BodyDeadline`].
 pub(crate) async fn read_body(
     body: Body,
     limit: usize,
     read_failed: impl FnOnce() -> ApiError,
 ) -> Result<Bytes, ApiError> {
-    tokio::time::timeout(BODY_READ_TIMEOUT, axum::body::to_bytes(body, limit))
-        .await
-        .map_err(|_| {
-            ApiError::new(
-                StatusCode::REQUEST_TIMEOUT,
-                "request_timeout",
-                "request body did not arrive in time",
-            )
-        })?
-        .map_err(|e| {
-            if exceeded_limit(&e) {
-                read_failed()
-            } else {
-                // A dropped connection or a malformed chunk is not a size refusal, and the phone
-                // should retry it rather than treat the body as permanently too large.
-                ApiError::invalid_body("the request body could not be read")
-            }
-        })
+    read_body_within(body, limit, BodyDeadline::default(), read_failed).await
+}
+
+/// [`read_body`] with an explicit deadline.
+async fn read_body_within(
+    mut body: Body,
+    limit: usize,
+    deadline: BodyDeadline,
+    read_failed: impl FnOnce() -> ApiError,
+) -> Result<Bytes, ApiError> {
+    let late = || {
+        ApiError::new(
+            StatusCode::REQUEST_TIMEOUT,
+            "request_timeout",
+            "request body did not arrive in time",
+        )
+    };
+    let end = tokio::time::Instant::now() + deadline.total;
+    let mut bytes = Vec::new();
+    loop {
+        let wait = end.min(tokio::time::Instant::now() + deadline.idle);
+        let next = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+        let frame = tokio::time::timeout_at(wait, next)
+            .await
+            .map_err(|_| late())?;
+        let Some(frame) = frame else {
+            return Ok(bytes.into());
+        };
+        // A dropped connection or a malformed chunk is not a size refusal, and the phone should
+        // retry it rather than treat the body as permanently too large.
+        let frame =
+            frame.map_err(|_| ApiError::invalid_body("the request body could not be read"))?;
+        // Trailers carry no body bytes.
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        if data.len() > limit - bytes.len() {
+            return Err(read_failed());
+        }
+        bytes.extend_from_slice(&data);
+    }
 }
 
 /// Whether a body read failed because it went past the limit, as opposed to the stream failing.
@@ -72,9 +115,13 @@ pub(crate) fn exceeded_limit(error: &axum::Error) -> bool {
     false
 }
 
-async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Response, ApiError> {
+async fn limit_legacy_mutation_body(
+    State(state): State<ApiState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
     let request = if recovery_gate::is_history_mutation(request.method(), request.uri().path()) {
-        buffer_history_body(request).await?
+        buffer_history_body_within(request, state.body_deadline).await?
     } else {
         request
     };
@@ -82,8 +129,16 @@ async fn limit_legacy_mutation_body(request: Request, next: Next) -> Result<Resp
 }
 
 pub(crate) async fn buffer_history_body(request: Request) -> Result<Request, ApiError> {
+    buffer_history_body_within(request, BodyDeadline::default()).await
+}
+
+/// Receives the whole body of a history mutation before its handler runs.
+async fn buffer_history_body_within(
+    request: Request,
+    deadline: BodyDeadline,
+) -> Result<Request, ApiError> {
     let (parts, body) = request.into_parts();
-    let bytes = read_body(body, ingest::BODY_LIMIT, || {
+    let bytes = read_body_within(body, ingest::BODY_LIMIT, deadline, || {
         ApiError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
@@ -133,6 +188,7 @@ pub fn system_clock() -> Clock {
 pub struct ApiState {
     inner: Arc<Inner>,
     warmer_access: WarmerAccess,
+    body_deadline: BodyDeadline,
 }
 
 #[derive(Clone)]
@@ -182,7 +238,15 @@ impl ApiState {
                 pair_throttle: Mutex::default(),
             }),
             warmer_access: WarmerAccess::Unmanaged,
+            body_deadline: BodyDeadline::default(),
         }
+    }
+
+    /// The same state with another deadline for the bodies of history mutations on a plain hub
+    /// (tests).
+    pub fn with_body_deadline(mut self, deadline: BodyDeadline) -> Self {
+        self.body_deadline = deadline;
+        self
     }
 
     fn warmer(&self) -> Option<&warm::Warmer> {
@@ -202,6 +266,7 @@ impl ApiState {
             WarmerAccess::Managed(gate) => Self {
                 inner: Arc::clone(&self.inner),
                 warmer_access: WarmerAccess::Worker(gate.clone()),
+                body_deadline: self.body_deadline,
             },
             _ => self.clone(),
         };
@@ -262,6 +327,7 @@ impl ApiState {
                 let worker = Self {
                     inner: Arc::clone(&self.inner),
                     warmer_access: WarmerAccess::Worker(gate.clone()),
+                    body_deadline: self.body_deadline,
                 };
                 warm::nudge(&worker, warmer, unreadable);
             } else {
@@ -376,6 +442,31 @@ impl ApiState {
                 *reader = Some(open_reader(&inner.database).map_err(ApiError::unavailable)?);
             }
             let conn = reader.as_mut().expect("reader opened above");
+            let read = || -> Result<T, StoreError> {
+                let tx = conn.transaction()?;
+                let value = f(&tx)?;
+                tx.commit()?;
+                Ok(value)
+            };
+            read().map_err(ApiError::internal)
+        })
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
+    }
+}
+
+impl ApiState {
+    /// Runs `f` in one read transaction on a read-only connection of its own, in a blocking task:
+    /// for a read of the whole history, which would hold up the other reads on the shared
+    /// connection. The store is opened (and migrated) by then, since the bearer was checked in it.
+    pub(crate) async fn with_snapshot<T, F>(&self, f: F) -> Result<T, ApiError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&rusqlite::Connection) -> Result<T, StoreError> + Send + 'static,
+    {
+        let database = self.inner.database.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut conn = open_reader(&database).map_err(ApiError::unavailable)?;
             let read = || -> Result<T, StoreError> {
                 let tx = conn.transaction()?;
                 let value = f(&tx)?;
@@ -689,45 +780,81 @@ pub fn router(state: ApiState) -> Router {
     router_with_recovery_status(state, false).layer(middleware::from_fn(log_request))
 }
 
-fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
-    let delete_keys = if include_recovery_status {
+/// Every `/v1/` route of a plain hub or, with `managed`, of one with managed recovery: method, path
+/// template and handler. [`router_with_recovery_status`] builds the router from this table before
+/// it adds the bearer layer. A layer covers only the routes added before it, so a new route goes
+/// here and nowhere else; the bearer tests read the same table ([`v1_route_list`]).
+fn v1_routes(managed: bool) -> Vec<(Method, &'static str, MethodRouter<ApiState>)> {
+    let delete_keys = if managed {
         post(delete_keys::keys)
     } else {
         post(delete::legacy_keys)
     };
-    let routes = Router::new()
-        .route("/v1/pair", post(auth::pair))
-        .route("/v1/device/rotate", post(auth::rotate))
-        .route("/v1/device/revoke", post(auth::revoke))
-        .route("/v1/ingest/overland", post(ingest::overland))
-        .route(ingest::WATCH_GAPS_PATH, post(ingest::overland))
-        .route("/v1/days", get(history::days))
-        .route(
+    let mut routes = vec![
+        (Method::POST, "/v1/pair", post(auth::pair)),
+        (Method::POST, "/v1/device/rotate", post(auth::rotate)),
+        (Method::POST, "/v1/device/revoke", post(auth::revoke)),
+        (Method::POST, "/v1/ingest/overland", post(ingest::overland)),
+        (
+            Method::POST,
+            ingest::WATCH_GAPS_PATH,
+            post(ingest::overland),
+        ),
+        (Method::GET, "/v1/days", get(history::days)),
+        (Method::GET, "/v1/days/{date}", get(history::day_detail)),
+        (
+            Method::DELETE,
             "/v1/days/{date}",
-            get(history::day_detail).delete(delete::day),
-        )
-        .route("/v1/points/delete-area", post(delete::area))
-        .route("/v1/points/delete-keys", delete_keys)
-        .route("/v1/tracks", get(history::tracks))
-        .route("/v1/tiles/summary", get(tiles::summary))
-        .route("/v1/tiles/{z}/{x}/{y}", get(tiles::tile));
-    let routes = if include_recovery_status {
-        routes
-            .route("/v1/history/status", get(recovery_status))
-            .route(
+            axum::routing::delete(delete::day),
+        ),
+        (Method::POST, "/v1/points/delete-area", post(delete::area)),
+        (Method::POST, "/v1/points/delete-keys", delete_keys),
+        (Method::GET, "/v1/tracks", get(history::tracks)),
+        (Method::GET, "/v1/tiles/summary", get(tiles::summary)),
+        (Method::GET, "/v1/tiles/{z}/{x}/{y}", get(tiles::tile)),
+    ];
+    if managed {
+        routes.extend([
+            (Method::GET, "/v1/history/status", get(recovery_status)),
+            (
+                Method::GET,
                 "/v1/history/deletions/{operation_id}",
                 get(deletion_receipt),
-            )
-            .route("/v1/history/inputs/{operation_id}", get(input_receipt))
-    } else {
-        routes
-    };
+            ),
+            (
+                Method::GET,
+                "/v1/history/inputs/{operation_id}",
+                get(input_receipt),
+            ),
+        ]);
+    }
+    routes
+}
+
+/// Method and path template of every `/v1/` route, for the tests that go through all of them.
+#[doc(hidden)]
+pub fn v1_route_list(managed: bool) -> Vec<(Method, &'static str)> {
+    v1_routes(managed)
+        .into_iter()
+        .map(|(method, path, _)| (method, path))
+        .collect()
+}
+
+fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
+    let routes = v1_routes(include_recovery_status)
+        .into_iter()
+        .fold(Router::<ApiState>::new(), |router, (_, path, handler)| {
+            router.route(path, handler)
+        });
     let routes = routes.fallback(not_found);
     let routes = if include_recovery_status {
         routes
     } else {
         routes
-            .layer(middleware::from_fn(limit_legacy_mutation_body))
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                limit_legacy_mutation_body,
+            ))
             .layer(middleware::from_fn_with_state(
                 state.clone(),
                 add_store_mark,

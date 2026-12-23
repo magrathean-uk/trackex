@@ -498,6 +498,12 @@ fn unknown_as_minus_one(v: Option<f64>) -> f64 {
     }
 }
 
+/// 0001-01-01T00:00:00Z. The phone's calendar starts at year 1, so a point of an earlier UTC or
+/// local day (a client that sends an unset date) would make every summary naming it unreadable
+/// there. A key deletion still takes year 0000 ([`parse_timestamp`]), for a point an older hub
+/// stored.
+const YEAR_ONE_MS: i64 = -62_135_596_800_000;
+
 /// Longest stretch of request text a validation message repeats.
 const ECHO_CHARS: usize = 64;
 
@@ -536,6 +542,12 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         return Err(format!("latitude {lat} out of range"));
     }
     let (ts_ms, utc_offset_min) = parse_timestamp(&p.timestamp)?;
+    if ts_ms.min(ts_ms + i64::from(utc_offset_min) * 60_000) < YEAR_ONE_MS {
+        return Err(format!(
+            "timestamp {} falls before 0001-01-01",
+            echo(&p.timestamp)
+        ));
+    }
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
     }
@@ -806,6 +818,39 @@ mod tests {
             ingest_line("0123abcd", batch.len(), counts),
             "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
         );
+    }
+
+    /// A point whose UTC or local date lies before year 1 is refused, and its batch with it; the
+    /// first instant of year 1 on both clocks is not.
+    #[test]
+    fn a_point_dated_before_year_one_is_refused() {
+        assert_eq!(
+            parse_timestamp("0001-01-01T00:00:00Z").unwrap().0,
+            YEAR_ONE_MS
+        );
+        let body = |ts: &str| {
+            format!(
+                r#"{{"locations":[{{"type":"Feature","geometry":{{"type":"Point","coordinates":[10,50]}},"properties":{{"timestamp":"{ts}"}}}}]}}"#
+            )
+        };
+        for refused in [
+            "0000-06-14T11:00:00Z",
+            "0000-12-31T23:59:59.999Z",
+            // Year 1 in UTC only, then on the local calendar only.
+            "0000-12-31T23:00:00-05:00",
+            "0001-01-01T01:00:00+05:00",
+        ] {
+            let e = parse_batch(body(refused).as_bytes()).expect_err(refused);
+            assert_eq!(e.code, "invalid_body", "{refused}");
+            assert!(e.message.contains("before 0001-01-01"), "{}", e.message);
+        }
+        for accepted in [
+            "0001-01-01T00:00:00Z",
+            "0001-01-01T05:00:00+05:00",
+            "0001-01-01T00:00:00-05:00",
+        ] {
+            assert_eq!(parse_batch(body(accepted).as_bytes()).unwrap().len(), 1);
+        }
     }
 
     /// HUB-08: a late privacy gap drops the built geometry of every day whose derived Watch

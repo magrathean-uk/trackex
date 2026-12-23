@@ -179,7 +179,7 @@ Then run `trackex-hub setup` again (pipx): it checks the service and starts it i
 ## Hub questions
 
 - **I changed the hub's address.** Phones keep the address they paired with. Give the computer a fixed address. When it has a new one, change `bind` (keep the port) and `advertise_host` in `config.toml` together, because the hub refuses an address it does not listen on, then restart the hub and pair again. If `bind` is `0.0.0.0` or `[::]`, only `advertise_host` changes; in Docker also change `TRACKEX_PUBLISH_ADDRESS` in `.env`.
-- **A slow connection keeps failing to upload.** The hub gives each request 15 seconds to deliver its whole body, then answers 408 `request_timeout`. The app retries, in smaller batches if need be. A very weak link (a congested VPN) is the usual cause.
+- **A slow connection keeps failing to upload.** The hub waits as long as an upload keeps arriving, up to two minutes. When nothing arrives for 15 seconds, or the two minutes are over, it answers 408 `request_timeout` and the app sends the same upload again later. A very weak link (a congested VPN) is the usual cause.
 - **I upgraded the hub and the phone says the pairing is fine but history is slow.** The first start after an upgrade may migrate the database. Give it a minute. Before a schema change the hub saves a copy in `pre-upgrade/` ([maintenance.md](../hub/maintenance.md#upgrade)).
 - **I want a phone off the hub.** `trackex-hub devices`, then `trackex-hub revoke <device-id>`.
 - **Backups.** [maintenance.md](../hub/maintenance.md#back-up).

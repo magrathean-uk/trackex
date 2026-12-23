@@ -189,11 +189,17 @@ def mark_keep(points, circles):
                 p["keep"] = True
 
 
-def delete_area(points, circle, deleted_keys=()):
+def delete_area(points, circle, deleted_keys=(), before_ms=None):
     """Apply interface 5 delete-area: return (remaining points, deleted count). `deleted_keys`
-    holds the (device_id, epoch ms, source) tombstones already recorded."""
+    holds the (device_id, epoch ms, source) tombstones already recorded. With the cutoff `before_ms`
+    (a re-sent deletion) only the points before it take part: a later one stays as it is, except
+    that the first of its source breaks when it directly follows a removed point."""
+    later = [] if before_ms is None else [p for p in points if epoch_ms(p) >= before_ms]
+    if later:
+        points = [p for p in points if epoch_ms(p) < before_ms]
     remaining, deleted, tombstones = [], 0, list(deleted_keys)
-    for seq in source_sequences(points).values():
+    ends_removed = set()
+    for source, seq in source_sequences(points).items():
         removed_before = False
         prev = None
         for p in seq:
@@ -207,9 +213,14 @@ def delete_area(points, circle, deleted_keys=()):
             removed_before = False
             prev = p
             remaining.append(p)
+        if removed_before:
+            ends_removed.add(source)
     mark_keep(remaining, [circle])
     guard_drawn_edges(remaining, circle, tombstones, purged_runs(points, circle))
-    return sorted(remaining, key=sort_key), deleted
+    for source, seq in source_sequences(later).items():
+        if source in ends_removed:
+            seq[0]["break_before"] = True
+    return sorted(remaining + later, key=sort_key), deleted
 
 
 def purged_runs(points, circle):
