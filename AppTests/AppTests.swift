@@ -74,19 +74,15 @@ private let paired = PairingState.paired(credential)
         #expect(working.route == .main && working.pairingLoss == nil && working.isPaired)
     }
 
-    @Test func aChangedCertificateShowsOnlyForThatPairingUntilCleared() async {
-        let defaults = freshDefaults()
-        let router = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+    @Test func aChangedCertificateShowsUntilTheHubAnswersWithItsOwnAgain() async {
+        let current = Locked(HubConnectionState.certificateChanged(credential))
+        let router = ShellRouter(
+            hub: ScriptedHub(state: paired), defaults: freshDefaults(), connection: { current.value })
         await router.refresh()
-        router.noteCertificateChanged(pin: String(repeating: "b", count: 64))
-        #expect(router.pairingLoss == nil)
-        router.noteCertificateChanged(pin: credential.tlsPin)
         #expect(router.pairingLoss == .certificateChanged && router.isPaired)
-        let relaunched = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
-        await relaunched.refresh()
-        #expect(relaunched.pairingLoss == .certificateChanged)
-        relaunched.clearCertificateChanged()
-        #expect(relaunched.pairingLoss == nil)
+        current.mutate { $0 = .paired(credential) }
+        await router.refresh()
+        #expect(router.pairingLoss == nil && router.isPaired)
     }
 
     @Test func staysInOnboardingUntilTheImportStepIsFinished() async {

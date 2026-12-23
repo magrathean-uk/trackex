@@ -101,6 +101,19 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
         }
     }
 
+    public func refusedDays() async throws -> [DeletionTicket] {
+        var refused: [LocalDay: DeletionTicket] = [:]
+        // In the order they were made, so a day's latest deletion decides.
+        for operation in try await store.operations().sorted(by: { $0.id < $1.id }) {
+            guard case .delete(.day(let day)) = operation.kind else { continue }
+            refused[day] = operation.state == .quarantined
+                ? DeletionTicket(id: DeletionID(rawValue: operation.id), target: .day(day),
+                                 localDeleted: operation.localDeleted ?? 0)
+                : nil
+        }
+        return refused.values.sorted { $0.id.rawValue < $1.id.rawValue }
+    }
+
     static func state(_ operation: OutboxOperation) -> DeletionState {
         let local = operation.localDeleted ?? 0
         switch operation.state {
@@ -118,21 +131,45 @@ private final class CommittedTicket: Sendable {
 
 /// A `PointSink` that starts an outbox flush after every commit that stored points (the "flush on
 /// new points" trigger). Everything else is the wrapped sink's.
+///
+/// While `gathers` holds, the phone's own points go out together instead (`PointGathering`), since each upload opens
+/// a connection. They are already stored, so only the hub's view lags. What ends a movement is not held: an arrival or
+/// a stop (`endOfStream`) and the entry into a zone, after which the process may be suspended. Watch points go at once.
 public struct FlushingPointSink: PointSink {
     private let base: any PointSink
     private let outbox: StoreOutbox
+    private let gathers: @Sendable () async -> Bool
+    private let gathering: PointGathering
 
-    public init(base: any PointSink, outbox: StoreOutbox) {
+    /// - Parameter gathers: true while the phone's points may wait to be sent together: the app is in the background
+    ///   and a recording keeps the process running. Asked at each commit; the default never waits. The app's flush on
+    ///   coming to the front sends what waits then.
+    public init(base: any PointSink, outbox: StoreOutbox, gathers: @escaping @Sendable () async -> Bool = { false }) {
+        self.init(base: base, outbox: outbox, gathers: gathers, sleep: { try await Task.sleep(for: $0) })
+    }
+
+    init(
+        base: any PointSink, outbox: StoreOutbox, gathers: @escaping @Sendable () async -> Bool,
+        sleep: @escaping @Sendable (Duration) async throws -> Void
+    ) {
         self.base = base
         self.outbox = outbox
+        self.gathers = gathers
+        gathering = PointGathering(sleep: sleep) { await outbox.flush(trigger: .newPoints) }
     }
 
     public func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
         let receipt = try await base.commit(points, origin: origin, endOfStream: endOfStream)
-        if receipt.stored > 0 || receipt.queuedGapCarrier {
-            outbox.storeChanged()
-            let outbox = outbox
-            Task { await outbox.flush(trigger: .newPoints) }
+        let changed = receipt.stored > 0 || receipt.queuedGapCarrier
+        if changed { outbox.storeChanged() }
+        // Counted before the task starts, so the commit that ends a recording finds every point before it.
+        gathering.add(changed ? max(1, receipt.stored) : 0)
+        let atOnce = origin != .phone || endOfStream || receipt.droppedInZone > 0
+        guard changed || atOnce else { return receipt }
+        let gathers = gathers, gathering = gathering
+        Task {
+            let waits = atOnce ? false : await gathers()
+            gathering.settle(waits: waits)
         }
         return receipt
     }

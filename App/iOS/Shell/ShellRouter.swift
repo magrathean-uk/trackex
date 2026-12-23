@@ -17,8 +17,6 @@ final class ShellRouter {
     }
 
     var recordingHeld: Bool { Self.recordingHeld(defaults) }
-    /// The pin of the paired hub whose certificate no longer matched; cleared by a successful call.
-    static let certificateChangedKey = "shell.certificateChangedPin"
     /// Set once the app has opened on the Map tab after first run. Build 13 finished first run without it, so an
     /// upgrade from it opens on Map once, whatever tab build 13 last showed.
     static let mapLandingKey = "shell.mapLandingDone"
@@ -27,11 +25,10 @@ final class ShellRouter {
     @ObservationIgnored nonisolated(unsafe) let defaults: UserDefaults
     private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
-    private var certificateChangedPin: String?
     @ObservationIgnored private let log: (any DiagnosticsLog)?
 
-    /// `connection` reads the pairing with its re-pair flag (`HubClient.connectionState`); without it the
-    /// router knows only paired or unpaired from `hub`.
+    /// `connection` reads the pairing with its re-pair and certificate flags (`HubClient.connectionState`), which
+    /// every bearer request keeps up to date; without it the router knows only paired or unpaired from `hub`.
     init(hub: any HubAPI, defaults: UserDefaults, connection: (@Sendable () async -> HubConnectionState)? = nil,
          log: (any DiagnosticsLog)? = nil) {
         self.log = log
@@ -47,7 +44,6 @@ final class ShellRouter {
         }
         self.defaults = defaults
         onboardingFinished = defaults.bool(forKey: Self.finishedKey)
-        certificateChangedPin = defaults.string(forKey: Self.certificateChangedKey)
         if onboardingFinished, !defaults.bool(forKey: Self.mapLandingKey) { landOnMap() }
     }
 
@@ -66,7 +62,7 @@ final class ShellRouter {
     var pairing: PairingState? {
         switch connection {
         case nil: nil
-        case let .paired(credential)?: .paired(credential)
+        case let .paired(credential)?, let .certificateChanged(credential)?: .paired(credential)
         case .unpaired?, .rePairRequired?: .unpaired
         }
     }
@@ -82,7 +78,8 @@ final class ShellRouter {
         case nil: nil
         case .unpaired?: .notPaired
         case .rePairRequired?: .expiredOrRevoked
-        case let .paired(credential)?: credential.tlsPin == certificateChangedPin ? .certificateChanged : nil
+        case .certificateChanged?: .certificateChanged
+        case .paired?: nil
         }
     }
 
@@ -104,6 +101,7 @@ final class ShellRouter {
         case .unpaired?: "unpaired"
         case .paired?: "paired"
         case .rePairRequired?: "re_pair_required"
+        case .certificateChanged?: "certificate_changed"
         }
     }
 
@@ -122,17 +120,5 @@ final class ShellRouter {
             page: page, hubDeferred: false, trackingPassed: defaults.bool(forKey: Self.onboardingTrackingPassedKey)))
         defaults.set(false, forKey: Self.finishedKey)
         onboardingFinished = false
-    }
-
-    /// A call to the hub paired with `pin` met another certificate.
-    func noteCertificateChanged(pin: String) {
-        defaults.set(pin, forKey: Self.certificateChangedKey)
-        certificateChangedPin = pin
-    }
-
-    /// A call to the hub succeeded, or the pairing was replaced or removed.
-    func clearCertificateChanged() {
-        defaults.removeObject(forKey: Self.certificateChangedKey)
-        certificateChangedPin = nil
     }
 }

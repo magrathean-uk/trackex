@@ -125,7 +125,7 @@ public protocol Outbox: Sendable {
 }
 ```
 
-One FIFO of `batch` and `delete` operations in the store. A batch (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in one transaction before its first attempt and sent through `HubAPI.ingest`; its points leave pending state only when the hub replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or quarantined. `HubError.rejected` quarantines the operation with its points (kept, counted in `OutboxStatus`); `unreachable` and `server` stop the flush with backoff. Concurrent `flush` calls coalesce. Flushes run on new points, on relaunch and from a background URLSession. While the process runs (in front, or kept running by a location session) batches are sent in process; a batch goes to the background URLSession only when the app is about to be suspended mid-send or was launched for that session, and stays in flight until its task completes.
+One FIFO of `batch` and `delete` operations in the store. A batch (at most `Contract.maxOverlandFeatures` points) is formed from pending rows in one transaction before its first attempt and sent through `HubAPI.ingest`; its points leave pending state only when the hub replied `{"result":"ok"}`. An operation is sent only after every earlier one was acknowledged or quarantined. `HubError.rejected` quarantines the operation with its points (kept, counted in `OutboxStatus`); `unreachable` and `server` stop the flush with backoff. Concurrent `flush` calls coalesce. Flushes run on new points, on relaunch and from a background URLSession. `FlushingPointSink` starts the ones for new points; where the app says that points may gather (in the background, with a recording that keeps the process running), it starts at most one a minute for the phone's own points, or one once 20 of them wait, and still flushes at once on an arrival, a stop, an entry into a zone and a Watch batch. While the process runs (in front, or kept running by a location session) batches are sent in process; a batch goes to the background URLSession only when the app is about to be suspended mid-send or was launched for that session, and stays in flight until its task completes.
 
 ## `DeletionCoordinator`
 
@@ -135,10 +135,11 @@ public protocol DeletionCoordinator: Sendable {
     func state(of id: DeletionID) async throws -> DeletionState
     func updates(for id: DeletionID) -> AsyncStream<DeletionState>
     func pending() async throws -> [DeletionTicket]
+    func refusedDays() async throws -> [DeletionTicket]
 }
 ```
 
-`delete` removes the matching points, markers and their rows from batches not yet sent and records a permanent tombstone (`.day` key or `.area` circle, `deleted_at`) in one transaction, returning the local count; it lets a batch in flight finish and enqueues the hub delete behind it. `DeletionState` is `.pending(localDeleted:)` until the hub replied `{"deleted": n}`, then `.confirmed(localDeleted:hubDeleted:)`, or `.quarantined` on a refusal. Deleting the same day again while the first deletion still waits moves its cutoff; once the hub has answered, it asks the hub again. The UI reports completion only on `.confirmed`, then calls `HistoryReading.invalidate(after:)`.
+`delete` removes the matching points, markers and their rows from batches not yet sent and records a permanent tombstone (`.day` key or `.area` circle, `deleted_at`) in one transaction, returning the local count; it lets a batch in flight finish and enqueues the hub delete behind it. `DeletionState` is `.pending(localDeleted:)` until the hub replied `{"deleted": n}`, then `.confirmed(localDeleted:hubDeleted:)`, or `.quarantined` on a refusal. Deleting the same day again while the first deletion still waits moves its cutoff; once the hub has answered, it asks the hub again. `refusedDays` lists the days whose deletion the hub refused and nothing has replaced: a refused deletion is never sent again, but `delete` with a new confirmation makes a new one, and the hub's answer to it settles both. The UI reports completion only on `.confirmed`, then calls `HistoryReading.invalidate(after:)`.
 
 ## `HubAPI`
 

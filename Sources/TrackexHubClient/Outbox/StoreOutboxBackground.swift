@@ -90,6 +90,8 @@ extension StoreOutbox {
                 return false
             }
         case .failed, .lost:
+            // A 401 here leaves the pairing flagged; the hub may only be waiting for the end of a lost rotation.
+            if outcome == .failed, let client = hub as? HubClient { await client.renewFlaggedPairing() }
             return try await settleUnlanded(operation, lost: outcome == .lost, refusedInProcess: refusedInProcess)
         }
         return true

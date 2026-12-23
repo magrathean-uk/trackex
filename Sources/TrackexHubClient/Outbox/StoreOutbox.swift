@@ -185,7 +185,7 @@ public actor StoreOutbox: Outbox {
     }
 
     public func status() async throws -> OutboxStatus {
-        try await store.outboxStatus()
+        try await Self.status(of: store)
     }
 
     // MARK: Flush
@@ -373,7 +373,7 @@ extension StoreOutbox {
             let task = Task {
                 var last: OutboxStatus?
                 for await _ in ticks {
-                    guard let current = try? await store.outboxStatus(), current != last else { continue }
+                    guard let current = try? await Self.status(of: store), current != last else { continue }
                     last = current
                     continuation.yield(current)
                 }

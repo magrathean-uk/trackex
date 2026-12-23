@@ -25,8 +25,9 @@ extension StoreOutbox {
             try? await store.releaseHandoff(operation, mayLand: Self.mayLand(after: error))
             throw HubError.server(status: 503, code: "history_unavailable")
         } catch HubError.rejected(let status, let code, _) where !OutboxBackoff.retryableStatuses.contains(status) {
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
+            // Split like any other batch, so one refused point does not hold the rest. Each half is a new operation and
+            // reserves its own operation ID.
+            try await refused(operation, code: code)
         } catch {
             try? await store.releaseHandoff(operation, mayLand: Self.mayLand(after: error))
             throw error
@@ -130,7 +131,7 @@ extension StoreOutbox {
             try await store.acknowledgeEmptyBatch(operation)
             return
         }
-        try await store.quarantine(operation, errorCode: "input_recovery_unproved")
+        try await store.quarantine(operation, errorCode: OutboxStatus.unprovedInputCode)
         diagnostics.record("quarantined", operation: operation)
     }
 }

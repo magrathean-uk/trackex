@@ -48,6 +48,8 @@ final class AppModel {
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    /// Follows the pairing as every request to the hub finds it, so its state never waits for the bearer refresh.
+    @ObservationIgnored private var connectionTask: Task<Void, Never>?
     /// Looks at the hub's reach again when the notice would first show, if nothing changes before.
     @ObservationIgnored private var reachCheck: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
@@ -153,6 +155,10 @@ final class AppModel {
         Task {
             await router.refresh()
             await rotateBearerIfDue()
+        }
+        let connectionChanges = services.hub.connectionChanges()
+        connectionTask = Task { [weak self] in
+            for await _ in connectionChanges { await self?.router.refresh() }
         }
         statusTask = Task { [weak self] in
             for await status in outbox.statusUpdates() {
@@ -274,7 +280,6 @@ final class AppModel {
     func didPair() async {
         guard !resetting else { return }
         BearerRotation(defaults: .standard).notePaired(at: Date())
-        router.clearCertificateChanged()
         await router.refresh()
         guard !resetting else { return }
         Task { await resumeUploads() }
@@ -333,6 +338,7 @@ extension AppModel {
         resetting = true
         disarmExitInBackground()
         statusTask?.cancel()
+        connectionTask?.cancel()
         reachCheck?.cancel()
         rotation?.cancel()
         if let unlockObserver { NotificationCenter.default.removeObserver(unlockObserver) }

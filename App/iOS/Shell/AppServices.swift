@@ -22,11 +22,12 @@ enum InstallIdentity {
 /// When to refresh the hub bearer (`HubClient.rotate`), which moves the stored expiry forward and, in the
 /// last month before the hub's limit, flags that a re-pair is due. At most once every 7 days after a
 /// success. A call that got no usable reply (offline, timeout, 5xx, a malformed reply) may have been applied
-/// by the hub, which honours the replaced bearer for one day and then only for another try at this call. The
-/// mark is set before the request is sent and cleared by any definite answer, so a call cut off by the
-/// process ending counts too: it is retried at every launch, activation, background-session wake and
-/// flush, at most every 10 minutes, until one succeeds. After a refusal or another definite answer, at most
-/// once an hour. A new pairing counts as a success; removing it clears the record.
+/// by the hub, which then takes the replaced bearer for one day only, except to repeat the rotation
+/// (`HubClient` repeats it by itself when the hub refuses that bearer). The mark is set before the request is
+/// sent and cleared by any definite answer, so a call cut off by the process ending counts too: it is
+/// retried at every launch, activation, background-session wake and flush, at most every 10 minutes, until
+/// one succeeds. After a refusal or another definite answer, at most once an hour. A new pairing counts
+/// as a success; removing it clears the record.
 struct BearerRotation {
     static let successKey = "shell.rotate.lastSuccess"
     static let attemptKey = "shell.rotate.lastAttempt"

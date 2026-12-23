@@ -9,6 +9,9 @@ public enum HubConnectionState: Sendable, Hashable {
     case unpaired
     case paired(HubCredential)
     case rePairRequired(HubCredential)
+    /// The last request met a certificate other than the pinned one, so nothing was sent. The pairing is kept: the
+    /// next request that reaches the paired hub's own certificate ends this.
+    case certificateChanged(HubCredential)
 }
 
 /// The Keychain record of a pairing. Deliberately not Codable and redacted in every description:
@@ -21,10 +24,12 @@ struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, Custom
     var atMaxLifetime: Bool
     /// Set when the hub answered 401 on a bearer route: the bearer is revoked or expired and G must pair again.
     var rePairRequired: Bool
+    /// Set when the last request met another certificate, cleared by the next one that met the pinned one.
+    var certificateChanged: Bool
     let bearer: String
 
     init(hubURL: URL, tlsPin: String, deviceID: UUID, bearer: String, expiresAt: Date,
-         atMaxLifetime: Bool = false, rePairRequired: Bool = false) {
+         atMaxLifetime: Bool = false, rePairRequired: Bool = false, certificateChanged: Bool = false) {
         self.hubURL = hubURL
         self.tlsPin = tlsPin
         self.deviceID = deviceID
@@ -32,6 +37,7 @@ struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, Custom
         self.expiresAt = expiresAt
         self.atMaxLifetime = atMaxLifetime
         self.rePairRequired = rePairRequired
+        self.certificateChanged = certificateChanged
     }
 
     var publicCredential: HubCredential {
@@ -57,13 +63,15 @@ struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, Custom
         let expiresAtMilliseconds: Int64
         let atMaxLifetime: Bool
         let rePairRequired: Bool
+        /// Missing in a record an earlier build wrote.
+        let certificateChanged: Bool?
     }
 
     func keychainData() throws -> Data {
         let millis = Int64((expiresAt.timeIntervalSince1970 * 1000).rounded())
         return try JSONEncoder().encode(Payload(
             hubURL: hubURL, tlsPin: tlsPin, deviceID: deviceID, bearer: bearer, expiresAtMilliseconds: millis,
-            atMaxLifetime: atMaxLifetime, rePairRequired: rePairRequired))
+            atMaxLifetime: atMaxLifetime, rePairRequired: rePairRequired, certificateChanged: certificateChanged))
     }
 
     init(keychainData: Data) throws {
@@ -73,7 +81,8 @@ struct HubDeviceCredential: Sendable, Equatable, CustomStringConvertible, Custom
         }
         self.init(hubURL: payload.hubURL, tlsPin: payload.tlsPin, deviceID: payload.deviceID, bearer: payload.bearer,
                   expiresAt: Date(timeIntervalSince1970: Double(payload.expiresAtMilliseconds) / 1000),
-                  atMaxLifetime: payload.atMaxLifetime, rePairRequired: payload.rePairRequired)
+                  atMaxLifetime: payload.atMaxLifetime, rePairRequired: payload.rePairRequired,
+                  certificateChanged: payload.certificateChanged ?? false)
     }
 }
 
@@ -243,8 +252,8 @@ struct HubCredentialStore: Sendable {
 }
 
 extension HubDeviceCredential {
-    /// The same pairing: hub address (host and port), pin, device and bearer. Expiry and the re-pair
-    /// flag may differ.
+    /// The same pairing: hub address (host and port), pin, device and bearer. Expiry, the re-pair flag and the
+    /// certificate flag may differ.
     func isSamePairing(as other: HubDeviceCredential) -> Bool {
         hubURL == other.hubURL && tlsPin == other.tlsPin && deviceID == other.deviceID && bearer == other.bearer
     }

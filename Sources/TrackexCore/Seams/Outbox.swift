@@ -20,9 +20,15 @@ public struct OutboxStatus: Sendable, Hashable {
     public var deletedAreaPoints: Int
     /// Quarantined import undos. They carry no points.
     public var quarantinedUndos: Int
+    /// The part of `quarantinedPoints` this phone holds because the hub could not prove that it may take them
+    /// (`unprovedInputCode`): never sent, so not refused.
+    public var unprovedPoints: Int
 
     /// The reason of points held back because a later area delete covers them. The hub did not refuse them.
     public static let deletedAreaCode = "deleted_area"
+    /// The reason of points recorded before the boundary a hub with managed history can prove. This phone holds them
+    /// without sending them.
+    public static let unprovedInputCode = "input_recovery_unproved"
 
     /// The latest acknowledgement of any kind: what the hub last confirmed, points or deletions.
     public var lastAcknowledgementAt: Date? {
@@ -33,7 +39,7 @@ public struct OutboxStatus: Sendable, Hashable {
         pendingPoints: Int = 0, queuedOperations: Int = 0, quarantinedOperations: Int = 0,
         quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil,
         lastDeletionAcknowledgedAt: Date? = nil, quarantineReasons: [String] = [],
-        deletedAreaPoints: Int = 0, quarantinedUndos: Int = 0
+        deletedAreaPoints: Int = 0, quarantinedUndos: Int = 0, unprovedPoints: Int = 0
     ) {
         self.pendingPoints = pendingPoints
         self.queuedOperations = queuedOperations
@@ -45,6 +51,7 @@ public struct OutboxStatus: Sendable, Hashable {
         self.quarantineReasons = quarantineReasons
         self.deletedAreaPoints = deletedAreaPoints
         self.quarantinedUndos = quarantinedUndos
+        self.unprovedPoints = unprovedPoints
     }
 }
 

@@ -14,6 +14,8 @@ struct HubRequest: Sendable {
     /// The longest body accepted, or nil for any (`HubTransport.send`).
     var maxBodyBytes: Int?
 
+    static let rotation = HubRequest(method: "POST", path: "/v1/device/rotate", recoveryAware: true)
+
     /// Query values are percent-encoded down to the unreserved characters, so an opaque cursor survives intact.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 

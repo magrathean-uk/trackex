@@ -82,4 +82,72 @@ import TrackexStore
         #expect(await rig.hub.stored.isEmpty)
         #expect(try await rig.store.importRuns().first?.hubUndo == .done)
     }
+
+    /// The copy is older than everything the phone uploaded: the deletion goes again, then the points still stored.
+    @Test func aRestoredHubGetsTheDeletionAndThenThePointsThePhoneStillStores() async throws {
+        let rig = try OutboxRig()
+        let kept = outboxTrack(from: 0, count: 6)
+        let doomed = outboxTrack(from: 86_400, count: 2, startMetres: 3000)
+        await rig.hub.setStoreMark(HubStoreMark(instance: instance, deletions: 3))
+        try await rig.commit(kept + doomed)
+        await rig.outbox.flush()
+        _ = try await rig.coordinator().delete(.day(outboxDay2))
+        await rig.outbox.flush()
+        #expect(await rig.hub.stored.count == 6)
+
+        await rig.hub.setStored(doomed)
+        await rig.hub.setStoreMark(HubStoreMark(instance: instance, deletions: 0))
+        rig.clock.advance(60)
+        // Any delete reply shows the lower mark.
+        let other = LocalDay("2026-03-03")!
+        _ = try await rig.coordinator().delete(.day(other))
+        await rig.outbox.flush()
+        #expect(await rig.hub.calls.suffix(3) == [.deleteDay(other), .deleteDay(outboxDay2), .ingest(6)])
+        #expect(await rig.hub.stored.values.map(\.timestamp).sorted() == kept.map(\.timestamp))
+        #expect(try await rig.store.pendingPoints().isEmpty)
+    }
+
+    /// Without a deletion since the backup the mark looks the same, so the owner asks.
+    @Test func historySentAgainLeavesOutWhatAZoneCoversNowAndBreaksTheLineThere() async throws {
+        let rig = try OutboxRig()
+        let points = outboxTrack(from: 0, count: 6)
+        try await rig.commit(points)
+        await rig.outbox.flush()
+        await rig.hub.setStored([])
+        try await rig.store.zoneStore.save(Zone(id: UUID(), name: "Synthetic", circle: ZoneCircle(
+            centre: points[2].coordinate, radiusMetres: 10)))
+
+        #expect(try await rig.outbox.sendHistoryAgain() == 5)
+        try await eventually("every other point again") { try await rig.store.pendingPoints().isEmpty }
+        let sent = await rig.hub.stored.values.sorted { $0.timestamp < $1.timestamp }
+        #expect(sent.map(\.timestamp) == [0, 1, 3, 4, 5].map { points[$0].timestamp })
+        #expect(sent.map(\.breakBefore) == [false, false, true, false, false])
+    }
+
+    /// The hub broke the line at the deleted area on points the copy lacks, and it keeps no circle to do it again.
+    @Test func historySentAgainNeverDrawsALineThroughADeletedArea() async throws {
+        let rig = try OutboxRig()
+        let points = outboxTrack(from: 0, count: 6)
+        try await rig.commit(points)
+        await rig.outbox.flush()
+        _ = try await rig.coordinator().delete(.area(ZoneCircle(centre: points[2].coordinate, radiusMetres: 10)))
+        await rig.outbox.flush()
+        await rig.hub.setStored([])
+
+        #expect(try await rig.outbox.sendHistoryAgain() == 5)
+        try await eventually("the points that were not deleted") { try await rig.store.pendingPoints().isEmpty }
+        let sent = await rig.hub.stored.values.sorted { $0.timestamp < $1.timestamp }
+        #expect(sent.map(\.timestamp) == [0, 1, 3, 4, 5].map { points[$0].timestamp })
+        #expect(sent.map(\.breakBefore) == [false, false, true, false, false])
+        #expect(sent[1].keep && sent[2].keep, "the ends of the cut stay in the drawn line")
+    }
+
+    @Test func aHubWithManagedHistoryIsNotSentTheHistoryAgain() async throws {
+        let rig = try OutboxRig()
+        try await rig.commit(outboxTrack(from: 0, count: 2))
+        await rig.outbox.flush()
+        await rig.hub.setRecovery(.managed(HubRecoveryPosition(identity: "test-hub", generation: 1, revision: 5)))
+        #expect(try await rig.outbox.sendHistoryAgain() == 0)
+        #expect(try await rig.store.pendingPoints().isEmpty)
+    }
 }
