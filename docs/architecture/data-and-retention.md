@@ -44,7 +44,7 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
 | The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
-| Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |
+| Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted. Until an upgrade has succeeded, the newest one at each schema version stays as well |
 | Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them |
 | With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
 

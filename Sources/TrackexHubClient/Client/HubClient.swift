@@ -117,7 +117,7 @@ public actor HubClient: HubAPI {
         return .unpaired
     }
 
-    /// Removes the pairing from this device only, without contacting the hub (for "Pair again"). The hub keeps the
+    /// Removes the pairing from this device only, without contacting the hub (the last step of "Unpair"). The hub keeps the
     /// device until it is revoked there or its bearer expires. Succeeds when there is no pairing. `source` names the
     /// caller for the diagnostics line (for example `settings` or `re_pair_required`).
     public func forgetPairing(source: String = "unspecified") throws {

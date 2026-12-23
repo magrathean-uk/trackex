@@ -33,10 +33,10 @@ One state word, a glyph, two caption lines and one button.
 | **Tracking** | The Watch is recording | **Stop** |
 | **In a zone** | Inside a zone: resting | **Stop** |
 | **Stopped** | You pressed Stop | **Turn On Tracking** |
-| **Paused** | The Watch restarted and is not tracking (the complication says **Re-arm**) | **Re-arm** |
+| **Paused** | The Watch restarted, or the app ended in the background, and it is not tracking (the complication says **Re-arm**) | **Re-arm** |
 | **Location off**, **Location not set**, **Location limited** or **Precise off** | The Watch cannot record until you fix the location setting | **Stop** |
 
-The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). After a restart it says **Watch restarted. Not tracking.**
+The first caption line tells you what the Watch knows about the phone: **Phone with you**, **Checking for phone**, **Phone left behind** (the Watch is recording because of it), **Phone is elsewhere** (the Watch took over and the phone has since come back in touch from somewhere else) or **Not heard from phone**, with the time it last did (the Watch is not recording, and the phone may be in the next room). After a restart it says **Watch restarted. Not tracking.** If only the app ended in the background, for example after an update, one notification says **Tracking paused**, and opening Trackex on the Watch is enough: tracking carries on.
 
 The second line is the handover: **312 waiting · last 10:42**, **312 waiting · none handed over**, **All handed over · 10:42** or **Recent points not saved yet**. It stays out of the way until there is something to say, so a Watch that has recorded nothing shows no handover line. If notifications are off, it says **Allow notifications in Settings** instead, unless points are waiting.
 
@@ -66,7 +66,7 @@ Add the Trackex complication to your watch face to see the state at a glance and
 | **State** | What the Watch last reported, marked **last known** if a tracking Watch has been silent for long |
 | **Last report** | When it reported |
 | **Last heard from watch** | When the phone last heard from it |
-| **Sent, not yet saved** | How many batches the Watch has sent that the phone has not saved. Recent points may still be on the Watch |
+| **Sent, not yet saved** | How many groups of points the Watch has sent that the phone has not saved. Recent points may still be on the Watch |
 
 The page ends with a note saying what the Watch does and why its icon shows on the watch face while armed. Before the Watch has ever reported, the page says **Not heard from the watch yet** and to open Trackex on the Watch once. A line in amber says **Not heard from the watch for N hours. It may not be tracking.** if a Watch that was recording has been silent for a long time. **Settings** also shows the Watch's state in the **Tracking** group.
 

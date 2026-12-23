@@ -105,10 +105,12 @@ Background recording uses battery: continued use of GPS running in the backgroun
 
 | Symptom | Fix |
 | --- | --- |
-| The Watch screen says **Paused** | The Watch restarted. Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
+| The Watch screen says **Paused**, with **Watch restarted. Not tracking.** | Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
+| A Watch notification says **Tracking paused** | The app ended in the background, for example after an update. Open Trackex on the Watch; it carries on by itself |
 | **Tracking off** | Choose **Turn On Tracking** |
 | **Allow location in Settings**, **Choose Always for background tracking**, **Turn on Precise Location** | Fix the location setting on the Watch |
-| **Notifications off** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
+| **Allow location to record** | The location question was not answered. Choose **Stop**, then **Turn On Tracking** to see it again |
+| **Allow notifications in Settings** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
 | iPhone: **Not heard from the watch for N hours. It may not be tracking.** | Open Trackex on the Watch. A Watch that is armed and still is quiet on purpose |
 | iPhone: **Sent, not yet saved** is above zero | The Watch sent points the phone has not saved. Open the iPhone app |
 | The Trackex icon at the top of the watch face | The system shows it while the armed Watch holds its location session. **Stop** ends it |

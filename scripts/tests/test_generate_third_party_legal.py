@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("legal", HERE.parent / "generate-third-party-legal.py")
 legal = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = legal  # dataclasses look the module up while the file is loaded
 SPEC.loader.exec_module(legal)
 
 MIT = "MIT License\n\nCopyright (c) 2020 Someone\n\nPermission is hereby granted, free of charge, to any person\n"

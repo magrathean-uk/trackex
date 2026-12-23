@@ -54,7 +54,7 @@ All of them go in `.env`.
 | `TRACKEX_ADVERTISE_HOST` | the publish address | the name or address phones connect to and the certificate names |
 | `TRACKEX_PORT` | `8443` | the port, the same inside and outside the container |
 
-`TRACKEX_ADVERTISE_HOST` and `TRACKEX_PORT` are written into the hub's config on the first start only. The config, database, certificate and key live in the `trackex-hub_trackex-hub` volume.
+`TRACKEX_ADVERTISE_HOST` and `TRACKEX_PORT` are written into the hub's config on the first start only. After that the container refuses to start with another `TRACKEX_PORT`, and another `TRACKEX_ADVERTISE_HOST` only gives a warning: change `bind` or `advertise_host` in the config instead. The config, database, certificate and key live in the `trackex-hub_trackex-hub` volume.
 
 ## Everyday commands
 

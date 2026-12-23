@@ -242,7 +242,7 @@ trackex-hub backup --out ~/Backups/trackex
 /home/you/Backups/trackex/trackex-20260101T030000Z.sqlite
 ```
 
-The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`.
+The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`. A backup that is killed can leave a hidden partial file in the folder; the next backup into it removes the file.
 
 ## remove-data
 

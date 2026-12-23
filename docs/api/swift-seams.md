@@ -138,7 +138,7 @@ public protocol DeletionCoordinator: Sendable {
 }
 ```
 
-`delete` removes the matching points, markers and their rows from batches not yet sent and records a permanent tombstone (`.day` key or `.area` circle, `deleted_at`) in one transaction, returning the local count; it lets a batch in flight finish and enqueues the hub delete behind it. `DeletionState` is `.pending(localDeleted:)` until the hub replied `{"deleted": n}`, then `.confirmed(localDeleted:hubDeleted:)`, or `.quarantined` on a refusal. The UI reports completion only on `.confirmed`, then calls `HistoryReading.invalidate(after:)`.
+`delete` removes the matching points, markers and their rows from batches not yet sent and records a permanent tombstone (`.day` key or `.area` circle, `deleted_at`) in one transaction, returning the local count; it lets a batch in flight finish and enqueues the hub delete behind it. `DeletionState` is `.pending(localDeleted:)` until the hub replied `{"deleted": n}`, then `.confirmed(localDeleted:hubDeleted:)`, or `.quarantined` on a refusal. Deleting the same day again while the first deletion still waits moves its cutoff; once the hub has answered, it asks the hub again. The UI reports completion only on `.confirmed`, then calls `HistoryReading.invalidate(after:)`.
 
 ## `HubAPI`
 

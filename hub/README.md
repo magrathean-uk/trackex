@@ -58,7 +58,7 @@ It needs macOS, a running docker daemon (colima) and a committed tree (`--allow-
 
 ### PyPI
 
-`hub/pyproject.toml` makes the hub a PyPI package (maturin, `bindings = "bin"`, the way ruff and uv ship): each wheel carries only the `trackex-hub` binary, `LICENSE`, `NOTICE` and the third-party notices, so `pipx install trackex-hub` needs no Rust. The version comes from `Cargo.toml`. maturin and zig come from PyPI through `uvx` at the versions pinned in `pyproject.toml` and `build-wheels.sh`; never run maturin in `hub/` itself, the script stages the package first.
+`hub/pyproject.toml` makes the hub a PyPI package (maturin, `bindings = "bin"`, the way ruff and uv ship): each wheel carries only the `trackex-hub` binary, `LICENSE`, `NOTICE` and the third-party notices, so `pipx install trackex-hub` needs no Rust. The version comes from `Cargo.toml`. maturin comes from PyPI through `uvx` at the version pinned in `pyproject.toml` and `build-wheels.sh`; zig comes with its `zig` extra and is not pinned itself; never run maturin in `hub/` itself, the script stages the package first.
 
 A push to `main` that increases the stable `hub/Cargo.toml` version triggers [Publish Trackex Hub](../.github/workflows/publish-hub.yml). Update the corresponding crate entry in `Cargo.lock` together with the manifest. The app has its own version ([Versioning](../docs/releases/versioning.md)). Regenerate third-party notices when dependencies change.
 

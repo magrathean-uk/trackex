@@ -148,7 +148,7 @@ public enum SendAgainState: Equatable, Sendable {
         case .refusedAgain(points: 0): return "The hub did not accept an import undo. It stays on this iPhone."
         case let .refusedAgain(points):
             return "The hub refused \(UploadBreakdown.points(points)) again. They stay on this iPhone."
-        case .nothingMoved: return "Nothing was sent again. Held deletions are never sent again."
+        case .nothingMoved: return "Nothing was sent again. Held day and area deletions are never sent again."
         case .failed: return "Could not send again. Try again in a moment."
         }
     }

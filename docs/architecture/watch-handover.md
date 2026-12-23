@@ -7,11 +7,11 @@ The iPhone records whenever it is with you. The Apple Watch records only when th
 | Label on the Watch | Meaning |
 | --- | --- |
 | Tracking off | Tracking has never been turned on on this Watch. The button is **Turn On Tracking**. |
-| Armed | Waiting. The Watch listens for the iPhone and for movement, and records nothing. |
+| Armed | Waiting. The Watch listens for the iPhone and for movement. It records no route, and keeps only the recent position it needs to decide when to take over. |
 | Tracking | The Watch has taken over and is recording. |
 | In a zone | Tracking, but inside one of your zones, so the GPS sleeps and nothing is recorded. |
 | Stopped | You tapped **Stop**. Nothing happens until you turn tracking on again. |
-| Paused | The Watch restarted while armed and is not tracking. The complication says "Re-arm". Open Trackex on the Watch and tap **Re-arm**. |
+| Paused | The Watch restarted while armed and is not tracking. The complication says "Re-arm". Open Trackex on the Watch and tap **Re-arm**. The same state shows when the app ended in the background without a restart, because only the open app can start the location session again; then opening it is enough. |
 
 While the Watch is armed or tracking, the button is **Stop**.
 

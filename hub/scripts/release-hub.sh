@@ -7,7 +7,7 @@
 #   hub/scripts/release-hub.sh [--out <dir>] [--identity "Developer ID Application: Name (TEAMID)"]
 #                              [--notary-profile <keychain profile>] [--allow-dirty]
 #
-# Heavy (cargo, swiftc, three containers): run it through hostload. Needs macOS, a running docker
+# Heavy (cargo, swiftc, three containers). Needs macOS, a running docker
 # daemon (colima) and $CLEAN_DEV_BUILDS. Output: $CLEAN_DEV_BUILDS/trackex/hub-release/<version>
 # unless --out is given; the directory is emptied first. A release names the commit it was built
 # from (NOTICE), so a tree with uncommitted changes is refused unless --allow-dirty (test builds).

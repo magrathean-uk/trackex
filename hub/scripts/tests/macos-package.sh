@@ -9,7 +9,7 @@
 #   before any build with a clear message; a rejected notarisation fails; the happy path notarises
 #   and staples app and DMG, runs Gatekeeper and writes the checksum.
 # The live part touches launchd only under com.magrathean.trackex.hub.package-test and never a
-# real install; TRACKEX_MACOS_LIVE=0 skips it. Run inside a host slot (it builds).
+# real install; TRACKEX_MACOS_LIVE=0 skips it. Heavy: it builds.
 set -euo pipefail
 
 hub_dir="$(cd "$(dirname "$0")/../.." && pwd)"

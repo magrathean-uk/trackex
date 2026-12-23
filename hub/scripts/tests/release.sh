@@ -7,7 +7,7 @@
 #                            exit 3), the full release, a failing Mac release, a dirty tree, the
 #                            output directory guard, the Docker kit's contents and SHA256SUMS
 #        release.sh --live   also runs the real release-hub.sh --allow-dirty into a scratch
-#                            directory (heavy: run it in a host slot with docker running) and
+#                            directory (heavy; needs docker running) and
 #                            checks its SHA256SUMS, packages and kit; exit 3 (no Developer ID) is
 #                            accepted there
 set -euo pipefail

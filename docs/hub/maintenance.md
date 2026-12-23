@@ -11,7 +11,7 @@ If you use `[recovery]`, take a witnessed snapshot before upgrading and follow [
 | Hub | Upgrade |
 | --- | --- |
 | pipx | `pipx upgrade trackex-hub`, then `trackex-hub setup` (it restarts the hub on the new version) |
-| Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it, then choose **Stop Hub** and **Start Hub** so the new hub runs. |
+| Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it. It restarts a running hub on the new version. |
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
 | Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
@@ -36,7 +36,7 @@ What each start does:
 
 A hub that holds history is a managed hub that cannot prove it. An ordinary hub has no such state.
 
-If an ordinary upgrade stops partway (a power cut, or the service stopped during start), the database is at a schema between the old and the new one, because each migration commits on its own. Nothing is half-applied inside a step. Start the hub or run `trackex-hub migrate` again and it carries on. A migration that fails reports the error and leaves the database at the step before it. Each attempt that still has a migration to run takes another snapshot when `backup_before_upgrade = true`, and the hub keeps only the newest three, so after repeated attempts the first snapshot is gone and the newer ones are of a partly upgraded database. Copy the first snapshot out of `pre-upgrade/` before you retry, and keep your manual copy.
+If an ordinary upgrade stops partway (a power cut, or the service stopped during start), the database is at a schema between the old and the new one, because each migration commits on its own. Nothing is half-applied inside a step. Start the hub or run `trackex-hub migrate` again and it carries on. A migration that fails reports the error and leaves the database at the step before it. Each attempt that still has a migration to run takes another snapshot when `backup_before_upgrade = true`, and until the upgrade succeeds the hub keeps the newest snapshot at each schema version, so the one from before the upgrade stays. Once it has succeeded, only the newest three are kept. Keep your manual copy as well.
 
 A hub refuses to open a database at a newer schema than it supports, and changes nothing in the file:
 
@@ -141,7 +141,7 @@ trackex-hub recovery activate <stage-directory>/<new-name>/staged.sqlite
 trackex-hub recovery status
 ```
 
-Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
+Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission. When the restored hub works, delete the stage directory with any hidden `.replay-*` directory in it: each holds a full copy of the history. A working journal that is there but cannot be read, or holds no record, also stops staging and activation; make it readable for the user that runs the hub instead of removing it.
 
 #### Managed schema upgrades
 

@@ -257,8 +257,8 @@ final class AppModel {
         return router.isPaired
     }
 
-    /// "Send again": the held back point batches go back to the outbox once and are flushed; one the
-    /// hub refuses again is held back again. Held back deletions stay held.
+    /// "Send again": the held back point batches and import undos go back to the outbox once and are flushed; one
+    /// the hub refuses again is held back again. Held back day and area deletions stay held.
     /// One tap gives one visible result: in progress, then what happened (`SendAgainState`). A second tap while
     /// one runs is ignored. Requeueing is not the hub's acceptance; only the queue afterwards says that.
     func sendHeldBackAgain() async {
