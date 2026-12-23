@@ -9,6 +9,9 @@ struct StatusUploadDetail: View {
     let model: AppModel
     let history: HistoryFreshness?
     var watchBatchesWaiting: Int?
+    @State private var refusedDays: [LocalDay] = []
+    /// Whether the paired hub manages its history; nil until it was read.
+    @State private var managesHistory: Bool?
 
     var body: some View {
         let status = model.outboxStatus
@@ -36,9 +39,18 @@ struct StatusUploadDetail: View {
             if SyncText.hasHeldBack(status) {
                 heldBack(status)
             }
+            RefusedDaysSection(days: refusedDays, deletions: model.environment.deletions)
+            // A hub with managed history proves its own restores and takes nothing twice.
+            if model.router.isPaired, managesHistory == false { SendHistoryAgainSection(outbox: model.services.outbox) }
         }
         .navigationTitle("Upload details")
         .navigationBarTitleDisplayMode(.inline)
+        .task { managesHistory = await model.services.hub.managedHistoryKnown() }
+        // A deletion made here, or the hub's answer to one, changes the queue.
+        .task(id: status) {
+            guard let tickets = try? await model.environment.deletions.refusedDays() else { return }
+            refusedDays = tickets.compactMap { if case let .day(day) = $0.target { day } else { nil } }
+        }
         // A result is for the visit that asked for it.
         .onDisappear { if !model.sendAgain.isSending { model.sendAgain = .idle } }
         .accessibilityIdentifier("settings.uploadDetail")

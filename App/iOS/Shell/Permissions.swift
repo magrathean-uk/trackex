@@ -24,9 +24,6 @@ struct LocationSetting: Sendable, Equatable {
     var authorisation: CLAuthorizationStatus
     var accuracy: CLAccuracyAuthorization
 
-    /// Tracking runs only with Location set to Always and Precise Location on.
-    var allowsTracking: Bool { authorisation == .authorizedAlways && accuracy == .fullAccuracy }
-
     /// Both steps of the Location question are behind it: Always (either accuracy) or refused. While Using is
     /// only the first step, so a relaunch after it shows page 2 again rather than taking it as done.
     var isAnsweredDefinitely: Bool {

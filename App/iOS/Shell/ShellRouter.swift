@@ -26,6 +26,8 @@ final class ShellRouter {
     private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
     @ObservationIgnored private let log: (any DiagnosticsLog)?
+    /// Told every finished read of the pairing, a changed one or not.
+    @ObservationIgnored var onConnection: (@MainActor (HubConnectionState) -> Void)?
 
     /// `connection` reads the pairing with its re-pair and certificate flags (`HubClient.connectionState`), which
     /// every bearer request keeps up to date; without it the router knows only paired or unpaired from `hub`.
@@ -87,6 +89,7 @@ final class ShellRouter {
         let previous = connection
         let next = await readConnection()
         connection = next
+        defer { onConnection?(next) }
         guard Self.stateName(previous) != Self.stateName(next) else { return }
         log?.record(DiagnosticsEvent(kind: .session, fields: [
             "event": .string("pairing_state"), "state": .string(Self.stateName(next)),

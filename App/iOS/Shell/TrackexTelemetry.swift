@@ -3,6 +3,21 @@ import MagratheanTelemetry
 import TrackexCore
 import WatchConnectivity
 
+/// The setup statistic one activation owes. The scene can become active before the store is open and before the
+/// pairing was read; the statistic waits for both, or it would say that no hub is paired.
+struct DueSetup {
+    private var due = false
+
+    mutating func sceneBecameActive() { due = true }
+
+    /// True once for each activation, as soon as the pairing is known.
+    mutating func take(pairingKnown: Bool) -> Bool {
+        guard due, pairingKnown else { return false }
+        due = false
+        return true
+    }
+}
+
 /// Trackex's crash reports and usage statistics (magrathean-telemetry). Always on and anonymous; only Magrathean's
 /// remote server switch can stop them (G, 17 December 2026).
 enum TrackexTelemetry {
@@ -12,18 +27,54 @@ enum TrackexTelemetry {
     /// The Umami website for `trackex` on data.magrathean.uk.
     static let websiteID = "fa4f0203-2961-4702-befb-edd5e00f0f7e"
 
+    private static let app = "trackex"
+
+    /// The usage counts, not handed to `Telemetry`: its start records the day as opened, and iOS starts Trackex in
+    /// the background on days nobody opens it.
+    private static let usage = UsageReporter(
+        configuration: .init(app: app, appName: "Trackex", websiteID: websiteID))
+    @MainActor private static var sending: Task<Void, Never>?
+
+    /// The folder in Application Support where the counts wait to be sent; Reset Trackex removes it.
+    static let usageFolder = UsageReporter.defaultDirectory().lastPathComponent
+
+    /// Starts crash reporting, on every launch. The usage counts wait for the scene (`sceneBecameActive`).
     @MainActor
     static func start() {
         removeRetiredCrashStore()
+        let answered = RemoteSwitch(app: app).cachedState() != nil
         Telemetry.start(.init(
-            app: "trackex", crashDSN: crashDSN,
-            usage: .init(app: "trackex", appName: "Trackex", websiteID: websiteID)))
+            app: app, crashDSN: crashDSN, remoteSwitchURL: launchSwitchURL(cached: answered)))
     }
 
-    /// Call when the app comes to the foreground: counts the day's `active` and sends a due batch.
+    /// Where a launch reads the remote switch. `Telemetry` reads it at every start, and a start in the background
+    /// often means that the owner has just left a place, so while the last answer still counts (24 hours) it is given
+    /// an address nothing is sent to: a missing file, whose failed read falls back to that answer.
+    static func launchSwitchURL(cached: Bool) -> URL {
+        cached ? Bundle.main.bundleURL.appendingPathComponent("remote-switch-cached-answer") : RemoteSwitch.defaultURL
+    }
+
+    /// Call when the app comes to the foreground: counts the day's `active`, reads the remote switch and sends a due
+    /// batch.
     @MainActor
     static func sceneBecameActive() {
-        Telemetry.shared?.sceneBecameActive()
+        usage.recordFirstLaunch()
+        usage.recordActive()
+        guard sending == nil else { return }
+        sending = Task { @MainActor in
+            defer { sending = nil }
+            let state = await RemoteSwitch(app: app).refresh()
+            // Crash reporting follows the answer just kept.
+            await Telemetry.shared?.refresh()
+            await usage.sendDue(allowed: state.usage)
+        }
+    }
+
+    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase.
+    @MainActor
+    static func stopSending() async {
+        sending?.cancel()
+        await sending?.value
     }
 
     // MARK: Usage events (catalogue: stats-collector/catalogue.yaml)
@@ -45,7 +96,7 @@ enum TrackexTelemetry {
             if let saved = await history.savedDays(from: start, to: end) {
                 data["days"] = .string(daysBucket(saved.value.filter { $0.pointCount > 0 }.count))
             }
-            Telemetry.daily("setup", data)
+            usage.daily("setup", data)
         }
     }
 

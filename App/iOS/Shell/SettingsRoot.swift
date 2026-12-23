@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexTracking
 import TrackexUI
 import TrackexWatchSync
 
@@ -42,6 +43,7 @@ struct SettingsRoot: View {
     @State private var watchBatchesWaiting: Int?
     @State private var watchReads = 0
     @State private var zoneCount: Int?
+    @State private var backgroundRefresh = BackgroundRefresh.current
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
@@ -55,6 +57,10 @@ struct SettingsRoot: View {
                 Section {
                     TrackingCard(state: trackingState, fix: fix)
                         .id(Self.headerID)
+                    // A stop has its own cause and Fix; nothing records in sample data.
+                    if stopCause == nil, !model.services.demo.isOn, BackgroundRefreshNote.isShown(backgroundRefresh) {
+                        BackgroundRefreshNote(setting: backgroundRefresh)
+                    }
                 }
                 if model.services.demo.isOn {
                     // Sample data (item 12G): only the way out and About; nothing here records or uploads.
@@ -88,10 +94,16 @@ struct SettingsRoot: View {
             await readZoneCount()
             await readWatchBatches()
         }
+        // Again after pairing: until then there was no hub to ask.
+        .task(id: model.router.isPaired) { await readHistory() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             refresh()
+            Task { await readHistory() }
             Task { await model.refreshNotificationAnswer() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
+            backgroundRefresh = BackgroundRefresh.current
         }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             watchSummary = StatusWatchSummary.load()
@@ -110,6 +122,7 @@ struct SettingsRoot: View {
     private static let headerID = "settings.header"
 
     private func refresh() {
+        backgroundRefresh = BackgroundRefresh.current
         watchSummary = StatusWatchSummary.load()
         Task { await readWatchBatches() }
         model.refreshRuntimeStop()
@@ -123,6 +136,12 @@ struct SettingsRoot: View {
         let count = await StatusWatchSummary.batchesWaiting(sink: model.environment.pointSink)
         guard read == watchReads else { return }
         watchBatchesWaiting = count
+    }
+
+    /// Only while the map has not reported where its history came from (`HistoryCheck`).
+    private func readHistory() async {
+        guard model.router.isPaired, !model.services.demo.isOn else { return }
+        await model.historyCheck.read(DaysUITest.history(model.environment.history))
     }
 
     private func readZoneCount() async {
@@ -295,12 +314,13 @@ extension SettingsRoot {
         let status = model.outboxStatus
         let leading = StatusHeadline(
             status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss,
-            watchBatchesWaiting: watchBatchesWaiting)
+            watchBatchesWaiting: watchBatchesWaiting, historyFailure: model.historyCheck.failure)
         return SettingsSection("Sync and hub") {
             SettingsRow(
                 symbol: "link", title: "Hub",
                 value: SettingsText.pairing(model.router.pairing, loss: model.router.pairingLoss),
-                symbolTint: model.router.pairingLoss == nil ? nil : MagraColor.warning, page: .hub)
+                symbolTint: model.router.pairingLoss == nil && model.pairingEndsSoon == nil ? nil : MagraColor.warning,
+                page: .hub)
             .accessibilityIdentifier("settings.hub")
             if model.router.pairingLoss != nil {
                 Button("Pair") { showPairing = true }
@@ -316,6 +336,8 @@ extension SettingsRoot {
             .accessibilityIdentifier("settings.upload")
             if model.hubUnreachable {
                 SettingsRowNote(text: SyncText.hubUnreachable(pairing: model.router.pairing), identifier: "settings.hubUnreachable")
+            } else if model.hubAlerts.uploadsOverdue {
+                SettingsRowNote(text: SyncText.uploadsOverdue, identifier: "settings.uploadsOverdue")
             }
         }
     }

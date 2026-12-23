@@ -1,6 +1,6 @@
 # Data and retention
 
-This page lists every place Trackex keeps data, how long it stays there, and how to delete it. Nothing expires on its own: your history stays until you delete it. Magrathean UK Ltd, which publishes Trackex, receives none of it. The [privacy notice](../../PRIVACY.md) covers what the app reads.
+This page lists every place Trackex keeps data, how long it stays there, and how to delete it. Nothing expires on its own: your history stays until you delete it. Magrathean UK Ltd, which publishes Trackex, receives none of your history, zones or hub details. It does receive crash reports and anonymous usage counts, which wait on the iPhone in the two places listed below. The [privacy notice](../../PRIVACY.md) covers what the app reads and sends.
 
 ## What is stored where
 
@@ -15,6 +15,10 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 | The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked, removed by Reset Trackex or replaced through pairing |
 | Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app or reset Trackex |
 | Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
+| Errors from opening the database: time and error code | A file beside the database, at most 50 lines | Moved into the diagnostic log the next time the database opens |
+| A damaged database you set aside with **Start a New History** | Folders named `damaged-` and the time, beside the database | Until you reset Trackex or delete the app |
+| Usage counts not yet sent: that the app was opened that day, whether a Watch and a hub are paired, a range of how many days of history there are | `Application Support/MagratheanTelemetry` | Sent the day after, or dropped after seven days; removed by Reset Trackex |
+| A crash report not yet sent | The crash reporter's folder `io.sentry` in the app's caches | Until it is sent; removed by Reset Trackex, and when Magrathean stops the reports |
 
 Points inside a zone are dropped as they are recorded, so they are never stored.
 

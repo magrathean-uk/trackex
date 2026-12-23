@@ -59,7 +59,7 @@ struct StatusHeadline: Equatable {
     init(
         _ status: OutboxStatus?, history: HistoryFreshness?, stopped: MapStopCause? = nil, trackingStopped: Bool = false,
         trackingKnown: Bool = true, pairingLoss: PairingLoss? = nil, notificationsAllowed: Bool = true,
-        watchBatchesWaiting: Int? = nil
+        watchBatchesWaiting: Int? = nil, historyFailure: HistoryCacheCause? = nil
     ) {
         if stopped != nil || trackingStopped {
             (symbol, title, short, tone, cause) = ("location.slash.fill", "Tracking stopped", "Stopped", .error, .trackingStopped)
@@ -70,8 +70,7 @@ struct StatusHeadline: Equatable {
             (symbol, title, short, tone, cause) = (
                 "link.badge.plus", pairingLoss.headline, pairingLoss == .notPaired ? "Not paired" : "Pair again", .pending,
                 .pairingLost)
-        } else if let history, history.isSavedCopy {
-            let reason = history.cause ?? .unreachable
+        } else if let reason = Self.withoutHub(history, failure: historyFailure) {
             let phrase = reason.statusPhrase
             (symbol, title, short, tone, cause) = (
                 reason.symbolName, phrase.prefix(1).uppercased() + phrase.dropFirst(), Self.savedShort(reason), .pending,
@@ -86,6 +85,12 @@ struct StatusHeadline: Equatable {
         } else {
             self = Self.quiet(status, history: history, trackingKnown: trackingKnown)
         }
+    }
+
+    /// Why the hub's own answer is missing: the saved copy's cause, or why a read ended with nothing at all.
+    private static func withoutHub(_ history: HistoryFreshness?, failure: HistoryCacheCause?) -> HistoryCacheCause? {
+        guard let history else { return failure }
+        return history.isSavedCopy ? history.cause ?? .unreachable : nil
     }
 
     private init(_ symbol: String, _ title: String, _ short: String, _ tone: Tone, _ cause: Cause) {
@@ -165,46 +170,12 @@ enum SyncText {
         value.map { $0.formatted() } ?? "Unavailable"
     }
 
-    static func queue(_ status: OutboxStatus?) -> String {
-        SettingsText.queue(status)
-    }
-
     /// The headline while the watch holds points this phone has not saved, and the Upload details note.
     static let watchWaiting = "Points waiting from the watch"
 
     /// The recovery step under that headline. After a reset this phone lost its record of what it saved, and only
     /// a Watch app that reports its floor (schema 2) can restore it, on its next report.
     static let watchWaitingNote = "If this does not clear, update Trackex on your Apple Watch, then use Stop and Turn On Tracking there."
-
-    /// Shown under the headline when tracking cannot start because Location was never answered.
-    static let notSetUp = "Location is not set up"
-
-    /// The line under the headline: why tracking stopped, else what a lost pairing needs, else the last upload.
-    static func caption(_ status: OutboxStatus?, stopMessage: String?, pairingLoss: PairingLoss?) -> String {
-        stopMessage ?? pairingLoss?.cardText ?? lastUpload(status)
-    }
-
-    static func lastUpload(_ status: OutboxStatus?, now: Date = .now, calendar: Calendar = .current) -> String {
-        guard let status else { return "Last upload unknown" }
-        guard let date = status.lastUploadAt else { return "No upload yet" }
-        return "Last upload \(moment(date, now: now, calendar: calendar))"
-    }
-
-    /// The Last upload reading: the local time today, a short date earlier, "Never" when known never and
-    /// "Unavailable" when unknown.
-    static func lastUploadReading(_ status: OutboxStatus?, now: Date = .now, calendar: Calendar = .current) -> String {
-        guard let status else { return "Unavailable" }
-        guard let date = status.lastUploadAt else { return "Never" }
-        if calendar.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
-        return date.formatted(.dateTime.day().month(.abbreviated))
-    }
-
-    /// What VoiceOver reads for the Last upload reading: the full date and time.
-    static func lastUploadSpoken(_ status: OutboxStatus?) -> String {
-        guard let status else { return "Unknown" }
-        guard let date = status.lastUploadAt else { return "Never" }
-        return date.formatted(date: .complete, time: .shortened)
-    }
 
     static func history(_ history: HistoryFreshness?, now: Date = .now, calendar: Calendar = .current) -> String {
         guard let history else { return "Not loaded" }
@@ -216,14 +187,6 @@ enum SyncText {
         history?.detail { moment($0, now: now, calendar: calendar) }
     }
 
-    /// The Upload details disclosure's short summary.
-    static func uploadSummary(_ status: OutboxStatus?, history: HistoryFreshness?) -> String {
-        if hasHeldBack(status) { return "Not sent" }
-        guard let history else { return "History not loaded" }
-        let reading = history.reading { moment($0, now: .now, calendar: .current) }
-        return history.uncertainty == nil && history.lastConfirmedAt != nil ? "History \(reading.lowercased())" : reading
-    }
-
     /// Shown while `AppModel.hubUnreachable`. The VPN is mentioned only where the hub is not on a local network.
     static func hubUnreachable(pairing: PairingState?) -> String {
         var local: Bool?
@@ -232,6 +195,9 @@ enum SyncText {
         }
         return UploadBreakdown.unreachableNote(hubIsLocal: local)
     }
+
+    /// Why the Settings badge counts uploads, also after a relaunch, when the ten minutes start again.
+    static let uploadsOverdue = "Points have not reached your hub for more than a day. Check that it is on."
 
     static func uploadNote(_ status: OutboxStatus?) -> String? {
         guard let status else { return nil }
@@ -262,9 +228,15 @@ enum SyncText {
         (status?.quarantinedPoints ?? 0) > 0 || (status?.quarantinedOperations ?? 0) > 0
     }
 
-    /// Send again requeues held-back points and refused import undos; a held-back day or area deletion is never replayed.
+    /// Send again requeues held-back points and refused import undos; a held-back day or area deletion is never
+    /// replayed, and neither are points an area deleted since then covers.
     static func canSendAgain(_ status: OutboxStatus?) -> Bool {
-        (status?.quarantinedPoints ?? 0) > 0 || (status?.quarantinedUndos ?? 0) > 0
+        sendablePoints(status) > 0 || (status?.quarantinedUndos ?? 0) > 0
+    }
+
+    private static func sendablePoints(_ status: OutboxStatus?) -> Int {
+        guard let status else { return 0 }
+        return max(0, status.quarantinedPoints - status.deletedAreaPoints)
     }
 
     /// Why each upload or deletion was held back.
@@ -287,8 +259,8 @@ enum SyncText {
 
     /// What VoiceOver says for the Send again button.
     static func sendAgainLabel(_ status: OutboxStatus?) -> String {
-        guard let status, status.quarantinedPoints > 0 else { return "Send the unsent uploads again" }
-        return "Send \(points(status.quarantinedPoints)) again"
+        let count = sendablePoints(status)
+        return count > 0 ? "Send \(points(count)) again" : "Send the unsent uploads again"
     }
 
     static func mapNote(history: HistoryFreshness?, pairingLoss: PairingLoss? = nil) -> String? {
@@ -358,11 +330,5 @@ enum SettingsText {
     static func lastUpload(_ status: OutboxStatus?) -> String {
         guard let status else { return "Unavailable" }
         return status.lastUploadAt.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Never"
-    }
-
-    static func queue(_ status: OutboxStatus?) -> String {
-        guard let status else { return "Unavailable" }
-        let items = status.queuedOperations == 1 ? "1 item" : "\(status.queuedOperations) items"
-        return "\(items), \(status.pendingPoints) points"
     }
 }

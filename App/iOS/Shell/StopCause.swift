@@ -37,9 +37,6 @@ enum MapStopCause: Equatable, Sendable {
         }
     }
 
-    /// True when Fix re-arms tracking; false when it opens the system settings.
-    var fixRearms: Bool { self == .paused }
-
     /// The cause for a Location setting, or nil when nothing blocks tracking. While Using wins over
     /// imprecise: both are fixed on the same Settings page.
     init?(_ setting: LocationSetting) {

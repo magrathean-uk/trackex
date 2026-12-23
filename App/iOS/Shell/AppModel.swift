@@ -27,6 +27,8 @@ final class AppModel {
     private(set) var outboxStatus: OutboxStatus?
     /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
     private(set) var hubUnreachable = false
+    let hubAlerts = HubAlerts(defaults: .standard, centre: UserNotificationsWatchdogCentre())
+    let historyCheck = HistoryCheck()
     private(set) var notificationAnswer: PermissionAnswer?
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
@@ -94,6 +96,7 @@ final class AppModel {
                 log.flush()
                 kill(getpid(), SIGKILL)
             })
+        router.onConnection = { [weak self] in self?.pairingRead($0) }
         // Leaving sample data ("Connect your own hub") reopens onboarding at Hub setup; nothing else starts.
         services.demo.returnToHubSetup = { [weak self] in self?.router.reopenOnboarding(at: .hubSetup) }
         services.watchdog.onStoppedEpisodeChange = { [weak self] _ in self?.refreshRuntimeStop() }
@@ -188,7 +191,10 @@ final class AppModel {
             engine.recover(.foreground)
         }
         checkLocationAccess(trigger: "foreground")
-        Task { await resumeUploads() }
+        Task {
+            await refreshHubReach()
+            await resumeUploads()
+        }
         Task {
             await refreshNotificationAnswer()
             await router.refresh()
@@ -202,6 +208,7 @@ final class AppModel {
     /// again when it would be. A success ticks the status stream, which clears it.
     func refreshHubReach() async {
         let since = await services.outbox.hubUnreachableSince()
+        noteUploads(unreachableSince: since)
         let pending = outboxStatus?.pendingPoints ?? 0
         hubUnreachable = HubReachNotice.shows(unreachableSince: since, pendingPoints: pending, now: Date())
         reachCheck?.cancel()

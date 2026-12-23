@@ -208,6 +208,7 @@ extension ResetTrackex {
 
     private static func stopBackgroundWork(model: AppModel?, hub: HubClient) async {
         await hub.stopRequests()
+        await TrackexTelemetry.stopSending()
         if let services = model?.services {
             await services.outbox.stop()
             await model?.rotation?.value
@@ -246,11 +247,17 @@ extension ResetTrackex {
     @discardableResult
     nonisolated static func eraseFiles(manager: FileManager = .default,
                                        support: URL = AppServices.supportDirectory()) throws -> [String] {
-        let owned = [support, support.deletingLastPathComponent().appendingPathComponent("Pilot")]
         let roots = manager.urls(for: .cachesDirectory, in: .userDomainMask)
             + manager.urls(for: .documentDirectory, in: .userDomainMask)
             + [manager.temporaryDirectory]
-        return try eraseFiles(owned: owned, emptied: roots, manager: manager)
+        return try eraseFiles(owned: ownedFolders(support: support), emptied: roots, manager: manager)
+    }
+
+    /// The folders in Application Support that hold data of this phone. The usage counts not yet sent are among them:
+    /// they say roughly how many days of history there were and whether a hub was paired.
+    nonisolated static func ownedFolders(support: URL) -> [URL] {
+        let base = support.deletingLastPathComponent()
+        return [support, base.appendingPathComponent("Pilot"), base.appendingPathComponent(TrackexTelemetry.usageFolder)]
     }
 
     /// A folder a system service keeps in the app's sandbox roots (`com.apple.nsurlsessiond`, Metal shader

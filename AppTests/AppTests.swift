@@ -119,20 +119,28 @@ private let paired = PairingState.paired(credential)
         }
     }
 
-    @Test func readsTheInvitationFromAQRCodePicture() throws {
+    @Test func readsTheInvitationFromAQRCodePicture() async throws {
         let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
         filter.setValue(Data(line.utf8), forKey: "inputMessage")
         let code = try #require(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         let png = try #require(CIContext().pngRepresentation(of: code, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
-        #expect(try InvitationInput.qrText(in: png) == line)
+        #expect(try await invitationChoice(inPhoto: png) == .one(line))
     }
 
-    @Test func aPictureWithoutACodeIsRefused() throws {
+    @Test func aPictureWithoutACodeIsRefused() async throws {
         let blank = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
         let png = try #require(CIContext().pngRepresentation(of: blank, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
-        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: png) }
-        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: Data("not an image".utf8)) }
+        #expect(try await invitationChoice(inPhoto: png) == .none)
+        await #expect(throws: InvitationInput.Failure.noCode) { try await invitationChoice(inPhoto: Data("not an image".utf8)) }
     }
+}
+
+/// What pairing from a photo makes of these bytes: read from a file, as the picked photo is.
+func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.Choice {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("invitation-test-\(UUID().uuidString)")
+    try photo.write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    return try await InvitationPhoto.choose(fromFileAt: file)
 }
 
 @Suite struct ZonesExportTests {

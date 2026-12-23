@@ -27,15 +27,17 @@ enum AppTab: String, Hashable, Sendable {
     static let storageKey = "shell.selectedTab"
 }
 
-/// The badge on the Settings tab: one while tracking is stopped or recording is held for unsettled zones.
+/// The badge on the Settings tab: one while tracking is stopped, recording is held for unsettled zones or points have
+/// waited for an unreachable hub for a day.
 enum SettingsBadge {
-    static func count(stopCause: MapStopCause?, recordingHeld: Bool) -> Int {
-        stopCause != nil || recordingHeld ? 1 : 0
+    static func count(stopCause: MapStopCause?, recordingHeld: Bool, uploadsOverdue: Bool = false) -> Int {
+        stopCause != nil || recordingHeld || uploadsOverdue ? 1 : 0
     }
 
-    static func accessibilityValue(stopCause: MapStopCause?, recordingHeld: Bool) -> String {
+    static func accessibilityValue(stopCause: MapStopCause?, recordingHeld: Bool, uploadsOverdue: Bool = false) -> String {
         if stopCause != nil { return "Tracking stopped" }
-        return recordingHeld ? "Recording on hold" : ""
+        if recordingHeld { return "Recording on hold" }
+        return uploadsOverdue ? "Uploads are waiting" : ""
     }
 }
 
@@ -45,7 +47,6 @@ enum SettingsBadge {
 private struct MainTabs: View {
     let model: AppModel
     @AppStorage(AppTab.storageKey) private var storedTab = AppTab.map.rawValue
-    @State private var historyFreshness: HistoryFreshness?
     @State private var settingsPath: [SettingsPage] = []
     @State private var headerRequest = 0
     /// The height of the Pair card over the map, which the map's controls sit above (#298).
@@ -66,13 +67,17 @@ private struct MainTabs: View {
         !model.services.demo.isOn && !model.zonesSettled
     }
 
+    private var uploadsOverdue: Bool {
+        !model.services.demo.isOn && model.hubAlerts.uploadsOverdue
+    }
+
     private var selection: Binding<AppTab> {
         Binding(
             get: { AppTab(rawValue: storedTab) ?? .map },
             set: { next in
                 let previous = AppTab(rawValue: storedTab) ?? .map
                 storedTab = next.rawValue
-                // Badged Settings chosen from another tab: back to its root, scrolled to the tracking card.
+                // Settings badged for tracking, chosen from another tab: back to its root, at the tracking card.
                 if next == .settings, previous != .settings, SettingsBadge.count(stopCause: stopCause, recordingHeld: recordingHeld) > 0 {
                     showTrackingCard()
                 }
@@ -95,7 +100,7 @@ private struct MainTabs: View {
                             isPaired: model.router.isPaired,
                             notificationsAllowed: model.notificationAnswer != .refused,
                             recordingHeld: recordingHeld))
-                        .environment(\.reportHistoryFreshness, HistoryFreshnessAction { historyFreshness = $0 })
+                        .environment(\.reportHistoryFreshness, HistoryFreshnessAction { model.historyCheck.mapReports($0) })
                         .environment(\.mapPairCardInset, pairCardInset)
                         .overlay(alignment: .bottom) { MapPairCard(model: model) { pairCardInset = $0 } }
                 }
@@ -108,12 +113,14 @@ private struct MainTabs: View {
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings) {
                 NavigationStack(path: $settingsPath) {
                     SettingsRoot(
-                        model: model, history: historyFreshness, location: location, path: $settingsPath,
+                        model: model, history: model.historyCheck.freshness, location: location, path: $settingsPath,
                         headerRequest: headerRequest)
                 }
             }
-            .badge(SettingsBadge.count(stopCause: stopCause, recordingHeld: recordingHeld))
-            .accessibilityValue(SettingsBadge.accessibilityValue(stopCause: stopCause, recordingHeld: recordingHeld))
+            .badge(SettingsBadge.count(
+                stopCause: stopCause, recordingHeld: recordingHeld, uploadsOverdue: uploadsOverdue))
+            .accessibilityValue(SettingsBadge.accessibilityValue(
+                stopCause: stopCause, recordingHeld: recordingHeld, uploadsOverdue: uploadsOverdue))
             .accessibilityIdentifier("tab.settings")
         }
         .magraTabBarBehaviour()

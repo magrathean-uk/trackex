@@ -74,7 +74,7 @@ Tap the close button at the top right to close the sheet.
 
 Everything else is in Settings, on one scrolling page.
 
-A red badge on the Settings tab shows when tracking has stopped; **Recording on hold** is the badge when recording waits for your zones.
+A red badge on the Settings tab shows when tracking has stopped; **Recording on hold** is the badge when recording waits for your zones. It also shows when points have not reached your hub for a day.
 
 **The card at the top** says what tracking is doing:
 
@@ -92,6 +92,8 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 | **Stopped** | Tracking has stopped. The line under it says why, for example **Location is set to While Using**, **Location is off**, **Precise location is off**, **Location is not set up** or **Recording is paused**. **Fix** opens the iPhone's settings for Trackex, asks for Location when it was never asked (**Location is not set up**), or re-arms tracking after a pause |
 | **Sample data** | Recording and uploads are off |
 
+Under the card, **Background App Refresh is off. Recording may not resume by itself.** shows while that iPhone setting is off for Trackex. Recording still works, but iOS may not start Trackex again after closing it in the background. **Open iPhone Settings** takes you there.
+
 **Tracking**
 
 - **Watch**: the Apple Watch's state, when it last reported and how many groups of points it has sent that are not yet saved ([apple-watch.md](apple-watch.md)).
@@ -101,8 +103,9 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 **Sync and hub**
 
 - **Hub**: shows **Paired**, or why it is not. Open it for the hub's **Address** (with a copy button), the **Pairing** state and when the current term ends (a pairing renews itself while you use it), **Test Connection**, and **Pair Again**. Pair Again needs a new invitation and keeps the current pairing until the new one replaces it. **Unpair** (in red) asks first. It asks the hub to revoke this iPhone's access and removes the pairing from the iPhone, also when the hub does not answer; the page then says how to revoke it on the hub. Your history on the hub is not touched by either.
-- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **From Apple Watch** (points the Watch has not handed over), **On this iPhone** (points and uploads waiting for the hub), **Deletions waiting**, **Last upload** and **History**. If the hub refused something, a **Not sent** group lists **Points**, **Operations** and the **Hub reason**, and offers **Send Again** for the points and for a refused import undo.
-- A line saying **Cannot reach your hub.** and what to check appears when points are waiting and the hub has been unreachable for ten minutes. A VPN is mentioned only when the hub's address is not on your local network ([away-from-home.md](../hub/away-from-home.md)).
+- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **From Apple Watch** (points the Watch has not handed over), **On this iPhone** (points and uploads waiting for the hub), **Deletions waiting**, **Last upload** and **History**. If the hub refused something, a **Not sent** group lists **Points**, **Operations** and the **Hub reason**, and offers **Send Again** for the points and for a refused import undo. Points in an area you deleted stay held and are never sent. **Not deleted on the hub** lists the days whose deletion the hub refused, each with a button that asks for it again after you confirm. **Send History Again** queues every point stored on the iPhone for upload once more, for a hub that lost history. It does not show for a hub with managed recovery.
+- A line saying **Cannot reach your hub.** and what to check appears when points are waiting and the hub has been unreachable for ten minutes. A VPN is mentioned only when the hub's address is not on your local network ([away-from-home.md](../hub/away-from-home.md)). After a day, one notification says **Uploads are waiting**.
+- A pairing lasts 180 days at most. For its last two weeks the **Hub** row says **Pair again before** and the date in a warning colour, the Map shows a **Pair Again** card, and one notification says **Pair again soon**. Another says **Pairing ended** when the hub no longer accepts the iPhone.
 
 **Data**
 

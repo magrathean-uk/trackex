@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import TrackexCore
 import TrackexHubClient
 import TrackexStore
 import TrackexTracking
@@ -182,10 +183,21 @@ import TrackexWatchSync
         await engine.finished()
     }
 
-    @Test func confirmationNamesWaitingPointsAndExplainsZoneRestoration() {
-        #expect(ResetConfirmation.message(waitingPoints: 0).contains("Other devices running Trackex can write their zones back"))
-        #expect(!ResetConfirmation.message(waitingPoints: 0).contains("waiting to reach your hub"))
-        #expect(ResetConfirmation.message(waitingPoints: 1).contains("1 point is still waiting"))
-        #expect(ResetConfirmation.message(waitingPoints: 42).contains("42 points are still waiting"))
+    /// The day's counts tell how much history there was, so the usage queue goes with the history.
+    @Test func theEraseTakesTheUsageCountsNotYetSent() throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folders = ResetTrackex.ownedFolders(support: directory.appendingPathComponent("Trackex"))
+        let queue = directory.appendingPathComponent("MagratheanTelemetry/usage-trackex.json")
+        try FileManager.default.createDirectory(at: queue.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: queue)
+
+        try ResetTrackex.eraseFiles(owned: folders, emptied: [], manager: .default)
+
+        #expect(!FileManager.default.fileExists(atPath: queue.path))
+    }
+
+    @Test func confirmationExplainsZoneRestoration() {
+        #expect(ResetPreflight(phone: .confirmed(0)).message.contains("Other devices running Trackex can write their zones back"))
     }
 }

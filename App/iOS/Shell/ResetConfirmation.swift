@@ -26,9 +26,4 @@ enum ResetConfirmation {
         return ResetPreflight(
             phone: phone, refused: refused, watch: ResetPreflight.watchCount(report: report, acknowledged: acknowledged))
     }
-
-    /// The message for a known phone queue only; kept for callers that have a count and nothing else.
-    static func message(waitingPoints: Int) -> String {
-        ResetPreflight(phone: .confirmed(waitingPoints)).message
-    }
 }
