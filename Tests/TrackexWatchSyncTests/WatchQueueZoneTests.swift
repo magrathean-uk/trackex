@@ -4,6 +4,7 @@ import TrackexCore
 @testable import TrackexWatchSync
 
 /// The watch queue keeps and sends no fix a zone covers, also one queued before the zone arrived (round 2 blocker 2).
+/// The exception is a sealed batch the zone covers wholly: it is still sent, and the phone stores none of it.
 @Suite struct WatchQueueZoneTests {
     /// About 20 m around the fix of second 50: seconds 32 to 68 lie inside.
     private let zone = ZoneCircle(centre: watchPoint(50).coordinate, radiusMetres: 20)
@@ -47,8 +48,20 @@ import TrackexCore
         try await queue.seal()
 
         try await queue.reconcile(zones: [zone])
-        let third = try #require(await queue.batchesToSend(outstanding: []).last)
-        #expect(third.points.first?.breakBefore == true)
+        let sent = await queue.batchesToSend(outstanding: [])
+        #expect(sent.map(\.seq) == [1, 2, 3])
+        #expect(sent[1].points.count == 20 && sent[1].points.allSatisfy { set.contains($0) }, "a batch cannot be empty")
+        #expect(sent[2].points.first?.breakBefore == true)
+    }
+
+    /// The phone's side of that exception: its own zone check drops every point, and the batch is still acknowledged.
+    @Test func thePhoneStoresNothingOfABatchTheZoneCoversWholly() async throws {
+        let h = try await ReceiverHarness(zones: [zone])
+        try await h.launchPhone()
+        let batch = try await h.seal((40..<60).map { watchPoint($0) })
+        #expect(batch.points.allSatisfy { set.contains($0) })
+        #expect(try await h.transfer(batch).ackedSeq == 1)
+        #expect(try await h.pending().isEmpty)
     }
 
     @Test func aRemovedLastPointLeavesTheBreakToTheNextAppend() async throws {

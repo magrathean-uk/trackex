@@ -24,8 +24,11 @@ public struct PresencePing: Sendable, Hashable, Codable {
         [Self.key: id.uuidString.lowercased(), Self.sentAtKey: sentAt.timeIntervalSince1970]
     }
 
-    /// The ping in a received dictionary, or nil when the dictionary is anything else.
+    /// The ping in a received dictionary, with or without the watch's send stamp (`WatchErase.stamped`), or nil when
+    /// the dictionary is anything else.
     public init?(userInfo: [String: Any]) {
+        var userInfo = userInfo
+        userInfo.removeValue(forKey: WatchErase.sentAtKey)
         guard userInfo.count == 2, let text = userInfo[Self.key] as? String, let id = UUID(uuidString: text),
               let seconds = userInfo[Self.sentAtKey] as? Double, seconds.isFinite else { return nil }
         self.init(id: id, sentAt: Date(timeIntervalSince1970: seconds))

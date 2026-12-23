@@ -57,8 +57,7 @@ final class WatchStatusModel {
         if Self.capturesLocationFailure { return WatchStatus.Blocked.locationOff.fix }
         if Self.capturesTracking {
             return WatchCaption.firstLine(
-                status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false,
-                notificationsOff: false)
+                status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false)
         }
         #endif
         if status.control == .arm {
@@ -71,9 +70,16 @@ final class WatchStatusModel {
             }
         }
         return WatchCaption.firstLine(
-            status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar,
-            notificationsOff: NotificationAccess.warns(
-                state: tracker.policy.state, access: tracker.notificationAccess))
+            status: status, absent: phoneAbsent, checking: checkingForPhone, lastHeard: lastHeard, far: phoneFar)
+    }
+
+    /// The re-arm alert could not be seen, and no location setting has to be fixed first.
+    var notificationsOff: Bool {
+        #if DEBUG
+        if Self.capturesTracking { return false }
+        #endif
+        return status.blocked == nil
+            && NotificationAccess.warns(state: tracker.policy.state, access: tracker.notificationAccess)
     }
 
     #if DEBUG

@@ -6,6 +6,13 @@ public struct WatchErase: Codable, Equatable, Sendable {
     public static let receiptKey = "trackex.erased"
     public static let sentAtKey = "trackex.watchSentAt"
 
+    /// `info` as the watch sends it: with its own clock, which an erase receipt is compared with.
+    public static func stamped(_ info: [String: Any], at now: Date = Date()) -> [String: Any] {
+        var info = info
+        info[sentAtKey] = now
+        return info
+    }
+
     public let id: UUID
     public let requestedAt: Date
     // A phone can reset repeatedly while offline. Only the outstanding chain needs to travel.

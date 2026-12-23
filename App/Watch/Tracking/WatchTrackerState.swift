@@ -6,8 +6,8 @@ import TrackexWatchSync
 /// tolerant: a member missing from the file (one a later build added) takes its default, so an app update
 /// never resets the armed state.
 struct TrackerSnapshot: Codable {
-    /// Used until the phone's first context arrives; the phone's `stale_after_s` replaces it.
-    static let defaultStaleAfter: TimeInterval = 180
+    /// Used until the phone's first context arrives; the phone's `stale_after_s` replaces it. The phone's own default.
+    static let defaultStaleAfter: TimeInterval = 300
 
     var policy = WatchTrackingPolicy(staleAfter: TrackerSnapshot.defaultStaleAfter)
     var phoneZones: [ZoneCircle] = []

@@ -154,6 +154,43 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(line.fields["lat"] == nil && line.fields["lon"] == nil)
     }
 
+    /// The dictionary exactly as `WatchLink` sends it, by message or transfer: the ping with the watch's send stamp.
+    /// The phone takes it, answers it and publishes a fresh context.
+    @Test func theStampedPingTheWatchSendsIsAnswered() async throws {
+        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
+        var sent = WatchErase.stamped(ping.userInfo)
+        #expect(Set(sent.keys) == [PresencePing.key, PresencePing.sentAtKey, WatchErase.sentAtKey])
+        let received = try #require(PresencePing(userInfo: sent))
+        #expect(received == ping)
+        sent["other"] = 1
+        #expect(PresencePing(userInfo: sent) == nil)
+
+        let h = try await ReceiverHarness()
+        let link = h.link
+        let publisher = PhoneContextPublisher(send: { try link.send($0, pending: 0) })
+        let receiver = PhoneWatchReceiver(sink: h.phone.sink, publisher: publisher, installs: h.installs)
+        let answers = SentAnswers()
+        receiver.setPresenceAnswerSender { ping in
+            let answer = PresenceAnswer(pingID: ping.id, fix: nil)
+            answers.add(answer, contextsSent: link.sent.count)
+            return answer
+        }
+        receiver.deliver(.presencePing(received))
+        receiver.finishInbox()
+        await receiver.run(zones: [])
+        #expect(answers.all.map(\.answer.pingID) == [ping.id])
+        #expect(h.link.sent.count == 2)
+    }
+
+    /// A ping without the watch's send stamp is still taken, and the stamp never stands in for the ping's own send time.
+    @Test func theSendStampIsOptionalAndNeverReplacesTheSendTime() {
+        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
+        #expect(PresencePing(userInfo: ping.userInfo) == ping)
+        var unsent = WatchErase.stamped(ping.userInfo)
+        unsent.removeValue(forKey: PresencePing.sentAtKey)
+        #expect(PresencePing(userInfo: unsent) == nil)
+    }
+
     /// The send, the context and the diagnostics line all happen inside the injected background-time closure.
     @Test func theWholeAnswerRunsInsideTheHeldTime() async throws {
         let h = try await ReceiverHarness()
