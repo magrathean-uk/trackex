@@ -35,7 +35,13 @@ final class HistoryCheck {
         // Settings went away while the read was out, which ends it: that says nothing about the hub.
         guard !Task.isCancelled else { return }
         own = read.value.map(Self.freshness)
-        ownFailure = own == nil ? (read.recoveryHeld ? .recoveryHeld : .unreachable) : nil
+        if own != nil {
+            ownFailure = nil
+        } else if let held = read.held {
+            ownFailure = held.cause ?? .recoveryHeld
+        } else {
+            ownFailure = read.cause ?? .unreachable
+        }
     }
 
     private nonisolated static func freshness(_ index: HistoryValue<[DaySummary]>) -> HistoryFreshness {
