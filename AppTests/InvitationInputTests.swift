@@ -36,11 +36,11 @@ import TrackexHubClient
         #expect(InvitationInput.intake("  ", now: before) == .unrecognised(.empty))
     }
 
-    @Test func theConfirmationCardShowsTheHostAndTheStartOfTheFingerprint() throws {
+    @Test func theConfirmationCardShowsTheHostAndTheFirstHalfOfTheFingerprint() throws {
         let invitation = try InvitationInput.parse(line, now: before)
         let summary = InvitationSummary(invitation)
         #expect(summary.host == "192.0.2.7:8443")
-        #expect(summary.fingerprintPrefix == "9F 9F 9F 9F \u{2026}")
+        #expect(summary.fingerprintPrefix == String(repeating: "9F ", count: 16) + "\u{2026}")
         #expect(InvitationSummary.fingerprintPrefix(of: "6b2f91c4aabbcc") == "6B 2F 91 C4 \u{2026}")
         let named = InvitationSummary(hubURL: URL(string: "https://hub.example")!, tlsPin: pin)
         #expect(named.host == "hub.example")

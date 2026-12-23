@@ -8,13 +8,13 @@ extension AppModel {
         startTrackingIfAllowed()
     }
 
-    /// "Start without zones" or "No zones to restore" on Home, onboarding or Diagnostics: kept, and tracking,
+    /// "Start Without Zones" or "No Zones to Restore" on Home, onboarding or Diagnostics: kept, and tracking,
     /// the watch and imports go on at once.
     func chooseWithoutZones(startWithoutZones: Bool) {
         ZoneRestore.choose(startWithoutZones: startWithoutZones)
     }
 
-    /// "Done adding zones" on the Restoring zones card: saving a zone alone never settles (N22 fix 3).
+    /// "Done Adding Zones" on the Restoring zones card: saving a zone alone never settles (N22 fix 3).
     func doneAddingZones() {
         ZoneRestore.doneAddingZones()
     }

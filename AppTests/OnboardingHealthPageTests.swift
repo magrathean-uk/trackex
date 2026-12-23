@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TrackexCore
+import TrackexStore
 @testable import Trackex
 
 /// Page 7 of first run: the zones settle before the Health offer, the Health import is only kicked off (never
@@ -85,10 +86,33 @@ import TrackexCore
 
     // MARK: Words
 
-    @Test func radiusReadsInMetresThenKilometres() {
-        #expect(ZoneRestoreText.radius(150) == "150 m")
-        #expect(ZoneRestoreText.radius(149.6) == "150 m")
-        #expect(ZoneRestoreText.radius(1000) == "1 km")
+    /// The card in Settings tells only a phone that may still get zones back to wait for them.
+    @Test func theZonesCardWaitsForICloudOnlyWhileZonesMayStillArrive() {
+        for backup in [nil, .unknown, .notSaved(reason: "test"), .unreadable] as [ZoneBackup.Backup?] {
+            #expect(ZoneRestoreText.card(backup: backup, zoneCount: 0).detail.hasPrefix("Waiting for your zones"))
+        }
+        #expect(!ZoneRestoreText.card(backup: .empty, zoneCount: 0).detail.contains("Waiting"))
+        #expect(ZoneRestoreText.card(backup: .saved, zoneCount: 1).detail.contains(ZoneRestoreText.doneAddingZones))
+    }
+
+    /// docs/design/DESIGN.md: buttons in title case. Only short joining words stay lower case.
+    @Test func buttonTitlesAreInTitleCase() {
+        let titles = [
+            ZoneRestoreText.addZones, ZoneRestoreText.doneAddingZones, ZoneRestoreText.startWithoutZones,
+            ZoneRestoreText.noZonesToRestore, ZoneRestoreText.choosePlaces, ZoneRestoreText.addZone,
+            ZoneRestoreText.editZones, HubSetupCopy.sendLink, HubSetupCopy.primary, HubSetupCopy.secondary,
+            OnboardingCopy.Welcome.primary, OnboardingCopy.Welcome.trySample, OnboardingCopy.Tracking.primary,
+            OnboardingCopy.Tracking.secondary, OnboardingCopy.Tracking.openSettings,
+            OnboardingCopy.Notifications.primary, OnboardingCopy.Notifications.secondary, OnboardingCopy.Privacy.primary,
+            OnboardingCopy.Privacy.privacyNotice, OnboardingHealthPage.primaryTitle(running: false, asked: false),
+            OnboardingHealthPage.primaryTitle(running: false, asked: true)
+        ]
+        let joining: Set<Substring> = ["a", "an", "the", "and", "or", "to", "of", "in", "for", "with"]
+        for title in titles {
+            for (position, word) in title.split(separator: " ").enumerated() where position == 0 || !joining.contains(word) {
+                #expect(word.first?.isUppercase == true, "\(word) in: \(title)")
+            }
+        }
     }
 
     @Test func aBlankZoneNameReadsAsUnnamed() {

@@ -3,6 +3,14 @@ import GRDB
 import Synchronization
 import TrackexCore
 
+/// A new zone was refused: this many are kept already. The watch context and the exported zones file carry no more,
+/// so one zone too many would stop every message to the watch.
+public struct ZoneLimitReached: Error, Equatable {
+    public static let maximum = 100
+
+    public init() {}
+}
+
 /// The `ZoneStoring` implementation over `PhoneStore`: the zone table read by `PointSink` and the
 /// watch context publisher. Every save and remove raises that zone's version and a removal leaves a tombstone
 /// (`zone_tombstone`), so the Keychain snapshot (`ZoneBackup`) merges per zone (DEC-055, DEC-061). With the backup
@@ -22,6 +30,8 @@ public struct GRDBZoneStore: ZoneStoring {
     public func save(_ zone: Zone) async throws {
         try validateRadius(zone.circle.radiusMetres)
         guard zone.circle.staysWithinMapLatitudes else { throw StoreError.zoneBeyondMapLatitudes }
+        let kept = try await zones()
+        guard kept.count < ZoneLimitReached.maximum || kept.contains(where: { $0.id == zone.id }) else { throw ZoneLimitReached() }
         try await edit(ZoneRecord(zone: zone, version: 0, modifiedMs: store.clock().storeMilliseconds))
     }
 

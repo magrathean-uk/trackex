@@ -1,54 +1,7 @@
 import Foundation
 import Observation
 import TrackexCore
-
-/// The purge offer shown after a new zone is saved, and what became of it.
-struct PurgeOffer: Equatable, Identifiable {
-    enum Outcome: Equatable {
-        case offered
-        /// Accepted; the deletion is being issued.
-        case removing
-        /// Removed on the phone; the hub has not confirmed yet.
-        case pending(phone: Int)
-        case confirmed(phone: Int, hub: Int)
-        case quarantined(phone: Int, code: String)
-        case failed
-    }
-
-    let id: UUID
-    var zoneName: String
-    var circle: ZoneCircle
-    var outcome: Outcome
-    /// The deletion this offer started, so a pending result can be followed again on return to the screen.
-    var ticket: DeletionID?
-
-    var summary: String {
-        switch outcome {
-        case .offered:
-            return "Delete the points already inside \(zoneName)? Deleting removes them from this phone and from your hub, "
-                + "and this cannot be undone. If you keep them, they stay on this phone, hidden while the zone exists."
-        case .removing: return "Deleting the points"
-        case let .pending(phone):
-            return "Deleted \(phone) here. The hub deletes them when next reachable, so keep Trackex installed until then."
-        case let .confirmed(phone, hub): return "Deleted \(phone) here and \(hub) on the hub."
-        // The hub's reason code goes to the log, not the screen.
-        case let .quarantined(phone, _):
-            return "Deleted \(phone) here. The hub did not accept the request, so the points there are still held."
-        case .failed: return "Could not delete the points. They are kept, hidden while the zone exists."
-        }
-    }
-}
-
-/// The purge offer and its result, kept apart from the editor so they outlive it: leaving Zones and returning
-/// shows a pending or refused purge again instead of forgetting it. One per app (`shared`); a test makes its own.
-@MainActor
-@Observable
-final class PurgeOfferKeeper {
-    static let shared = PurgeOfferKeeper()
-
-    var offer: PurgeOffer?
-    @ObservationIgnored var watcher: Task<Void, Never>?
-}
+import TrackexStore
 
 @MainActor
 @Observable
@@ -60,16 +13,14 @@ final class ZoneEditorModel {
     /// Slider step: 5 m keeps 25 m on the grid.
     static let radiusStep: Double = 5
     static let polarMessage = "A zone cannot be centred beyond 84 degrees latitude, near where the map ends."
+    static let limitMessage = "You have \(ZoneLimitReached.maximum) zones, the most Trackex can keep. Delete one to add another."
 
     private(set) var zones: [Zone] = []
     var selection: UUID?
     var draft: Zone?
     private(set) var isNewDraft = false
-    /// The purge offer, held by the keeper so it survives leaving the screen.
-    var offer: PurgeOffer? {
-        get { keeper.offer }
-        set { keeper.offer = newValue }
-    }
+    /// The purge offer to show, held by the keeper so it survives leaving the screen.
+    var offer: PurgeOffer? { keeper.offer }
     var errorMessage: String?
     /// Why a request to place a zone did nothing (a saved zone is open, or a first save is pending).
     var notice: String?
@@ -86,15 +37,13 @@ final class ZoneEditorModel {
     /// Changes whenever a draft is opened, replaced or closed; a save applies its result to the draft only
     /// while this still matches the value it started with.
     @ObservationIgnored private var draftGeneration = 0
+    /// The circle the open draft's zone was last saved with; nil for a new draft.
+    @ObservationIgnored private var savedCircle: ZoneCircle?
 
     private let store: any ZoneStoring
     private let deletions: any DeletionCoordinator
     @ObservationIgnored private var watcher: Task<Void, Never>?
     private let keeper: PurgeOfferKeeper
-    private var purgeWatcher: Task<Void, Never>? {
-        get { keeper.watcher }
-        set { keeper.watcher = newValue }
-    }
 
     init(store: any ZoneStoring, deletions: any DeletionCoordinator, keeper: PurgeOfferKeeper = PurgeOfferKeeper()) {
         self.store = store
@@ -104,7 +53,9 @@ final class ZoneEditorModel {
 
     func start() {
         // Back on the screen with a purge the hub has not settled: follow it again.
-        if purgeWatcher == nil, let offer, let ticket = offer.ticket, case .pending = offer.outcome { follow(ticket) }
+        for offer in keeper.offers where !keeper.isWatched(offer.id) {
+            if let ticket = offer.ticket, case .pending = offer.outcome { follow(ticket, for: offer.id) }
+        }
         guard watcher == nil else { return }
         let store = store
         watcher = Task { [weak self] in
@@ -115,6 +66,22 @@ final class ZoneEditorModel {
     func stop() {
         watcher?.cancel()
         watcher = nil
+    }
+
+    /// The app ended before a purge offer was answered: ask it again for the zone as it is saved now. One question
+    /// at a time; another one still kept waits for the next visit.
+    func askUnanswered() async {
+        let waiting = keeper.unanswered.filter { keeper[$0] == nil }
+        guard !waiting.isEmpty, let saved = try? await store.zones() else { return }
+        for id in waiting where keeper[id] == nil {
+            guard let zone = saved.first(where: { $0.id == id }) else {
+                // Deleted meanwhile, or never saved: nothing hides those points.
+                keeper.clearUnanswered(id)
+                continue
+            }
+            guard offer?.outcome != .offered else { return }
+            keeper.ask(PurgeOffer(id: id, zoneName: zone.name, circle: zone.circle, outcome: .offered))
+        }
     }
 
     static func clamp(_ radius: Double) -> Double {
@@ -139,20 +106,28 @@ final class ZoneEditorModel {
             draft?.circle.centre = coordinate
             notice = nil
         case .openNew:
+            guard zones.count < ZoneLimitReached.maximum else {
+                notice = Self.limitMessage
+                return
+            }
             let circle = ZoneCircle(centre: coordinate, radiusMetres: Self.defaultRadiusMetres)
             draft = Zone(id: UUID(), name: Self.defaultName(existing: zones), circle: circle)
             draftGeneration += 1
             isNewDraft = true
+            savedCircle = nil
             selection = nil
             notice = nil
+            errorMessage = nil
             saveFailed = false
         }
     }
 
     func beginEdit(_ zone: Zone) {
         notice = nil
+        errorMessage = nil
         saveFailed = false
         draft = zone
+        savedCircle = zone.circle
         draftGeneration += 1
         isNewDraft = false
         selection = zone.id
@@ -170,6 +145,7 @@ final class ZoneEditorModel {
 
     func cancelDraft() {
         notice = nil
+        errorMessage = nil
         saveFailed = false
         draftGeneration += 1
         draft = nil
@@ -195,10 +171,19 @@ final class ZoneEditorModel {
         // write is in flight; the result must not clear that draft or borrow its isNewDraft. A failure is
         // still reported, since it belongs to the save, not to the draft on screen.
         let generation = draftGeneration
-        let wasNew = isNewDraft
+        // Points already inside ground the zone did not cover before are hidden from now on, not deleted, so the
+        // owner is asked about them. The question is kept before the save: the app may end right after it.
+        let offers = Self.addsGround(zone.circle, to: isNewDraft ? nil : savedCircle)
+        let marked = offers && keeper.markUnanswered(zone.id)
         do {
             try await store.save(zone)
         } catch {
+            if marked { keeper.clearUnanswered(zone.id) }
+            // Trying again cannot help here, so this message stands instead of the failed save's.
+            if error is ZoneLimitReached {
+                errorMessage = Self.limitMessage
+                return
+            }
             // The draft stays exactly as edited, beside the message, for another try.
             errorMessage = "The zone was not saved."
             if draftGeneration == generation { saveFailed = true }
@@ -213,15 +198,19 @@ final class ZoneEditorModel {
                 // An existing zone edited while the write ran (only a new zone's first save locks edits): the
                 // zone is saved as it was when Save was tapped, and the newer draft stays open for a second save.
                 isNewDraft = false
+                savedCircle = zone.circle
                 selection = zone.id
             }
         }
-        if wasNew {
-            // The previous zone's purge watcher must not write onto this zone's offer.
-            purgeWatcher?.cancel()
-            purgeWatcher = nil
-            offer = PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered)
+        if offers {
+            keeper.ask(PurgeOffer(id: zone.id, zoneName: zone.name, circle: zone.circle, outcome: .offered))
         }
+    }
+
+    /// Whether `circle` covers a place `saved` did not; always for a zone not saved before.
+    static func addsGround(_ circle: ZoneCircle, to saved: ZoneCircle?) -> Bool {
+        guard let saved else { return true }
+        return circle.centre != saved.centre || circle.radiusMetres > saved.radiusMetres
     }
 
     /// Asks first: deleting a zone shows the points that were kept inside it on the map again.
@@ -230,9 +219,17 @@ final class ZoneEditorModel {
     func cancelDelete() { pendingDelete = nil }
 
     func delete(_ zone: Zone) async {
+        notice = nil
+        errorMessage = nil
         do {
             try await store.remove(id: zone.id)
             if draft?.id == zone.id { cancelDraft() }
+            // Without the zone nothing hides its points, so there is nothing left to ask or to say about them. A
+            // deletion under way is still reported.
+            switch keeper[zone.id]?.outcome {
+            case .offered, .failed: keeper.forget(zone.id)
+            default: keeper.clearUnanswered(zone.id)
+            }
         } catch {
             errorMessage = "The zone was not removed."
         }
@@ -240,47 +237,49 @@ final class ZoneEditorModel {
 
     /// Accepting the offer: delete the area on the phone at once, then follow the hub.
     func acceptPurge() {
-        guard let current = offer, current.outcome == .offered else { return }
-        offer?.outcome = .removing
+        guard var accepted = offer, accepted.outcome == .offered else { return }
+        accepted.outcome = .removing
+        keeper[accepted.id] = accepted
+        let asked = accepted
         let deletions = deletions
         let keeper = keeper
-        // Bound to the keeper, not this editor: the answer lands even if the screen was left meanwhile.
+        // Bound to the keeper, not this editor: the answer lands even if the screen was left meanwhile. It lands only
+        // on the offer it was given for: the same zone may have been enlarged and asked about again.
         Task { [weak self] in
             do {
-                let ticket = try await deletions.delete(.area(current.circle))
-                guard keeper.offer?.id == current.id else { return }
-                keeper.offer?.ticket = ticket.id
-                keeper.offer?.outcome = .pending(phone: ticket.localDeleted)
-                self?.follow(ticket.id)
+                let ticket = try await deletions.delete(.area(asked.circle))
+                guard keeper[asked.id] == asked else { return }
+                // The store holds the deletion now, so a relaunch carries it out without asking again.
+                keeper.clearUnanswered(asked.id)
+                keeper[asked.id]?.ticket = ticket.id
+                keeper[asked.id]?.outcome = .pending(phone: ticket.localDeleted)
+                self?.follow(ticket.id, for: asked.id)
             } catch {
-                guard keeper.offer?.id == current.id else { return }
-                keeper.offer?.outcome = .failed
+                guard keeper[asked.id] == asked else { return }
+                keeper[asked.id]?.outcome = .failed
             }
         }
     }
 
-    /// Declining keeps the points; the map still hides them (M05).
+    /// Declining keeps the points; the map still hides them (M05). Also puts a result that was read away.
     func declinePurge() {
-        purgeWatcher?.cancel()
-        offer = nil
+        if let offer { keeper.forget(offer.id) }
     }
 
-    private func follow(_ id: DeletionID) {
-        purgeWatcher?.cancel()
+    private func follow(_ ticket: DeletionID, for zone: UUID) {
         let deletions = deletions
-        // The offer this watcher belongs to: a different offer on screen later is not its to change.
-        let offerID = offer?.id
         let keeper = keeper
-        purgeWatcher = Task {
-            for await state in deletions.updates(for: id) {
-                guard !Task.isCancelled, let offerID, keeper.offer?.id == offerID else { return }
+        keeper.watch(zone, Task {
+            for await state in deletions.updates(for: ticket) {
+                // Only the offer this deletion belongs to is its to change.
+                guard !Task.isCancelled, keeper[zone]?.ticket == ticket else { return }
                 switch state {
-                case let .pending(phone): keeper.offer?.outcome = .pending(phone: phone)
-                case let .confirmed(phone, hub): keeper.offer?.outcome = .confirmed(phone: phone, hub: hub)
-                case let .quarantined(phone, code): keeper.offer?.outcome = .quarantined(phone: phone, code: code)
+                case let .pending(phone): keeper[zone]?.outcome = .pending(phone: phone)
+                case let .confirmed(phone, hub): keeper[zone]?.outcome = .confirmed(phone: phone, hub: hub)
+                case let .quarantined(phone, code): keeper[zone]?.outcome = .quarantined(phone: phone, code: code)
                 }
             }
-            if !Task.isCancelled { keeper.watcher = nil }
-        }
+            if !Task.isCancelled { keeper.watcherEnded(zone) }
+        })
     }
 }

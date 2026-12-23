@@ -13,8 +13,8 @@ import UIKit
 /// context, imports) or onboarding exist: it reads, merges and writes once, then again on every foreground and
 /// every few minutes while the zones are not settled or the last write failed. Only a fresh install is unsettled
 /// (DEC-062); until then tracking, the watch context and imports wait, and Home, onboarding and Diagnostics offer
-/// "Add zones", "Start without zones" and "No zones to restore" (and, on the card once a zone exists, "Done adding
-/// zones"). Saving a zone alone never settles. Uploads never wait.
+/// "Add Zones", "Start Without Zones" and "No Zones to Restore" (and, on the card once a zone exists, "Done Adding
+/// Zones"). Saving a zone alone never settles. Uploads never wait.
 enum ZoneRestore {
     private static let installed = Mutex<ZoneBackup?>(nil)
     @MainActor private static var foregroundObserver: (any NSObjectProtocol)?
@@ -83,14 +83,14 @@ enum ZoneRestore {
 
     static var backupUnreadable: Bool { backup?.status.backup == .unreadable }
 
-    /// The owner's answer while the zones are restoring: "Start without zones" or "No zones to restore". Kept, so
+    /// The owner's answer while the zones are restoring: "Start Without Zones" or "No Zones to Restore". Kept, so
     /// it holds after a relaunch; tracking, the watch and imports go on at once.
     static func choose(startWithoutZones: Bool, defaults: UserDefaults = .standard) {
         let gate = gate(defaults: defaults)
         if startWithoutZones { gate.startWithoutZones() } else { gate.confirmNoZones() }
     }
 
-    /// "Done adding zones" (N22 fix 3): the owner recreated the zones they want; kept like the other choices.
+    /// "Done Adding Zones" (N22 fix 3): the owner recreated the zones they want; kept like the other choices.
     static func doneAddingZones(defaults: UserDefaults = .standard) {
         gate(defaults: defaults).doneAddingZones()
     }

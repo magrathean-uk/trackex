@@ -1,34 +1,36 @@
 import SwiftUI
 import TrackexCore
+import TrackexStore
 import TrackexUI
 
 /// Shown in Settings > Tracking while a fresh install waits for its zones (DEC-062): tracking, the watch zone
-/// list and imports wait until the zone backup arrives from iCloud Keychain or the owner chooses: "Start without
-/// zones", "No zones to restore", or "Done adding zones" once at least one zone exists. Saving a zone alone does
+/// list and imports wait until the zone backup arrives from iCloud Keychain or the owner chooses: "Start Without
+/// Zones", "No Zones to Restore", or "Done Adding Zones" once at least one zone exists. Saving a zone alone does
 /// not settle (N22 fix 3). Every choice is kept.
 struct ZoneRestoreCard: View {
-    /// Watched for "Done adding zones", offered only once a zone exists.
+    /// Watched for "Done Adding Zones", offered only once a zone exists.
     let zones: any ZoneStoring
     let addZones: () -> Void
-    /// True for "Start without zones", false for "No zones to restore".
+    /// True for "Start Without Zones", false for "No Zones to Restore".
     let choose: (_ startWithoutZones: Bool) -> Void
     let doneAdding: () -> Void
     @State private var zoneCount = 0
 
     /// One list row: the words, then the choices as bordered system buttons, each its own target.
     var body: some View {
+        let words = ZoneRestoreText.card(backup: ZoneRestore.backup?.status.backup, zoneCount: zoneCount)
         VStack(alignment: .leading, spacing: MagraSpace.m) {
-            Text(ZoneRestoreText.title)
+            Text(words.title)
                 .font(MagraType.cardTitle)
                 .foregroundStyle(MagraColor.text)
-            Text(ZoneRestoreText.detail)
+            Text(words.detail)
                 .foregroundStyle(MagraColor.text2)
                 .fixedSize(horizontal: false, vertical: true)
             action(ZoneRestoreText.addZones, id: "zones.restoring.add", addZones)
             if zoneCount > 0 {
                 action(ZoneRestoreText.doneAddingZones, id: "zones.restoring.done", doneAdding)
             }
-            // "No zones to restore" is not offered beside it: both go on at once and adopt zones that arrive
+            // "No Zones to Restore" is not offered beside it: both go on at once and adopt zones that arrive
             // later, so the card offers that choice once.
             action(ZoneRestoreText.startWithoutZones, id: "zones.restoring.start") { choose(true) }
         }
@@ -51,23 +53,29 @@ struct ZoneRestoreCard: View {
 enum ZoneRestoreText {
     static let title = "Restoring zones"
     static let detail = "Waiting for your zones from iCloud Keychain. Tracking, watch zones and imports wait until then."
-    static let addZones = "Add zones"
-    static let doneAddingZones = "Done adding zones"
-    static let startWithoutZones = "Start without zones"
-    static let noZonesToRestore = "No zones to restore"
+    static let addZones = "Add Zones"
+    static let doneAddingZones = "Done Adding Zones"
+    static let startWithoutZones = "Start Without Zones"
+    static let noZonesToRestore = "No Zones to Restore"
+
+    static let placesTitle = "Places to leave out"
+    static let noBackupDetail = "No zones were found in iCloud Keychain. Nothing is recorded until you add zones, "
+        + "such as home or work, or start without them. Zones that arrive later still apply."
+    static let addingDetail = "Recording starts when you choose Done Adding Zones."
+
+    /// The card's words. Only a phone that may still get zones back is told to wait for them: someone who never had
+    /// any would wait for good.
+    static func card(backup: ZoneBackup.Backup?, zoneCount: Int) -> (title: String, detail: String) {
+        if zoneCount > 0 { return (placesTitle, addingDetail) }
+        return backup == .empty ? (placesTitle, noBackupDetail) : (title, detail)
+    }
 
     // First run, page 7 ("Places to leave out"): the same choices in the onboarding design's words.
-    static let choosePlaces = "Choose places"
-    static let addZone = "Add a zone"
-    static let editZones = "Add or edit zones"
+    static let choosePlaces = "Choose Places"
+    static let addZone = "Add a Zone"
+    static let editZones = "Add or Edit Zones"
     static let noZonesYet = "No zones yet"
     static let unnamedZone = "Unnamed zone"
-
-    /// A zone's radius for a review row: "150 m", "1.5 km" (at most two decimals, none when whole).
-    static func radius(_ metres: Double) -> String {
-        guard metres >= 1000 else { return "\(Int(metres.rounded())) m" }
-        return "\((metres / 1000).formatted(.number.precision(.fractionLength(0...2)))) km"
-    }
 
     /// A zone's name for a review row; a blank name reads as "Unnamed zone".
     static func displayName(_ name: String) -> String {

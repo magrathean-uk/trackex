@@ -138,21 +138,58 @@ import Testing
         #expect(tracking.page == .privacy && tracking.direction == .back)
     }
 
-    @Test func setUpLaterOnHubSetupOrConnectGoesToTheHandOffOnly() {
+    /// Recording waits for the zones with or without a hub, so putting the hub off still asks about them first.
+    @Test func setUpLaterAsksForThePlacesBeforeTheHandOff() {
+        var settled = fresh
+        settled.zonesSettled = true
         for page in [OnboardingPageID.hubSetup, .connect] {
             var state = flow(at: page, facts: fresh)
             #expect(state.offersSetUpLater)
             state.setUpLater()
+            #expect(state.page == .health && state.hubDeferred && state.canGoBack)
+            #expect(state.saved == .init(page: .health, hubDeferred: true, trackingPassed: true))
+            // Held until the zones are settled, also over a relaunch and a change of facts; then the hand-off.
+            state.advance()
+            state.update(fresh)
+            #expect(state.page == .health)
+            #expect(OnboardingFlowState(saved: state.saved, facts: fresh).page == .health)
+            state.update(settled)
+            state.advance()
             #expect(state.page == .loading && state.hubDeferred && !state.canGoBack)
             #expect(state.saved == .init(page: .loading, hubDeferred: true, trackingPassed: true))
         }
+    }
+
+    @Test func setUpLaterGoesStraightToTheHandOffOnceTheZonesAreSettled() {
+        var settled = fresh
+        settled.zonesSettled = true
+        for page in [OnboardingPageID.hubSetup, .connect] {
+            var state = flow(at: page, facts: settled)
+            state.setUpLater()
+            #expect(state.page == .loading && state.hubDeferred && !state.canGoBack)
+        }
+        // The deferral survives a relaunch while still unpaired.
+        let resumed = OnboardingFlowState(saved: OnboardingFlowState.Saved(page: .loading, hubDeferred: true), facts: settled)
+        #expect(resumed.page == .loading && resumed.hubDeferred)
+        // Saved by a version that never asked for the places: they are asked for now.
+        let unasked = OnboardingFlowState(saved: OnboardingFlowState.Saved(page: .loading, hubDeferred: true), facts: fresh)
+        #expect(unasked.page == .health && unasked.hubDeferred)
+    }
+
+    @Test func backFromTheDeferredPlacesTakesSetUpLaterBack() {
+        var state = flow(at: .connect, facts: fresh)
+        state.setUpLater()
+        state.goBack()
+        #expect(state.page == .hubSetup && !state.hubDeferred && state.direction == .back)
+        state.advance()
+        #expect(state.page == .connect)
+    }
+
+    @Test func setUpLaterIsNotOfferedBeforeTheHubPages() {
         var privacy = flow(at: .privacy, facts: fresh)
         #expect(!privacy.offersSetUpLater)
         privacy.setUpLater()
         #expect(privacy.page == .privacy && !privacy.hubDeferred)
-        // The deferral survives a relaunch while still unpaired.
-        let resumed = OnboardingFlowState(saved: OnboardingFlowState.Saved(page: .loading, hubDeferred: true), facts: fresh)
-        #expect(resumed.page == .loading && resumed.hubDeferred)
     }
 
     @Test func backToConnectAfterPairingShowsAlreadyPaired() {

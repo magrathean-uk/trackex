@@ -1,11 +1,12 @@
 import Foundation
 
 // What a person checks before pairing, the same in first setup and in Pair Again (#291): where the hub is, the
-// start of its certificate fingerprint and how long the invitation stays valid; and the one rule that picks an
+// first half of its certificate fingerprint and how long the invitation stays valid; and the one rule that picks an
 // invitation out of the QR codes found in a photo. Pure, so each outcome is tested without a view.
 
-/// The two facts a person compares with their hub before pairing: where it is and the start of its certificate
-/// fingerprint (the invitation's `tls_pin`, a SHA-256 in lowercase hex).
+/// The two facts a person compares with their hub before pairing: where it is and the first half of its certificate
+/// fingerprint (the invitation's `tls_pin`, a SHA-256 in lowercase hex). Sixteen bytes cannot be matched on purpose;
+/// four can, so the short form only tells invitations apart.
 public struct InvitationSummary: Equatable, Sendable {
     public let host: String
     public let fingerprintPrefix: String
@@ -19,10 +20,10 @@ public struct InvitationSummary: Equatable, Sendable {
         if host.contains(":") { host = "[\(host)]" }
         if let port = hubURL.port { host += ":\(port)" }
         self.host = host
-        fingerprintPrefix = Self.fingerprintPrefix(of: tlsPin)
+        fingerprintPrefix = Self.fingerprintPrefix(of: tlsPin, bytes: 16)
     }
 
-    /// The first four bytes as upper-case pairs, then an ellipsis character after them.
+    /// The first bytes, four unless said otherwise, as upper-case pairs, then an ellipsis character after them.
     public static func fingerprintPrefix(of pin: String, bytes: Int = 4) -> String {
         let digits = Array(pin.uppercased())
         let pairs = stride(from: 0, to: min(digits.count, bytes * 2), by: 2).map { start in

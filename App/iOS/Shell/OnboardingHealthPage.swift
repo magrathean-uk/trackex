@@ -16,23 +16,27 @@ enum OnboardingHealthStep: Equatable, Sendable {
 }
 
 /// Page 7: places to leave out first (the zone gate, DEC-062), then the compact Health offer. Shown while Health
-/// is available or the zones are unsettled; the flow does not move past it until the zones are settled.
+/// is available or the zones are unsettled; the flow does not move past it until the zones are settled. After "Set
+/// Up Later" (`zonesOnly`) it asks for the places alone: that needs no hub, and nothing is recorded before it.
 struct OnboardingHealthPage: View {
     let model: AppModel
+    let zonesOnly: Bool
     let onContinue: @MainActor () async -> Void
     @State private var reviewingZones = false
     @State private var showZones = false
     @State private var zoneList: [Zone] = []
     @State private var startNote: String?
 
-    init(model: AppModel, onContinue: @escaping @MainActor () async -> Void) {
+    init(model: AppModel, zonesOnly: Bool = false, onContinue: @escaping @MainActor () async -> Void) {
         self.model = model
+        self.zonesOnly = zonesOnly
         self.onContinue = onContinue
     }
 
     private var step: OnboardingHealthStep {
         OnboardingHealthStep.step(
-            zonesSettled: model.zonesSettled, healthAvailable: model.healthAvailable, reviewingZones: reviewingZones)
+            zonesSettled: model.zonesSettled, healthAvailable: model.healthAvailable && !zonesOnly,
+            reviewingZones: reviewingZones)
     }
 
     var body: some View {
@@ -58,7 +62,7 @@ struct OnboardingHealthPage: View {
     // MARK: Places to leave out
 
     /// "Places to leave out" (07-places.png): restore or add zones, or start without. The restore choices keep
-    /// their `zones.restoring.*` identifiers. "No zones to restore" is not offered beside "Start without zones":
+    /// their `zones.restoring.*` identifiers. "No Zones to Restore" is not offered beside "Start Without Zones":
     /// both go on at once and adopt zones that arrive later, so the page offers that choice once.
     private var places: some View {
         OnboardingPage(
@@ -70,7 +74,7 @@ struct OnboardingHealthPage: View {
             })
     }
 
-    /// "Your excluded places" (onboarding-zones.png): the zones so far, then Done adding zones. Saving a zone
+    /// "Your excluded places" (onboarding-zones.png): the zones so far, then Done Adding Zones. Saving a zone
     /// alone never settles (N22 fix 3), so Done is offered once at least one zone exists.
     private var zoneReview: some View {
         OnboardingPage(
@@ -91,7 +95,7 @@ struct OnboardingHealthPage: View {
                         ForEach(zoneList) { zone in
                             OnboardingFactRow(
                                 symbol: nil, title: ZoneRestoreText.displayName(zone.name),
-                                detail: ZoneRestoreText.radius(zone.circle.radiusMetres))
+                                detail: ZoneRadiusText.short(zone.circle.radiusMetres))
                         }
                     }
                 }
@@ -106,7 +110,7 @@ struct OnboardingHealthPage: View {
         let running = importer.healthRunning
         return OnboardingPage(
             symbol: "heart.fill", title: "Import from Health",
-            primary: OnboardingAction(primaryTitle(running: running, asked: importer.healthAsked)) {
+            primary: OnboardingAction(Self.primaryTitle(running: running, asked: importer.healthAsked)) {
                 if importer.healthRunning { await onContinue() } else { await allow(importer) }
             },
             secondary: OnboardingAction("Skip for Now", perform: onContinue)) {
@@ -120,9 +124,9 @@ struct OnboardingHealthPage: View {
             }
     }
 
-    private func primaryTitle(running: Bool, asked: Bool) -> String {
+    static func primaryTitle(running: Bool, asked: Bool) -> String {
         if running { return "Continue" }
-        return asked ? "Import Health routes" : "Allow Health and import"
+        return asked ? "Import Health Routes" : "Allow Health and Import"
     }
 
     /// Asks for Health access (once), previews, and starts the confirmed import in the background; the page

@@ -110,7 +110,7 @@ The screen shows an error code; quote it when you ask for help. Trackex records 
 | **Stopped: Precise location is off** | Choose **Fix**, then turn Precise Location on |
 | **Stopped: Location is not set up** | You skipped the permission at first run. Choose **Fix** |
 | **Stopped: Recording is paused** | Choose **Fix**. It re-arms tracking |
-| **Recording on hold** | Nothing is recorded yet. Trackex is waiting for zones from iCloud Keychain or for your choice in the **Restoring zones** card ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
+| **Recording on hold** | Nothing is recorded yet. Trackex is waiting for zones from iCloud Keychain or for your choice in the **Restoring zones** or **Places to leave out** card ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
 | **Not started** | Tracking has not started on this iPhone. Open Trackex and look again |
 | **Starting**, **Waiting for a location** or **Location received** | Nothing to fix yet: no point has been saved since tracking started. Go outside or move a little |
 | **No location received** | Tracking restarted but no location arrived. Choose **Fix** again, or check Location in the iPhone's settings |

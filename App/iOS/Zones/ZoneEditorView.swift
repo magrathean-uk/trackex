@@ -109,6 +109,7 @@ struct ZoneEditorView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
+            await model.askUnanswered()
             await moveToFallbackStart()
         }
         .onDisappear { model.stop() }

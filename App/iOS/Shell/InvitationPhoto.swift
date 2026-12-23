@@ -64,8 +64,8 @@ enum InvitationPhoto {
     }
 }
 
-/// The same review in first setup and in Pair Again: the host, the start of the certificate fingerprint and how
-/// long the invitation stays valid, in the system's group box. A long host wraps.
+/// The same review in first setup and in Pair Again: the host, the first half of the certificate fingerprint and how
+/// long the invitation stays valid, in the system's group box. A long host and the fingerprint wrap.
 struct InvitationReviewGroup: View {
     let invitation: HubInvitation
 
@@ -92,8 +92,9 @@ extension View {
         return confirmationDialog("More than one invitation", isPresented: shown, titleVisibility: .visible) {
             ForEach(codes.wrappedValue, id: \.self) { code in
                 if let invitation = try? InvitationInput.parse(code, now: .distantPast) {
-                    let summary = InvitationSummary(invitation)
-                    Button("\(summary.host), \(summary.fingerprintPrefix)") { choose(code) }
+                    // Short enough for a button; the review after the choice shows the half to compare.
+                    let prefix = InvitationSummary.fingerprintPrefix(of: invitation.tlsPin)
+                    Button("\(InvitationSummary(invitation).host), \(prefix)") { choose(code) }
                 }
             }
             Button("Choose a Clearer Photo", role: .cancel) {}

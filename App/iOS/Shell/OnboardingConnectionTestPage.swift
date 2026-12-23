@@ -4,8 +4,10 @@ import TrackexUI
 
 /// Page 6 tests the new pairing with one authenticated history read (docs/design/DESIGN.md, "First run").
 /// `ConnectionTest` shows the result in three steps and displays any failure at the step it prevented.
-/// Continue is available after all steps pass. Returning to Connect keeps the saved pairing until a replacement
-/// succeeds. A certificate mismatch hides the flow's Back action and offers Try again as well as Back to pairing.
+/// Continue is the primary action after all steps pass. Returning to Connect keeps the saved pairing until a
+/// replacement succeeds. A failure that needs no new pairing also offers Continue Anyway: the pairing is saved, and the hub may
+/// only be asleep or out of reach from here. A certificate mismatch hides the flow's Back action and offers Try Again
+/// as well as Back to Pairing.
 struct OnboardingConnectionTestPage: View {
     let model: AppModel
     let onContinue: @MainActor () async -> Void
@@ -64,7 +66,8 @@ struct OnboardingConnectionTestPage: View {
     }
 
     private var secondary: OnboardingAction? {
-        guard case let .failed(failure) = test.phase, failure.needsNewPairing else { return nil }
+        guard case let .failed(failure) = test.phase else { return nil }
+        guard failure.needsNewPairing else { return OnboardingAction("Continue Anyway", perform: onContinue) }
         return OnboardingAction("Try Again") { await test.run() }
     }
 

@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexUI
 
 // Page 4 of first run (docs/design/DESIGN.md, "First run"): the hub is set up on a computer, not on the phone.
-// Plain numbered steps, a "Send setup link" that shares the web guide to the computer, then the invitation.
+// Plain numbered steps, a "Send Setup Link" that shares the web guide to the computer, then the invitation.
 // Nothing here is meant to be typed or copied on the phone, and nothing here talks to a hub.
 
 /// Every word on page 4, in one place, so a wording change is one edit and a unit test can check it.
@@ -28,7 +28,7 @@ enum HubSetupCopy {
 
     /// The setup guide on the web, sent to the computer from the share sheet.
     static let setupLink = URL(string: "https://magrathean.uk/solutions/trackex/docs/getting-started/")!
-    static let sendLink = "Send setup link"
+    static let sendLink = "Send Setup Link"
     static let shareSubject = "Set up Trackex Hub"
 
     static let primary = "My Invitation Is Ready"
@@ -41,8 +41,8 @@ enum HubSetupCopy {
     }
 }
 
-/// Page 4: set up the hub on a computer. Static; "Set Up Later" goes to the notification hand-off and then the
-/// map with its Pair card.
+/// Page 4: set up the hub on a computer. Static; "Set Up Later" goes to the places to leave out, the notification
+/// hand-off and then the map with its Pair card.
 struct OnboardingHubSetupPage: View {
     let onContinue: @MainActor () async -> Void
     let onSetUpLater: @MainActor () async -> Void
@@ -67,7 +67,7 @@ struct OnboardingHubSetupPage: View {
     }
 }
 
-/// "Send setup link": the share sheet with the web guide, for AirDrop, Messages or Mail to the computer.
+/// "Send Setup Link": the share sheet with the web guide, for AirDrop, Messages or Mail to the computer.
 private struct SendSetupLinkButton: View {
     var body: some View {
         ShareLink(item: HubSetupCopy.setupLink, subject: Text(HubSetupCopy.shareSubject)) {
