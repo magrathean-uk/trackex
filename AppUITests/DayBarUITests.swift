@@ -31,9 +31,16 @@ extension TrackexAppUITests {
         designShot(app, "design-day-large-text")
 
         openDayDetails(app)
+        let details = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
         for figure in ["Distance", "Duration", "Max speed", "Mean speed"] {
-            let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
-            let element = sheet.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
+            let element = details.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
+            // At the largest text size the readings are taller than the sheet, and the list is lazy, so a
+            // reading below the fold is not in the tree until the sheet scrolls.
+            for _ in 0..<6 where !element.exists {
+                details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                    .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+                sleep(1)
+            }
             XCTAssertTrue(element.waitForExistence(timeout: 5), "\(figure) shows in Day details")
         }
         designShot(app, "design-day-details-large-text")
