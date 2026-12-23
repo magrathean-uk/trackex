@@ -11,7 +11,7 @@ Pairing gives your phone the hub's address, the hub's certificate fingerprint (w
 | Debian | `sudo trackex-hub invite --qr` |
 | Docker | `docker compose exec hub trackex-hub invite --qr` |
 
-A QR code is valid for 15 minutes, and an invitation without `--qr` (a single line of text) for an hour. `--minutes <n>` sets another lifetime, up to 1440 (a day). The code works once. Treat it like a password until it is used: anyone on your network who has it before your phone can pair a device of their own.
+A QR code is valid for 15 minutes, and an invitation without `--qr` (a single line of text) for an hour. `--minutes <n>` sets another lifetime, up to 1440 (a day). The code works once. Treat it like a password until it is used: anyone on your network who has it before your phone can pair a device of their own. If somebody else may have seen a code, `trackex-hub invite --cancel` ends every code that has not been used; then make another.
 
 If the terminal is too narrow for the QR code, `invite --qr` says so and writes nothing. Widen the window, or use `invite` without `--qr` and paste the line instead.
 
@@ -21,10 +21,11 @@ Example, for a pipx hub:
 trackex-hub invite --qr
 ```
 
-The terminal draws a QR code, then prints one line. Keep both until the phone has paired:
+The terminal draws a QR code, then prints one line. Keep both until the phone has paired. Below them it shows the certificate's fingerprint, grouped as on the phone, and says so if the hub does not answer at the moment:
 
 ```text
 {"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}
+trackex-hub: certificate fingerprint 9F 2C 41 D0 <28 more pairs>
 ```
 
 ## 2. Scan it in Trackex

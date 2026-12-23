@@ -94,7 +94,7 @@ fn add_device(db: &Path, id: &str) {
 
 #[test]
 fn cli_parses_every_subcommand() {
-    let cases: [(&[&str], Cmd); 14] = [
+    let cases: [(&[&str], Cmd); 17] = [
         (&["serve"], Cmd::Serve),
         (
             &["invite"],
@@ -117,6 +117,7 @@ fn cli_parses_every_subcommand() {
                 minutes: Some(5),
             },
         ),
+        (&["invite", "--cancel"], Cmd::CancelInvitations),
         (&["status"], Cmd::Status),
         (&["--version"], Cmd::Version),
         (&["version"], Cmd::Version),
@@ -156,8 +157,17 @@ fn cli_parses_every_subcommand() {
             &["backup", "--out", "/var/backups/x"],
             Cmd::Backup {
                 out: PathBuf::from("/var/backups/x"),
+                keep: None,
             },
         ),
+        (
+            &["backup", "--keep", "14", "--out", "/var/backups/x"],
+            Cmd::Backup {
+                out: PathBuf::from("/var/backups/x"),
+                keep: Some(14),
+            },
+        ),
+        (&["new-identity", "--yes"], Cmd::NewIdentity),
         (&["remove-data", "--yes"], Cmd::RemoveData),
     ];
     for (args, command) in cases {
@@ -203,6 +213,11 @@ fn cli_refuses_bad_arguments() {
         &["backup", "--out"],
         &["backup", "--out", ""],
         &["backup", "--into", "/x"],
+        &["backup", "--keep", "3"],
+        &["backup", "--out", "/x", "--keep", "0"],
+        &["backup", "--out", "/x", "--keep"],
+        &["invite", "--cancel", "--qr"],
+        &["new-identity"],
         &["invite", "--qr", "--qr"],
         &["invite", "--minutes"],
         &["invite", "--minutes", "0"],
@@ -257,6 +272,20 @@ fn cli_reports_a_bad_config() {
     assert!(!hub.db().exists());
 }
 
+/// A command run before `setup` names the command that comes first.
+#[test]
+fn cli_a_missing_config_names_the_next_step() {
+    let hub = Hub::new("noconfig");
+    std::fs::remove_file(hub.dir.join("hub.toml")).unwrap();
+    for command in ["invite", "status", "devices", "serve"] {
+        let out = hub.run(&[command]);
+        assert_eq!(out.status.code(), Some(1), "{command}");
+        let stderr = text(&out.stderr);
+        assert!(stderr.contains("hub.toml"), "{stderr}");
+        assert!(stderr.contains("trackex-hub setup"), "{stderr}");
+    }
+}
+
 #[test]
 fn cli_backup_writes_a_snapshot_and_refuses_a_missing_database() {
     let hub = Hub::new("backup");
@@ -281,6 +310,36 @@ fn cli_backup_writes_a_snapshot_and_refuses_a_missing_database() {
         .query_row("SELECT count(*) FROM devices", [], |r| r.get(0))
         .unwrap();
     assert_eq!(devices, 1);
+}
+
+/// `--keep` deletes the oldest snapshots beyond the number and nothing the owner named themselves,
+/// and `status` says when the last backup was.
+#[test]
+fn cli_backup_keeps_the_newest_and_status_shows_the_last_one() {
+    let hub = Hub::new("backup-keep");
+    drop(Store::open(&hub.db()).unwrap());
+    assert_eq!(status_json(&hub)["last_backup"], serde_json::Value::Null);
+    let out_dir = hub.dir.join("snapshots");
+    std::fs::create_dir(&out_dir).unwrap();
+    let old = |stamp: &str| out_dir.join(format!("trackex-{stamp}.sqlite"));
+    for stamp in ["20260101T000000Z", "20260102T000000Z", "20260103T000000Z"] {
+        std::fs::write(old(stamp), b"old").unwrap();
+    }
+    let own = out_dir.join("trackex-before-the-move.sqlite");
+    std::fs::write(&own, b"mine").unwrap();
+
+    let out = hub.run(&["backup", "--out", out_dir.to_str().unwrap(), "--keep", "2"]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let printed = text(&out.stdout);
+    assert_eq!(printed.lines().count(), 1, "{printed}");
+    assert!(Path::new(printed.trim()).exists());
+    assert!(!old("20260101T000000Z").exists() && !old("20260102T000000Z").exists());
+    assert!(old("20260103T000000Z").exists() && own.exists());
+
+    let last = status_json(&hub)["last_backup"].clone();
+    let last = last.as_str().expect("no time of the last backup");
+    let stamp = last.replace(['-', ':'], "");
+    assert!(printed.contains(&stamp), "{printed} is not from {last}");
 }
 
 /// Review residual: a pairing whose bearer validity has ended is not listed as active.
@@ -1023,8 +1082,8 @@ fn cli_status_reports_one_json_line_without_changing_anything() {
 }
 
 /// P1 (review 1209): the Docker healthcheck runs `status`, which a managed config refused, so a
-/// managed container was never healthy. Status now runs there and reports the listener and TLS
-/// only, leaving the witnessed database unopened.
+/// managed container was never healthy. Status now runs there and reports what answers on the port
+/// and TLS only, leaving the witnessed database unopened.
 #[test]
 fn cli_status_runs_for_a_managed_hub_without_opening_its_database() {
     let hub = Hub::new("status-managed");
@@ -1049,28 +1108,45 @@ fn cli_status_runs_for_a_managed_hub_without_opening_its_database() {
     let out = hub.run(&["status"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let value: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
-    assert_eq!(value["running"], true);
+    // The port is open, but nothing there has shown that it is the hub.
+    assert_eq!(value["running"], false);
+    assert_eq!(value["state"], "no_answer");
     assert_eq!(value["schema_version"], serde_json::Value::Null);
     assert_eq!(value["devices_active"], serde_json::Value::Null);
     assert!(!hub.db().exists(), "status created the database");
     drop(listener);
 }
 
+/// Another program on the hub's port is not the hub: it cannot show the certificate phones pin.
 #[test]
-fn cli_status_sees_a_listening_hub() {
-    let hub = Hub::new("status-running");
+fn cli_status_does_not_take_another_program_on_the_port_for_the_hub() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let bind = listener.local_addr().unwrap();
-    let config = format!("bind = \"{bind}\"\ndatabase = \"{}\"\n", hub.db().display());
-    std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
-    let value: serde_json::Value =
-        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
-    assert_eq!(value["running"], true);
+    let hub = Hub::with_bind("status-foreign", &bind.to_string());
+    drop(Store::open(&hub.db()).unwrap());
+    let (cert, key) = hub::tls::paths_for(&hub.db());
+    hub::tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            // A web server's answer to bytes it does not understand.
+            use std::io::{Read, Write};
+            let Ok(mut stream) = stream else { continue };
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+    let value = status_json(&hub);
+    assert_eq!(value["running"], false, "{value}");
+    assert_eq!(value["state"], "port_taken", "{value}");
     assert_eq!(value["hub_url"], format!("https://{bind}"));
-    drop(listener);
-    let value: serde_json::Value =
-        serde_json::from_str(&text(&hub.run(&["status"]).stdout)).unwrap();
-    assert_eq!(value["running"], false);
+
+    let invite = hub.run(&["invite"]);
+    assert!(invite.status.success(), "{}", text(&invite.stderr));
+    assert!(
+        text(&invite.stderr).contains("no ready hub answers"),
+        "{}",
+        text(&invite.stderr)
+    );
 }
 
 fn pre_upgrade_snapshots(hub: &Hub) -> usize {
@@ -1218,20 +1294,21 @@ fn cli_database_is_private_and_serve_refuses_one_others_can_read() {
     let out = run_with_umask_022(&["--config".as_ref(), config.as_os_str(), "migrate".as_ref()]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(mode_of(&hub.db()), 0o600);
-    for suffix in ["-wal", "-shm"] {
-        let sidecar = PathBuf::from(format!("{}{suffix}", hub.db().display()));
-        if sidecar.exists() {
-            assert_eq!(mode_of(&sidecar), 0o600, "{suffix}");
-        }
+    // Readable sidecar files a crash left are made private by the next open. The store stays open
+    // for the check, because closing the last connection deletes both files. They are not empty,
+    // because SQLite corrects the mode of an empty one by itself.
+    let sidecars =
+        ["-wal", "-shm"].map(|suffix| PathBuf::from(format!("{}{suffix}", hub.db().display())));
+    for sidecar in &sidecars {
+        std::fs::write(sidecar, b"left by a crash").unwrap();
+        set_mode(sidecar, 0o644);
     }
-    // A leftover readable -wal is made private by the next open.
-    let wal = PathBuf::from(format!("{}-wal", hub.db().display()));
-    std::fs::write(&wal, b"").unwrap();
-    set_mode(&wal, 0o644);
-    drop(Store::open(&hub.db()).unwrap());
-    if wal.exists() {
-        assert_eq!(mode_of(&wal), 0o600);
+    let store = Store::open(&hub.db()).unwrap();
+    for sidecar in &sidecars {
+        assert!(sidecar.exists(), "{} is not there", sidecar.display());
+        assert_eq!(mode_of(sidecar), 0o600, "{}", sidecar.display());
     }
+    drop(store);
 
     set_mode(&hub.db(), 0o644);
     for command in ["serve", "migrate"] {
@@ -1509,29 +1586,97 @@ fn status_is_not_ready_while_serve_migrates_and_a_stop_there_reopens() {
 }
 
 #[test]
-fn status_says_running_only_once_the_listener_holds_a_current_schema() {
+fn status_says_running_only_while_the_hub_itself_answers() {
     let hub = Hub::new("status-ready");
-    drop(Store::open(&hub.db()).unwrap());
-    // Hold a listener first, then point the config at it: a port taken from free_port() and
-    // bound later can be claimed by a parallel test in between.
-    let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = _listener.local_addr().unwrap().port();
-    let config = hub.dir.join("hub.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    let old = text
-        .split("127.0.0.1:")
-        .nth(1)
-        .unwrap()
-        .split('"')
-        .next()
-        .unwrap()
-        .to_owned();
-    std::fs::write(
-        &config,
-        text.replace(&format!("127.0.0.1:{old}"), &format!("127.0.0.1:{port}")),
-    )
-    .unwrap();
+    let mut serving = hub.spawn_serve_until("listening on");
     let ready = status_json(&hub);
+    let _ = serving.kill();
+    let _ = serving.wait();
     assert_eq!(ready["running"], true, "{ready}");
     assert_eq!(ready["state"], "running", "{ready}");
+    let stopped = status_json(&hub);
+    assert_eq!(stopped["running"], false, "{stopped}");
+    assert_eq!(stopped["state"], "stopped", "{stopped}");
+}
+
+/// Under launchd the hub's stderr is a plain file that nobody dates or limits: `serve` puts the time
+/// before each line, its last error included, and starts the file afresh above the limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn serve_dates_and_limits_a_log_kept_in_a_plain_file() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let hub = Hub::with_bind("log-file", &taken.local_addr().unwrap().to_string());
+    let log = hub.dir.join("hub.err.log");
+    let old = vec![b'x'; usize::try_from(cli::LOG_LIMIT).unwrap() + 1];
+    let serve = || {
+        let stderr = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log)
+            .unwrap();
+        Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(hub.dir.join("hub.toml"))
+            .arg("serve")
+            .stderr(stderr)
+            .status()
+            .unwrap()
+    };
+    std::fs::write(&log, &old).unwrap();
+    assert_eq!(serve().code(), Some(1));
+    assert_eq!(serve().code(), Some(1));
+
+    let previous = hub.dir.join("hub.err.log.1");
+    assert_eq!(
+        std::fs::metadata(&previous).unwrap().len(),
+        old.len() as u64
+    );
+    let written = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(written.matches("cannot bind").count(), 2, "{written}");
+    for line in written.lines() {
+        let (time, message) = line.split_once(' ').unwrap();
+        assert!(
+            time.len() == 20 && time.starts_with("20") && time.ends_with('Z'),
+            "{line}"
+        );
+        assert!(message.starts_with("trackex-hub: "), "{line}");
+    }
+}
+
+/// A lost certificate of a hub with a paired phone is not replaced in silence, the key that is left
+/// stays, and the owner can accept a new identity in so many words.
+#[test]
+fn serve_refuses_a_lost_certificate_once_a_phone_is_paired() {
+    let hub = Hub::new("lost-certificate");
+    let (cert, key) = hub::tls::paths_for(&hub.db());
+    let mut first = hub.spawn_serve_until("made a new certificate");
+    let _ = first.kill();
+    let _ = first.wait();
+    let old_key = std::fs::read(&key).unwrap();
+    std::fs::remove_file(&cert).unwrap();
+
+    drop(Store::open(&hub.db()).unwrap());
+    add_device(&hub.db(), "phone-1");
+    let refused = hub.run(&["serve"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = text(&refused.stderr);
+    assert!(stderr.contains(hub::tls::CERT_FILE), "{stderr}");
+    assert!(stderr.contains("new-identity --yes"), "{stderr}");
+    assert!(!cert.exists());
+    assert_eq!(std::fs::read(&key).unwrap(), old_key);
+
+    let accepted = hub.run(&["new-identity", "--yes"]);
+    assert!(accepted.status.success(), "{}", text(&accepted.stderr));
+    let pin = hub::tls::load(&cert, &key).unwrap().pin();
+    assert!(text(&accepted.stdout).contains(&cli::fingerprint(&pin)));
+    let aside = hub.dir.join(format!("{}.old-1", hub::tls::KEY_FILE));
+    assert_eq!(std::fs::read(aside).unwrap(), old_key);
+    let mut serving = hub.spawn_serve_until("listening on");
+    let _ = serving.kill();
+    let _ = serving.wait();
+
+    // With both files there is nothing to accept.
+    let again = hub.run(&["new-identity", "--yes"]);
+    assert_eq!(again.status.code(), Some(1));
+    assert_eq!(hub::tls::load(&cert, &key).unwrap().pin(), pin);
 }

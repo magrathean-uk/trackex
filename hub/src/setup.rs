@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{WebPkiSupportedAlgorithms, ring};
+use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 
@@ -286,7 +286,8 @@ pub fn systemd_quote(word: &str) -> String {
 /// The systemd unit. Without `system_user` it is the user unit (`systemctl --user`); with it, a
 /// system unit that runs the same hub as that user, for a computer whose user manager cannot be
 /// reached. The hardening the Debian unit adds needs privileges a user manager lacks, so the user
-/// unit keeps to what works there; the private umask and the state checks protect the data.
+/// unit keeps to what works there; the private umask and the state checks protect the data. The
+/// system unit has it ([`system_hardening`]).
 pub fn systemd_unit(exe: &Path, layout: &Layout, system_user: Option<&str>) -> String {
     let exec = [
         systemd_quote(&exe.display().to_string()),
@@ -295,13 +296,14 @@ pub fn systemd_unit(exe: &Path, layout: &Layout, system_user: Option<&str>) -> S
         "serve".to_owned(),
     ]
     .join(" ");
-    let (user, after, wanted_by) = match system_user {
+    let (user, after, hardening, wanted_by) = match system_user {
         Some(user) => (
             format!("User={user}\n"),
             "After=network-online.target\nWants=network-online.target\n",
+            system_hardening(layout),
             "multi-user.target",
         ),
-        None => (String::new(), "", "default.target"),
+        None => (String::new(), "", String::new(), "default.target"),
     };
     format!(
         "# {header}\n\
@@ -320,11 +322,60 @@ pub fn systemd_unit(exe: &Path, layout: &Layout, system_user: Option<&str>) -> S
          RestartSec=5\n\
          UMask=0077\n\
          NoNewPrivileges=true\n\
+         {hardening}\
          \n\
          [Install]\n\
          WantedBy={wanted_by}\n",
         header = definition_header(exe, layout),
     )
+}
+
+/// The Debian unit's sandbox as far as it fits a hub in a home folder: no capabilities, a file system
+/// that is read-only outside the hub's own directories, and home itself still readable, because the
+/// program is there too.
+fn system_hardening(layout: &Layout) -> String {
+    let mut settings = "CapabilityBoundingSet=\n\
+                        PrivateDevices=true\n\
+                        PrivateTmp=true\n\
+                        ProtectControlGroups=true\n\
+                        ProtectKernelModules=true\n\
+                        ProtectKernelTunables=true\n\
+                        ProtectKernelLogs=true\n\
+                        ProtectClock=true\n\
+                        ProtectHostname=true\n\
+                        RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6\n\
+                        RestrictNamespaces=true\n\
+                        RestrictRealtime=true\n\
+                        RestrictSUIDSGID=true\n\
+                        LockPersonality=true\n\
+                        MemoryDenyWriteExecute=true\n\
+                        SystemCallArchitectures=native\n"
+        .to_owned();
+    // The config can keep the database and the recovery roots elsewhere. The `-` lets the hub start,
+    // and say so itself, when one of them is not there.
+    let mut writable = vec![layout.data_dir.clone()];
+    if let Ok(config) = Config::load(&layout.config) {
+        writable.extend(config.database.parent().map(Path::to_path_buf));
+        if let Some(recovery) = config.recovery {
+            writable.extend([recovery.authority, recovery.journal, recovery.deltas]);
+        }
+    }
+    writable.dedup();
+    let paths: Vec<String> = writable.iter().map(|p| p.display().to_string()).collect();
+    // These two characters have no spelling in the list that every systemd reads alike. A wrong list
+    // would keep the hub from starting, so such a path goes without the read-only file system.
+    if !paths.iter().any(|p| p.contains(['"', '\\'])) {
+        settings.push_str("ProtectSystem=strict\nReadWritePaths=");
+        settings.push_str(
+            &paths
+                .iter()
+                .map(|p| format!("\"-{}\"", p.replace('%', "%%")))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        settings.push('\n');
+    }
+    settings
 }
 
 /// The service definition `setup` writes for `layout`.
@@ -517,6 +568,16 @@ pub fn install(
     options: &SetupOptions,
     sys: &mut dyn System,
 ) -> Result<Installed, CliError> {
+    if host.uid == 0 {
+        return Err(CliError(
+            "setup does not install the hub for root: the hub accepts connections from the network \
+             and needs none of root's rights. Run setup as an ordinary user, without sudo, or use the \
+             Debian package, which runs the hub as a user of its own. A hub that setup installed for \
+             root earlier keeps running; trackex-hub setup --uninstall removes its service and keeps \
+             the data"
+                .to_owned(),
+        ));
+    }
     if host.os == Os::Linux && !sys.systemd_running() {
         return Err(CliError(format!(
             "systemd is not running on this computer, so setup cannot install a service. On \
@@ -547,7 +608,7 @@ fn refuse_other_install(layout: &Layout, exe: &Path) -> Result<(), CliError> {
         return Ok(());
     };
     let remove = if by_app {
-        "the Trackex Hub app runs it: use the app, or choose Remove Service in the app first"
+        "the Trackex Hub app runs it: use the app, or choose Remove Hub Service in the app first"
     } else {
         "remove that service first with trackex-hub setup --uninstall"
     };
@@ -694,7 +755,7 @@ fn check_config_and_state(layout: &Layout, sys: &dyn System) -> Result<(), CliEr
 /// Writes `text` to `path` when it differs; true when it was written. The file is private to the
 /// user (0600) and a missing parent is created 0700, whatever the umask; an existing file with the
 /// same text is made 0600 too.
-fn write_if_changed(path: &Path, text: &str) -> Result<bool, CliError> {
+pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<bool, CliError> {
     let failed = |e: std::io::Error| CliError(format!("cannot write {}: {e}", path.display()));
     #[cfg(unix)]
     let private = |p: &Path| {
@@ -1083,7 +1144,7 @@ pub fn uninstall(
 ) -> Result<Uninstalled, CliError> {
     if let Some((program, by_app)) = other_owner(layout, exe) {
         let how = if by_app {
-            "the Trackex Hub app runs it: choose Remove Service (or Delete Data) in the app"
+            "the Trackex Hub app runs it: choose Remove Hub Service (or Delete Hub and Data) in the app"
                 .to_owned()
         } else {
             format!(
@@ -1569,7 +1630,7 @@ const READYZ_MAX_BYTES: u64 = 64 * 1024;
 /// The status line of `GET /readyz` from `addr`, trusting only the certificate pinned by `pin`;
 /// the connection, handshake and every read end by `deadline`.
 pub fn readyz_status(addr: SocketAddr, pin: &str, deadline: Instant) -> std::io::Result<String> {
-    let provider = Arc::new(ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Arc::new(Pin {
         pin: pin.to_owned(),
         algorithms: provider.signature_verification_algorithms,
@@ -1635,10 +1696,14 @@ pub fn wait_ready(config: &Config, timeout: Duration) -> Result<(), CliError> {
     }
 }
 
-/// Where the hub's log is, for an error message.
-fn log_hint(layout: &Layout) -> String {
+/// Where the log of a hub that runs as `installed` says is, for an error message.
+pub fn log_hint(host: &Host, layout: &Layout, installed: &Installed) -> String {
     match &layout.log_dir {
         Some(logs) => format!("its log is {}", logs.join("hub.err.log").display()),
+        None if *installed == Installed::SystemService => format!(
+            "its log: sudo journalctl -u {} -e",
+            system_unit_name(&host.user)
+        ),
         None => format!("its log: journalctl --user -u {SYSTEMD_UNIT} -e"),
     }
 }
@@ -1650,7 +1715,8 @@ pub fn run_setup(options: &SetupOptions, sys: &mut dyn System) -> Result<(), Cli
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_err(|e| CliError(format!("cannot find this program's path: {e}")))?;
-    match install(&host, &layout, &exe, options, sys)? {
+    let installed = install(&host, &layout, &exe, options, sys)?;
+    match &installed {
         Installed::NeedsSudo { unit, command } => {
             println!(
                 "This session cannot reach your systemd user manager, so the hub needs a system \
@@ -1696,7 +1762,7 @@ pub fn run_setup(options: &SetupOptions, sys: &mut dyn System) -> Result<(), Cli
         .map_err(|e| CliError(format!("{}: {e}", layout.config.display())))?;
     eprintln!("trackex-hub: waiting for the hub at {}", config.hub_url());
     wait_ready(&config, READY_TIMEOUT)
-        .map_err(|e| CliError(format!("{e}; {}", log_hint(&layout))))?;
+        .map_err(|e| CliError(format!("{e}; {}", log_hint(&host, &layout, &installed))))?;
     println!("the hub is ready at {}", config.hub_url());
     cli::invite(&config, true, None)?;
     println!(

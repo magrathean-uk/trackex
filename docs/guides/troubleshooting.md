@@ -20,10 +20,13 @@ trackex-hub status
 | --- | --- | --- |
 | `"running":true` and `"devices_active":1` | The hub is up and holds a pairing. The number includes pairings that have expired, so run `trackex-hub devices`: your phone must say `active` | `active`: [Nothing uploads](#nothing-uploads). `expired`: [Pairing expired](#pairing-expired-or-the-certificate-changed) |
 | `"running":false` and `"state":"migrating"` | The hub is applying a database upgrade: wait, do not stop it, and read status again | This page, after a minute |
+| `"running":false` and `"state":"port_taken"` | Another program holds the hub's port: what answers there does not have this hub's certificate | [The hub will not start](#the-hub-will-not-start), the row about port 8443 |
+| `"running":false` and `"state":"no_answer"` | The port is open but the hub does not answer on it yet: it is starting, or another program holds the port | Read status again after a minute, then [The hub will not start](#the-hub-will-not-start) |
+| `"running":false` and `"state":"not_ready"` | The hub answers but cannot serve the history, for example while a managed history is held | The hub's log ([The hub will not start](#the-hub-will-not-start)) |
 | `"running":false` and `"state":"stopped"` | Nothing answers on the hub's port | [The hub will not start](#the-hub-will-not-start) |
 | `"devices_active":0` | No phone is paired | [Pairing fails](#pairing-fails) |
 | `"certificate_names_host":false` | The certificate was made for another host. Pairing still works | [away-from-home.md](../hub/away-from-home.md) |
-| An error such as `cannot read config` | The command cannot find the config | Pass `--config <path>` ([cli.md](../hub/cli.md)) |
+| An error such as `cannot read config` | The command cannot find the config | Run `trackex-hub setup` if the hub was never set up; otherwise pass `--config <path>` ([cli.md](../hub/cli.md)) |
 
 ## Pairing fails
 
@@ -155,6 +158,7 @@ Look at the log first.
 | Install | Where the log is |
 | --- | --- |
 | pipx on Linux | `journalctl --user -u trackex-hub -e` |
+| pipx on Linux, when `setup` gave you a `sudo` command and the hub runs as a system service | `sudo journalctl -u trackex-hub-<user>.service -e` |
 | pipx on macOS, Mac app | `~/Library/Logs/Trackex Hub/hub.err.log` (the Mac app's menu: **Open Hub Log**) |
 | Debian | `journalctl -u trackex-hub -e` |
 | Docker | `docker compose logs hub` |
@@ -166,6 +170,7 @@ Common causes:
 | `invalid config`, `refusing bind address`, `advertise_host is required` | A rule in the config. Fix the line it names ([configuration.md](../hub/configuration.md)) |
 | `... is in use by another trackex-hub process` | Another hub holds the database. Stop it, or look for a leftover one started in a terminal |
 | Address already in use (port 8443) | Another program holds the port. Quit it, or change the port in `bind` in `config.toml` ([configuration.md](../hub/configuration.md#where-the-file-is)), run `trackex-hub setup` (pipx) or restart the hub, and pair the phones again. In Docker change `TRACKEX_PORT` in `.env` to the same port as well (before the hub's first start `.env` alone is enough), then run `docker compose up -d hub`: `docker compose restart` does not apply `.env`. `setup --port` is ignored once a config exists |
+| `trackex-hub-cert.pem is missing` or `trackex-hub-key.pem is missing` | The certificate or its key is gone, and paired phones trust only that pair. Put both files back from your backup, private to the hub's user, and start the hub. If they are gone for good, run `trackex-hub new-identity --yes`, start the hub and pair every phone again |
 | `refusing to start: ... is open to other users` | The data folder or database is readable by others. Run the `chmod` command it prints |
 | `... is not available yet ... retrying every 2 s` | The address in `bind` does not exist yet (a VPN that has not come up). The hub keeps trying |
 | A schema message that names `trackex-hub migrate` | A managed hub needs `trackex-hub migrate` after an upgrade ([maintenance.md](../hub/maintenance.md#managed-schema-upgrades)) |

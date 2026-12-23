@@ -41,18 +41,18 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Deleted areas: install identifier and the first and last time of each run of points an area deletion removed, no coordinates | Kept, so a late fix from the same stretch is never joined by a line across the cleared area. Area deletions made before 1.0.2 left no such record |
 | Watch gaps: install identifier and time of each fix the Watch dropped inside a zone, no position | Kept, so the route is never drawn across the zone |
 | Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
-| Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
+| Invitations: a hash of each code, its expiry and when it was used | Kept; a used, cancelled or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
-| The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
+| The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub. While a phone is paired, a missing one stops the hub from starting instead of being replaced. `trackex-hub new-identity` makes a new pair and keeps what is left of the old one beside it, renamed |
 | Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted. Until an upgrade has succeeded, the newest one at each schema version stays as well |
-| Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them |
+| Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them. `backup --keep <n>` deletes the oldest in its folder beyond `<n>`. The time of the last backup is kept in `last-backup` beside the database |
 | With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
 
 Deleted points are overwritten, not just unlinked: the hub zeroes the freed space in the database file and its write-ahead log, and rewrites a database an older hub wrote once, so a deleted point's coordinates cannot be read out of the file. Backups and snapshots you made before the deletion still hold the points.
 
 The database is not encrypted at rest. See the [security model](security-model.md).
 
-The hub's log has one line per `/v1/` request: the method, the route, the status, any error code, the duration and the first 8 characters of a device id. No coordinates, bodies, tokens or codes. Where the log goes and how long it is kept depends on the install: the systemd journal, the Mac app or Docker's log driver.
+The hub's log has one line per `/v1/` request: the method, the route, the status, any error code, the duration and the first 8 characters of a device id. No coordinates, bodies, tokens or codes. Where the log goes and how long it is kept depends on the install: the systemd journal and Docker's log driver have limits of their own. Where the log is a plain file, as on a Mac, the hub puts the UTC time before each line and, above 10 MB, starts the file afresh and keeps one previous file, `hub.err.log.1`.
 
 ## Deleting data
 

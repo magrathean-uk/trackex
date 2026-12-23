@@ -6,13 +6,13 @@ use sha2::{Digest, Sha256};
 /// Bytes of randomness in a bearer or invitation code (43 base64url characters).
 const SECRET_BYTES: usize = 32;
 
-/// Fills `buf` from the operating system's secure random generator (through rustls' ring
-/// provider, which the TLS listener uses anyway).
+/// Fills `buf` from the secure random generator of AWS-LC, the library the TLS listener uses
+/// (through its rustls provider).
 ///
 /// # Panics
 /// When the system random generator fails; nothing secret can be made safely then.
 pub fn fill_random(buf: &mut [u8]) {
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .secure_random
         .fill(buf)
         .expect("system random generator failed");

@@ -3,7 +3,10 @@
 //! `serve` creates a key pair and a self-signed leaf certificate on first start, next to the
 //! database (`trackex-hub-key.pem`, mode 0600, and `trackex-hub-cert.pem`), and reuses them
 //! afterwards, so the pin stays stable. Devices pin the lowercase hex SHA-256 of the
-//! certificate's DER bytes, which `trackex-hub invite` prints as `tls_pin`.
+//! certificate's DER bytes, which `trackex-hub invite` prints as `tls_pin`. A new identity therefore
+//! ends every pairing: once a device is paired, `serve` refuses to start without the files instead of
+//! making others ([`load_or_create_unless_pinned`]), and only `trackex-hub new-identity` replaces them
+//! ([`replace`]).
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -38,6 +41,10 @@ pub enum TlsError {
     InsecureKeyPermissions(PathBuf, u32),
     /// `invite` ran before `serve` created the certificate.
     Missing(PathBuf),
+    /// This file of an identity that was in use is gone; nothing was created in its place.
+    Lost(PathBuf),
+    /// [`replace`] found both files, so there is nothing to replace.
+    Complete(PathBuf),
 }
 
 impl fmt::Display for TlsError {
@@ -55,6 +62,19 @@ impl fmt::Display for TlsError {
             Self::Missing(path) => write!(
                 f,
                 "no TLS certificate at {}: start the hub once (`trackex-hub serve`) to create it",
+                path.display()
+            ),
+            Self::Lost(path) => write!(
+                f,
+                "{} is missing, and paired phones trust only the identity it belongs to, so no new \
+                 one was made. Put {CERT_FILE} and {KEY_FILE} back from your backup and start the hub \
+                 again. If they are gone for good, run `trackex-hub new-identity --yes`, start the hub \
+                 and pair every phone again",
+                path.display()
+            ),
+            Self::Complete(path) => write!(
+                f,
+                "the certificate {} and its key are both there, so nothing was changed",
                 path.display()
             ),
         }
@@ -139,13 +159,80 @@ pub fn load(cert: &Path, key: &Path) -> Result<Identity, TlsError> {
 ///
 /// The key is written before the certificate and each file is renamed into place, so the
 /// certificate's presence marks a complete identity; a start interrupted before that simply
-/// creates a new one.
+/// creates a new one and moves the lone key aside.
 pub fn load_or_create(cert: &Path, key: &Path, names: &[String]) -> Result<Identity, TlsError> {
+    load_or_create_unless_pinned(cert, key, names, false)
+}
+
+/// [`load_or_create`] for a hub that may have paired devices (`pinned`): they hold the pin of the
+/// certificate that was there, so a missing one is then an error naming the file, not a reason to make
+/// another. A certificate without its key is one too: an interrupted first start leaves only a key.
+pub fn load_or_create_unless_pinned(
+    cert: &Path,
+    key: &Path,
+    names: &[String],
+    pinned: bool,
+) -> Result<Identity, TlsError> {
     let _lock = identity_lock(cert)?;
-    if !cert.exists() {
-        create(cert, key, names)?;
+    match (present(cert)?, present(key)?) {
+        (true, true) => {}
+        (true, false) => return Err(TlsError::Lost(key.to_path_buf())),
+        (false, _) if pinned => return Err(TlsError::Lost(cert.to_path_buf())),
+        (false, _) => create(cert, key, names)?,
     }
     load(cert, key)
+}
+
+/// Makes a new identity in place of one that lost a file, at the owner's request. What is left of the
+/// old one is moved aside, and a complete identity is never replaced.
+pub fn replace(cert: &Path, key: &Path, names: &[String]) -> Result<Identity, TlsError> {
+    let _lock = identity_lock(cert)?;
+    if present(cert)? && present(key)? {
+        return Err(TlsError::Complete(cert.to_path_buf()));
+    }
+    create(cert, key, names)?;
+    load(cert, key)
+}
+
+/// Whether `path` leads to a file; a path that cannot be inspected is an error, not an absence.
+fn present(path: &Path) -> Result<bool, TlsError> {
+    path.try_exists()
+        .map_err(|e| TlsError::Io(path.to_path_buf(), e))
+}
+
+/// Between a file's name and the number that tells one file [`set_aside`] moved from another.
+const ASIDE: &str = ".old-";
+
+/// Whether `name` is an identity file [`set_aside`] renamed.
+pub(crate) fn is_set_aside(name: &str) -> bool {
+    [CERT_FILE, KEY_FILE].iter().any(|file| {
+        name.strip_prefix(file)
+            .and_then(|rest| rest.strip_prefix(ASIDE))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Renames whatever has the name `path` out of the way, so a certificate or key found again later
+/// still has its other half.
+fn set_aside(path: &Path) -> Result<(), TlsError> {
+    let io = |e| TlsError::Io(path.to_path_buf(), e);
+    let taken = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    };
+    if !taken(path).map_err(io)? {
+        return Ok(());
+    }
+    for n in 1_u32.. {
+        let mut aside = path.as_os_str().to_owned();
+        aside.push(format!("{ASIDE}{n}"));
+        let aside = PathBuf::from(aside);
+        if !taken(&aside).map_err(io)? {
+            return fs::rename(path, aside).map_err(io);
+        }
+    }
+    Ok(())
 }
 
 fn identity_lock(cert: &Path) -> Result<File, TlsError> {
@@ -194,6 +281,8 @@ fn create(cert: &Path, key: &Path, names: &[String]) -> Result<(), TlsError> {
         .distinguished_name
         .push(rcgen::DnType::CommonName, "trackex-hub");
     let certificate = params.self_signed(&key_pair).map_err(TlsError::Generate)?;
+    set_aside(key)?;
+    set_aside(cert)?;
     write_new(key, key_pair.serialize_pem().as_bytes(), 0o600)?;
     write_new(cert, certificate.pem().as_bytes(), 0o644)
 }

@@ -42,15 +42,15 @@ The phone pins the certificate itself, not a certificate authority. It checks th
 
 **What this protects against.** A device on your network that is not your hub, or one that sits between your phone and the hub, cannot present a certificate with the pinned SHA-256. The phone refuses the connection, so that device cannot read or change the traffic and never sees the bearer token.
 
-**What it does not protect against.** The pin arrives with the code. Someone who photographs or copies the QR code before your phone uses it can pair a device of their own. Treat an unused invitation like a password, and let it expire if you are not sure.
+**What it does not protect against.** The pin arrives with the code. Someone who photographs or copies the QR code before your phone uses it can pair a device of their own. Treat an unused invitation like a password. If you are not sure who saw it, run `trackex-hub invite --cancel`, which ends every unused invitation at once.
 
-If you lose the certificate and key (for example by restoring the database without them), every phone has to pair again. [Maintenance](../hub/maintenance.md) says what to back up.
+If you lose the certificate and key (for example by restoring the database without them), every phone has to pair again. The hub does not make another pair by itself while a phone is paired: it refuses to start and names the missing file, so that you can put it back. `trackex-hub new-identity --yes` accepts the loss. [Maintenance](../hub/maintenance.md) says what to back up.
 
 ## Bearer tokens
 
 - Every request except pairing and the health checks (`/healthz`, `/readyz`) needs a bearer token.
 - Each phone has its own token. Tokens are random and stored by the hub only as SHA-256 hashes.
-- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours so a lost reply does not lock the phone out. At 180 days the phone has to pair again.
+- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours. If the reply with the new token is lost, the old one can still fetch that same new token, and do nothing else, until the old one would have expired or somebody uses the new one, so a phone that was away for days is not locked out. At 180 days the phone has to pair again.
 - `trackex-hub revoke <device-id>` ends a token at once. `trackex-hub devices` lists the device ids. When you pair a phone again or choose **Unpair**, the app also tries to revoke its previous token on that hub; if that fails, the old token stays valid until it expires, so revoke it with `trackex-hub revoke`.
 
 Worked example, removing a lost phone. Run on the hub computer:

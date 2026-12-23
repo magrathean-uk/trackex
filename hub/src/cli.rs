@@ -1,7 +1,8 @@
 //! Command line: `trackex-hub [--config <path>] <command>`.
 //!
-//! Commands: `init`, `serve`, `invite [--qr] [--minutes <n>]`, `status`, `devices`,
-//! `revoke <device-id>`, `migrate`, `backup --out <dir>` and `--version`. `serve` runs HTTPS
+//! Commands: `init`, `serve`, `invite [--qr] [--minutes <n>]`, `invite --cancel`, `status`, `devices`,
+//! `revoke <device-id>`, `migrate`, `backup --out <dir> [--keep <n>]`, `new-identity --yes` and
+//! `--version`. `serve` runs HTTPS
 //! with the hub's self-signed certificate (created on first start) and also answers
 //! `GET /readyz` with database readiness.
 //!
@@ -32,7 +33,11 @@ use crate::config::{self, Config};
 use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
+#[cfg(unix)]
+mod log_file;
 mod recovery_commands;
+#[cfg(unix)]
+pub use log_file::{FileLog, LIMIT as LOG_LIMIT};
 pub use recovery_commands::RecoveryCommand;
 
 /// The configuration file read on Linux when `--config` is not given.
@@ -118,6 +123,7 @@ commands:
                         print a single-use pairing invitation; --qr also draws it
                         as a QR code for the phone's scanner (default expiry
                         60 minutes, 15 with --qr, at most 1440)
+  invite --cancel       end every invitation that has not been used
   status                print the hub's state as one JSON line
   devices               list paired devices
   revoke <device-id>    revoke a device's bearer
@@ -125,7 +131,11 @@ commands:
                         address free, so never under a running hub). A managed
                         ([recovery]) hub proves its history first and records
                         the upgrade as one witnessed revision; pairings stay
-  backup --out <dir>    write a consistent snapshot of the database into <dir>
+  backup --out <dir> [--keep <n>]
+                        write a consistent snapshot of the database into <dir>; with
+                        --keep, then delete the oldest snapshots there beyond <n>
+  new-identity --yes    make a new certificate and key when one of them is lost for
+                        good (every phone must pair again); refused while both exist
   recovery <command>   offline witnessed recovery. See `recovery help` for commands.
   remove-data --yes     delete the directory holding the config and the database
                         (the Mac app's layout), holding the hub's lock: refused
@@ -154,6 +164,7 @@ pub enum Command {
         qr: bool,
         minutes: Option<u32>,
     },
+    CancelInvitations,
     Status,
     Devices,
     Revoke {
@@ -162,7 +173,9 @@ pub enum Command {
     Migrate,
     Backup {
         out: PathBuf,
+        keep: Option<usize>,
     },
+    NewIdentity,
     Recovery(RecoveryCommand),
     RemoveData,
 }
@@ -224,10 +237,9 @@ pub fn parse<I: IntoIterator<Item = OsString>>(args: I) -> Result<Invocation, St
             }
         }
         ("revoke", _) => return Err("revoke takes exactly one device id".to_owned()),
-        ("backup", [flag, dir]) if flag == "--out" && !dir.is_empty() => Command::Backup {
-            out: PathBuf::from(dir),
-        },
-        ("backup", _) => return Err("backup needs --out <dir>".to_owned()),
+        ("backup", rest) => parse_backup(rest)?,
+        ("new-identity", [flag]) if flag == "--yes" => Command::NewIdentity,
+        ("new-identity", _) => return Err("new-identity needs --yes".to_owned()),
         ("recovery", rest) => Command::Recovery(RecoveryCommand::parse(rest)?),
         ("remove-data", [flag]) if flag == "--yes" => Command::RemoveData,
         ("remove-data", _) => return Err("remove-data needs --yes".to_owned()),
@@ -254,7 +266,33 @@ fn flag_value<'a>(
         .ok_or_else(|| format!("{flag} needs a value"))
 }
 
+fn parse_backup(rest: &[OsString]) -> Result<Command, String> {
+    let (mut out, mut keep) = (None, None);
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--out") if out.is_none() => {
+                let dir = args.next().filter(|dir| !dir.is_empty());
+                out = Some(PathBuf::from(dir.ok_or("--out needs a directory")?));
+            }
+            Some("--keep") if keep.is_none() => {
+                let value = flag_value("--keep", &mut args)?;
+                let value = value.parse::<usize>().ok().filter(|n| *n > 0);
+                keep = Some(value.ok_or("--keep must be a number of snapshots, 1 or more")?);
+            }
+            _ => return Err(format!("backup does not take {arg:?}")),
+        }
+    }
+    Ok(Command::Backup {
+        out: out.ok_or("backup needs --out <dir>")?,
+        keep,
+    })
+}
+
 fn parse_invite(rest: &[OsString]) -> Result<Command, String> {
+    if matches!(rest, [flag] if flag == "--cancel") {
+        return Ok(Command::CancelInvitations);
+    }
     let (mut qr, mut minutes) = (false, None);
     let mut args = rest.iter();
     while let Some(arg) = args.next() {
@@ -413,14 +451,23 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         }
         _ => {}
     }
-    let config = Config::load(&invocation.config)
-        .map_err(|e| CliError(format!("{}: {e}", invocation.config.display())))?;
+    let config = Config::load(&invocation.config).map_err(|e| {
+        let next = match &e {
+            config::ConfigError::Io(io) if io.kind() == ErrorKind::NotFound => {
+                ". Run `trackex-hub setup` first, or name the config with --config <path>"
+            }
+            _ => "",
+        };
+        CliError(format!("{}: {e}{next}", invocation.config.display()))
+    })?;
     if config.recovery.is_some()
         && !matches!(
             &invocation.command,
             Command::Serve
                 | Command::Status
                 | Command::Invite { .. }
+                | Command::CancelInvitations
+                | Command::NewIdentity
                 | Command::Devices
                 | Command::Revoke { .. }
                 | Command::Migrate
@@ -442,6 +489,8 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         Command::Serve => serve(&config),
         Command::Recovery(command) => recovery_commands::run(&config, command),
         Command::Invite { qr, minutes } => invite(&config, *qr, *minutes),
+        Command::CancelInvitations => cancel_invitations(&config),
+        Command::NewIdentity => new_identity(&config),
         Command::Status => status(&invocation.config, &config),
         Command::Devices | Command::Revoke { .. } => {
             let _lock = match &config.recovery {
@@ -464,18 +513,42 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
         }
         Command::Migrate if config.recovery.is_some() => recovery_commands::migrate(&config),
         Command::Migrate => migrate(&config),
-        Command::Backup { out } => {
-            let path = backup::snapshot_file(&config.database, out, now_ms())?;
-            println!("{}", path.display());
-            Ok(())
+        Command::Backup { out, keep } => backup(&config, out, *keep),
+    }
+}
+
+/// `backup --out <dir> [--keep <n>]`: the snapshot first, then the note `status` reads, then the older
+/// snapshots, so a failure to delete one is reported but never costs the new snapshot.
+fn backup(config: &Config, out: &Path, keep: Option<usize>) -> Result<(), CliError> {
+    let now = now_ms();
+    let path = backup::snapshot_file(&config.database, out, now)?;
+    println!("{}", path.display());
+    let note = state_dir(&config.database).join(LAST_BACKUP_FILE);
+    if let Err(e) = crate::setup::write_if_changed(&note, &iso_utc(now)) {
+        eprintln!("trackex-hub: status will not show this backup: {e}");
+    }
+    if let Some(keep) = keep {
+        for old in backup::prune(out, keep, &path, true)? {
+            eprintln!("trackex-hub: removed older snapshot {}", old.display());
         }
     }
+    Ok(())
+}
+
+/// Beside the database: when `backup` last succeeded, for `status`.
+const LAST_BACKUP_FILE: &str = "last-backup";
+
+/// The time in [`LAST_BACKUP_FILE`], or `None` without a readable one.
+fn last_backup(database: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(state_dir(database).join(LAST_BACKUP_FILE)).ok()?;
+    let time = text.trim();
+    (time.len() == "2026-01-01T00:00:00Z".len() && time.ends_with('Z')).then(|| time.to_owned())
 }
 
 /// `remove-data --yes`: deletes the directory that holds both the config and the database, under
 /// the removal lock `serve` and `setup --uninstall --delete-data` share, so a hub any process
 /// runs from it (the Mac app's LaunchAgent, or `serve` in a terminal) keeps its files: the
-/// command refuses while one holds the lock. The Mac app's Delete Data runs it (issue #190).
+/// command refuses while one holds the lock. The Mac app's Delete Hub and Data runs it (issue #190).
 ///
 /// A config that cannot be loaded runs no hub, so the database is then taken to be the default
 /// `trackex.sqlite` beside it, still locked. Only a directory holding nothing but a hub's own files
@@ -579,8 +652,8 @@ struct RemovalPlan {
 
 /// The files to delete from the hub directory `dir`, or the first entry that is not the hub's:
 /// a regular file other than its config, the database with its SQLite sidecars and lock, the TLS
-/// key, certificate and their lock, what setup writes there (its lock on the config, its update
-/// marker, the system unit of its sudo fallback) and Finder's `.DS_Store`, or anything
+/// key, certificate (older ones moved aside too) and their lock, the note of the last backup, what
+/// setup writes there (its lock on the config, its update marker, the system unit of its sudo fallback) and Finder's `.DS_Store`, or anything
 /// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file and its
 /// journal). Symbolic links and other directories are never the hub's, so a hub running from a
 /// copy under `pre-upgrade/` keeps it; a `pre-upgrade` that is itself a link is only unlinked.
@@ -605,6 +678,8 @@ fn removal_plan(
         crate::setup::LINGER_MARKER.to_owned(),
         format!("{}.tmp", tls::CERT_FILE),
         format!("{}.tmp", tls::KEY_FILE),
+        LAST_BACKUP_FILE.to_owned(),
+        format!("{LAST_BACKUP_FILE}.new"),
         ".DS_Store".to_owned(),
     ]);
     own.extend(name(config_path));
@@ -633,6 +708,7 @@ fn removal_plan(
             plan.snapshots = Some(path);
         } else if file_type.is_file()
             && (own.contains(&entry)
+                || tls::is_set_aside(&entry)
                 || (entry.starts_with("trackex-hub-") && entry.ends_with(".service")))
         {
             plan.files.push(path);
@@ -1772,29 +1848,56 @@ pub fn invitation_lifetime_ms(qr: bool, minutes: Option<u32>) -> i64 {
     }
 }
 
+/// A certificate pin as the phone shows it before pairing: upper-case byte pairs with spaces.
+pub fn fingerprint(pin: &str) -> String {
+    let pairs: Vec<String> = pin
+        .to_ascii_uppercase()
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| String::from_utf8_lossy(pair).into_owned())
+        .collect();
+    pairs.join(" ")
+}
+
+/// On a managed hub, the witness lock with the history proved under it, which every command that
+/// writes to the database holds.
+fn prove_managed(
+    config: &Config,
+    conn: &mut Connection,
+) -> Result<Option<crate::recovery::witness::Witness>, CliError> {
+    let Some(recovery) = &config.recovery else {
+        return Ok(None);
+    };
+    let witness =
+        crate::recovery::witness::Witness::lock(&recovery.authority, &recovery.journal, conn)
+            .map_err(recovery_commands::recovery_error)?;
+    witness
+        .read(conn)
+        .map_err(recovery_commands::recovery_error)?;
+    Ok(Some(witness))
+}
+
+/// `invite --cancel`: no code handed out so far can pair a device any more.
+fn cancel_invitations(config: &Config) -> Result<(), CliError> {
+    let mut conn = open_existing(&config.database)?;
+    let _witness = prove_managed(config, &mut conn)?;
+    let cancelled = invitations::cancel_unused(&conn, now_ms())?;
+    println!("cancelled {cancelled} unused invitation(s)");
+    Ok(())
+}
+
 /// Prints one JSON line (`invitation.schema.json`): hub URL, certificate pin, a single-use code
 /// stored only as its hash, and the code's expiry. With `qr`, the same line is first drawn as a
 /// QR code (the phone's scanner reads exactly that line); a terminal too narrow for it is
-/// refused before any invitation is written.
+/// refused before any invitation is written. Stderr then gets the fingerprint to compare with the
+/// phone's screen, and a note when the hub does not answer.
 pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
     let mut conn = open_existing(&config.database)?;
-    let _witness = match &config.recovery {
-        Some(recovery) => {
-            let witness = crate::recovery::witness::Witness::lock(
-                &recovery.authority,
-                &recovery.journal,
-                &conn,
-            )
-            .map_err(recovery_commands::recovery_error)?;
-            witness
-                .read(&mut conn)
-                .map_err(recovery_commands::recovery_error)?;
-            Some(witness)
-        }
-        None => None,
-    };
+    // Asked before the witness lock is taken, which a managed hub's own answer needs.
+    let port = ask_port(config, Some(&identity.pin()));
+    let _witness = prove_managed(config, &mut conn)?;
     let code = token::new_secret();
     let now = now_ms();
     let expires = now.saturating_add(invitation_lifetime_ms(qr, minutes));
@@ -1817,6 +1920,17 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
         );
     }
     println!("{line}");
+    eprintln!(
+        "trackex-hub: certificate fingerprint {}",
+        fingerprint(&identity.pin())
+    );
+    if port != Port::Ready {
+        eprintln!(
+            "trackex-hub: note: no ready hub answers at {} now, and the phone cannot pair until one \
+             does; start the hub, and see `trackex-hub status`",
+            probe_address(config.bind)
+        );
+    }
     Ok(())
 }
 
@@ -2095,11 +2209,10 @@ struct Status {
     database: String,
     hub_url: String,
     lan: bool,
-    /// Whether something accepts connections on the configured port and the database is at the current
-    /// schema. `serve` holds its port while it migrates, so a listener alone is `state` "migrating", not
-    /// running. `setup` still waits for `/readyz`, and the Mac menu app words this as "answering".
+    /// Whether this hub answers `GET /readyz` on its port with the certificate phones pin, as `setup`
+    /// asks it, and the database is at the current schema. The Mac menu app words this as "answering".
     running: bool,
-    /// "stopped" (nothing answers), "migrating" (a listener answers but the schema is behind) or "running".
+    /// See [`port_state`].
     state: &'static str,
     schema_version: Option<u32>,
     schema_latest: u32,
@@ -2107,6 +2220,59 @@ struct Status {
     /// Whether the certificate names the advertised host (null without a certificate).
     certificate_names_host: Option<bool>,
     devices_active: Option<u64>,
+    /// When `trackex-hub backup` last wrote a snapshot of this database (null when it never did).
+    last_backup: Option<String>,
+}
+
+/// What answers on the hub's port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Port {
+    /// Nothing accepts a connection.
+    Closed,
+    /// Something accepts one and then says nothing in time, or there is no certificate to know the
+    /// hub by yet: `serve` holds its port while it starts and migrates.
+    Silent,
+    /// Something that does not hold the hub's certificate.
+    Foreign,
+    /// The hub, which is not ready to serve history.
+    NotReady,
+    Ready,
+}
+
+/// How long the hub may take to answer [`ask_port`].
+const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// Asks the configured port for `/readyz`, trusting only the certificate with `pin`: an open port
+/// alone can be another program's.
+fn ask_port(config: &Config, pin: Option<&str>) -> Port {
+    let address = probe_address(config.bind);
+    if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err() {
+        return Port::Closed;
+    }
+    let Some(pin) = pin else { return Port::Silent };
+    let deadline = std::time::Instant::now() + ANSWER_LIMIT;
+    match crate::setup::readyz_status(address, pin, deadline) {
+        Ok(line) if line.split_whitespace().nth(1) == Some("200") => Port::Ready,
+        Ok(_) => Port::NotReady,
+        Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => Port::Silent,
+        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Port::Closed,
+        Err(_) => Port::Foreign,
+    }
+}
+
+/// `status`'s word for what answers on the port, given whether the database is `behind` this build's
+/// schema: "stopped", "migrating" (the port is held and the schema is behind), "no_answer" (held, and
+/// silent: a hub that is starting, or another program), "port_taken" (another program answers),
+/// "not_ready" (the hub answers but serves no history) or "running".
+fn port_state(port: Port, behind: bool) -> &'static str {
+    match port {
+        Port::Closed => "stopped",
+        Port::Foreign => "port_taken",
+        Port::NotReady => "not_ready",
+        Port::Silent | Port::Ready if behind => "migrating",
+        Port::Silent => "no_answer",
+        Port::Ready => "running",
+    }
 }
 
 /// The loopback address of the bind address's family for an all-interfaces bind, else the bind.
@@ -2123,13 +2289,14 @@ pub(crate) fn probe_address(bind: SocketAddr) -> SocketAddr {
 }
 
 /// Prints the hub's state as one JSON line. It takes no lock and changes nothing, so it is
-/// safe beside a running hub: `running` is a TCP connect to the configured port.
+/// safe beside a running hub: `running` is the hub's own answer on the configured port.
 fn status(path: &Path, config: &Config) -> Result<(), CliError> {
-    let listening =
-        std::net::TcpStream::connect_timeout(&probe_address(config.bind), Duration::from_secs(1))
-            .is_ok();
+    let (cert, key) = tls::paths_for(&config.database);
+    let identity = cert.exists().then(|| tls::load(&cert, &key)).transpose()?;
+    let pin = identity.as_ref().map(tls::Identity::pin);
+    let port = ask_port(config, pin.as_deref());
     // A managed database is opened only under the witness lock: status (the container
-    // healthcheck) reports the listener and TLS and leaves it alone.
+    // healthcheck) reports what the hub answers and leaves it alone.
     let (schema_version, devices_active) = if config.recovery.is_none() && config.database.exists()
     {
         let conn = Connection::open_with_flags(
@@ -2153,32 +2320,22 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
     } else {
         (None, None)
     };
-    // `serve` binds before it migrates, so a listener over an older schema is still migrating. An
-    // unread schema (managed recovery, no database yet) is not held against the listener.
-    let migrating = listening && schema_version.is_some_and(|v| v < migrations::LATEST);
-    let running = listening && !migrating;
-    let state = if migrating {
-        "migrating"
-    } else if running {
-        "running"
-    } else {
-        "stopped"
-    };
-    let (cert, key) = tls::paths_for(&config.database);
-    let identity = cert.exists().then(|| tls::load(&cert, &key)).transpose()?;
+    // An unread schema (managed recovery, no database yet) is not held against the hub.
+    let state = port_state(port, schema_version.is_some_and(|v| v < migrations::LATEST));
     let report = Status {
         version: env!("CARGO_PKG_VERSION"),
         config: path.display().to_string(),
         database: config.database.display().to_string(),
         hub_url: hub_url(config),
         lan: config.lan,
-        running,
+        running: state == "running",
         state,
         schema_version,
         schema_latest: migrations::LATEST,
-        tls_pin: identity.as_ref().map(tls::Identity::pin),
+        tls_pin: pin,
         certificate_names_host: identity.as_ref().map(|i| i.names_host(&config.host())),
         devices_active,
+        last_backup: last_backup(&config.database),
     };
     let line = serde_json::to_string(&report)
         .map_err(|e| CliError(format!("cannot write the status: {e}")))?;
@@ -2236,6 +2393,48 @@ fn open_waiting_for_writer(
     }
 }
 
+/// Whether a device paired with this database may still pin the hub's certificate: one that is not
+/// revoked and whose pairing has not reached its end.
+fn has_paired_device(database: &Path) -> Result<bool, CliError> {
+    if !database.try_exists()? {
+        return Ok(false);
+    }
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    let migrated: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'devices')",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(migrated
+        && conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM devices WHERE revoked_ms IS NULL AND max_expires_ms > ?1)",
+            [now_ms()],
+            |row| row.get::<_, bool>(0),
+        )?)
+}
+
+/// `new-identity --yes`: the owner accepts that the certificate or its key is gone. Refused while a hub
+/// uses the database, and while both files exist.
+fn new_identity(config: &Config) -> Result<(), CliError> {
+    check_private_state(&config.database)?;
+    let _lock = lock_database(&config.database)?;
+    let (cert, key) = tls::paths_for(&config.database);
+    let identity = tls::replace(&cert, &key, &config.certificate_names())?;
+    for file in [&cert, &key] {
+        give_to_database_owner(&File::open(file)?, &config.database);
+    }
+    println!(
+        "made a new certificate {} (fingerprint {}); start the hub and pair every phone again",
+        cert.display(),
+        fingerprint(&identity.pin())
+    );
+    Ok(())
+}
+
 /// Takes the database, reserves the listener and checks TLS before the store is opened (and
 /// migrated), so a failed start never changes the schema under a running hub.
 fn serve(config: &Config) -> Result<(), CliError> {
@@ -2269,8 +2468,18 @@ fn serve(config: &Config) -> Result<(), CliError> {
     };
     let listener = bind_when_available(config.bind, BIND_RETRY, TcpListener::bind)?;
     let (cert, key) = tls::paths_for(&config.database);
-    let identity = tls::load_or_create(&cert, &key, &config.certificate_names())?;
+    let names = config.certificate_names();
+    let new = !cert.try_exists()?;
+    let pinned = new && has_paired_device(&config.database)?;
+    let identity = tls::load_or_create_unless_pinned(&cert, &key, &names, pinned)?;
     let tls_config = identity.server_config()?;
+    if new {
+        eprintln!(
+            "trackex-hub: made a new certificate {}; phones pin it, so keep a copy of it and of its \
+             key",
+            cert.display()
+        );
+    }
     if let Some(host) = &config.advertise_host
         && !identity.names_host(host)
     {
@@ -2306,11 +2515,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
             Err(error) => eprintln!("trackex-hub: history held: {error}"),
         }
     }
-    let peers = if config.filters_peers() {
-        server::Peers::Only(config::is_private_peer)
-    } else {
-        server::Peers::All
-    };
+    let peers = server::Peers::for_config(config);
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(async {
         eprintln!(

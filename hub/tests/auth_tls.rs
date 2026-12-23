@@ -15,7 +15,7 @@ use hub::store::Store;
 use hub::tls;
 use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{WebPkiSupportedAlgorithms, ring};
+use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 
@@ -83,7 +83,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One HTTPS request to `addr`, trusting only the certificate pinned by `pin`.
 fn https(addr: SocketAddr, pin: &str, request: &str) -> std::io::Result<String> {
-    let provider = Arc::new(ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Arc::new(Pin {
         pin: pin.to_owned(),
         algorithms: provider.signature_verification_algorithms,
@@ -146,6 +146,49 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
     // A later start reuses the identity, so the pin devices hold stays valid.
     let again = tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
     assert_eq!(again.pin(), pin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Paired devices hold the pin of a certificate that is gone, so nothing is made in its place, and a
+/// certificate without its key is never one half of a new pair.
+#[test]
+fn auth_tls_a_lost_file_of_a_pinned_identity_is_an_error() {
+    let dir = scratch("lost");
+    let (cert, key) = tls::paths_for(&dir.join("hub.sqlite"));
+    let names = [Ipv4Addr::LOCALHOST.to_string()];
+    let pin = tls::load_or_create(&cert, &key, &names).unwrap().pin();
+    let old = [&cert, &key].map(|file| std::fs::read(file).unwrap());
+
+    std::fs::remove_file(&key).unwrap();
+    for pinned in [true, false] {
+        let error = tls::load_or_create_unless_pinned(&cert, &key, &names, pinned).unwrap_err();
+        assert!(
+            matches!(&error, tls::TlsError::Lost(file) if *file == key),
+            "{error}"
+        );
+    }
+    std::fs::write(&key, &old[1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    std::fs::remove_file(&cert).unwrap();
+    let error = tls::load_or_create_unless_pinned(&cert, &key, &names, true).unwrap_err();
+    assert!(
+        matches!(&error, tls::TlsError::Lost(file) if *file == cert),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(&key).unwrap(),
+        old[1],
+        "the surviving key changed"
+    );
+
+    // The certificate found again still belongs to that key.
+    std::fs::write(&cert, &old[0]).unwrap();
+    let found = tls::load_or_create_unless_pinned(&cert, &key, &names, true).unwrap();
+    assert_eq!(found.pin(), pin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -310,6 +353,7 @@ impl Served {
             .arg("--config")
             .arg(dir.join("hub.toml"))
             .arg("serve")
+            .stderr(std::fs::File::create(dir.join("serve.err")).unwrap())
             .spawn()
             .unwrap();
         let served = Self { dir, child, addr };
@@ -330,7 +374,11 @@ impl Served {
             if ready {
                 break;
             }
-            assert!(Instant::now() < deadline, "hub did not start");
+            assert!(
+                Instant::now() < deadline,
+                "hub did not start: {}",
+                served.log()
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         served
@@ -347,6 +395,11 @@ impl Served {
 
     fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// What `serve` has written to stderr so far.
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.dir.join("serve.err")).unwrap_or_default()
     }
 }
 
@@ -371,7 +424,6 @@ fn member(json: &str, name: &str) -> String {
 #[test]
 fn auth_tls_prefers_hybrid_and_accepts_x25519_fallback() {
     use rustls::NamedGroup;
-    use rustls::crypto::aws_lc_rs;
 
     let hub = Served::start("hybrid");
     let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
@@ -487,6 +539,100 @@ fn auth_tls_serve_invite_and_pair_over_pinned_https() {
     let second = String::from_utf8(hub.run(&["invite"]).stdout).unwrap();
     assert_ne!(member(&second, "code"), code);
     assert_eq!(member(&second, "tls_pin"), pin);
+}
+
+/// A code that was shown to the wrong person is ended without waiting for its expiry, and one made
+/// afterwards works.
+#[test]
+fn auth_tls_a_cancelled_invitation_no_longer_pairs() {
+    let hub = Served::start("cancel");
+    let invite = || {
+        let out = hub.run(&["invite"]);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("certificate fingerprint "));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let shown = [invite(), invite()];
+    let pin = member(&shown[0], "tls_pin");
+    let pair = |line: &str| {
+        let body = format!(
+            r#"{{"code":"{}","device_name":"G iPhone"}}"#,
+            member(line, "code")
+        );
+        reply_status(&https(hub.addr, &pin, &post("/v1/pair", None, &body)).unwrap())
+    };
+    assert_eq!(pair(&shown[0]), 200);
+
+    let cancelled = hub.run(&["invite", "--cancel"]);
+    assert!(cancelled.status.success());
+    // The one already used is not counted.
+    assert_eq!(cancelled.stdout, b"cancelled 1 unused invitation(s)\n");
+    assert_eq!(pair(&shown[1]), 401);
+    assert_eq!(pair(&invite()), 200);
+}
+
+/// The log promise of the retention page, read from the log of a real hub: no coordinate, date,
+/// radius, body, bearer or invitation code, whatever the request and its outcome.
+#[test]
+fn auth_tls_the_log_of_a_serving_hub_holds_nothing_private() {
+    let hub = Served::start("private-log");
+    let line = String::from_utf8(hub.run(&["invite"]).stdout).unwrap();
+    let (pin, code) = (member(&line, "tls_pin"), member(&line, "code"));
+    let send = |request: &str| {
+        let reply = https(hub.addr, &pin, request).unwrap();
+        (reply_status(&reply), reply)
+    };
+    let body = format!(r#"{{"code":"{code}","device_name":"Synthetic iPhone"}}"#);
+    let (status, paired) = send(&post("/v1/pair", None, &body));
+    assert_eq!(status, 200, "{paired}");
+    assert_eq!(send(&post("/v1/pair", None, &body)).0, 401);
+    let bearer = member(&paired, "token");
+
+    let point = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10.123456,50.654321]},"properties":{"timestamp":"2026-06-14T07:02:50Z","device_id":"synthetic"}}]}"#;
+    assert_eq!(
+        send(&post("/v1/ingest/overland", Some(&bearer), point)).0,
+        200
+    );
+    let day = |method: &str| {
+        format!(
+            "{method} /v1/days/2026-06-14 HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\
+             Authorization: Bearer {bearer}\r\n\r\n"
+        )
+    };
+    assert_eq!(send(&day("GET")).0, 200);
+    let area = r#"{"lat":50.654321,"lon":10.123456,"radius_m":2345.5}"#;
+    let (status, deleted) = send(&post("/v1/points/delete-area", Some(&bearer), area));
+    assert_eq!((status, deleted.contains(r#""deleted":1"#)), (200, true));
+    assert_eq!(send(&day("DELETE")).0, 200);
+    let malformed = r#"{"lat":50.654321,"lon":10.123456,"radius_m":2345.5"#;
+    for path in ["/v1/ingest/overland", "/v1/points/delete-area"] {
+        assert_eq!(send(&post(path, Some(&bearer), malformed)).0, 400, "{path}");
+    }
+
+    // The line of the last request can still be on its way to the file.
+    let deadline = Instant::now() + IO_TIMEOUT;
+    while !hub.log().contains("/v1/points/delete-area 400") && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let log = hub.log();
+    // The requests above are in it, so the absences below mean something.
+    for wanted in [
+        "/v1/pair 200",
+        "/v1/days/{date} 200",
+        "/v1/points/delete-area 400",
+    ] {
+        assert!(log.contains(wanted), "no {wanted:?} in {log}");
+    }
+    for private in [
+        bearer.as_str(),
+        code.as_str(),
+        "10.123",
+        "50.654",
+        "2345.5",
+        "2026-06-14",
+        "Synthetic iPhone",
+    ] {
+        assert!(!log.contains(private), "{private:?} in {log}");
+    }
 }
 
 fn reply_status(reply: &str) -> u16 {
@@ -675,15 +821,33 @@ fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
     fn nobody(_: IpAddr) -> bool {
         false
     }
-    let (addr, pin, dir) = serve_in_process("peer-refused", hub::server::Peers::Only(nobody));
-    // The listener is bound before the thread starts, so a refusal is the filter's.
+    let (addr, _, dir) = serve_in_process("peer-refused", hub::server::Peers::Only(nobody));
+    // The listener is bound before the thread starts, so the connection itself always succeeds. The
+    // client sends nothing: only a filter that comes before the handshake ends it at once.
     for _ in 0..3 {
-        assert!(
-            https(addr, &pin, HEALTH).is_err(),
-            "a refused peer was served"
-        );
+        let mut socket = TcpStream::connect(addr).unwrap();
+        socket.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        match socket.read(&mut [0; 1]) {
+            Ok(0) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+            other => panic!("a refused peer was not closed: {other:?}"),
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `serve` takes its filter from here: a LAN hub closes public source addresses, and a hub bound to a
+/// private network without `lan` leaves the choice to its bind address.
+#[test]
+fn a_lan_hub_refuses_public_source_addresses() {
+    let peers =
+        |text: &str| hub::server::Peers::for_config(&hub::config::Config::from_toml(text).unwrap());
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let lan = peers("bind = \"0.0.0.0:8443\"\nlan = true\nadvertise_host = \"hub.local\"\n");
+    assert!(!lan.allows(ip("8.8.8.8")));
+    assert!(!lan.allows(ip("2001:4860:4860::8888")));
+    assert!(lan.allows(ip("192.168.1.30")));
+    assert!(peers("bind = \"10.8.0.1:8443\"\n").allows(ip("8.8.8.8")));
 }
 
 /// #107: a client that finishes the TLS handshake and then stalls half way through its request
@@ -718,7 +882,7 @@ fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
 
 /// A pinned TLS client on `addr` (retrying while the server thread starts).
 fn tls_client(addr: SocketAddr, pin: &str) -> StreamOwned<ClientConnection, TcpStream> {
-    let provider = Arc::new(ring::default_provider());
+    let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Arc::new(Pin {
         pin: pin.to_owned(),
         algorithms: provider.signature_verification_algorithms,

@@ -33,6 +33,15 @@ pub fn redeem_invitation(
     Ok(changed == 1)
 }
 
+/// Ends every unused invitation that is still open at `now_ms` and returns how many there were. It
+/// moves their expiry and leaves `used_ms` alone: a managed hub counts used invitations as redeemed.
+pub fn cancel_unused(conn: &Connection, now_ms: i64) -> Result<usize, StoreError> {
+    Ok(conn.execute(
+        "UPDATE invitations SET expires_ms = ?1 WHERE used_ms IS NULL AND expires_ms > ?1",
+        params![now_ms],
+    )?)
+}
+
 /// Whether `code_hash` names an unused invitation unexpired at `now_ms`, read without writing.
 /// Managed recovery admission checks it before any proof work; redemption still decides.
 pub fn is_redeemable(conn: &Connection, code_hash: &[u8], now_ms: i64) -> Result<bool, StoreError> {

@@ -12,6 +12,11 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Outside `run`, so the message of a start that failed is dated too.
+    #[cfg(unix)]
+    let _log = matches!(invocation.command, cli::Command::Serve)
+        .then(cli::FileLog::take_over)
+        .flatten();
     match cli::run(&invocation) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
