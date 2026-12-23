@@ -157,11 +157,15 @@ private struct UnreadHistory: HistoryReading {
 @Suite struct TelemetryLaunchTests {
     @Test func theSetupWaitsForThePairingAndGoesOnceForEachActivation() {
         var setup = DueSetup()
-        #expect(!setup.take(pairingKnown: true), "a launch in the background owes none")
+        let owedBeforeActivation = setup.take(pairingKnown: true)
+        #expect(!owedBeforeActivation, "a launch in the background owes none")
         setup.sceneBecameActive()
-        #expect(!setup.take(pairingKnown: false))
-        #expect(setup.take(pairingKnown: true))
-        #expect(!setup.take(pairingKnown: true))
+        let owedBeforePairing = setup.take(pairingKnown: false)
+        #expect(!owedBeforePairing)
+        let owedOnce = setup.take(pairingKnown: true)
+        #expect(owedOnce)
+        let owedAgain = setup.take(pairingKnown: true)
+        #expect(!owedAgain)
     }
 
     @Test func aLaunchAsksTheServerOnlyWithoutARecentAnswer() {
