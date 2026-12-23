@@ -8,17 +8,17 @@
   "lanes": {
     "hub-test": {
       "host": "linux",
-      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo test --locked",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.100.1 cargo test --locked",
       "reason": "Rust hub; run from the repository root of a synced copy (fixtures)"
     },
     "hub-fmt": {
       "host": "linux",
-      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo fmt --check",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.100.1 cargo fmt --check",
       "reason": "Rust format check"
     },
     "hub-audit": {
       "host": "linux",
-      "cmd": "export RUSTUP_TOOLCHAIN=1.98.1; for lock in hub/Cargo.lock hub/fuzz/Cargo.lock hub/fuzz/afl/Cargo.lock; do cargo audit --deny yanked --file $lock || exit 1; done; cd hub && cargo deny check licenses",
+      "cmd": "export RUSTUP_TOOLCHAIN=1.100.1; for lock in hub/Cargo.lock hub/fuzz/Cargo.lock hub/fuzz/afl/Cargo.lock; do cargo audit --deny yanked --file $lock || exit 1; done; cd hub && cargo deny check licenses",
       "reason": "cargo audit of the three lock files, a yanked crate included, and licence check"
     },
     "hub-packaging": {
@@ -58,7 +58,7 @@
     },
     "hub-clippy": {
       "host": "linux",
-      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo clippy --locked --all-targets -- -D warnings",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.100.1 cargo clippy --locked --all-targets -- -D warnings",
       "reason": "Rust hub Clippy checks"
     },
     "hub-msrv": {

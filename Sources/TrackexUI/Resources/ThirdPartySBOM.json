@@ -41,7 +41,7 @@
       "version": "0.9.4"
     },
     {
-      "bom-ref": "pkg:swift/github.com/groue/GRDB.swift@7.9.0",
+      "bom-ref": "pkg:swift/github.com/groue/GRDB.swift@7.12.1",
       "externalReferences": [
         {
           "type": "vcs",
@@ -63,7 +63,7 @@
       "properties": [
         {
           "name": "trackex:source",
-          "value": "SwiftPM pin grdb.swift, revision aa0079aeb82a4bf00324561a40bffe68c6fe1c26"
+          "value": "SwiftPM pin grdb.swift, revision ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d"
         },
         {
           "name": "trackex:licence-files",
@@ -74,9 +74,9 @@
           "value": "9853f9dce81365fcc1d9b46004633354450164b8d17904e92e80c444545f7e87"
         }
       ],
-      "purl": "pkg:swift/github.com/groue/GRDB.swift@7.9.0",
+      "purl": "pkg:swift/github.com/groue/GRDB.swift@7.12.1",
       "type": "library",
-      "version": "7.9.0"
+      "version": "7.12.1"
     },
     {
       "bom-ref": "pkg:swift/github.com/getsentry/sentry-cocoa@9.37.1",
@@ -136,7 +136,7 @@
       },
       {
         "name": "trackex:package-resolved-sha256",
-        "value": "6fa05ea671986b640be00f395e72c3a28a8a1d18ab4217282bd15d2d8d4db43a"
+        "value": "46d05da20661219d1d7fa00905f45e4a953634c2770a1000903bf6b394bb2226"
       },
       {
         "name": "trackex:generator",

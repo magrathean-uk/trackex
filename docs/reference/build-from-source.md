@@ -10,7 +10,7 @@ If you only want to run a hub, you do not need to build anything: install it fro
 | --- | --- |
 | The hub only | Linux, macOS or Windows with WSL2; Rust through `rustup`, which installs the version in `hub/rust-toolchain.toml` when you run `cargo` in `hub/`; a C compiler and CMake (for the TLS library) |
 | The iPhone and Watch apps | A Mac with Xcode 27.2, XcodeGen and SwiftLint |
-| The Mac hub app | A Mac with Xcode 27.2, and Rust 1.98.1 with both targets: `rustup toolchain install 1.98.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin` |
+| The Mac hub app | A Mac with Xcode 27.2, and Rust 1.100.1 with both targets: `rustup toolchain install 1.100.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin` |
 | The whole gate | The first two of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks`, `jq` and Python 3. `shellcheck` and the Docker CLI are used when present |
 
 The build, test and lint scripts in `scripts/` write their output under `$CLEAN_DEV_BUILDS/trackex` and refuse to run without that variable. Set it once per shell to any folder you like:

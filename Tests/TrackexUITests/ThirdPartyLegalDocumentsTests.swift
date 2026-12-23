@@ -25,7 +25,7 @@ import Testing
         }
         #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift", "sentry-cocoa"])
         let grdb = try #require(components.first { $0.name == "GRDB.swift" })
-        #expect(grdb.version == "7.9.0")
+        #expect(grdb.version == "7.12.1")
         #expect(grdb.licenceName == "MIT")
         #expect(grdb.sourceURL?.absoluteString == "https://github.com/groue/GRDB.swift")
         #expect(grdb.licenceText?.contains("Permission is hereby granted") == true)
