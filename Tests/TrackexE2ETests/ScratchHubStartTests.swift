@@ -12,6 +12,38 @@ import Testing
         return script
     }
 
+    /// A scratch hub whose program is `script`, with a certificate and key already moved aside.
+    private func hubWithoutCertificate(in work: URL, script: String) throws -> ScratchHub {
+        let program = work.appendingPathComponent("stand-in-hub.sh")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        let hub = try ScratchHub(binary: program, directory: work.appendingPathComponent("hub"))
+        for name in ["trackex-hub-cert.pem", "trackex-hub-key.pem"] {
+            try Data().write(to: hub.directory.appendingPathComponent("data/\(name)"))
+        }
+        try hub.takeCertificateAway()
+        return hub
+    }
+
+    @Test func aHubThatStartsWithoutItsCertificateFailsTheCheck() throws {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-scratch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let hub = try hubWithoutCertificate(in: work, script: "echo listening on; exec sleep 120")
+        let failure = #expect(throws: E2EFailure.self) { try hub.expectStartRefusedWithoutCertificate() }
+        #expect(failure?.description.contains("started without its certificate") == true)
+        #expect(!hub.isRunning)
+    }
+
+    @Test func aRefusalWithoutAClearMessageFailsTheCheck() throws {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-scratch-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let hub = try hubWithoutCertificate(in: work, script: "echo cannot start; exit 1")
+        let failure = #expect(throws: E2EFailure.self) { try hub.expectStartRefusedWithoutCertificate() }
+        #expect(failure?.description.contains("the refusal lacks") == true)
+        #expect(!hub.isRunning)
+    }
+
     @Test func aStartThatTimesOutLeavesNoChildRunning() throws {
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-scratch-\(UUID())")
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)

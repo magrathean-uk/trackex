@@ -94,25 +94,51 @@ final class ScratchHub: @unchecked Sendable {
         self.process = nil
     }
 
-    /// Restarts the hub under a newly generated certificate, keeping the paired one aside.
-    func startWithForeignCertificate() throws {
+    /// Stops the hub and moves its certificate and key aside, as if they were lost.
+    func takeCertificateAway() throws {
         stop()
         let files = FileManager.default
         try? files.removeItem(at: saved)
         try files.createDirectory(at: saved, withIntermediateDirectories: true)
-        try files.moveItem(at: certificate, to: saved.appendingPathComponent(certificate.lastPathComponent))
-        try files.moveItem(at: key, to: saved.appendingPathComponent(key.lastPathComponent))
+        for file in [certificate, key] {
+            try files.moveItem(at: file, to: saved.appendingPathComponent(file.lastPathComponent))
+        }
+    }
+
+    /// Starts the hub while its certificate is away and a phone is paired. It must exit, name the missing file and
+    /// both ways out, and make no new certificate, which would lock the phone out.
+    func expectStartRefusedWithoutCertificate() throws {
+        var refusal: String?
+        do { try start() } catch let failure as E2EFailure { refusal = failure.description }
+        guard let refusal else {
+            stop()
+            throw E2EFailure("the hub started without its certificate while a phone is paired")
+        }
+        for part in ["hub exited at start", "\(certificate.path) is missing",
+                     "Put \(certificate.lastPathComponent) and \(key.lastPathComponent) back",
+                     "trackex-hub new-identity --yes"] {
+            try expect(refusal.contains(part), "the refusal lacks '\(part)': \(refusal)")
+        }
+        for file in [certificate, key] {
+            try expect(!FileManager.default.fileExists(atPath: file.path),
+                       "the refused start made a new \(file.lastPathComponent)")
+        }
+    }
+
+    /// Starts the hub under a new certificate, made as its owner would when the paired one is gone for good.
+    func startWithNewIdentity() throws {
+        try run(binary.path, ["--config", config.path, "new-identity", "--yes"])
         try start()
     }
 
-    /// Restarts the hub under the certificate it had at pairing.
+    /// Puts back the certificate and key that `takeCertificateAway()` moved, and starts the hub.
     func restoreCertificate() throws {
         stop()
         let files = FileManager.default
-        try files.removeItem(at: certificate)
-        try files.removeItem(at: key)
-        try files.moveItem(at: saved.appendingPathComponent(certificate.lastPathComponent), to: certificate)
-        try files.moveItem(at: saved.appendingPathComponent(key.lastPathComponent), to: key)
+        for file in [certificate, key] {
+            if files.fileExists(atPath: file.path) { try files.removeItem(at: file) }
+            try files.moveItem(at: saved.appendingPathComponent(file.lastPathComponent), to: file)
+        }
         try start()
     }
 
