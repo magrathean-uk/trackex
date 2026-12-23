@@ -43,6 +43,26 @@ extension GRDBPointSink: ImportRecording {
     }
 }
 
+/// The sink of one import run that keeps how much the import holds and whether it went in whole, so a run cut off
+/// part way (cancelled, failed, or the app was ended) can be told from a complete one after a relaunch.
+public protocol ImportRunSink: PointSink {
+    /// This sink for an import of `points` points.
+    func expectingPoints(_ points: Int) -> any PointSink
+    /// The whole import is in.
+    func finishImportRun() async throws
+}
+
+extension GRDBPointSink: ImportRunSink {
+    public func expectingPoints(_ points: Int) -> any PointSink { expecting(points) }
+}
+
+/// Records that everything `sink`'s import had to add is in. In a task of its own, so a cancel that comes after the
+/// last commit does not leave a complete import listed as cut off; a failed write does, and importing again mends it.
+func finishImportRun(of sink: any PointSink) async {
+    guard let run = sink as? any ImportRunSink else { return }
+    _ = await Task { try? await run.finishImportRun() }.value
+}
+
 /// What an import would do if it were committed now: shown before "Import", nothing written.
 public struct ImportPreview: Sendable, Hashable {
     /// GPX tracks, or Health workout routes not imported before.

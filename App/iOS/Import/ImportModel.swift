@@ -61,7 +61,7 @@ final class ImportModel {
     var fileRunning: Bool { fileText != nil }
     /// Progress of the GPX file in flight (points committed of points parsed); nil until it is parsed.
     var fileProgress: GPXImportProgress? { fileTracker.shown }
-    /// True from a tap on Cancel until the picked files have stopped (at the next track).
+    /// True from a tap on Cancel until the picked files have stopped (after the block of points in hand).
     private(set) var fileCancelling = false
     /// Note about files left unstarted by a cancel.
     private(set) var fileNote: String?
@@ -134,7 +134,7 @@ final class ImportModel {
         Task { await coordinator.cancel(run: run) }
     }
 
-    /// Stops the picked GPX files at the next track; the rest of the files are not started.
+    /// Stops the picked GPX files after the block of points in hand; the rest of the files are not started.
     func cancelFiles() {
         guard fileRunning, !fileCancelling else { return }
         fileCancelling = true
@@ -368,17 +368,17 @@ extension ImportModel {
             } else if s.cancelled {
                 outcome = .cancelled
             }
-            if s.tracksImported > 0 || current {
+            if s.pointsDone > 0 || current {
                 var line = ImportReportLine(
                     title: plan.fileID, read: s.parsedPoints, readUnit: "points", kept: s.receipt.stored,
                     droppedInZone: s.receipt.droppedInZone, droppedByTombstone: s.receipt.droppedByTombstone,
                     duplicates: s.receipt.duplicates, skipped: s.skippedPoints)
                 if s.cancelled {
-                    line.cancelledNote = "Cancelled: \(s.tracksImported) of \(s.tracks) tracks were imported first. "
+                    line.cancelledNote = "Cancelled after \(s.pointsDone.formatted()) of \(s.parsedPoints.formatted()) points. "
                         + "Importing the file again adds the rest."
                 } else if s.rulesChanged {
-                    line.cancelledNote = "Stopped: \(s.tracksImported) of \(s.tracks) tracks were imported first, "
-                        + "before the zones or deletions changed."
+                    line.cancelledNote = "Stopped after \(s.pointsDone.formatted()) of \(s.parsedPoints.formatted()) points, "
+                        + "because the zones or deletions changed."
                 }
                 addReport(line)
             }

@@ -37,7 +37,7 @@ Importing the same file twice adds nothing. If Trackex closes during an import, 
 
 ## Undo an import
 
-**Recent imports**, on the same screen, lists each run. Choose **Undo Import** on one. Trackex asks **Undo <name>?** and says it removes the points that import added, from this iPhone and from the hub. It removes only those points. The hub removes them when Trackex next reaches it, and the row says **Pending** until then.
+**Recent imports**, on the same screen, lists each run. Choose **Undo Import** on one. Trackex asks **Undo <name>?** and says it removes the points that import added, from this iPhone and from the hub. It removes only those points. They disappear from the iPhone at once; clearing a large import from its storage takes a little longer, and if Trackex closes meanwhile it carries on next time. The hub removes them when Trackex next reaches it, and the row says **Pending** until then.
 
 ## Export a day as GPX
 

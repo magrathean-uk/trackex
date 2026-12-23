@@ -42,16 +42,10 @@ import TrackexCore
         #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
     }
 
-    /// The full order: import undo, zone records, then the watch floor migrations.
-    @Test func phoneMigrationsRunInTheirNumberedOrder() {
-        #expect(Array(Schema.migrationIdentifiers.suffix(14)) == [
-            "0015-import-undo", "0016-zone-records", "0017-watch-committed", "0018-point-watch-install",
-            "0019-point-upload-withdrawn", "0020-outbox-handed-off", "0021-outbox-landing-window",
-            "0022-watch-point-identity", "0023-area-delete-holds", "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input",
-            "0027-delete-own-operations",
-            "0028-hub-store-mark"
-        ])
+    /// `ReleasedUpgradeTests` holds the order of every released migration.
+    @Test func theZoneRecordsMigrationKeepsItsReleasedName() {
         #expect(Schema.zoneRecordsMigration == "0016-zone-records")
+        #expect(Schema.migrationIdentifiers.contains(Schema.zoneRecordsMigration))
     }
 
     /// A store as build 10 left it (through 0010-watch-held) with a point, a zone and a watch ack: every later

@@ -62,7 +62,7 @@ extension GPXImporter {
     }
 
     /// Commits a prepared file, as `importFile` does, under the zones and deletions it was previewed with.
-    /// Before each track the store's revision is checked against the plan's; when it differs nothing more is
+    /// Before each block of points the store's revision is checked against the plan's; when it differs nothing more is
     /// committed and the summary has `rulesChanged` set, so the caller previews again (`refreshed`) and asks
     /// for a second confirmation.
     public func importPlan(

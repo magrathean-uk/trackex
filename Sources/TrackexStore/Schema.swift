@@ -12,10 +12,27 @@ enum Schema {
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
         "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
         "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input", "0027-delete-own-operations",
-        "0028-hub-store-mark"
+        "0028-hub-store-mark", "0029-import-progress"
     ]
 
     static var migrator: DatabaseMigrator { migrator(upgrading: false) }
+
+    /// `PRAGMA application_id` of a store that got its first migration from a build that knows `0016-zone-records`.
+    private static let createdHere = 0x7472_6b78
+
+    /// The migrator for the store about to be opened. Each migration commits by itself, so a first install cut off
+    /// before `0016-zone-records` leaves the same tables as an empty store of a build from before it, and must still
+    /// wait for its zones. The mark written before the first migration tells the two apart.
+    static func migrator(opening writer: any DatabaseWriter) throws -> DatabaseMigrator {
+        let applied = try writer.read { db in try migrator.appliedMigrations(db) }
+        if applied.isEmpty {
+            try writer.write { db in try db.execute(sql: "PRAGMA application_id = \(createdHere)") }
+            return migrator(upgrading: false)
+        }
+        guard !applied.contains(zoneRecordsMigration) else { return migrator(upgrading: false) }
+        let mark = try writer.read { db in try Int.fetchOne(db, sql: "PRAGMA application_id") }
+        return migrator(upgrading: mark != createdHere)
+    }
 
     /// `upgrading`: the store already had migrations applied, so the zone records migration never marks it as
     /// created empty, in the same transaction (an interruption after it cannot leave an upgraded store looking fresh).
@@ -72,6 +89,7 @@ enum Schema {
                 """)
         }
         registerHubStoreMarkMigration(&m)
+        registerImportProgressMigration(&m)
         return m
     }
 }

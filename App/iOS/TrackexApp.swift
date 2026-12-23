@@ -206,7 +206,10 @@ struct AppServices {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let path = root.appendingPathComponent("trackex.sqlite").path
         if try PhoneStore.needsMigration(path: path) { migrating() }
-        return try PhoneStore(path: path)
+        let store = try PhoneStore(path: path)
+        // An import undo cut off part way (the app was ended) still has points to remove; none is shown or sent.
+        Task(priority: .utility) { _ = try? await store.finishImportUndos() }
+        return store
     }
 
     /// Sample data's gate (item 12G): entered only on a fresh phone, never paired, not recording and with

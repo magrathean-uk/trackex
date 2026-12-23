@@ -157,6 +157,7 @@ public struct HealthRouteImporter: Sendable {
             await end?()
             start += chunk.count
         }
+        await finishImportRun(of: sink)
     }
 
     /// Reads the chunk's routes `concurrency` at a time and commits each one, in the order the reads

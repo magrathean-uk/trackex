@@ -4,7 +4,7 @@ import Foundation
 public enum GPXFileOutcome: Sendable, Equatable {
     /// Every track went in.
     case imported
-    /// Cancelled between tracks; the files after it are not started.
+    /// Cancelled part way; the files after it are not started.
     case cancelled
     /// The zones or deletions changed since the preview: this file and the rest are previewed again.
     case stale

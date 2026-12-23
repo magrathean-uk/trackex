@@ -56,7 +56,8 @@ public struct HistoryUndoneKey: Sendable, Hashable {
 }
 
 extension PhoneStore {
-    /// The undone keys whose instant can fall on local day `day` at any offset (UTC-14 to UTC+14).
+    /// The undone keys whose instant can fall on local day `day` at any offset (UTC-14 to UTC+14). Those an undo has
+    /// still to remove from the store come first: a reader that finds a key twice takes the undo still at work.
     public func historyUndoneKeys(on day: LocalDay) async throws -> [HistoryUndoneKey] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -67,10 +68,17 @@ extension PhoneStore {
         let end = midnight.addingTimeInterval((24 + 14) * 3600).storeMilliseconds
         return try await writer.read { db in
             try Row.fetchAll(db, sql: """
+                SELECT k.t_ms, r.source, o.state, o.acked_ms
+                FROM import_run r CROSS JOIN import_run_key k ON k.import_id = r.id AND k.t_ms >= r.undo_next_ms
+                LEFT JOIN outbox_operation o ON o.id = (
+                    SELECT d.id FROM outbox_operation d WHERE d.delete_import = r.id AND d.delete_first_ms <= k.t_ms
+                    ORDER BY d.delete_first_ms DESC LIMIT 1)
+                WHERE r.undo_next_ms IS NOT NULL AND k.t_ms >= ? AND k.t_ms < ?
+                UNION ALL
                 SELECT k.t_ms, k.source, o.state, o.acked_ms
                 FROM undone_key k LEFT JOIN outbox_operation o ON o.id = k.operation_id
                 WHERE k.t_ms >= ? AND k.t_ms < ?
-                """, arguments: [start, end]).compactMap { row -> HistoryUndoneKey? in
+                """, arguments: [start, end, start, end]).compactMap { row -> HistoryUndoneKey? in
                 guard let source = PointSource(rawValue: row["source"]) else { return nil }
                 let state: String? = row["state"]
                 let ackedMs: Int64? = row["acked_ms"]
