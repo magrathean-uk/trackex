@@ -101,6 +101,7 @@ impl Store {
         flush_drive_cache(&conn)?;
         scrub_deletes(&conn)?;
         migrations::migrate(&mut conn)?;
+        clear_old_boxes(&conn);
         Ok(Self { conn })
     }
 
@@ -112,6 +113,23 @@ impl Store {
     /// Mutable access, for transactions.
     pub fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
+    }
+}
+
+/// Clears what deletions by an older hub, or one that stopped half way, left in the box index
+/// ([`tiles::clear_spare_cells`]). A hub that cannot write just now serves all the same: every
+/// later deletion and start clears it again.
+fn clear_old_boxes(conn: &Connection) {
+    match tiles::clear_spare_cells(conn) {
+        Ok(0) => {}
+        // The old bytes stay in the file until the log is written back over them.
+        Ok(_) => owe_truncate(conn, true),
+        Err(e) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "trackex-hub: could not clear deleted boxes from the map index: {e}"
+            );
+        }
     }
 }
 

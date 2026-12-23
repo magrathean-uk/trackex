@@ -1,7 +1,7 @@
 //! The store lock during history reads: a cold tracks build (issue #125) and the first visit index
 //! after a restart (issue #110) ran wholly under it, so an upload from the phone waited for the
-//! whole read. A second request is now served while they run: a one-point ingest every few
-//! milliseconds during the read must never wait for most of it.
+//! whole read. So did the drawing of a cold route tile. A second request is now served while they
+//! run: a one-point ingest every few milliseconds during the read must never wait for most of it.
 
 #[path = "support/synth.rs"]
 mod synth;
@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use synth::*;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 /// Runs `path` and, until it answers, one-point ingests one after another: the read's time and
 /// reply with the longest any ingest waited.
@@ -38,12 +40,72 @@ async fn read_with_ingests(hub: Arc<Hub>, path: &str) -> (Duration, Reply, Durat
     // The probe starts first, so the read never waits for it.
     tokio::time::sleep(Duration::from_millis(20)).await;
     let started = Instant::now();
-    let reply = hub.get(path).await;
+    let reply = read(&hub, path).await;
     let elapsed = started.elapsed();
     done.store(true, Ordering::SeqCst);
     let (worst, probes) = probe.await.unwrap();
     println!("{path}: read {elapsed:?}, {probes} ingests, longest ingest {worst:?}");
     (elapsed, reply, worst)
+}
+
+/// `GET path`; a tile's binary body comes back as an empty text.
+async fn read(hub: &Hub, path: &str) -> Reply {
+    if path.starts_with("/v1/tiles/") {
+        get_tile(hub, path).await
+    } else {
+        hub.get(path).await
+    }
+}
+
+async fn get_tile(hub: &Hub, path: &str) -> Reply {
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let head = format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Authorization: Bearer {}\r\n\r\n",
+        hub.bearer
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).await.unwrap();
+    let end = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&raw[..end]).unwrap();
+    Reply {
+        status: head[9..12].parse().unwrap(),
+        etag: head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("etag").then(|| v.trim().to_owned())
+        }),
+        body: String::new(),
+    }
+}
+
+/// Every upload while recording drops the tiles round it, so looking at the map builds them again;
+/// each was drawn under the store lock. It is drawn on a read connection now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cold_tile_lets_ingest_through() {
+    let hub = Arc::new(Hub::start("lock-tile").await);
+    let written = write_synthetic_history(&mut hub.db(), 150, 3_000);
+    assert_eq!(written, 450_000);
+    hub.warm();
+    let (nx, ny) = hub::geo::tiles::normalised(47.4979, 19.0402).unwrap();
+    let path = format!(
+        "/v1/tiles/13/{}/{}",
+        (nx * 8_192.0) as u32,
+        (ny * 8_192.0) as u32
+    );
+    let (elapsed, reply, worst) = read_with_ingests(Arc::clone(&hub), &path).await;
+    assert_eq!(reply.status, 200);
+    assert!(reply.etag.is_some(), "every day is warm: final");
+    assert!(
+        worst < elapsed / 2,
+        "an ingest waited {worst:?} of a {elapsed:?} tile"
+    );
+    // It was kept, although it was not drawn under the lock.
+    let kept: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 1);
 }
 
 /// Issue #125: a dense cold day within the request's point budget was simplified and serialised
@@ -118,6 +180,47 @@ async fn the_first_visit_index_lets_ingest_through() {
         worst < elapsed / 2,
         "an ingest waited {worst:?} of a {elapsed:?} first read"
     );
+}
+
+/// After a start the visit index is empty, and the first map waited for the whole history to be
+/// read. With the background at work it answers at once without a validator, and the counts are
+/// right as soon as the background has read every day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_tracks_read_leaves_the_visit_index_to_the_background() {
+    let hub = Hub::start_with("lock-visits-background", true).await;
+    write_synthetic_history(&mut hub.db(), 150, 3_000);
+    hub::geo::day::rebuild_day(&hub.db(), "2020-01-01").unwrap();
+    let path = "/v1/tracks?period=day&at=2020-01-01&level=3";
+    let first = hub.get(path).await;
+    assert_eq!(first.json::<Tracks>().features.len(), 1);
+    assert_eq!(first.etag, None, "the counts are not known yet");
+
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let last = loop {
+        let reply = hub.get(path).await;
+        if reply.etag.is_some() {
+            break reply.json::<Tracks>();
+        }
+        assert!(Instant::now() < deadline, "the index was never finished");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let index = hub::geo::visits::VisitCache::default()
+        .index(&hub.db())
+        .unwrap();
+    let lines = &last.features[0];
+    let mut most = 0;
+    for (line, props) in lines
+        .geometry
+        .coordinates
+        .iter()
+        .zip(&lines.properties.lines)
+    {
+        let (a, b) = (line[0], line[line.len() - 1]);
+        let want = index.visits((a[1], a[0]), (b[1], b[0]));
+        assert_eq!(props.visits, want);
+        most = most.max(want);
+    }
+    assert!(most > 0);
 }
 
 /// Round 2 review: a warm one-day page after a restart still read every changed day's raw points

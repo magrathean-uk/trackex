@@ -1,8 +1,9 @@
 //! Per-day simplified geometry: built from the stored points at all four levels and cached in
 //! `day_geometry` as a GeoJSON Feature without `visits` (visits depend on every other day, so
 //! they are added when a reply is formed). Ingest clears a day's rows; the day endpoints rebuild
-//! them on a read, and the background warmer ([`warm_step`]) rebuilds them for the route tiles,
-//! which never build ([`warm_lines`]).
+//! them on a read, and the background warmer (`api::warm`) rebuilds them for the route tiles, which
+//! never build ([`warm_lines`]): [`next_cold`] picks and reads a day, [`build_levels`] builds it
+//! outside the store lock and [`write_built`] stores it.
 
 use axum::Json;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -458,52 +459,6 @@ fn filter_in_tile(
             .map(|(line, _)| line)
             .collect(),
     )
-}
-
-/// What one [`warm_step`] did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct WarmStep {
-    /// Days rebuilt.
-    pub built: usize,
-    /// The last day the step looked at (built or failed): the next step of the pass continues
-    /// below it. `None` when the step found no cold day, which ends the pass.
-    pub last: Option<String>,
-}
-
-/// One bounded step of the background warmer: rebuilds first every `hinted` day whose rows are
-/// missing or unreadable, then cold days below `before` (newest first) until `max_days` were
-/// looked at or `budget` has passed. A day that fails to build is logged and skipped for the rest
-/// of the pass, so one bad day never stalls the others.
-pub fn warm_step(
-    conn: &Connection,
-    hinted: &[String],
-    before: Option<&str>,
-    max_days: usize,
-    budget: std::time::Duration,
-) -> Result<WarmStep, StoreError> {
-    let started = std::time::Instant::now();
-    let mut step = WarmStep::default();
-    for day in hinted {
-        if (0..4u8).all(|level| matches!(warm_lines(conn, day, level), Ok(Some(_)))) {
-            continue;
-        }
-        match rebuild_day(conn, day) {
-            Ok(()) => step.built += 1,
-            Err(e) => crate::api::log_stderr(&format!("trackex-hub: warming a day failed: {e}")),
-        }
-    }
-    for day in geometry::cold_days(conn, before, max_days)? {
-        if step.last.is_some() && started.elapsed() >= budget {
-            break;
-        }
-        step.last = Some(day.clone());
-        if let Err(e) = rebuild_day(conn, &day) {
-            crate::api::log_stderr(&format!("trackex-hub: warming a day failed: {e}"));
-            continue;
-        }
-        step.built += 1;
-    }
-    Ok(step)
 }
 
 /// The vertex count of `day` at `level`, rebuilding the day first when its rows were cleared.

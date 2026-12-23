@@ -4,7 +4,9 @@
 //! The index holds every displayed point in a grid of about 55 m cells. It is kept per day: a
 //! read re-indexes only the days whose generation in `day_index` moved since the last read (every
 //! insert, update or deletion of a point raises its day's generation), so an upload during an
-//! import costs the days it touched, not a scan of every point.
+//! import costs the days it touched, not a scan of every point. It lives in memory only: after a
+//! start the background fills it in short steps (`api::warm`), and until then a request does not
+//! read more than its own point budget ([`VisitCache::index_within`]).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -161,8 +163,8 @@ impl VisitIndex {
 #[derive(Default)]
 pub struct VisitCache {
     slot: Mutex<Slot>,
-    /// Held by the one request bringing the index up to date day by day, so a second request
-    /// waits for that refresh instead of reading the same days again.
+    /// Held by the one request, or the one step of the background build, bringing the index up to
+    /// date, so a second request waits for that instead of reading the same days again.
     refreshing: tokio::sync::Mutex<()>,
     /// Test hook run after each day is read, to interleave a commit with a refresh.
     #[cfg(test)]
@@ -176,24 +178,61 @@ struct Slot {
 }
 
 impl VisitCache {
-    /// The index for the points `conn` sees, re-indexing only the days that changed. The API calls
-    /// it inside one read transaction on its read connection, so every day is read at one
-    /// snapshot and the store lock is never held for it.
+    /// The index for the points `conn` sees, re-indexing only the days that changed, however many.
     pub fn index(&self, conn: &Connection) -> Result<Arc<VisitIndex>, StoreError> {
-        for day in self.stale(&geometry::day_generations(conn)?) {
-            let (generation, points) = read_day(conn, &day)?;
-            self.apply(&day, generation, &points);
-            #[cfg(test)]
-            if let Some(hook) = self
-                .after_day
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .as_mut()
-            {
-                hook();
-            }
+        for (day, _) in self.stale(&geometry::day_generations(conn)?) {
+            self.take_day(conn, &day)?;
         }
         Ok(self.current())
+    }
+
+    /// As [`VisitCache::index`], or `None` with nothing read when the changed days hold more than
+    /// `budget` points: after a restart that is the whole history, which no request should wait
+    /// for. The API calls it inside one read transaction, so every day is read at one snapshot.
+    pub fn index_within(
+        &self,
+        conn: &Connection,
+        budget: i64,
+    ) -> Result<Option<Arc<VisitIndex>>, StoreError> {
+        let stale = self.stale(&geometry::day_generations(conn)?);
+        let points = stale.iter().fold(0i64, |n, d| n.saturating_add(d.1));
+        if points > budget {
+            return Ok(None);
+        }
+        for (day, _) in stale {
+            self.take_day(conn, &day)?;
+        }
+        Ok(Some(self.current()))
+    }
+
+    /// One bounded step of the background build: indexes changed days, newest first, until about
+    /// `points` points were read (always at least one day). True when no changed day is left.
+    pub fn index_some(&self, conn: &Connection, points: i64) -> Result<bool, StoreError> {
+        let mut read = 0i64;
+        let stale = self.stale(&geometry::day_generations(conn)?);
+        for (day, count) in stale.into_iter().rev() {
+            if read >= points {
+                return Ok(false);
+            }
+            self.take_day(conn, &day)?;
+            read = read.saturating_add(count.max(1));
+        }
+        Ok(true)
+    }
+
+    fn take_day(&self, conn: &Connection, day: &str) -> Result<(), StoreError> {
+        let (generation, points) = read_day(conn, day)?;
+        self.apply(day, generation, &points);
+        #[cfg(test)]
+        if let Some(hook) = self
+            .after_day
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            hook();
+        }
+        Ok(())
     }
 
     /// Waits for any other refresh of this cache to end; the guard keeps others out until dropped.
@@ -214,8 +253,9 @@ impl VisitCache {
 
     /// Given every day row with its generation and point count ([`geometry::day_generations`]),
     /// takes out the days no longer listed and returns the days whose generation moved since
-    /// they were indexed.
-    fn stale(&self, days: &[(String, i64, i64)]) -> Vec<String> {
+    /// they were indexed, with their point counts. A row whose text is no calendar date is never
+    /// indexed ([`VisitCache::apply`]), so it is not returned either: it would stay changed.
+    fn stale(&self, days: &[(String, i64, i64)]) -> Vec<(String, i64)> {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = &mut *slot;
         let listed: HashSet<&str> = days.iter().map(|(d, _, _)| d.as_str()).collect();
@@ -233,7 +273,8 @@ impl VisitCache {
         }
         days.iter()
             .filter(|(day, generation, _)| slot.generations.get(day) != Some(generation))
-            .map(|(day, _, _)| day.clone())
+            .filter(|(day, _, _)| parse_date(day).is_some())
+            .map(|(day, _, count)| (day.clone(), *count))
             .collect()
     }
 
@@ -344,6 +385,16 @@ mod tests {
         let before = cache.index(conn).unwrap();
         assert_eq!(before.visits(x0, x1), 2);
         assert!(Arc::ptr_eq(&before, &cache.index(conn).unwrap()));
+
+        // A cache that knows nothing yet: over budget nothing is read, and the background steps
+        // take the days one by one until a request finds them all.
+        let fresh = VisitCache::default();
+        assert!(fresh.index_within(conn, 3).unwrap().is_none());
+        assert_eq!(fresh.current().visits(x0, x1), 1, "nothing was indexed");
+        assert!(!fresh.index_some(conn, 1).unwrap(), "one of two days");
+        let rest = fresh.index_within(conn, 2).unwrap().expect("one day left");
+        assert_eq!(rest.visits(x0, x1), 2);
+        assert!(fresh.index_some(conn, 1).unwrap(), "nothing is left");
 
         // Delete the newest point and insert a different one far away: SQLite reuses its id,
         // so count, highest id and id sum stay the same.

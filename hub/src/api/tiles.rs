@@ -19,6 +19,11 @@
 //! carries the warm days only, without an `ETag` and with `Cache-Control: no-store`, so no client
 //! or cache keeps it as final; it is not stored, and the warmer is nudged.
 //!
+//! The store lock is held only to look the tile up and to keep a finished one. A tile that is not
+//! stored is drawn in one snapshot on a read connection of its own, so uploads, bearer checks and
+//! stored tiles go on meanwhile, and it is kept only while its days are still at the generations it
+//! was drawn from.
+//!
 //! The payload format is chosen by the query: none or `v=1` is payload v1 (segments only), `v=2`
 //! payload v2 (each segment with its newest day and speed band). The hub builds and stores v2 and
 //! serves v1 as its segments alone; the `ETag` covers the version, so the two never share a tag.
@@ -29,18 +34,23 @@ use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::Connection;
+use tokio::sync::Semaphore;
 
-use super::history::etag_matches;
-use super::{ApiError, ApiState, log_stderr};
+use super::history::{etag_matches, read_apart};
+use super::{ApiError, ApiState, log_stderr, warm};
 use crate::auth::token;
 use crate::geo::day::warm_lines_in_tile;
 use crate::geo::tiles::{
     FORMAT_VERSION, FORMAT_VERSION_V2, TileSegments, add_lines, decode_v2, empty_payload_version,
     encode_v2, level_for_zoom, spread_order, v1_from_v2,
 };
-use crate::geo::{json_number, parse_date};
+use crate::geo::{FIRST_DATE, json_number, parse_date};
 use crate::store::tiles::{self, MAX_ZOOM, MIN_ZOOM};
 use crate::store::{StoreError, geometry};
+
+/// Tiles drawn at once. Each takes a processor and its own segment table for up to a few seconds,
+/// and the phone asks for four at a time; a small machine keeps the rest for everything else.
+static DRAWING: Semaphore = Semaphore::const_new(2);
 
 /// `GET /v1/tiles/{z}/{x}/{y}`.
 pub async fn tile(
@@ -65,19 +75,26 @@ pub async fn tile(
         )
         .into_response();
     };
-    let reply = state
+    let found = state
         .with_store(move |store| {
             let conn = store.conn();
             let days = tiles::touching(conn, z, x, y)?;
             let tag = validator(version, z, x, y, &days);
             if etag_matches(&headers, &tag) {
-                return Ok((tag, None));
+                return Ok(Some((tag, None)));
             }
             let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
-            let built = payload(conn, z, x, y, &days, &stored_tag)?;
-            Ok((tag, Some(built.into_version(version))))
+            Ok(stored(conn, (z, x, y), &days, &stored_tag)?
+                .map(|payload| (tag, Some(Built::Final(payload).into_version(version)))))
         })
         .await;
+    let reply = match found {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => draw_apart(&state, (z, x, y), version)
+            .await
+            .map(|(tag, built)| (tag, Some(built))),
+        Err(e) => Err(e),
+    };
     let (tag, built) = match reply {
         Ok(r) => r,
         Err(e) => return e.into_response(),
@@ -90,7 +107,7 @@ pub async fn tile(
             (StatusCode::OK, [(CONTENT_TYPE, octets), (ETAG, etag)], body).into_response()
         }
         Some(Built::Partial { body, unreadable }) => {
-            state.nudge_warmer(unreadable);
+            warm::hurry(&state, unreadable);
             let no_store = HeaderValue::from_static("no-store");
             (
                 StatusCode::OK,
@@ -100,6 +117,45 @@ pub async fn tile(
                 .into_response()
         }
     }
+}
+
+/// Draws tile `z/x/y` in one snapshot on a read connection of its own and keeps it in a short store
+/// step. The tag belongs to that snapshot, not to the lookup before it, so it names exactly the
+/// days the payload was drawn from.
+async fn draw_apart(
+    state: &ApiState,
+    (z, x, y): (u8, u32, u32),
+    version: u32,
+) -> Result<(String, Built), ApiError> {
+    let _turn = DRAWING.acquire().await.expect("never closed");
+    let (tag, built, keep) = read_apart(state, move |conn| {
+        let days = tiles::touching(conn, z, x, y)?;
+        let tag = validator(version, z, x, y, &days);
+        let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+        // Another request may have drawn it while this one waited for its turn.
+        if let Some(payload) = stored(conn, (z, x, y), &days, &stored_tag)? {
+            return Ok((tag, Built::Final(payload).into_version(version), None));
+        }
+        let built = draw(conn, (z, x, y), &days, TileSegments::new())?;
+        let keep = match &built {
+            Built::Final(payload) => Some((stored_tag, payload.clone())),
+            Built::Partial { .. } => None,
+        };
+        Ok((tag, built.into_version(version), keep))
+    })
+    .await?;
+    // The stored tile is only a cache: a failed write is logged and the next read draws it again.
+    if let Some((stored_tag, payload)) = keep
+        && let Err(e) = state
+            .with_store(move |store| keep_drawn(store.conn(), (z, x, y), &stored_tag, &payload))
+            .await
+    {
+        log_stderr(&format!(
+            "trackex-hub: tile cache write failed: {}",
+            e.message
+        ));
+    }
+    Ok((tag, built))
 }
 
 /// `GET /v1/tiles/summary` (additive): what a client drawing from tiles needs instead of the
@@ -120,7 +176,10 @@ pub async fn tile(
 /// The `ETag` comes from the one `tile_summary_state` row, so a 304 reads nothing else. A 200 reads
 /// the day index (index only, one pass) and one R*Tree node, never the boxes or any geometry
 /// text, and its body is at most [`SUMMARY_MAX_BYTES`] (about 0.6 MB at the widest span the store
-/// can hold, 0000-01-01 to 9999-12-31).
+/// can hold, 0001-01-01 to 9999-12-31).
+///
+/// A day before 0001-01-01, which only an older hub stored, is left out of every count and of the
+/// day list: the phone's calendar cannot name it, and it refuses a summary that does.
 pub async fn summary(
     State(state): State<ApiState>,
     RawQuery(query): RawQuery,
@@ -140,15 +199,20 @@ pub async fn summary(
             let counters = summary_state(conn)?;
             let tag = summary_tag(&counters);
             if etag_matches(&headers, &tag) {
-                return Ok((tag, None));
+                return Ok((tag, None, 0));
             }
-            Ok((tag, Some(summary_body(conn, &counters)?)))
+            let (body, cold) = summary_body(conn, &counters)?;
+            Ok((tag, Some(body), cold))
         })
         .await;
-    let (tag, body) = match reply {
+    let (tag, body, cold) = match reply {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    // Whoever asks is about to draw the map, and cannot trust the day list until nothing is cold.
+    if cold > 0 {
+        warm::hurry(&state, Vec::new());
+    }
     let etag = HeaderValue::from_str(&tag).expect("hex tag is a valid header value");
     match body {
         None => (StatusCode::NOT_MODIFIED, [(ETAG, etag)]).into_response(),
@@ -250,16 +314,16 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// The `GET /v1/tiles/summary` body at the counters `c`.
-fn summary_body(conn: &Connection, c: &SummaryState) -> Result<String, StoreError> {
+/// The `GET /v1/tiles/summary` body at the counters `c`, and its count of cold days.
+fn summary_body(conn: &Connection, c: &SummaryState) -> Result<(String, u64), StoreError> {
     let (mut listed, mut first_day) = (Vec::new(), None::<(i64, String)>);
     let (mut vertices, mut points, mut cold) = (0u64, 0u64, 0u64);
     let mut stmt = conn.prepare_cached(
         "SELECT d.day, d.point_count, g.vertex_count FROM day_index d
          LEFT JOIN day_geometry g ON g.day = d.day AND g.level = 3
-         WHERE d.point_count > 0 ORDER BY d.day",
+         WHERE d.point_count > 0 AND d.day >= ?1 ORDER BY d.day",
     )?;
-    let mut rows = stmt.query([])?;
+    let mut rows = stmt.query([FIRST_DATE])?;
     while let Some(row) = rows.next()? {
         let day: String = row.get(0)?;
         let point_count: i64 = row.get(1)?;
@@ -311,7 +375,7 @@ fn summary_body(conn: &Connection, c: &SummaryState) -> Result<String, StoreErro
         None => s.push_str("null"),
     }
     s.push('}');
-    Ok(s)
+    Ok((s, cold))
 }
 
 /// A tile payload: final (every day it reached was warm) or partial (some were cold).
@@ -388,39 +452,33 @@ fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> Str
     format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32])
 }
 
-/// The payload v2 of tile `z/x/y`: empty without a day, the stored one when its validator is `tag`,
-/// otherwise drawn from the days' built geometry at the zoom's level, the days in `spread_order`
-/// (newest first, then spread over every age) until the work budget, thinned by weight. Never builds a day: a cold day is skipped and makes the payload partial. Only a
-/// final payload is stored; a failed store is logged and the next read draws the tile again.
-fn payload(
-    conn: &Connection,
-    z: u8,
-    x: u32,
-    y: u32,
-    days: &[(String, i64)],
-    tag: &str,
-) -> Result<Built, StoreError> {
-    payload_within(conn, (z, x, y), days, tag, TileSegments::new())
-}
-
-/// [`payload`] drawn into `segments`, an empty build with its draw and work budget.
-fn payload_within(
+/// The payload v2 of tile `z/x/y` without drawing: empty when no day touches it, the stored one when
+/// its validator is `tag`; `None` when the tile has to be drawn.
+fn stored(
     conn: &Connection,
     (z, x, y): (u8, u32, u32),
     days: &[(String, i64)],
     tag: &str,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    if days.is_empty() {
+        return Ok(Some(empty_payload_version(FORMAT_VERSION_V2)));
+    }
+    // A stored row that is not a well-formed payload v2 is drawn again.
+    Ok(tiles::get(conn, z, x, y)?
+        .filter(|(stored, payload)| stored == tag && decode_v2(payload).is_some())
+        .map(|(_, payload)| payload))
+}
+
+/// The payload v2 of tile `z/x/y` drawn into `segments` (an empty build with its draw and work
+/// budget) from the days' built geometry at the zoom's level, the days in `spread_order` (newest
+/// first, then spread over every age) until the work budget, thinned by weight. Never builds a day:
+/// a cold day is skipped and makes the payload partial. Writes nothing ([`keep_drawn`]).
+fn draw(
+    conn: &Connection,
+    (z, x, y): (u8, u32, u32),
+    days: &[(String, i64)],
     mut segments: TileSegments,
 ) -> Result<Built, StoreError> {
-    if days.is_empty() {
-        return Ok(Built::Final(empty_payload_version(FORMAT_VERSION_V2)));
-    }
-    // A stored row that is not a well-formed payload v2 is built again.
-    if let Some((stored, payload)) = tiles::get(conn, z, x, y)?
-        && stored == tag
-        && decode_v2(&payload).is_some()
-    {
-        return Ok(Built::Final(payload));
-    }
     let level = level_for_zoom(z);
     let mut cold = false;
     let mut unreadable = Vec::new();
@@ -457,15 +515,27 @@ fn payload_within(
             unreadable,
         });
     }
+    Ok(Built::Final(payload))
+}
+
+/// Stores a drawn final payload v2 while the days that touch the tile still give `tag`: an upload
+/// or a deletion since it was drawn has moved them, and what it drew must not come back.
+fn keep_drawn(
+    conn: &Connection,
+    (z, x, y): (u8, u32, u32),
+    tag: &str,
+    payload: &[u8],
+) -> Result<(), StoreError> {
     // A tile nothing drew on is not kept (issue #128): it would add a row per browsed key to the
     // cache and every snapshot, and building it again stops at the line boxes.
-    if segments.is_empty() {
-        return Ok(Built::Final(payload));
+    if payload == empty_payload_version(FORMAT_VERSION_V2) {
+        return Ok(());
     }
-    if let Err(e) = tiles::put(conn, z, x, y, tag, &payload) {
-        log_stderr(&format!("trackex-hub: tile cache write failed: {e}"));
+    let days = tiles::touching(conn, z, x, y)?;
+    if validator(FORMAT_VERSION_V2, z, x, y, &days) != tag {
+        return Ok(());
     }
-    Ok(Built::Final(payload))
+    tiles::put(conn, z, x, y, tag, payload)
 }
 
 #[cfg(test)]
@@ -563,7 +633,7 @@ mod tests {
         assert_eq!((span, bits), (9, vec![1, 1]));
     }
 
-    use crate::geo::day::warm_step;
+    use crate::geo::day::{build_levels, next_cold, write_built};
     use crate::geo::tiles::normalised;
     use crate::store::Store;
     use crate::store::points::{NewPoint, Source, insert_point};
@@ -608,6 +678,32 @@ mod tests {
         (16, (nx * 65_536.0) as u32, (ny * 65_536.0) as u32)
     }
 
+    /// Builds every cold day with the warmer's own steps.
+    fn warm_all(conn: &Connection) {
+        while let Some(next) = next_cold(conn, None, None).unwrap() {
+            assert!(write_built(conn, &build_levels(next.read.unwrap())).unwrap());
+        }
+    }
+
+    /// What a read of the tile does, on one connection: the stored payload, or one drawn into
+    /// `segments` and kept.
+    fn payload_within(
+        conn: &Connection,
+        key: (u8, u32, u32),
+        days: &[(String, i64)],
+        tag: &str,
+        segments: TileSegments,
+    ) -> Result<Built, StoreError> {
+        if let Some(payload) = stored(conn, key, days, tag)? {
+            return Ok(Built::Final(payload));
+        }
+        let built = draw(conn, key, days, segments)?;
+        if let Built::Final(payload) = &built {
+            keep_drawn(conn, key, tag, payload)?;
+        }
+        Ok(built)
+    }
+
     fn one_draw() -> TileSegments {
         TileSegments::with_draw_limit(1)
     }
@@ -624,7 +720,7 @@ mod tests {
         for day in days {
             put_day(conn, day, 50.0, 10.0, 5);
         }
-        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        warm_all(conn);
         let (z, x, y) = tile_key();
         let touching = tiles::touching(conn, z, x, y).unwrap();
         let tag = validator(FORMAT_VERSION_V2, z, x, y, &touching);
@@ -654,6 +750,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A tile is drawn off the store lock, so a deletion can land before it is stored: it must not
+    /// bring the deleted day back into the cache.
+    #[test]
+    fn tiles_a_tile_drawn_before_its_day_changed_is_not_stored() {
+        let (store, dir) = temp_store("overtaken");
+        let conn = store.conn();
+        put_day(conn, "2026-06-10", 50.0, 10.0, 5);
+        warm_all(conn);
+        let (z, x, y) = tile_key();
+        let days = tiles::touching(conn, z, x, y).unwrap();
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+        let Built::Final(drawn) = draw(conn, (z, x, y), &days, TileSegments::new()).unwrap() else {
+            panic!("warm: final");
+        };
+        conn.execute(
+            "DELETE FROM points WHERE ts_ms = (SELECT max(ts_ms) FROM points)",
+            [],
+        )
+        .unwrap();
+        keep_drawn(conn, (z, x, y), &tag, &drawn).unwrap();
+        assert!(tiles::get(conn, z, x, y).unwrap().is_none());
+
+        let days = tiles::touching(conn, z, x, y).unwrap();
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+        keep_drawn(conn, (z, x, y), &tag, &drawn).unwrap();
+        assert!(tiles::get(conn, z, x, y).unwrap().is_some());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn tiles_a_cold_day_behind_the_draw_budget_makes_the_payload_partial() {
         // Review input (B3 medium 10): the draw budget ended the loop before a cold touching day
@@ -664,7 +790,7 @@ mod tests {
         for day in days {
             put_day(conn, day, 50.0, 10.0, 5);
         }
-        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        warm_all(conn);
         let (z, x, y) = tile_key();
         let touching = tiles::touching(conn, z, x, y).unwrap();
         assert_eq!(touching.len(), 3);
@@ -694,7 +820,7 @@ mod tests {
         let conn = store.conn();
         // One day of 40 fixes going east from (50, 10), about 2.8 km.
         put_day(conn, "2026-06-10", 50.0, 10.0, 40);
-        warm_step(conn, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        warm_all(conn);
         let (nx, ny) = normalised(50.0, 10.0).unwrap();
         let (cx, cy) = ((nx * 65_536.0) as u32, (ny * 65_536.0) as u32);
         // Browse a 9 x 9 block of z16 tiles round the start of the track: the day's box reaches
@@ -706,7 +832,9 @@ mod tests {
                 let days = tiles::touching(conn, 16, x, y).unwrap();
                 assert_eq!(days.len(), 1);
                 let tag = validator(FORMAT_VERSION_V2, 16, x, y, &days);
-                let Built::Final(body) = payload(conn, 16, x, y, &days, &tag).unwrap() else {
+                let Built::Final(body) =
+                    payload_within(conn, (16, x, y), &days, &tag, TileSegments::new()).unwrap()
+                else {
                     panic!("warm");
                 };
                 drawn += usize::from(body.len() > 8);

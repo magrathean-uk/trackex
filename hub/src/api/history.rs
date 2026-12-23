@@ -3,6 +3,7 @@
 //! with the current tag gives 304 with no body).
 
 use std::collections::HashMap;
+use std::sync::{Arc, PoisonError};
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, RawQuery, State};
@@ -11,7 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use rusqlite::{Connection, OptionalExtension};
 
-use super::{ApiError, ApiState, log_stderr};
+use super::{ApiError, ApiState, log_stderr, warm};
 use crate::auth::token;
 use crate::geo::day::{
     DayRead, Line, build_levels, push_coordinates, read_day, warm_lines, write_built,
@@ -21,7 +22,7 @@ use crate::geo::segments::summary;
 use crate::geo::visits::VisitIndex;
 use crate::geo::{format_utc_ms, is_year, is_year_month, json_number, parse_date};
 use crate::store::StoreError;
-use crate::store::geometry::{self, StoredSummary};
+use crate::store::geometry::{self, PointKey, StoredSummary};
 use crate::store::points::NewPoint;
 
 /// Days per `GET /v1/days` page.
@@ -34,6 +35,41 @@ pub const VERTICES_PER_PAGE: u64 = 50_000;
 /// (a day with more points is never built on a read). Past it a cold day is skipped and the reply
 /// is partial: the background warmer builds the rest.
 pub const SYNC_BUILD_POINTS: i64 = 100_000;
+/// Points a `GET /v1/tracks` request may read to bring the visit index up to date. Past it (after a
+/// restart, or a large import) the background indexes them and the reply is partial until it has.
+pub const SYNC_VISIT_POINTS: i64 = 100_000;
+
+/// Runs `f` in one read transaction (one WAL snapshot) on a read-only connection opened for it
+/// alone: for a read that can take long. [`ApiState::with_reader`] has a single connection, which
+/// the store mark of every history reply also needs, so a long read there holds all of them up.
+pub(super) async fn read_apart<T, F>(state: &ApiState, f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
+{
+    let inner = Arc::clone(&state.inner);
+    tokio::task::spawn_blocking(move || {
+        {
+            // Opened, and so migrated, before anything reads it.
+            let mut store = inner.store.lock().unwrap_or_else(PoisonError::into_inner);
+            if store.is_none() {
+                *store = Some(
+                    crate::store::Store::open(&inner.database).map_err(ApiError::unavailable)?,
+                );
+            }
+        }
+        let mut conn = super::open_reader(&inner.database).map_err(ApiError::unavailable)?;
+        let read = || -> Result<T, StoreError> {
+            let tx = conn.transaction()?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        };
+        read().map_err(ApiError::internal)
+    })
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "task failed"))?
+}
 
 /// `GET /v1/days?from=&to=`.
 pub async fn days(
@@ -53,12 +89,13 @@ pub async fn days(
             return Err(invalid_query("from must not follow to"));
         }
         let after = q.cursor(&format!("days|{from}|{to}"), |p| parse_date(p).is_some())?;
-        // Stale days are summed in one snapshot on the read connection, off the store lock, so
-        // a cold page never holds up uploads or bearer checks; the sums are written back in one
-        // short step that skips any day whose generation has moved since.
-        let (body, computed) = state
-            .with_reader(move |conn| days_page(conn, &from, &to, after.as_deref()))
-            .await?;
+        // Stale days are summed in one snapshot on a read connection of its own, off the store
+        // lock, so a cold page never holds up uploads, bearer checks or other reads; the sums are
+        // written back in one short step that skips any day whose generation has moved since.
+        let (body, computed) = read_apart(&state, move |conn| {
+            days_page(conn, &from, &to, after.as_deref())
+        })
+        .await?;
         // The stored summaries are only a cache: the page is already computed, so a failed write
         // is logged and the next read sums those days again.
         if !computed.is_empty()
@@ -95,14 +132,9 @@ pub async fn day_detail(
         let position = q
             .cursor(&format!("day|{date}"), |p| detail_position(p).is_some())?
             .and_then(|p| detail_position(&p));
+        // One read snapshot for the generation check and the page, off the store lock.
         state
-            .with_store(move |store| {
-                // One read snapshot for the generation check and the page.
-                let tx = store.conn_mut().transaction()?;
-                let page = detail_page(&tx, &date, position)?;
-                tx.commit()?;
-                Ok(page)
-            })
+            .with_reader(move |conn| detail_page(conn, &date, position))
             .await?
             .ok_or_else(invalid_cursor)
     }
@@ -153,7 +185,7 @@ pub async fn tracks(
     .await;
     match reply {
         Ok(page) if page.partial => {
-            state.nudge_warmer(page.unreadable);
+            warm::hurry(&state, page.unreadable);
             (
                 StatusCode::OK,
                 [
@@ -171,18 +203,18 @@ pub async fn tracks(
 
 /// One `GET /v1/tracks` page. The store lock is held only for bounded steps: the walk over the
 /// page's days (reading, never building, the cold days that fit the point budget) and each cold
-/// day's write-back; the visit index is read on the read connection. Cold days are built outside the
-/// lock and written only when their generation has not moved (the warmer's rule), so a dense
+/// day's write-back; the visit index is read on a connection of its own. Cold days are built outside
+/// the lock and written only when their generation has not moved (the warmer's rule), so a dense
 /// cold day never stalls ingest or a second request.
 async fn tracks_reply(
     state: &ApiState,
     q: TracksQuery,
     after: Option<String>,
 ) -> Result<TracksReply, ApiError> {
-    let q = std::sync::Arc::new(q);
+    let q = Arc::new(q);
     let mut budget = SYNC_BUILD_POINTS;
     let walk = loop {
-        let (qq, from) = (std::sync::Arc::clone(&q), after.clone());
+        let (qq, from) = (Arc::clone(&q), after.clone());
         let (walk, left) = state
             .with_store(move |store| {
                 let mut budget = budget;
@@ -209,8 +241,7 @@ async fn tracks_reply(
     let (index, current) = if walk.features.is_empty() {
         (None, true)
     } else {
-        let (index, current) = visit_index(state).await?;
-        (Some(index), current)
+        visit_index(state).await?
     };
     let mut reply = tokio::task::spawn_blocking(move || format_tracks(&q, walk, index.as_deref()))
         .await
@@ -223,14 +254,21 @@ async fn tracks_reply(
 /// Refreshes of the visit index one request tries before it answers without a validator.
 const VISIT_REFRESHES: usize = 3;
 
-/// The visit index brought up to date on the read connection, in one WAL snapshot and without the
-/// store lock: after a restart the first request reads every changed day's points, however large,
-/// while ingest goes on. One refresh at a time; a second request waits for it.
+/// The visit index brought up to date on a read connection of its own, in one WAL snapshot and
+/// without the store lock, so ingest and the other reads go on. One refresh at a time; a second
+/// request waits for it. When the changed days hold more than [`SYNC_VISIT_POINTS`] (the index is
+/// in memory, so after a restart that is the whole history) the background indexes them instead and
+/// there is no index yet; a state without the background warmer reads them here.
 ///
 /// A commit during that read is not in its snapshot, so the data revision is taken inside the
 /// snapshot and compared with the current one afterwards: false with the index when it still
 /// moved after [`VISIT_REFRESHES`] refreshes (each re-reads only the days that changed).
-async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bool), ApiError> {
+async fn visit_index(state: &ApiState) -> Result<(Option<Arc<VisitIndex>>, bool), ApiError> {
+    let budget = if state.warmer().is_some() {
+        SYNC_VISIT_POINTS
+    } else {
+        i64::MAX
+    };
     let cache = state.visit_cache();
     let _refresh = cache.exclusive().await;
     let revision = |conn: &Connection| -> Result<i64, StoreError> {
@@ -240,16 +278,21 @@ async fn visit_index(state: &ApiState) -> Result<(std::sync::Arc<VisitIndex>, bo
     };
     let mut index = None;
     for _ in 0..VISIT_REFRESHES {
-        let reading = std::sync::Arc::clone(&cache);
-        let (read, seen) = state
-            .with_reader(move |conn| Ok((reading.index(conn)?, revision(conn)?)))
-            .await?;
+        let reading = Arc::clone(&cache);
+        let (read, seen) = read_apart(state, move |conn| {
+            Ok((reading.index_within(conn, budget)?, revision(conn)?))
+        })
+        .await?;
+        if read.is_none() {
+            warm::index_visits(state);
+            return Ok((None, false));
+        }
         if state.with_reader(revision).await? == seen {
             return Ok((read, true));
         }
-        index = Some(read);
+        index = read;
     }
-    Ok((index.expect("at least one refresh"), false))
+    Ok((index, false))
 }
 
 /// A day summary a days page summed: the day, the generation it was summed at, the summary.
@@ -324,32 +367,31 @@ fn store_summaries(conn: &Connection, computed: &[Summed]) -> Result<(), StoreEr
     Ok(())
 }
 
-/// A day detail cursor position, `<offset>:<generation>`: the points already returned and the
-/// day's `day_index` generation when they were.
-fn detail_position(p: &str) -> Option<(i64, i64)> {
-    let (offset, generation) = p.split_once(':')?;
-    let parse = |n: &str| n.parse::<u64>().ok().and_then(|n| i64::try_from(n).ok());
-    Some((parse(offset)?, parse(generation)?))
+/// A day detail cursor position, `<generation>:<point>`: the day's `day_index` generation when the
+/// page before was read and the last point on it.
+fn detail_position(p: &str) -> Option<(i64, PointKey)> {
+    let (generation, point) = p.split_once(':')?;
+    Some((generation.parse().ok()?, PointKey::parse(point)?))
 }
 
 /// One day detail page after `position`; `None` when the day changed since that position was
-/// issued (an upload or deletion moved its points), so the offset no longer means the same rows.
+/// issued: an upload or deletion moved its points, so the pages would not add up to one day.
 fn detail_page(
     conn: &Connection,
     date: &str,
-    position: Option<(i64, i64)>,
+    position: Option<(i64, PointKey)>,
 ) -> Result<Option<String>, StoreError> {
     let generation: i64 = conn
         .prepare_cached("SELECT generation FROM day_index WHERE day = ?1")?
         .query_row([date], |r| r.get(0))
         .optional()?
         .unwrap_or(0);
-    let offset = match position {
-        Some((_, issued)) if issued != generation => return Ok(None),
-        Some((offset, _)) => offset,
-        None => 0,
+    let limit = POINTS_PER_PAGE as i64 + 1;
+    let mut points = match position {
+        Some((issued, _)) if issued != generation => return Ok(None),
+        Some((_, last)) => geometry::day_points_after(conn, date, &last, limit)?,
+        None => geometry::day_points_page(conn, date, 0, limit)?,
     };
-    let mut points = geometry::day_points_page(conn, date, offset, POINTS_PER_PAGE as i64 + 1)?;
     let more = points.len() > POINTS_PER_PAGE;
     points.truncate(POINTS_PER_PAGE);
     mark_deleted_gaps(conn, date, &mut points)?;
@@ -361,11 +403,11 @@ fn detail_page(
         push_point(&mut s, p);
     }
     s.push_str("],\"cursor\":");
-    let next = format!(
-        "{}:{generation}",
-        offset.saturating_add(points.len() as i64)
-    );
-    push_cursor(&mut s, &format!("day|{date}"), more.then_some(next));
+    let next = points
+        .last()
+        .filter(|_| more)
+        .map(|p| format!("{generation}:{}", PointKey::of(p).to_text()));
+    push_cursor(&mut s, &format!("day|{date}"), next);
     s.push('}');
     Ok(Some(s))
 }
@@ -466,7 +508,7 @@ struct TracksQuery {
 }
 
 /// A `GET /v1/tracks` page: partial (no `ETag`, `no-store`) when a cold day was left out, or
-/// when its visit counts could not be read at the current data revision.
+/// when its visit counts could not be read at the current data revision, or not yet at all.
 struct TracksReply {
     body: String,
     partial: bool,

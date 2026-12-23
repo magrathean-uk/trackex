@@ -29,6 +29,18 @@ pub const MAX_CIRCLE_RADIUS_M: f64 = 5000.0;
 /// `VISIT_RADIUS_M` for the `visits` count per line.
 pub const VISIT_RADIUS_M: f64 = 50.0;
 
+/// The earliest local day the contract names. The phone's calendar has no year 0 and refuses a tile
+/// summary or a tile that lists one, so ingest refuses such a time ([`is_before_first_date`]) and
+/// the tile replies leave out a day an older hub stored.
+pub const FIRST_DATE: &str = "0001-01-01";
+/// [`FIRST_DATE`] at midnight, in milliseconds from 1970.
+const FIRST_DATE_MS: i64 = -62_135_596_800_000;
+
+/// Whether the UTC or the local date of an instant falls before [`FIRST_DATE`].
+pub fn is_before_first_date(ts_ms: i64, utc_offset_min: i32) -> bool {
+    ts_ms.min(ts_ms.saturating_add(i64::from(utc_offset_min) * 60_000)) < FIRST_DATE_MS
+}
+
 /// Display priority rank: phone, watch, health, files (gpx and timeline share a rank), overland.
 pub fn rank(source: Source) -> u8 {
     use Source as S;
@@ -211,6 +223,21 @@ mod tests {
         assert_eq!(format_utc_ms(1_781_420_400_250), "2026-06-14T07:00:00.250Z");
         assert!(is_year_month("2026-06") && !is_year_month("2026-00"));
         assert!(is_year("2026") && !is_year("202x"));
+    }
+
+    #[test]
+    fn a_time_is_before_the_first_date_in_utc_or_local_time() {
+        assert_eq!(
+            parse_date(FIRST_DATE).map(|d| d * 86_400_000),
+            Some(FIRST_DATE_MS)
+        );
+        assert!(!is_before_first_date(FIRST_DATE_MS, 0));
+        assert!(is_before_first_date(FIRST_DATE_MS - 1, 0));
+        // 0001-01-01T00:30Z is still the year 0 an hour further west, and 0001-01-01T00:30 at
+        // +01:00 is the year 0 in UTC.
+        assert!(is_before_first_date(FIRST_DATE_MS + 1_800_000, -60));
+        assert!(is_before_first_date(FIRST_DATE_MS - 1_800_000, 60));
+        assert!(!is_before_first_date(FIRST_DATE_MS + 3_600_000, -60));
     }
 
     /// A circle over the antimeridian holds fixes on both sides of it, and an edge across it is

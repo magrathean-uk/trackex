@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::StoreError;
@@ -113,7 +114,50 @@ pub fn retake_bounds(conn: &Connection, day: &str) -> Result<(), StoreError> {
         del.execute(params![id])?;
     }
     conn.prepare_cached(RETAKE_SQL)?.execute(params![day])?;
+    clear_spare_cells(conn)?;
     Ok(())
+}
+
+/// Overwrites the unused end of every node of the `day_bounds` R*Tree and returns how many nodes
+/// held something there. SQLite takes a box out by moving the later ones down and lowering the
+/// count, so the last box stays readable in the file although the node no longer counts it, and
+/// secure delete never sees it. Without this the corners of a deleted day's box, a known margin
+/// around its outermost points, would outlive the day. Every node is looked at, because a box
+/// that only grew can have left its old copy in any of them; the tree holds a few thousand small
+/// nodes at most.
+pub fn clear_spare_cells(conn: &Connection) -> Result<usize, StoreError> {
+    let mut stale: Vec<(i64, Vec<u8>)> = Vec::new();
+    {
+        let mut stmt = conn.prepare_cached("SELECT nodeno, data FROM day_bounds_node")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let ValueRef::Blob(node) = row.get_ref(1)? else {
+                continue;
+            };
+            if let Some(cleared) = without_spare_cells(node) {
+                stale.push((row.get(0)?, cleared));
+            }
+        }
+    }
+    let mut update =
+        conn.prepare_cached("UPDATE day_bounds_node SET data = ?2 WHERE nodeno = ?1")?;
+    for (nodeno, node) in &stale {
+        update.execute(params![nodeno, node])?;
+    }
+    Ok(stale.len())
+}
+
+/// `node` with the bytes after its last counted cell zeroed; `None` when they are zero already or
+/// the node is too short for its count.
+fn without_spare_cells(node: &[u8]) -> Option<Vec<u8>> {
+    let count = usize::from(u16::from_be_bytes(node.get(2..4)?.try_into().ok()?));
+    let used = 4 + count * NODE_CELL_BYTES;
+    if node.get(used..)?.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let mut cleared = node.to_vec();
+    cleared[used..].fill(0);
+    Some(cleared)
 }
 
 /// The stored boxes of `day`.
@@ -168,16 +212,18 @@ pub fn root_bounds(conn: &Connection) -> Result<Option<Bounds>, StoreError> {
     }
 }
 
+/// Bytes of one cell of a `day_bounds` node: an 8-byte rowid and four 4-byte coordinates.
+const NODE_CELL_BYTES: usize = 8 + 4 * 4;
+
 /// The union of the cells of an R*Tree root node: a 2-byte big-endian depth, a 2-byte big-endian
 /// cell count, then per cell an 8-byte big-endian rowid and `min_lon, max_lon, min_lat, max_lat`
 /// as 4-byte big-endian IEEE f32. `Some(None)` for no cell; `None` for a node too short for its
 /// cell count or holding a non-finite coordinate.
 fn parse_root_node(node: &[u8]) -> Option<Option<Bounds>> {
-    const CELL: usize = 8 + 4 * 4;
     let count = usize::from(u16::from_be_bytes(node.get(2..4)?.try_into().ok()?));
-    let cells = node.get(4..)?.get(..count.checked_mul(CELL)?)?;
+    let cells = node.get(4..)?.get(..count.checked_mul(NODE_CELL_BYTES)?)?;
     let mut union: Option<Bounds> = None;
-    for cell in cells.as_chunks::<CELL>().0 {
+    for cell in cells.as_chunks::<NODE_CELL_BYTES>().0 {
         let f = |i: usize| {
             let at = 8 + 4 * i;
             f64::from(f32::from_be_bytes(
@@ -210,11 +256,13 @@ fn parse_root_node(node: &[u8]) -> Option<Option<Bounds>> {
 }
 
 /// The query of [`touching`]: an R*Tree range search for the boxes that touch the tile, then the
-/// generation of each distinct day.
+/// generation of each distinct day. A day before year 1 is left out ([`crate::geo::FIRST_DATE`]):
+/// the phone refuses a whole tile whose day list names one.
 pub const TOUCHING_SQL: &str = "SELECT d.day, d.generation FROM day_index d
      WHERE d.point_count > 0 AND d.day IN (
          SELECT b.day FROM day_bounds b
-         WHERE b.max_lon >= ?1 AND b.min_lon <= ?2 AND b.max_lat >= ?3 AND b.min_lat <= ?4)
+         WHERE b.max_lon >= ?1 AND b.min_lon <= ?2 AND b.max_lat >= ?3 AND b.min_lat <= ?4
+           AND b.day >= '0001-01-01')
      ORDER BY d.day";
 
 /// Every day with points with a box touching tile `z/x/y`, ascending, with its generation.
@@ -417,6 +465,8 @@ mod tests {
         assert_eq!(parse_root_node(&n[..n.len() - 1]), None);
         assert_eq!(parse_root_node(&n[..3]), None);
         assert_eq!(parse_root_node(&[]), None);
+        assert_eq!(without_spare_cells(&n[..3]), None);
+        assert_eq!(without_spare_cells(&n[..n.len() - 1]), None);
         assert_eq!(
             parse_root_node(&node(&[(1, [f32::NAN, 2.0, 10.0, 11.0])])),
             None

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use hub::api::ApiState;
 use hub::auth::token;
+use hub::geo::day::{build_levels, next_cold, write_built};
 use hub::geo::{EARTH_RADIUS_M, KEEP_MARGIN_M, edge_circle_gap, format_utc_ms, project};
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
@@ -118,11 +119,16 @@ impl Hub {
         Connection::open(self.dir.join("hub.sqlite")).unwrap()
     }
 
-    /// Builds the geometry of every cold day now, as the background warmer would.
+    /// Builds the geometry of every cold day now, with the steps the background warmer takes.
     pub fn warm(&self) {
         let db = self.db();
         db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        hub::geo::day::warm_step(&db, &[], None, usize::MAX, std::time::Duration::MAX).unwrap();
+        let mut before: Option<String> = None;
+        while let Some(next) = next_cold(&db, None, before.as_deref()).unwrap() {
+            let read = next.read.expect("a cold day can be read");
+            assert!(write_built(&db, &build_levels(read)).unwrap());
+            before = Some(next.day);
+        }
     }
 
     pub async fn get(&self, path: &str) -> Reply {

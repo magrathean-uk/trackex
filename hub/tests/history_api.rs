@@ -261,6 +261,39 @@ async fn history_day_detail_cursor_is_refused_after_the_day_changes() {
     assert_eq!(stamps.len(), 6001 - removed);
 }
 
+/// A page ends between points of one instant when sources share it: the next page goes on from the
+/// last point in the full order (time, source priority, device), so none is lost or repeated.
+#[tokio::test]
+async fn history_day_detail_pages_split_points_of_the_same_instant() {
+    let hub = Hub::start("detail-ties").await;
+    let run: Vec<Point> = (0..4998)
+        .map(|i| phone_point(D0 + i * 1000, 47.5, 19.0))
+        .collect();
+    insert_direct(&mut hub.db(), &run, "p");
+    let shared = D0 + 5_000_000;
+    let sources = ["phone", "watch", "health", "gpx", "timeline", "overland"];
+    for source in sources.iter().rev() {
+        let mut p = phone_point(shared, 47.5, 19.0);
+        p.source = (*source).to_owned();
+        insert_direct(&mut hub.db(), &[p], "device:with:colons");
+    }
+    let mut later = phone_point(shared + 1000, 47.5, 19.0);
+    later.source = "watch".into();
+    insert_direct(&mut hub.db(), &[later], "p");
+
+    let first: Detail = hub.get("/v1/days/2020-01-01").await.json();
+    assert_eq!(first.points.len(), 5000);
+    assert_eq!(
+        first.points[4999].source, "watch",
+        "the page splits the tie"
+    );
+    let all = whole_day(&hub).await;
+    assert_eq!(all.len(), 4998 + 7);
+    let end: Vec<&str> = all[4998..].iter().map(|p| p.source.as_str()).collect();
+    assert_eq!(&end[..6], sources);
+    assert_eq!(end[6], "watch");
+}
+
 /// `n` phone points `step_ms` apart heading east 5 m at a time with up to 20 m of sideways
 /// noise, so level 0 keeps most of them.
 fn noisy_day(d: i64, n: i64, step_ms: i64, rng: &mut Rng) -> Vec<Point> {
