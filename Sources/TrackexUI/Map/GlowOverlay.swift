@@ -202,13 +202,17 @@ public struct GlowOverlayContent: Sendable {
     }
 
     /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit
-    /// needs when the lines themselves are drawn from tiles.
-    public static func bounds(of days: [DayTrack], clipCircles: [ZoneCircle] = []) -> MKMapRect {
+    /// needs when the lines themselves are drawn from tiles. Null as soon as `cancelled` says so.
+    public static func bounds(
+        of days: [DayTrack], clipCircles: [ZoneCircle] = [], cancelled: () -> Bool = { false }
+    ) -> MKMapRect {
         if !clipCircles.isEmpty {
-            return DayRouteFraming.visibleBounds(of: days.flatMap(\.lines), clipCircles: clipCircles)
+            return DayRouteFraming.visibleBounds(
+                of: days.flatMap(\.lines), clipCircles: clipCircles, cancelled: cancelled) ?? .null
         }
         var rect = MKMapRect.null
         for line in days.lazy.flatMap(\.lines) where line.coordinates.count >= 2 {
+            if cancelled() { return .null }
             rect = rect.union(Self.bounds(of: line.coordinates))
         }
         return rect

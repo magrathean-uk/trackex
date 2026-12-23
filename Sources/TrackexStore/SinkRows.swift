@@ -38,12 +38,12 @@ struct HeldBatch: Codable, Equatable {
         return HeldBatch(points: kept, breakAfter: breakAfter || owed, endOfStream: endOfStream)
     }
 
-    /// The batch without the points `tombstone` covers. A break one of them carried passes to the next point.
-    func without(coveredBy tombstone: Tombstone) -> HeldBatch {
+    /// The batch without the points `tombstones` cover. A break one of them carried passes to the next point.
+    func without(coveredBy tombstones: [Tombstone]) -> HeldBatch {
         var kept: [Point] = []
         var owed = false
         for var p in points {
-            if tombstone.covers(p) {
+            if tombstones.contains(where: { $0.covers(p) }) {
                 owed = owed || p.breakBefore
                 continue
             }
@@ -135,9 +135,10 @@ enum HeldBatchRows {
         try rewrite(db) { $0.withoutInterior(zones) }
     }
 
-    /// Removes the points a day delete covers from every held batch.
-    static func dropCovered(by tombstone: Tombstone, _ db: Database) throws {
-        try rewrite(db) { $0.without(coveredBy: tombstone) }
+    /// Removes the points day deletes cover from every held batch.
+    static func dropCovered(by tombstones: [Tombstone], _ db: Database) throws {
+        guard !tombstones.isEmpty else { return }
+        try rewrite(db) { $0.without(coveredBy: tombstones) }
     }
 
     private static func rewrite(_ db: Database, _ clean: (HeldBatch) -> HeldBatch) throws {
@@ -212,21 +213,24 @@ enum FilterStateRows {
         }
     }
 
-    /// Removes the last raw point and the held point a day delete covers from every stored state, as
+    /// Removes the last raw point and the held point day deletes cover from every stored state, as
     /// `GRDBPointSink.guardAfterPurge` does for the next delivery. The break the stream owes and a watch stream's
     /// watermark stay.
-    static func dropCovered(by tombstone: Tombstone, _ db: Database) throws {
+    static func dropCovered(by tombstones: [Tombstone], _ db: Database) throws {
+        guard !tombstones.isEmpty else { return }
         for stream in try String.fetchAll(db, sql: "SELECT stream FROM filter_state") {
             guard let stored = try? load(stream, db) else {
                 try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
                 continue
             }
             var state = stored
-            if let held = state.held, tombstone.covers(held) {
+            if let held = state.held, tombstones.contains(where: { $0.covers(held) }) {
                 state.held = nil
                 state.previousRawInside = state.previousRawInside || held.breakBefore
             }
-            if state.held == nil, let raw = state.previousRaw, tombstone.covers(raw) { state.previousRaw = nil }
+            if state.held == nil, let raw = state.previousRaw, tombstones.contains(where: { $0.covers(raw) }) {
+                state.previousRaw = nil
+            }
             if state != stored { try save(state, stream: stream, db) }
         }
     }

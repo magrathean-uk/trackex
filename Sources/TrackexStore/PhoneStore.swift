@@ -143,7 +143,13 @@ public final class PhoneStore: Sendable {
         }
         try rulesRevision.follow(writer)
         try writer.write { db in try ZoneCoverage.scrub(db) }
-        // On its own, so a held batch that cannot be written never keeps the store from opening.
+        // Each on its own, so a held batch that cannot be read or written never keeps the store from opening. An
+        // earlier build left the positions of a deleted day in the filter states and held batches.
+        try? writer.write { db in
+            let days = try Tombstone.fetchAll(db).filter { !$0.isArea }
+            try FilterStateRows.dropCovered(by: days, db)
+            try HeldBatchRows.dropCovered(by: days, db)
+        }
         let sink = pointSink
         let nowMs = clock().storeMilliseconds
         try? writer.write { db in try sink.releaseOverdue(nowMs: nowMs, db) }

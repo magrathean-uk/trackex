@@ -151,6 +151,34 @@ import TrackexCore
         #expect(receipt.stored == 1)
     }
 
+    /// A store an earlier build left with positions of a deleted day in both places is cleaned when it opens.
+    @Test func openingTheStoreRemovesWatchPositionsOfADayDeletedBefore() async throws {
+        let database = try TempDatabase()
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 7200))
+        let store = try database.open(clock: clock)
+        let stream = GRDBPointSink.streamKey(watchOrigin(1))
+        let last = makePoint(10, source: .watch)
+        _ = try await store.pointSink.commit([makePoint(0, source: .watch), last], origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.pointSink.commit([makePoint(3600, source: .watch)], origin: watchOrigin(3), endOfStream: true)
+        let (state, held) = try await store.writer.read { db in
+            (try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]),
+             try Data.fetchOne(db, sql: "SELECT points FROM watch_held"))
+        }
+        _ = try await store.deleteLocally(.day(day1))
+        try await store.writer.write { db in
+            try db.execute(sql: "UPDATE filter_state SET state = ? WHERE stream = ?", arguments: [state, stream])
+            try db.execute(sql: "UPDATE watch_held SET points = ?", arguments: [held])
+        }
+        try store.close()
+
+        try await database.open(clock: clock).writer.read { db in
+            #expect(try FilterStateRows.load(stream, db).previousRaw == nil)
+            #expect(try FilterStateRows.watermark(stream, db) == last.timestamp.storeMilliseconds)
+            let batches = try Data.fetchAll(db, sql: "SELECT points FROM watch_held").map(HeldBatch.decoded)
+            #expect(batches.map(\.points) == [[]])
+        }
+    }
+
     @Test func aDayDeleteKeepsTheBreakTheWatchStreamOwes() async throws {
         let store = try PhoneStore.inMemory(clock: TestClock(Date(timeIntervalSince1970: noonDay1 + 7200)).function)
         _ = try await store.pointSink.commit([makePoint(0, source: .watch)], origin: watchOrigin(1), endOfStream: true)
