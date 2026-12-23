@@ -34,8 +34,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     @Test func aLostPairingNeverSaysTheHubIsUnreachable() {
         #expect(SyncText.mapNote(history: savedCopy) == "Showing saved history, hub unreachable.")
         #expect(SyncText.mapNote(history: savedCopy, pairingLoss: .notPaired) == "Showing saved history.")
-        #expect(SyncText.caption(OutboxStatus(), stopMessage: nil, pairingLoss: .expiredOrRevoked) == PairingLoss.expiredOrRevoked.cardText)
-        #expect(SyncText.caption(OutboxStatus(), stopMessage: "Location is off", pairingLoss: .notPaired) == "Location is off")
     }
 
     @Test func theHeadlineIsGreenOnlyWhenTheDotIsHidden() {
@@ -89,15 +87,30 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Up to date")
     }
 
+    /// Until the map reports, a read that ended with nothing says so; it is no longer called checking.
+    @Test func aFailedHistoryReadIsNotCalledChecking() {
+        let away = StatusHeadline(OutboxStatus(), history: nil, historyFailure: .unreachable)
+        #expect(away.title == "Hub unreachable" && away.short == "Offline")
+        #expect(StatusHeadline(OutboxStatus(), history: nil, historyFailure: .recoveryHeld).short == "History held")
+        #expect(StatusHeadline(OutboxStatus(), history: hubFresh, historyFailure: .unreachable).title == "Up to date")
+    }
+
+    @Test func sendAgainIsOffWhenOnlyPointsOfADeletedAreaAreHeld() {
+        let area = OutboxStatus(
+            pendingPoints: 4, quarantinedOperations: 1, quarantinedPoints: 4, quarantineReasons: [OutboxStatus.deletedAreaCode],
+            deletedAreaPoints: 4)
+        #expect(!SyncText.canSendAgain(area), "none of them is ever sent, so the button would do nothing")
+        let mixed = OutboxStatus(pendingPoints: 6, quarantinedOperations: 2, quarantinedPoints: 6, deletedAreaPoints: 4)
+        #expect(SyncText.canSendAgain(mixed) && SyncText.sendAgainLabel(mixed) == "Send 2 points again")
+        let undo = OutboxStatus(quarantinedOperations: 2, quarantinedPoints: 4, deletedAreaPoints: 4, quarantinedUndos: 1)
+        #expect(SyncText.canSendAgain(undo) && SyncText.sendAgainLabel(undo) == "Send the unsent uploads again")
+    }
+
     @Test func theUploadReadings() {
-        #expect(SyncText.lastUploadReading(nil) == "Unavailable")
-        #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")
         #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
         #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
         #expect(SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1, quarantinedUndos: 1)), "an import undo has no points")
         #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "Unavailable")
-        #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Not sent")
-        #expect(SyncText.uploadSummary(OutboxStatus(), history: savedCopy) == "Saved copy")
     }
 
     /// N7: the Upload details row carries the count it is about, and only when that count is not zero.

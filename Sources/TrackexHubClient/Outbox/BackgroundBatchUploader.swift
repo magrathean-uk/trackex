@@ -276,7 +276,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
               pairing.matches(task.originalRequest),
               let trust = space.serverTrust,
               let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              HubTransport.fingerprint(leaf) == pairing.pin else {
+              pinMatches(leaf, of: stored) else {
             lock.withLock { _ = verified.removeValue(forKey: task.taskIdentifier) }
             completionHandler(.cancelAuthenticationChallenge, nil)
             return

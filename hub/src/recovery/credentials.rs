@@ -159,6 +159,7 @@ pub fn check_unless(
             Some(record)
         }
     };
+    let first = recorded.is_none();
     let mut replaced = BTreeSet::new();
     if let Some(record) = recorded.filter(|r| r.identity == head.identity) {
         if record.generation > head.generation {
@@ -218,5 +219,16 @@ pub fn check_unless(
     if let Some(hook) = hook {
         hook()?;
     }
-    super::witness::publish_unless(authority, FILE, &bytes, abandon).map_err(|e| e.to_string())
+    super::witness::publish_unless(authority, FILE, &bytes, abandon).map_err(|e| e.to_string())?;
+    // A new history gets its record before its first write, so a later one had a record that is
+    // lost, or comes from a release that kept none. This baseline cannot show which.
+    if first && head.revision > 0 {
+        crate::api::log_stderr(&format!(
+            "trackex-hub: warning: {} was missing, so a new credential record starts from the \
+             database as it is. If the database was put back to an earlier state, a revoked phone \
+             may be accepted again: check `trackex-hub devices`",
+            path.display()
+        ));
+    }
+    Ok(())
 }

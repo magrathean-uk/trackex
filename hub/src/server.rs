@@ -14,6 +14,8 @@ use hyper_util::rt::TokioTimer;
 use serde::Serialize;
 use tokio::net::TcpListener;
 
+use crate::config::{self, Config};
+
 #[derive(Serialize)]
 struct Health {
     status: &'static str,
@@ -44,6 +46,15 @@ pub enum Peers {
 }
 
 impl Peers {
+    /// Who a hub with this config serves: private source addresses only in LAN mode.
+    pub fn for_config(config: &Config) -> Self {
+        if config.filters_peers() {
+            Self::Only(config::is_private_peer)
+        } else {
+            Self::All
+        }
+    }
+
     /// Whether a connection from `peer` is served.
     pub fn allows(self, peer: IpAddr) -> bool {
         match self {

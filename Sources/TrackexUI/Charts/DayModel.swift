@@ -21,6 +21,8 @@ public final class DayModel {
         /// Removed on the phone; the hub has not confirmed yet ("deletion pending on hub").
         case pending
         case confirmed
+        /// Gone from this phone and refused by the hub, which still holds the day: it can be asked for again.
+        case refused
         case failed(String)
     }
 
@@ -28,11 +30,16 @@ public final class DayModel {
     public private(set) var phase: Phase = .loading
     public private(set) var deletion: Deletion = .idle
     public private(set) var points: [Point] = []
+    /// How many of `points` are not shown because a better source covers them.
+    public private(set) var hiddenCount = 0
     public private(set) var stats = DayStats(points: [])
     public private(set) var lines: [TrackLine] = []
     /// Where the day's trips start and end, for the Day map (A8, APP-01).
     public private(set) var tripMarks: [DayTripMark] = []
     public private(set) var chart: TrackexSeriesCanvas.Model?
+    /// The place of the moment a finger reads on the chart, for the Day map; nil at rest, in a gap and wherever the
+    /// map hides the route.
+    public private(set) var scrubPlace: DayScrubPlace?
     /// The lines prepared for the Day map once per read of the day or of the rules (#307), never per draw; each
     /// read replaces it, so a superseded preparation is released and never drawn for another day or rules.
     public private(set) var routeIndex = DayRouteIndex.empty
@@ -57,9 +64,13 @@ public final class DayModel {
     /// The nearest earlier and later days that have history; nil at either end or when the list is unreadable.
     public internal(set) var previousDay: LocalDay?
     public internal(set) var nextDay: LocalDay?
+    /// True while no reading of the days list has answered since a hold or a failure took the neighbours away.
+    @ObservationIgnored var neighboursMissing = false
 
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false
+    /// True while the hub's answer to the latest deletion of a day gone from this phone is a refusal.
+    private(set) var refusedByHub = false
     /// The locale whose units the chart uses; the Day view sets it from the shell's locale, which follows
     /// the Distance units picker. A change rebuilds the chart from the shown points.
     public var unitsLocale: Locale = .autoupdatingCurrent {
@@ -72,6 +83,8 @@ public final class DayModel {
     /// The day's points as read, before any deleted area was applied: what tells a real trip end from one a
     /// purge made (APP-01).
     @ObservationIgnored private var recorded: [Point] = []
+    /// The point the chart reads at a scrub position, made with it.
+    @ObservationIgnored private var scrubPoint: (@Sendable (Double) -> Point?)?
     let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
@@ -91,6 +104,11 @@ public final class DayModel {
     }
 
     public func load() async {
+        await loadDay()
+        await recoverNeighbours()
+    }
+
+    private func loadDay() async {
         phase = .loading
         refreshFailed = false
         await read(refreshing: false)
@@ -103,6 +121,7 @@ public final class DayModel {
         rulesRevision = rules.revision
         points = PurgedArea.scrub(dayPoints, areas: rules.purgedAreas)
         let shown = DisplayedPoints.displayed(points)
+        hiddenCount = points.count - shown.count
         var figures = DayStats(points: shown)
         figures.pointCount = points.count
         stats = figures
@@ -111,7 +130,17 @@ public final class DayModel {
         routeIndex = DayRouteIndex(
             revision: .init(day: day, rules: rules.revision, generation: routeGeneration), lines: lines)
         tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
-        chart = SpeedChartModel.make(points: shown, locale: unitsLocale)
+        let prepared = SpeedChartModel.prepare(points: shown, locale: unitsLocale)
+        chart = prepared?.chart
+        scrubPoint = prepared?.point
+        scrubPlace = nil
+    }
+
+    /// Follows the finger on the speed chart, in hours since the day's first point; nil when it lifts.
+    public func scrub(to hours: Double?) {
+        let point = hours.flatMap { scrubPoint?($0) }
+        let place = point.flatMap { DayScrubPlace($0, zones: clipCircles, areas: purgedAreas) }
+        if place != scrubPlace { scrubPlace = place }
     }
 
     /// Follows zone and deletion changes while the screen is open (round 2 review): the route is hidden at once
@@ -122,7 +151,7 @@ public final class DayModel {
             note(revision)
             guard phase == .ready, !dayIsGone, revision != rulesRevision else { continue }
             // Withdraw all results, including export, until the rules have caught up.
-            await load()
+            await loadDay()
         }
     }
 
@@ -154,6 +183,26 @@ public final class DayModel {
         Task { await follow(ticket) }
     }
 
+    /// The hub refused the day's deletion when it was asked for earlier, and nothing has replaced it since.
+    private func hubRefusedThisDay() async -> Bool {
+        guard deletion == .idle, let refused = try? await deletions.refusedDays() else { return false }
+        return refused.contains { $0.target == .day(day) }
+    }
+
+    private func showRefused() {
+        record("day_delete_already_refused")
+        dayIsGone = true
+        refusedByHub = true
+        deletion = .refused
+        phase = .ready
+    }
+
+    /// Shows a day with nothing left on this phone as what its deletion is; false when no deletion stands for it.
+    private func showDeletion(pending: DeletionTicket?, refused: Bool) -> Bool {
+        if let pending { showPending(pending) } else if refused { showRefused() } else { return false }
+        return true
+    }
+
     /// The zones, deleted areas and rules revision as they stand now, read together, for an export (#211).
     public nonisolated func currentClipRules() async throws -> ClipRules {
         try await history.clipRules()
@@ -169,15 +218,17 @@ public final class DayModel {
     /// Whether the screen offers Delete: not while a deletion runs, is pending or is done, not for a day
     /// already gone from this phone, and not for a loaded day with no points (a deleted day's scrubbed
     /// cache). A day that could not be read (offline, never cached) can still be deleted: the store
-    /// deletes by day without its detail.
+    /// deletes by day without its detail. So can a day whose deletion the hub refused: a new confirmation makes a
+    /// new deletion.
     public var canDelete: Bool { refusal == nil }
 
     /// Why Delete is not offered now, for the log; nil when it is.
     private var refusal: String? {
         switch deletion {
         case .running, .pending, .confirmed: return stateName
-        case .idle, .confirming, .failed: break
+        case .idle, .confirming, .refused, .failed: break
         }
+        if refusedByHub { return nil }
         if dayIsGone { return "gone" }
         switch phase {
         case .loading: return "loading"
@@ -198,7 +249,7 @@ public final class DayModel {
 
     public func cancelDelete() {
         record("day_delete_cancelled", ["state": stateName])
-        if deletion == .confirming { deletion = .idle }
+        if deletion == .confirming { deletion = refusedByHub ? .refused : .idle }
     }
 
     /// The question's Delete button. The tap is the owner's confirmation, so the day is deleted whatever
@@ -229,6 +280,7 @@ public final class DayModel {
         }
         record("day_delete_done", ["local_deleted": String(ticket.localDeleted)])
         dayIsGone = true
+        refusedByHub = false
         deletion = .pending
         // A day deleted without its detail (it could not be read) now shows as deleted.
         if case .failed = phase { phase = .ready }
@@ -245,7 +297,8 @@ public final class DayModel {
                 await history.invalidate(after: .day(day))
                 deletion = .confirmed
             case .quarantined:
-                deletion = .failed("The hub refused to delete this day, so it is still on the hub.")
+                refusedByHub = true
+                deletion = .refused
             }
         }
     }
@@ -255,27 +308,6 @@ public final class DayModel {
         var fields: [String: DiagnosticsValue] = ["event": .string(event), "target": .string("day")]
         for (key, value) in extra { fields[key] = .string(value) }
         diagnostics?.record(DiagnosticsEvent(kind: .transfer, fields: fields))
-    }
-
-    private var stateName: String {
-        switch deletion {
-        case .idle: "idle"
-        case .confirming: "confirming"
-        case .running: "running"
-        case .pending: "pending"
-        case .confirmed: "confirmed"
-        case .failed: "failed"
-        }
-    }
-
-    /// Text for the deletion banner, nil when no deletion has started.
-    public var deletionBanner: String? {
-        switch deletion {
-        case .pending: "Deletion pending on hub. The hub removes it when next reachable, so keep Trackex installed until then."
-        case .confirmed: "Deleted on the hub"
-        case let .failed(message): message
-        case .idle, .confirming, .running: nil
-        }
     }
 }
 
@@ -288,6 +320,7 @@ extension DayModel {
     public func refresh() async {
         guard phase != .loading, !dayIsGone, deletion != .running else { return }
         await read(refreshing: true)
+        await recoverNeighbours()
     }
 
     private func read(refreshing: Bool) async {
@@ -304,9 +337,10 @@ extension DayModel {
         do {
             let value = try await history.day(day)
             guard current() else { return }
-            if let pendingTicket, value.value.points.isEmpty {
-                showPending(pendingTicket)
-                return
+            if value.value.points.isEmpty {
+                let refused = await hubRefusedThisDay()
+                guard current() else { return }
+                if showDeletion(pending: pendingTicket, refused: refused) { return }
             }
             // Read after the day, so a purge made while it was read still applies to its points. A newer revision
             // announced while this ran is read before anything is shown (round 3 medium 4).
@@ -322,30 +356,33 @@ extension DayModel {
             note(rules.revision)
             fromCache = value.origin == .cache
             cacheCause = fromCache ? (value.cacheCause ?? .unreachable) : nil
-            if cacheCause == .recoveryHeld { (previousDay, nextDay) = (nil, nil) }
+            if cacheCause == .recoveryHeld { dropNeighbours() }
             partial = value.partial
             refreshFailed = false
             recorded = value.value.points
             show(value.value.points, under: rules)
             phase = .ready
         } catch {
+            let refused = await hubRefusedThisDay()
             guard current() else { return }
-            readFailed(error, refreshing: refreshing, pendingTicket: pendingTicket)
+            readFailed(error, refreshing: refreshing, pendingTicket: pendingTicket, refused: refused)
         }
     }
 
-    private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?) {
-        if let failure = error as? HubError, failure.holdsRecoveredHistory {
+    private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?, refused: Bool) {
+        if let held = HistoryHeld(error) {
             recorded = []
             show([], under: ClipRules(circles: clipCircles, purgedAreas: purgedAreas, revision: rulesRevision))
             cacheCause = .recoveryHeld
             fromCache = false
             partial = false
             refreshFailed = false
-            (previousDay, nextDay) = (nil, nil)
-            phase = .failed("Trackex could not verify the hub’s recovery.")
+            dropNeighbours()
+            phase = .failed(held.detail)
         } else if let pendingTicket {
             showPending(pendingTicket)
+        } else if refused, !refreshing || phase != .ready {
+            showRefused()
         } else if !refreshing || phase != .ready {
             phase = .failed("The day could not be read: \(error.localizedDescription)")
         } else {

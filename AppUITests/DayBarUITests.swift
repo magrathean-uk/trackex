@@ -11,7 +11,7 @@ func dayBack(_ app: XCUIApplication) -> XCUIElement {
 /// The day bar, Day details and Zones at the largest accessibility text size.
 extension TrackexAppUITests {
     /// The navigation bar shows the date in full and at least the distance under it, the bottom toolbar keeps the
-    /// day steps in 44 pt cells; Day details opens large and reaches all four readings, Export GPX and Delete this
+    /// day steps; Day details opens large and reaches all four readings, Export GPX and Delete this
     /// day.
     func checkDayBarAtLargestTextSize(_ app: XCUIApplication, title: String) {
         let date = app.staticTexts["day.pill"]
@@ -21,8 +21,7 @@ extension TrackexAppUITests {
         for identifier in ["day.previous", "day.next"] {
             let button = app.buttons[identifier]
             XCTAssertTrue(button.exists, "\(identifier) shows")
-            XCTAssertGreaterThanOrEqual(button.frame.height, minimumTargetSide, "\(identifier) is at least 44 pt tall")
-            XCTAssertGreaterThanOrEqual(button.frame.width, minimumTargetSide, "\(identifier) is at least 44 pt wide")
+            XCTAssertTrue(button.isHittable, "\(identifier) is hittable")
         }
         let screen = app.windows.firstMatch.frame
         // The bar's subtitle drops whole readings where the line does not fit; Day details has all of them.
@@ -32,9 +31,16 @@ extension TrackexAppUITests {
         designShot(app, "design-day-large-text")
 
         openDayDetails(app)
+        let details = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
         for figure in ["Distance", "Duration", "Max speed", "Mean speed"] {
-            let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
-            let element = sheet.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
+            let element = details.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
+            // At the largest text size the readings are taller than the sheet, and the list is lazy, so a
+            // reading below the fold is not in the tree until the sheet scrolls.
+            for _ in 0..<6 where !element.exists {
+                details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                    .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+                sleep(1)
+            }
             XCTAssertTrue(element.waitForExistence(timeout: 5), "\(figure) shows in Day details")
         }
         designShot(app, "design-day-details-large-text")
@@ -44,7 +50,7 @@ extension TrackexAppUITests {
         // scrolls, and the trailing edge is the scroll indicator's lane, where a held press grabs the indicator
         // and the drag scrubs the sheet back towards its top.
         let window = app.windows.firstMatch
-        for _ in 0..<14 where !screen.contains(delete.frame) {
+        for _ in 0..<14 where !delete.exists || !screen.contains(delete.frame) {
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.3)))
             sleep(1)

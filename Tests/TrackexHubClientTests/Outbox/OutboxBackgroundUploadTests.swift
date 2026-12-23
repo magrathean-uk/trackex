@@ -218,6 +218,7 @@ struct OutboxBackgroundUploadTests {
         #expect(rig.log.events.contains { $0.fields["reason"] == .string("transport") })
         #expect(try await rig.store.pendingPoints().count == 2)
         #expect(try await rig.store.operations().first?.state == .inFlight)
+        #expect(try HubCredentialStore(secureStore: rig.secureStore).load()?.certificateChanged == true, "the app can say why")
     }
 
     @Test func a401MarksTheRePairAndStopsFurtherUploads() async throws {

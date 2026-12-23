@@ -7,8 +7,8 @@ import TrackexUI
 // a known total (`OnboardingReadiness`), then the stop-alert hand-off, then the Map tab whatever the answer.
 
 /// Page 8: the loading stages, then the notification hand-off, then `onFinish` (the Map tab). With
-/// `hubDeferred` ("Set Up Later" on page 4 or 5) only the hand-off shows. "Continue in the Background" is always
-/// there, and a long Health import is never waited for.
+/// `hubDeferred` ("Set Up Later" on page 4 or 5, once page 7 settled the zones) only the hand-off shows.
+/// "Continue in the Background" is always there, and a long Health import is never waited for.
 struct OnboardingLoadingPage: View {
     let model: AppModel
     let hubDeferred: Bool

@@ -6,32 +6,6 @@ import TrackexHubClient
 import TrackexImport
 import UIKit
 
-/// Health import state kept in `UserDefaults`: the anchor and the imported route UUIDs. The phone
-/// store is not part of `AppEnvironment`, so this folder keeps its own record; a route read again is
-/// still dropped as duplicate points by `PointSink` (idempotency key).
-struct DefaultsHealthState: HealthImportStateStoring, @unchecked Sendable {
-    static let anchorKey = "import.health.anchor"
-    static let routesKey = "import.health.routes"
-    /// Set when any trigger (launch, background delivery or the button) imports a route: reading works.
-    static let workedKey = "import.health.worked"
-    let defaults: UserDefaults
-
-    func healthAnchor() async throws -> Data? { defaults.data(forKey: Self.anchorKey) }
-
-    func setHealthAnchor(_ anchor: Data) async throws { defaults.set(anchor, forKey: Self.anchorKey) }
-
-    func isRouteImported(_ uuid: UUID) async throws -> Bool {
-        (defaults.stringArray(forKey: Self.routesKey) ?? []).contains(uuid.uuidString)
-    }
-
-    func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
-        var all = defaults.stringArray(forKey: Self.routesKey) ?? []
-        if !all.contains(uuid.uuidString) { all.append(uuid.uuidString) }
-        defaults.set(all, forKey: Self.routesKey)
-        defaults.set(true, forKey: Self.workedKey)
-    }
-}
-
 /// Asks for Health read access (workout routes and workouts), once.
 struct HealthAccess: @unchecked Sendable {
     static let askedKey = "import.health.asked"
@@ -124,7 +98,9 @@ final class ImportRuntime {
             runSink = { recorder.importSink(.health, title: "Health workouts") }
         }
         let importer = HealthRouteImporter(
-            source: source, state: DefaultsHealthState(defaults: defaults), sink: environment.plainPointSink,
+            source: source,
+            state: HealthImportState(defaults: defaults, store: environment.plainPointSink as? any HealthImportStateStoring),
+            sink: environment.plainPointSink,
             requestUpload: requestUpload, backgroundTime: backgroundTime, runSink: runSink)
         let zoneGate = ZoneRestore.gate(defaults: defaults)
         let undoGate = Self.undoGate(for: environment, defaults: defaults)
@@ -132,13 +108,14 @@ final class ImportRuntime {
         let created = ImportRuntime(
             source: source, coordinator: HealthImportCoordinator(
                 source: source, importer: importer, diagnostics: environment.diagnostics,
-                // Shut while sample data is on: launch, background delivery and confirmed runs defer without
+                // Held back while sample data is on: launch, background delivery and confirmed runs defer without
                 // moving the anchor, so nothing reaches the store until it is left.
-                zonesSettled: {
-                    guard sampleData?.isOn != true else { return false }
+                heldBack: {
+                    guard sampleData?.isOn != true else { return .sampleData }
                     // A hub without import undo takes no Health run either, until it is updated (#217).
-                    guard await undoGate.check() == .allowed else { return false }
-                    return await zoneGate.zonesSettled()
+                    let verdict = await undoGate.check()
+                    guard verdict == .allowed else { return .hub(verdict) }
+                    return await zoneGate.zonesSettled() ? nil : .zones
                 },
                 // A Health delivery in a running process is a wake like any other: check Location on it. The
                 // delivery reports completion only after the check (at most 5 s), so iOS cannot suspend
@@ -151,8 +128,7 @@ final class ImportRuntime {
         // Before anything reads the confirmation: an install from before previews keeps its delivery.
         created.confirmation.settleUpgrade(
             askedBefore: created.access.asked,
-            importedBefore: defaults.data(forKey: DefaultsHealthState.anchorKey) != nil
-                || !(defaults.stringArray(forKey: DefaultsHealthState.routesKey) ?? []).isEmpty)
+            importedBefore: HealthImportState.hasLegacyRecord(defaults))
         instance = created
         return created
     }
@@ -203,10 +179,11 @@ final class ImportRuntime {
     }
 }
 
-/// One stretch of background time, so a Health import keeps going for a while after the app leaves
-/// the screen; whatever is left is picked up on the next run (imported routes are recorded one by one).
+/// One stretch of background time, so an import or an undo keeps going for a while after the app leaves the screen.
+/// Whatever is left is picked up later: Health routes on the next run (imported ones are recorded one by one), a GPX
+/// file when it is chosen again, an undo when the app next opens its store.
 @MainActor
-private final class BackgroundTime {
+final class BackgroundTime {
     private var id = UIBackgroundTaskIdentifier.invalid
 
     init(name: String) {

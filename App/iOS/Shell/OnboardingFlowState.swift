@@ -53,8 +53,8 @@ struct OnboardingFlowState: Sendable, Equatable {
     static let pageCount = OnboardingPageID.allCases.count
 
     private(set) var page: OnboardingPageID
-    /// "Set Up Later" on Hub setup or Connect: pages 6 and 7 are skipped and page 8 is only the notification
-    /// hand-off before the map, which then shows its Pair card.
+    /// "Set Up Later" on Hub setup or Connect: page 6 is skipped, page 7 only settles the zones (recording waits for
+    /// them, hub or no hub) and page 8 is only the notification hand-off before the map, which shows its Pair card.
     private(set) var hubDeferred: Bool
     private(set) var trackingPassed: Bool
     private(set) var facts: OnboardingFacts
@@ -73,7 +73,7 @@ struct OnboardingFlowState: Sendable, Equatable {
         trackingPassed = saved?.trackingPassed ?? false
         hubDeferred = (saved?.hubDeferred ?? false) && !facts.paired
         if hubDeferred {
-            page = .loading
+            page = Self.deferredPage(facts)
             return
         }
         // A reset saves Welcome explicitly. iOS keeps its Location answer across the reset.
@@ -110,7 +110,14 @@ struct OnboardingFlowState: Sendable, Equatable {
     /// The next page, within what the facts allow: Connect stays until paired, page 7 until the zones are settled.
     /// Nothing follows Loading: its end is `AppModel.finishOnboarding()`.
     mutating func advance() {
-        guard !hubDeferred, page != .loading, var next = OnboardingPageID(rawValue: page.rawValue + 1) else { return }
+        if hubDeferred {
+            // Page 7 without a hub ends once the zones are settled, at the hand-off.
+            guard page == .health, facts.zonesSettled else { return }
+            direction = .forward
+            page = .loading
+            return
+        }
+        guard page != .loading, var next = OnboardingPageID(rawValue: page.rawValue + 1) else { return }
         if next == .health, !showsHealthPage { next = .loading }
         if page == .tracking { trackingPassed = true }
         direction = .forward
@@ -122,15 +129,22 @@ struct OnboardingFlowState: Sendable, Equatable {
     mutating func goBack() {
         guard canGoBack, let previous = OnboardingPageID(rawValue: page.rawValue - 1) else { return }
         direction = .back
-        page = previous
+        // The page before the deferred zones is not the connection test: Back takes "Set Up Later" back.
+        page = hubDeferred ? .hubSetup : previous
+        hubDeferred = false
     }
 
-    /// "Set Up Later" on pages 4 and 5: straight to the notification hand-off on page 8.
+    /// "Set Up Later" on pages 4 and 5: the places to leave out while they are unanswered, since nothing is recorded
+    /// before, then the notification hand-off on page 8.
     mutating func setUpLater() {
         guard offersSetUpLater else { return }
         hubDeferred = true
         direction = .forward
-        page = .loading
+        page = Self.deferredPage(facts)
+    }
+
+    private static func deferredPage(_ facts: OnboardingFacts) -> OnboardingPageID {
+        facts.zonesSettled ? .loading : .health
     }
 
     /// "Back to pairing" from the connection test (certificate mismatch): Connect, asking for a new invitation,

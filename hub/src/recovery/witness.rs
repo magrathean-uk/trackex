@@ -7,16 +7,21 @@
 //! must also exclude writers that do not use it. Restore activation keeps admission held until the
 //! exact independently reserved candidate is published and its journal commit is durable.
 
+mod evidence;
+mod interrupted;
+
+pub use evidence::PrunedDeltas;
+
 use super::{
-    ChainTip, ChangeCapture, DeletionReceiptSummary, Held, Journal, MigrationReceipt, Record,
-    RecordState, StateAccumulator, TrustedHead, admit, hex, logical_digest, record_hash,
-    state_accumulator, verify_journal,
+    ChainTip, ChangeCapture, DeletionReceiptSummary, Held, Journal, MigrationReceipt, Operation,
+    Record, RecordState, StateAccumulator, TrustedHead, admit, committed_operation, hex,
+    logical_digest, record_hash, state_accumulator, verify_journal,
 };
 use crate::store::migrations::{self, DigestRule};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::{
@@ -101,6 +106,8 @@ pub(crate) mod fault {
         BeforeDatabaseSync,
         BeforeJournalCommit,
         BeforeSettledAuthority,
+        /// An activation has made its private copy and the authority does not name it yet.
+        BeforeReservation,
     }
 
     #[cfg(test)]
@@ -124,7 +131,35 @@ pub(crate) mod fault {
     }
 
     #[cfg(test)]
+    type Pause = (std::path::PathBuf, Step, std::sync::Arc<std::sync::Barrier>);
+
+    #[cfg(test)]
+    static PAUSED: std::sync::Mutex<Vec<Pause>> = std::sync::Mutex::new(Vec::new());
+
+    /// Hold the writer of the database at `db` once at `step`: it meets the returned barrier when
+    /// it arrives there and again before it goes on.
+    #[cfg(test)]
+    pub fn pause(db: &Path, step: Step) -> std::sync::Arc<std::sync::Barrier> {
+        let db = std::fs::canonicalize(db).expect("canonical database");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        PAUSED
+            .lock()
+            .unwrap()
+            .push((db, step, std::sync::Arc::clone(&barrier)));
+        barrier
+    }
+
+    #[cfg(test)]
     pub(super) fn hit(db: &Path, step: Step) -> Option<(Error, bool)> {
+        let paused = {
+            let mut paused = PAUSED.lock().unwrap();
+            let index = paused.iter().position(|(d, s, _)| d == db && *s == step);
+            index.map(|index| paused.remove(index).2)
+        };
+        if let Some(barrier) = paused {
+            barrier.wait();
+            barrier.wait();
+        }
         let mut armed = ARMED.lock().unwrap();
         let index = armed.iter().position(|(d, s, _)| d == db && *s == step)?;
         let (_, _, mode) = armed.remove(index);
@@ -161,18 +196,22 @@ pub struct Witness {
 
 /// Proof work already done by one serving process, reused only under the witness lock.
 ///
-/// The journal entry keeps the exact verified bytes, so an unchanged journal is accepted after a
-/// byte comparison and an appended one after verifying only its new records. The state entry
-/// keeps the multiset hash proved for one SQLite file (device and inode), one marker and one
-/// history change mark (the trigger-kept `history_changes` counter plus SQLite's schema cookie,
-/// read in the same read transaction); a full scan runs again whenever the file, the marker, the
-/// trusted record or the mark changes, so a history row changed in place by any connection forces
-/// a full proof. Without a mark (counter missing or triggers not exactly the released ones) the
-/// state is never reused. A failed scan is remembered for the same inputs, so repeated requests
-/// against a held database cannot force repeated scans. Not covered: a deliberate edit on a
-/// connection with triggers switched off (`SQLITE_DBCONFIG_ENABLE_TRIGGER`) by someone with write
-/// access to the private database; the next full proof (start, settle, activation) sees it. Writers in the same process update both entries after a durable commit and
-/// clear them before any external publication, so an interrupted write never leaves a stale entry.
+/// The journal entry keeps the exact verified bytes. A journal file with the identity, size and
+/// change times it had when it was verified is not read again: the chain in memory is the one the
+/// authority's current head was checked against, so a change those times could miss can only be
+/// damage to the copy on disk, which the next write replaces. Any other file is read, and accepted
+/// after a byte comparison, or when it was appended to, after verifying only its new records. The
+/// state entry keeps the multiset hash proved for one SQLite file (device and inode), one marker
+/// and one history change mark (the trigger-kept `history_changes` counter plus SQLite's schema
+/// cookie, read in the same read transaction); a full scan runs again whenever the file, the
+/// marker, the trusted record or the mark changes, so a history row changed in place by any
+/// connection forces a full proof. Without a mark (counter missing or triggers not exactly the
+/// released ones) the state is never reused. A failed scan is remembered for the same inputs, so
+/// repeated requests against a held database cannot force repeated scans. Not covered: a deliberate
+/// edit on a connection with triggers switched off (`SQLITE_DBCONFIG_ENABLE_TRIGGER`) by someone
+/// with write access to the private database; the next full proof (start, settle, activation) sees
+/// it. Writers in the same process update both entries after a durable commit and clear them before
+/// any external publication, so an interrupted write never leaves a stale entry.
 /// Offline commands use an uncached witness and always verify in full.
 #[derive(Default)]
 pub struct ProofCache {
@@ -181,11 +220,15 @@ pub struct ProofCache {
     store: Mutex<Option<StoreMemo>>,
     full_scans: AtomicU64,
     verifications: AtomicU64,
+    journal_reads: AtomicU64,
+    store_listings: AtomicU64,
 }
 
 #[derive(Default)]
 struct Memo {
     journal: Option<Arc<VerifiedJournal>>,
+    /// The journal file that holds those bytes; `None` when the file has to be read again.
+    journal_file: Option<FileMark>,
     state: Option<StateMemo>,
 }
 
@@ -196,14 +239,38 @@ struct VerifiedJournal {
     tip: ChainTip,
 }
 
+/// One file as its metadata describes it. Every publication renames a new file into place, so its
+/// inode changes too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileMark {
+    file: (u64, u64),
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl FileMark {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self {
+            file: (metadata.dev(), metadata.ino()),
+            size: metadata.size(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+        }
+    }
+}
+
 /// What the serving cache knows about the replay record store: the verified chain it was checked
-/// against with that chain's record hashes, the names already read and covered, and the store's
-/// content stamp read before that listing, after which nothing needs reading again (`None` when
-/// the store has no stamp or could not be read in full, so the next proof reads it again).
+/// against with that chain's record hashes and replica sizes, the names already checked and
+/// covered, the names this process published since, and the store's content stamp read before that
+/// listing or left by that publication, after which nothing needs reading again (`None` when the
+/// store has no stamp or could not be read in full, so the next proof reads it again).
 struct StoreMemo {
     journal: Arc<VerifiedJournal>,
-    chain: HashSet<String>,
+    chain: HashMap<String, u64>,
     covered: HashSet<String>,
+    /// Written and synced by this process, but covered only once the verified chain holds them.
+    published: Vec<String>,
     stamp: Option<super::records::Stamp>,
     outcome: std::result::Result<(), String>,
 }
@@ -229,6 +296,18 @@ impl ProofCache {
     /// Proofs requested through this cache, cached or not.
     pub fn verifications(&self) -> u64 {
         self.verifications.load(Ordering::Relaxed)
+    }
+
+    /// Times a proof read the working journal file.
+    #[doc(hidden)]
+    pub fn journal_reads(&self) -> u64 {
+        self.journal_reads.load(Ordering::Relaxed)
+    }
+
+    /// Times a proof listed the replay record store.
+    #[doc(hidden)]
+    pub fn store_listings(&self) -> u64 {
+        self.store_listings.load(Ordering::Relaxed)
     }
 
     fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
@@ -326,10 +405,30 @@ impl Witness {
 
     /// Publish `records` to the replay record store before any authority settles on them.
     fn replicate(&self, records: &[&Record]) -> Result<()> {
-        match &self.records {
-            Some(root) => super::records::publish(root, records).map_err(err),
-            None => Ok(()),
+        let Some(root) = &self.records else {
+            return Ok(());
+        };
+        let published = super::records::publish(root, records);
+        if let Some(cache) = &self.cache
+            && let Some(memo) = cache
+                .store
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .as_mut()
+        {
+            match &published {
+                // Nothing else changed the store since the last proof, so its listing still holds
+                // with these names added: the next proof need not list a store that only grows.
+                Ok(Some(renewal)) if memo.stamp.is_some() && memo.stamp == renewal.before => {
+                    memo.stamp = Some(renewal.after.clone());
+                    memo.published
+                        .extend(records.iter().map(|record| record_hash(record)));
+                }
+                Ok(None) => {}
+                _ => memo.stamp = None,
+            }
         }
+        published.map(|_| ()).map_err(err)
     }
 
     /// Complete the replay record store from the journal proved against the current authority
@@ -346,26 +445,37 @@ impl Witness {
 
     /// The verified chain for `head`: the local journal, or after a rollback of the database
     /// volume its prefix extended from the replay record store. With `whole_store`, any record of
-    /// the head's identity the chain lacks also holds.
-    fn chain_to(&self, head: &TrustedHead, whole_store: bool) -> Result<(Journal, Vec<u8>)> {
-        // Only a missing journal may be rebuilt from the store alone. One that is present but
-        // cannot be read may record history the authority lacks, so it holds.
-        let path = self.journal.join("journal.json");
-        let local = match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            _ => Some(read_private(&path).map_err(|e| {
-                err(format!(
-                    "the local replay journal is unreadable: {e}; recovery is held"
-                ))
-            })?),
-        };
+    /// the head's identity the chain lacks also holds. `ending` holds records the store may not
+    /// have yet: an interrupted prepare and the record that ends it.
+    fn chain_to(
+        &self,
+        head: &TrustedHead,
+        whole_store: bool,
+        ending: &[Record],
+    ) -> Result<(Journal, Vec<u8>)> {
+        let local = self.local_journal()?;
         let (journal, bytes) =
-            super::records::chain_to_head(self.records.as_deref(), local.as_deref(), head)
+            super::records::chain_to_head(self.records.as_deref(), local.as_deref(), ending, head)
                 .map_err(err)?;
         if let (true, Some(root)) = (whole_store, &self.records) {
             super::records::check_store(root, head, &journal).map_err(err)?;
         }
         Ok((journal, bytes))
+    }
+
+    /// The working journal, or `None` when it is missing. Only a missing journal may be rebuilt
+    /// from the store alone. One that is present but cannot be read may record history the
+    /// authority lacks, so it holds.
+    fn local_journal(&self) -> Result<Option<Vec<u8>>> {
+        let path = self.journal.join("journal.json");
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            _ => read_private(&path).map(Some).map_err(|e| {
+                err(format!(
+                    "the local replay journal is unreadable: {e}; recovery is held"
+                ))
+            }),
+        }
     }
 
     /// [`Witness::lock`] for a serving process that reuses proof work through `cache`. Every
@@ -385,6 +495,34 @@ impl Witness {
         if let Some(cache) = &self.cache {
             *cache.memo() = Memo::default();
         }
+    }
+
+    /// The working journal verified against `head`. The cached one is used without reading the file
+    /// again when the file is the one it was read from or written to. The outer error is a file
+    /// that cannot be read, the inner one a journal that does not prove the head.
+    fn current_journal(
+        &self,
+        head: &TrustedHead,
+    ) -> Result<std::result::Result<Arc<VerifiedJournal>, Held>> {
+        let path = self.journal.join("journal.json");
+        if let Some(cache) = &self.cache {
+            let memo = cache.memo();
+            if let (Some(journal), Some(file)) = (&memo.journal, memo.journal_file)
+                && journal.head == *head
+                && journal_file(&path) == Some(file)
+            {
+                return Ok(Ok(Arc::clone(journal)));
+            }
+        }
+        let (bytes, file) = read_marked(&path)?;
+        let verified = self.verified_journal(head, bytes);
+        if let Some(cache) = &self.cache {
+            cache.journal_reads.fetch_add(1, Ordering::Relaxed);
+            if verified.is_ok() {
+                cache.memo().journal_file = Some(file);
+            }
+        }
+        Ok(verified)
     }
 
     /// Verify the journal bytes against `head`, reusing a cached verified prefix.
@@ -431,7 +569,9 @@ impl Witness {
     fn remember_journal(&self, verified: VerifiedJournal) -> Arc<VerifiedJournal> {
         let verified = Arc::new(verified);
         if let Some(cache) = &self.cache {
-            cache.memo().journal = Some(Arc::clone(&verified));
+            let mut memo = cache.memo();
+            memo.journal = Some(Arc::clone(&verified));
+            memo.journal_file = None;
         }
         verified
     }
@@ -487,12 +627,12 @@ impl Witness {
         if auth.enrolling || auth.pending.is_some() {
             return Err(err("witness held"));
         }
-        let bytes = read_private(&self.journal.join("journal.json"))?;
+        let journal = self.current_journal(&auth.head)?;
         let proved = (|| {
             if auth.head.journal_tip != auth.head.committed_hash {
                 return Err(Held::UnresolvedTail);
             }
-            let journal = self.verified_journal(&auth.head, bytes)?;
+            let journal = journal?;
             let state = self.bind(conn, journal.tip.last())?;
             Ok(Proved {
                 head: auth.head.clone(),
@@ -509,8 +649,8 @@ impl Witness {
     /// Hold when the replay record store proves history the settled head does not cover: a
     /// database volume restored together with its authority to an earlier checkpoint agrees
     /// with itself, but the surviving store still holds the later records. Uncached, every
-    /// replica is checked; through the serving cache only new names are read, and nothing at
-    /// all while the chain and the store's content stamp are unchanged.
+    /// replica is read; through the serving cache only new names are checked, and nothing at all
+    /// while the store holds only what the last listing or this process's own writes left there.
     fn check_records(
         &self,
         head: &TrustedHead,
@@ -529,6 +669,7 @@ impl Witness {
         };
         if let Some(memo) = guard.as_ref()
             && same(memo)
+            && memo.published.is_empty()
             && memo.stamp.is_some()
             && memo.stamp == stamp
         {
@@ -538,18 +679,32 @@ impl Witness {
         let reused = guard.take().and_then(|mut memo| {
             if !same(&memo) {
                 let appended = appended_records(&memo.journal.bytes, &journal.bytes)?;
-                memo.chain.extend(appended.iter().map(record_hash));
+                memo.chain.extend(super::records::replicas(&appended));
             }
             memo.journal = Arc::clone(journal);
             Some(memo)
         });
         let mut memo = reused.unwrap_or_else(|| StoreMemo {
             journal: Arc::clone(journal),
-            chain: journal.journal.records.iter().map(record_hash).collect(),
+            chain: super::records::replicas(&journal.journal.records).collect(),
             covered: HashSet::new(),
+            published: Vec::new(),
             stamp: None,
             outcome: Ok(()),
         });
+        // The records this process published count as covered once the verified chain holds them. One
+        // the chain lacks is evidence like any other, so the listing below reads it.
+        let published = std::mem::take(&mut memo.published);
+        if memo.stamp.is_some()
+            && memo.stamp == stamp
+            && memo.outcome.is_ok()
+            && published.iter().all(|name| memo.chain.contains_key(name))
+        {
+            memo.covered.extend(published);
+            *guard = Some(memo);
+            return Ok(());
+        }
+        cache.store_listings.fetch_add(1, Ordering::Relaxed);
         // The stamp was read before the listing, so a record published since changes it. A failed
         // read may pass, so it is not remembered: without a stamp the next proof reads again.
         let checked = super::records::check_new_records(root, head, &memo.chain, &mut memo.covered);
@@ -945,18 +1100,14 @@ impl Witness {
     }
 
     /// Read the current independently trusted proof without binding it to the active SQLite
-    /// file. This is for offline staging when that file may be the stale copy being replaced.
-    pub fn independent_proof(&self) -> Result<(TrustedHead, Vec<u8>)> {
-        let authority = self.read_authority()?;
-        if authority.enrolling
-            || authority.pending.is_some()
-            || authority.activation.is_some()
-            || authority.head.journal_tip != authority.head.committed_hash
-        {
-            return Err(err("independent recovery proof is held"));
-        }
-        let (_, bytes) = self.chain_to(&authority.head, true)?;
-        Ok((authority.head, bytes))
+    /// file. This is for offline staging when that file may be the stale copy being replaced. For
+    /// a revision that was interrupted before the database was lost, the proof reaches the end that
+    /// revision will have, which is returned too; the authority itself changes only when a stage
+    /// built on that proof is activated ([`Witness::prepare_activation`]).
+    pub fn independent_proof(&self) -> Result<(TrustedHead, Vec<u8>, Option<Settlement>)> {
+        let proof = self.offline_proof(&self.read_authority()?)?;
+        let settlement = proof.ending.map(|ending| ending.settlement());
+        Ok((proof.head, proof.bytes, settlement))
     }
 
     /// Settle only the exact pending operation, checking its separately stored input delta first
@@ -1183,12 +1334,8 @@ impl Witness {
         self.check_db(conn)?;
         self.forget();
         let authority = self.read_authority()?;
-        if authority.enrolling || authority.pending.is_some() {
+        if authority.enrolling {
             return Err(err("recovery authority is held"));
-        }
-        let previous = authority.head;
-        if previous.journal_tip != previous.committed_hash {
-            return Err(err("recovery authority has an unresolved tail"));
         }
         // Reject an unsafe stage before the cleanup below: a stage inside the journal root could
         // carry an abandoned copy's name, and a refused input must be left in place.
@@ -1202,8 +1349,13 @@ impl Witness {
                 "staged database must be outside the active journal root",
             ));
         }
-        let (journal, journal_bytes) = self
-            .chain_to(&previous, true)
+        let interrupted::OfflineProof {
+            head: previous,
+            journal,
+            bytes: journal_bytes,
+            ending,
+        } = self
+            .offline_proof(&authority)
             .map_err(|e| err(format!("recovery journal held: {e}")))?;
         // Only after the chain proves this authority current: an older one does not name the copy
         // that a later reservation, recorded in the journal, still needs.
@@ -1277,8 +1429,16 @@ impl Witness {
                 input_receipt: None,
                 migration_receipt: None,
             };
+            // The stage holds exactly the state this ends on, so it settles the revision the lost
+            // database left open before the next generation is reserved.
+            if let Some(ending) = &ending {
+                self.settle_ending(&journal, ending)?;
+            }
             let mut held = previous.clone();
             held.journal_tip = record_hash(&prepare);
+            if let Some((error, _)) = fault::hit(&self.db_path, fault::Step::BeforeReservation) {
+                return Err(error);
+            }
             let mut authority = self.read_authority()?;
             if authority.pending.is_some() || authority.enrolling || authority.head != previous {
                 return Err(err("recovery authority changed"));
@@ -1389,7 +1549,10 @@ impl Witness {
         if active_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
             let pending_hash = file_hash(&candidate_path).ok();
             if pending_hash.as_deref() != Some(activation.candidate_hash.as_str()) {
-                return Err(err("reserved staged publication is missing or changed"));
+                return Err(err(
+                    "reserved staged publication is missing or changed; if the database volume \
+                     was lost, stage and activate a witnessed package again",
+                ));
             }
             // The journal must hold the reserved prepare before the active image is replaced:
             // a chain that cannot be rebuilt holds here, with the old database still in place.
@@ -1499,7 +1662,7 @@ impl Witness {
         }
         // Interrupted before the journal prepare: the predecessor chain may need the store.
         let mut journal = self
-            .chain_to(&activation.previous, false)
+            .chain_to(&activation.previous, false, &[])
             .map_err(|e| err(format!("activation journal held: {e}")))?
             .0;
         journal.records.push(prepare.clone());
@@ -1781,6 +1944,7 @@ impl Witness {
             journal,
             tip,
         }));
+        memo.journal_file = journal_file(&self.journal.join("journal.json"));
         // Without a mark the next proof scans in full.
         memo.state = mark.map(|mark| StateMemo {
             file,
@@ -1861,6 +2025,14 @@ impl Witness {
         {
             return Err(err("invalid independent prepare"));
         }
+        // A database volume put back from just before this revision looks like one the revision
+        // never reached. Its published commit says otherwise, and no chain may leave that out.
+        if self.published(&[], &committed(&prepare))? {
+            return Err(err(
+                "the interrupted revision was committed on a database that is no longer here; \
+                 stage and activate a witnessed package",
+            ));
+        }
         let previous = TrustedHead {
             journal_tip: auth.head.committed_hash.clone(),
             ..auth.head.clone()
@@ -1876,18 +2048,7 @@ impl Witness {
         let prefix = verify_journal(Some(&previous), Some(&prefix_bytes))
             .map_err(|held| err(format!("abort predecessor held: {held:?}")))?;
         let base = prefix.records.last().ok_or_else(|| err("empty journal"))?;
-        let abort = Record {
-            identity: base.identity.clone(),
-            generation: base.generation,
-            revision: base.revision,
-            predecessor: Some(prepare_hash.clone()),
-            digest: base.digest.clone(),
-            state: RecordState::Aborted,
-            receipt: None,
-            deletion_receipt: None,
-            input_receipt: None,
-            migration_receipt: None,
-        };
+        let abort = aborted(base, &prepare);
         // Only the prepare, or the prepare and this exact abort, may follow the predecessor.
         let abort_written = match tail.as_slice() {
             [] => false,
@@ -1963,35 +2124,16 @@ impl Witness {
             self.resume(conn)?;
         }
         let proved = self.prove(conn)?;
-        for record in &proved.journal.journal.records {
-            if matches!(record.state, RecordState::Committed) {
-                if record
-                    .deletion_receipt
-                    .as_ref()
-                    .is_some_and(|r| r.operation_id == operation_id)
-                {
-                    return Err(err("operation ID reused"));
-                }
-                if record
-                    .input_receipt
-                    .as_ref()
-                    .is_some_and(|r| r.operation_id == operation_id)
-                {
-                    return Err(err("operation ID reused"));
-                }
-                if let Some(receipt) = &record.receipt
-                    && receipt.operation_id == operation_id
-                {
-                    if !matches_request(receipt) {
-                        return Err(err("operation ID reused"));
-                    }
-                    // A previous publication can fail after rename but before directory sync.
-                    File::open(&self.authority)
-                        .and_then(|dir| dir.sync_all())
-                        .map_err(err)?;
-                    return Ok(receipt.clone());
-                }
+        match committed_operation(&proved.journal.journal.records, operation_id) {
+            None => {}
+            Some(Operation::Undo(receipt)) if matches_request(receipt) => {
+                // A previous publication can fail after rename but before directory sync.
+                File::open(&self.authority)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(err)?;
+                return Ok(receipt.clone());
             }
+            Some(_) => return Err(err(OPERATION_REUSED)),
         }
         let mut outcome = None;
         self.issue_proved(conn, proved, |tx, cutoff, revision| {
@@ -2092,32 +2234,18 @@ impl Witness {
             self.resume_inner(conn, true)?;
         }
         let proved = self.prove(conn)?;
-        for record in &proved.journal.journal.records {
-            if matches!(record.state, RecordState::Committed) {
-                if record
-                    .receipt
-                    .as_ref()
-                    .is_some_and(|r| r.operation_id == operation_id)
-                    || record
-                        .deletion_receipt
-                        .as_ref()
-                        .is_some_and(|r| r.operation_id == operation_id)
-                {
-                    return Err(err("operation ID reused"));
-                }
-                if let Some(receipt) = &record.input_receipt
-                    && receipt.operation_id == operation_id
-                {
-                    if !matches(receipt) {
-                        return Err(err("operation ID reused"));
-                    }
+        match committed_operation(&proved.journal.journal.records, operation_id) {
+            None => {}
+            Some(Operation::Input(receipt)) if matches(receipt) => {
+                if !evidence::pruned(&root, &proved.head.identity, receipt)? {
                     read_delta(&root, receipt)?;
-                    File::open(&self.authority)
-                        .and_then(|d| d.sync_all())
-                        .map_err(err)?;
-                    return Ok(receipt.clone());
                 }
+                File::open(&self.authority)
+                    .and_then(|d| d.sync_all())
+                    .map_err(err)?;
+                return Ok(receipt.clone());
             }
+            Some(_) => return Err(err(OPERATION_REUSED)),
         }
         let mut outcome = None;
         self.issue_proved(conn, proved, |tx, cutoff, revision| {
@@ -2247,34 +2375,15 @@ impl Witness {
             self.resume(conn)?;
         }
         let proved = self.prove(conn)?;
-        for record in &proved.journal.journal.records {
-            if matches!(record.state, RecordState::Committed) {
-                if record
-                    .receipt
-                    .as_ref()
-                    .is_some_and(|r| r.operation_id == operation_id)
-                {
-                    return Err(err("operation ID reused"));
-                }
-                if record
-                    .input_receipt
-                    .as_ref()
-                    .is_some_and(|r| r.operation_id == operation_id)
-                {
-                    return Err(err("operation ID reused"));
-                }
-                if let Some(receipt) = &record.deletion_receipt
-                    && receipt.operation_id == operation_id
-                {
-                    if !matches(receipt) {
-                        return Err(err("operation ID reused"));
-                    }
-                    File::open(&self.authority)
-                        .and_then(|dir| dir.sync_all())
-                        .map_err(err)?;
-                    return Ok(receipt.clone());
-                }
+        match committed_operation(&proved.journal.journal.records, operation_id) {
+            None => {}
+            Some(Operation::Deletion(receipt)) if matches(receipt) => {
+                File::open(&self.authority)
+                    .and_then(|dir| dir.sync_all())
+                    .map_err(err)?;
+                return Ok(receipt.clone());
             }
+            Some(_) => return Err(err(OPERATION_REUSED)),
         }
         // Only after a same-ID retry has had its stored receipt: the authorised revision must not
         // be ahead of the head, and later input is protected from the predicate.
@@ -2356,6 +2465,10 @@ impl Witness {
                         return Err(err(HISTORY_CHANGED));
                     }
                     continue;
+                }
+                // Without it nobody can say what the owner had not seen, so the owner looks again.
+                if evidence::pruned(root, &head.identity, receipt)? {
+                    return Err(err(HISTORY_CHANGED));
                 }
                 let delta = read_delta(root, receipt)?;
                 protected.extend(delta.points.iter().map(|point| super::PointKey {
@@ -2622,7 +2735,15 @@ fn read_delta(
     if !super::valid_hash(&receipt.delta_digest) {
         return Err(err("invalid delta digest"));
     }
-    let bytes = read_private(&root.join(&receipt.delta_digest))?;
+    let path = root.join(&receipt.delta_digest);
+    if is_missing(&path) {
+        return Err(err(format!(
+            "the input delta of revision {} is missing; a package taken at that revision or later \
+             does not need it",
+            receipt.revision
+        )));
+    }
+    let bytes = read_private(&path)?;
     if delta_hash(&bytes) != receipt.delta_digest {
         return Err(err("delta hash mismatch"));
     }
@@ -2671,6 +2792,8 @@ fn request_digest(kind: &[u8], request: &[u8]) -> String {
     super::hex(&hash.finalize())
 }
 
+/// The error a managed write maps to 409 `operation_id_reused`.
+const OPERATION_REUSED: &str = "operation ID reused";
 /// The error a managed deletion maps to 409 `history_recovery_changed`.
 pub const HISTORY_CHANGED: &str = "history recovery changed";
 /// The most own input operations one authorised deletion may list.
@@ -2793,6 +2916,21 @@ fn committed(p: &Record) -> Record {
         deletion_receipt: p.deletion_receipt.clone(),
         input_receipt: p.input_receipt.clone(),
         migration_receipt: p.migration_receipt.clone(),
+    }
+}
+/// The record that ends `prepare` without effect: it restates the settled record `base` before it.
+fn aborted(base: &Record, prepare: &Record) -> Record {
+    Record {
+        identity: base.identity.clone(),
+        generation: base.generation,
+        revision: base.revision,
+        predecessor: Some(record_hash(prepare)),
+        digest: base.digest.clone(),
+        state: RecordState::Aborted,
+        receipt: None,
+        deletion_receipt: None,
+        input_receipt: None,
+        migration_receipt: None,
     }
 }
 fn settled(c: &Record) -> TrustedHead {
@@ -2975,7 +3113,21 @@ fn sync_journal(root: &Path) -> Result<()> {
     file.sync_all().map_err(err)?;
     File::open(root).and_then(|d| d.sync_all()).map_err(err)
 }
+fn is_missing(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+/// The mark of the private regular file at `path`, if there is one.
+fn journal_file(path: &Path) -> Option<FileMark> {
+    fs::symlink_metadata(path)
+        .ok()
+        .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o077 == 0)
+        .map(|meta| FileMark::of(&meta))
+}
 pub(super) fn read_private(path: &Path) -> Result<Vec<u8>> {
+    read_marked(path).map(|(bytes, _)| bytes)
+}
+/// [`read_private`] with the file's mark from before the read, so a change during it shows.
+fn read_marked(path: &Path) -> Result<(Vec<u8>, FileMark)> {
     let mut f = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -2987,7 +3139,7 @@ pub(super) fn read_private(path: &Path) -> Result<Vec<u8>> {
     }
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes).map_err(err)?;
-    Ok(bytes)
+    Ok((bytes, FileMark::of(&meta)))
 }
 /// Lets a caller that stopped waiting for a write (it timed out) stop that write from landing
 /// later, once its slow fsync returns. The write checks it under its lock, just before the

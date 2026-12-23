@@ -58,6 +58,9 @@ extension StoreOutbox {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
         guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        // A 401 here leaves the pairing flagged; the hub may only be waiting for the end of a lost rotation. Asked
+        // first, since a flagged pairing cannot tell how the hub takes uploads.
+        if outcome == .failed, let client = hub as? HubClient { await client.renewFlaggedPairing() }
         if try await requiresManagedInput(operation) {
             // The managed boundary requires a witnessed receipt to settle this operation.
             try await store.releaseHandoff(operation, mayLand: outcome != .acknowledged)

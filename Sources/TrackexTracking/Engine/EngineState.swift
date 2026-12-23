@@ -10,11 +10,17 @@ public struct EngineSnapshot: Sendable, Hashable, Codable {
     public var stay: Stay?
     /// Oldest first; nil when every accepted commit is stored (and in snapshots saved before #143).
     public var pending: [PendingCommit]?
+    /// True while the last stream ended on its own and nothing was recorded since: the next point starts a
+    /// new segment. Nil otherwise, and in snapshots saved before this was kept.
+    public var breakOwed: Bool?
 
-    public init(bootTime: TimeInterval? = nil, stay: Stay? = nil, pending: [PendingCommit]? = nil) {
+    public init(
+        bootTime: TimeInterval? = nil, stay: Stay? = nil, pending: [PendingCommit]? = nil, breakOwed: Bool? = nil
+    ) {
         self.bootTime = bootTime
         self.stay = stay
         self.pending = pending
+        self.breakOwed = breakOwed
     }
 }
 

@@ -247,6 +247,7 @@ struct BroadcastingDeletions: DeletionCoordinator {
     func state(of id: DeletionID) async throws -> DeletionState { try await base.state(of: id) }
     func updates(for id: DeletionID) -> AsyncStream<DeletionState> { base.updates(for: id) }
     func pending() async throws -> [DeletionTicket] { try await base.pending() }
+    func refusedDays() async throws -> [DeletionTicket] { try await base.refusedDays() }
 }
 
 /// The "Sample data" label every screen showing the sample carries (item 12G, docs/design/mockups/tabs.js

@@ -596,6 +596,42 @@ async fn tiles_follow_a_tombstone_on_the_last_day_of_year_9999() {
     assert_edge_gone(&hub, (z, x, y), &before, "tombstone on 9999-12-31").await;
 }
 
+/// The phone refuses a whole tile whose day list names a day before 0001-01-01, so a day an older
+/// hub stored there must not take the other days of the tile with it.
+#[tokio::test]
+async fn tiles_leave_out_a_day_the_phone_cannot_name() {
+    let hub = Hub::start("tiles-year-0").await;
+    hub.ingest(&features(&track("phone", LAT, LON, 5), None))
+        .await;
+    // The same route at noon on 0000-06-14, straight into the store.
+    let noon = hub::geo::parse_date("0000-06-14").unwrap() * 86_400_000 + 43_200_000;
+    for i in 0..5i64 {
+        hub.db()
+            .execute(
+                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+                 horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
+                 VALUES ('d', ?1, 0, '0000-06-14', ?2, ?3, 5.0, 5.0, -1.0, 'phone', 0, 0, 0)",
+                rusqlite::params![noon + i * 20_000, LAT, LON + i as f64 * 0.001],
+            )
+            .unwrap();
+    }
+    hub.warm();
+    let z = 14;
+    let (x, y) = tile_of(LAT, LON + 0.002, z);
+    let r = send(
+        &hub,
+        "GET",
+        &format!("/v1/tiles/{z}/{x}/{y}?v=2"),
+        true,
+        &[],
+    )
+    .await;
+    assert!(r.etag.is_some());
+    let tile = decode_v2(&r.body).expect("payload v2");
+    assert_eq!(tile.days, [DAY]);
+    assert!(tile.segments.iter().all(|(_, meta)| meta.weight == 1));
+}
+
 // ------------------------------------------------------------------ review round 3 (V11-HUB-TILES)
 
 #[tokio::test]
@@ -1065,26 +1101,30 @@ async fn tiles_summary_of_twenty_thousand_days_is_small_and_decodes_exactly() {
     assert_eq!(v.days.as_ref().unwrap().span, 39_999);
 }
 
-/// B3 final (blocker 6): the widest span the store holds (0000-01-01 to 9999-12-31) stays under
-/// the 1 MiB cap and decodes to its two days.
+/// B3 final (blocker 6): the widest span the phone can name (0001-01-01 to 9999-12-31) stays under
+/// the 1 MiB cap and decodes to its days. A day before it, stored by an older hub, is left out: the
+/// phone would refuse the whole summary.
 #[tokio::test]
 async fn tiles_summary_at_the_widest_span_stays_under_one_mebibyte() {
     let hub = Hub::start("tiles-summary-extreme").await;
     hub.db()
         .execute_batch(
             "INSERT INTO day_index (day, point_count, generation)
-             VALUES ('0000-01-01', 1, 1), ('9999-12-31', 1, 1), ('2026-06-14', 1, 1)",
+             VALUES ('0000-12-31', 1, 1), ('0001-01-01', 1, 1), ('9999-12-31', 1, 1),
+                    ('2026-06-14', 1, 1)",
         )
         .unwrap();
     let r = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
     assert!(r.body.len() < 1 << 20, "{} bytes", r.body.len());
     let v = summary_of(&r);
     let span = hub::geo::parse_date("9999-12-31").unwrap()
-        - hub::geo::parse_date("0000-01-01").unwrap()
+        - hub::geo::parse_date("0001-01-01").unwrap()
         + 1;
     assert_eq!(v.days.as_ref().unwrap().span as i64, span);
-    assert_eq!(v.days.as_ref().unwrap().first, "0000-01-01");
-    assert_eq!(v.day_count, 3);
+    // The phone's own limit (RouteTileSummary.maxSpan).
+    assert_eq!(span, 3_652_059);
+    assert_eq!(v.days.as_ref().unwrap().first, "0001-01-01");
+    assert_eq!((v.day_count, v.points, v.cold), (3, 3, 3));
     let bytes = unbase64(&v.days.as_ref().unwrap().bits);
     assert_eq!(bytes.iter().map(|b| b.count_ones()).sum::<u32>(), 3);
     assert_eq!(bytes[0] & 1, 1);

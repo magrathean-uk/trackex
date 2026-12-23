@@ -1,0 +1,12 @@
+{
+  "days": [
+    {
+      "date": "2026-06-15",
+      "distance_m": 8290.0,
+      "duration_s": 880,
+      "max_speed_mps": 339.5,
+      "point_count": 32
+    }
+  ],
+  "cursor": null
+}

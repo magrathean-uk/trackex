@@ -58,19 +58,38 @@ import TrackexCore
     /// An empty store from build 10 is cut off before each migration commit in turn; whichever commit it reached,
     /// the reopened store is an upgrade, never a fresh install waiting for its zones.
     @Test func anEmptyUpgradedStoreCutOffAtAnyMigrationIsNeverFresh() throws {
-        for cutoff in 0..<Schema.migrationIdentifiers.count {
+        let done = try #require(Schema.migrationIdentifiers.firstIndex(of: "0010-watch-held")) + 1
+        for cutoff in 0..<(Schema.migrationIdentifiers.count - done) {
             let temporary = try TempDatabase()
             do {
                 let queue = try DatabaseQueue(path: temporary.path)
                 try Schema.migrator.migrate(queue, upTo: "0010-watch-held")
             }
-            let interrupted = (try? PhoneStore(path: temporary.path, migrationCommit: { index in
-                if index == cutoff { throw Interrupted() }
-            })) == nil
+            #expect(throws: Interrupted.self, "cut off before commit \(cutoff)") {
+                try PhoneStore(path: temporary.path, migrationCommit: { index in
+                    if index == cutoff { throw Interrupted() }
+                })
+            }
+            #expect(try Self.schema(at: temporary.path).applied == Array(Schema.migrationIdentifiers.prefix(done + cutoff)))
             let store = try temporary.open()
             #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
-            #expect(try !store.isFreshInstall(), "cut off before commit \(cutoff), interrupted: \(interrupted)")
+            #expect(try !store.isFreshInstall(), "cut off before commit \(cutoff)")
         }
+    }
+
+    /// The first launch is ended while the empty store is still being made: the next one still opens a fresh install,
+    /// which waits for its zones (`InterruptedInstallTests` holds the rule for every migration).
+    @Test(arguments: [0, 5]) func aStoreWhoseFirstLaunchWasCutOffOpensAsAFreshInstall(cutoff: Int) throws {
+        let temporary = try TempDatabase()
+        #expect(throws: Interrupted.self) {
+            try PhoneStore(path: temporary.path, migrationCommit: { index in
+                if index == cutoff { throw Interrupted() }
+            })
+        }
+        #expect(try Self.schema(at: temporary.path).applied.contains(Schema.zoneRecordsMigration) == false)
+        let store = try temporary.open()
+        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+        #expect(try store.isFreshInstall())
     }
 
     @Test func interruptedPointIdentityUpgradePreservesReferencesAndRetriesOnReopen() throws {

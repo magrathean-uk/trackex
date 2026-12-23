@@ -227,7 +227,7 @@ struct OnboardingView: View {
             OnboardingConnectionTestPage(
                 model: model, onContinue: next, onBackToPairing: { await coordinator.returnToPairing(from: page) })
         case .health:
-            OnboardingHealthPage(model: model, onContinue: next)
+            OnboardingHealthPage(model: model, zonesOnly: flow.hubDeferred, onContinue: next)
         case .loading:
             OnboardingLoadingPage(model: model, hubDeferred: flow.hubDeferred, onFinish: { coordinator.finish() })
         }

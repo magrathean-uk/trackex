@@ -6,6 +6,7 @@ import TrackexHubClient
 import TrackexImport
 import TrackexStore
 import TrackexTracking
+import TrackexWatchSync
 import UIKit
 
 /// The app shell built once per process: the `AppEnvironment` for the feature entries, the tracking
@@ -19,14 +20,16 @@ final class AppModel {
     let identity: BuildIdentity
     @ObservationIgnored let services: AppServices
     @ObservationIgnored let permissions = PermissionRequester()
-    @ObservationIgnored let settingsStore: PilotSettingsStore
+    @ObservationIgnored let settingsStore: HeartbeatSettingsStore
     @ObservationIgnored private(set) var exitInBackground: ExitInBackground!
     let router: ShellRouter
 
-    private(set) var settings: PilotSettings
+    private(set) var settings: HeartbeatSettings
     private(set) var outboxStatus: OutboxStatus?
     /// Points are waiting and every send has failed as unreachable for `HubReachNotice.delay` or more.
     private(set) var hubUnreachable = false
+    let hubAlerts = HubAlerts(defaults: .standard, centre: UserNotificationsWatchdogCentre())
+    let historyCheck = HistoryCheck()
     private(set) var notificationAnswer: PermissionAnswer?
     private(set) var lastFix: Coordinate?
     private(set) var exitArmed = false
@@ -48,6 +51,8 @@ final class AppModel {
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
+    /// Follows the pairing as every request to the hub finds it, so its state never waits for the bearer refresh.
+    @ObservationIgnored private var connectionTask: Task<Void, Never>?
     /// Looks at the hub's reach again when the notice would first show, if nothing changes before.
     @ObservationIgnored private var reachCheck: Task<Void, Never>?
     @ObservationIgnored private var unlockObserver: (any NSObjectProtocol)?
@@ -79,7 +84,7 @@ final class AppModel {
     private init(services: AppServices) {
         self.services = services
         identity = services.environment.build
-        settingsStore = PilotSettingsStore(defaults: .standard)
+        settingsStore = HeartbeatSettingsStore(defaults: .standard)
         settings = settingsStore.current
         zonesSettled = services.zoneBackup.settled
         let hub = services.hub
@@ -92,6 +97,7 @@ final class AppModel {
                 log.flush()
                 kill(getpid(), SIGKILL)
             })
+        router.onConnection = { [weak self] in self?.pairingRead($0) }
         // Leaving sample data ("Connect your own hub") reopens onboarding at Hub setup; nothing else starts.
         services.demo.returnToHubSetup = { [weak self] in self?.router.reopenOnboarding(at: .hubSetup) }
         services.watchdog.onStoppedEpisodeChange = { [weak self] _ in self?.refreshRuntimeStop() }
@@ -154,6 +160,10 @@ final class AppModel {
             await router.refresh()
             await rotateBearerIfDue()
         }
+        let connectionChanges = services.hub.connectionChanges()
+        connectionTask = Task { [weak self] in
+            for await _ in connectionChanges { await self?.router.refresh() }
+        }
         statusTask = Task { [weak self] in
             for await status in outbox.statusUpdates() {
                 guard let self else { return }
@@ -182,7 +192,10 @@ final class AppModel {
             engine.recover(.foreground)
         }
         checkLocationAccess(trigger: "foreground")
-        Task { await resumeUploads() }
+        Task {
+            await refreshHubReach()
+            await resumeUploads()
+        }
         Task {
             await refreshNotificationAnswer()
             await router.refresh()
@@ -196,6 +209,7 @@ final class AppModel {
     /// again when it would be. A success ticks the status stream, which clears it.
     func refreshHubReach() async {
         let since = await services.outbox.hubUnreachableSince()
+        noteUploads(unreachableSince: since)
         let pending = outboxStatus?.pendingPoints ?? 0
         hubUnreachable = HubReachNotice.shows(unreachableSince: since, pendingPoints: pending, now: Date())
         reachCheck?.cancel()
@@ -274,7 +288,6 @@ final class AppModel {
     func didPair() async {
         guard !resetting else { return }
         BearerRotation(defaults: .standard).notePaired(at: Date())
-        router.clearCertificateChanged()
         await router.refresh()
         guard !resetting else { return }
         Task { await resumeUploads() }
@@ -283,7 +296,7 @@ final class AppModel {
 
     // MARK: Diagnostics
 
-    func update(_ change: (inout PilotSettings) -> Void) {
+    func update(_ change: (inout HeartbeatSettings) -> Void) {
         let before = settings.contextSettings
         settings = settingsStore.update(change)
         if settings.contextSettings != before { WatchFeature.settingsChanged() }
@@ -302,7 +315,7 @@ final class AppModel {
     /// The phone's log, then every log file received from the watch, for the share sheet.
     func exportLogs() async throws -> (urls: [URL], watchIncomplete: Bool) {
         let watchLogs = AppServices.watchLogDirectory()
-        return try await PilotLogExport.collect(
+        return try await LogExport.collect(
             request: { try await WatchFeature.requestLogs() },
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
@@ -333,6 +346,7 @@ extension AppModel {
         resetting = true
         disarmExitInBackground()
         statusTask?.cancel()
+        connectionTask?.cancel()
         reachCheck?.cancel()
         rotation?.cancel()
         if let unlockObserver { NotificationCenter.default.removeObserver(unlockObserver) }

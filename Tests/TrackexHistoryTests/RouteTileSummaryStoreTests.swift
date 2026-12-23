@@ -218,6 +218,29 @@ import TrackexCore
         #expect(tiles.retryDate(for: []) == nil)
     }
 
+    /// A day the hub has not built yet is listed whatever it holds. When it turns out to have no line it leaves the
+    /// list, and nothing was deleted: the tiles stay. A day leaving between two built lists still drops them.
+    @Test func aDayFoundToHaveNoLineOnceBuiltKeepsTheTiles() async throws {
+        let hub = TileHub()
+        await hub.set(keyA, segments: 3, etag: "\"a1\"")
+        await hub.setSummary(revision: "r1", days: ["2025-06-01", "2025-06-02"], deletions: 1, cold: 1)
+        let directory = TempDirectory()
+        let tiles = makeStore(hub, directory)
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyA])
+        #expect(tiles.cachedTile(keyA) != nil)
+
+        await hub.setSummary(revision: "r2", days: ["2025-06-01"], deletions: 1)
+        _ = await tiles.refresh()
+        #expect(tiles.cachedTile(keyA) != nil)
+        #expect(tiles.diskUsage > 0)
+
+        await hub.setSummary(revision: "r3", days: [], deletions: 1)
+        _ = await tiles.refresh()
+        #expect(tiles.cachedTile(keyA) == nil)
+        #expect(tiles.diskUsage == 0)
+    }
+
     /// A reload interrupted while it asks for the summary answers nothing and leaves the waits as they were.
     @Test func anInterruptedReloadLeavesTheRetriesOfFailedTiles() async {
         let hub = TileHub()
@@ -237,7 +260,9 @@ import TrackexCore
 }
 
 /// A `GET /v1/tiles/summary` body (the hub's format): `days` as the bitmap over their span.
-func summaryBody(revision: String, days: [String], deletions: Int64 = 0, vertices: Int = 30_000, points: Int = 0) -> String {
+func summaryBody(
+    revision: String, days: [String], deletions: Int64 = 0, vertices: Int = 30_000, points: Int = 0, cold: Int = 0
+) -> String {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(identifier: "UTC")!
     let formatter = DateFormatter()
@@ -257,5 +282,5 @@ func summaryBody(revision: String, days: [String], deletions: Int64 = 0, vertice
     }
     let bounds = #"{"west":0,"south":51,"east":0.1,"north":51.1}"#
     return #"{"revision":"\#(revision)","deletions":\#(deletions),"days":\#(bitmap),"day_count":\#(dates.count),"#
-        + #""vertices":\#(vertices),"points":\#(points),"cold":0,"bounds":\#(bounds)}"#
+        + #""vertices":\#(vertices),"points":\#(points),"cold":\#(cold),"bounds":\#(bounds)}"#
 }

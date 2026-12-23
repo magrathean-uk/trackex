@@ -22,6 +22,7 @@ extension ImportModel {
             return "Zones or deleted days changed since the preview, so nothing more was imported. "
                 + "Preview again to check the new counts."
         }
+        if let note = HealthAutomaticImport.unreadableNote(r) { return note }
         if r.routesAlreadyImported > 0 { return alreadyImportedNote(r) }
         // Nothing for an empty run: the footnote under the card already says new routes arrive in the background.
         return nil

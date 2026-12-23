@@ -35,7 +35,6 @@ import Testing
         let breakdown = UploadBreakdown(watchBatchesWaiting: 0, outbox: status)
         #expect(breakdown.waitingPoints == 2)
         #expect(breakdown.queuedUploads == 1)
-        #expect(breakdown.refusedPoints == 3)
         #expect(breakdown.phoneRow.value == "2 points, 1 upload")
         #expect(breakdown.deletionRow.value == "1")
     }
@@ -43,11 +42,10 @@ import Testing
     @Test func aDeletionAcknowledgementIsNotAPointUpload() {
         let deleted = OutboxStatus(lastUploadAt: nil, lastDeletionAcknowledgedAt: t0)
         let breakdown = UploadBreakdown(watchBatchesWaiting: 0, outbox: deleted)
-        #expect(breakdown.lastPointUpload == nil)
         #expect(breakdown.lastAcknowledgement == t0)
         let both = UploadBreakdown(
             watchBatchesWaiting: 0, outbox: OutboxStatus(lastUploadAt: t0, lastDeletionAcknowledgedAt: t0 + 60))
-        #expect(both.lastPointUpload == t0 && both.lastAcknowledgement == t0 + 60)
+        #expect(both.lastAcknowledgement == t0 + 60)
         let upload = UploadBreakdown(watchBatchesWaiting: 0, outbox: OutboxStatus(lastUploadAt: t0))
         #expect(upload.lastAcknowledgement == nil)
     }

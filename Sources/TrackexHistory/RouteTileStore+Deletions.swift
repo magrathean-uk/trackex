@@ -24,12 +24,20 @@ extension RouteTileStore {
     /// Checks a hub summary against the cache before it is used or saved: a hub deletion sequence other than the
     /// one the cache was filled under (a deletion on the hub, from any client, including an area purge that
     /// leaves its day listed) drops every tile, as does a cache whose sequence is unknown; then the day rule of
-    /// `noteHubDays`. The new sequence is written after the drop, so a crash between them drops again.
+    /// `noteHubDays`, once the hub has built every day: until then it lists days that may turn out to have no line,
+    /// and one of them leaving the list is no deletion. The new sequence is written after the drop, so a crash
+    /// between them drops again.
     func noteHubSummary(_ summary: RouteTileSummary) async {
         let known = knownHubDeletions()
         let filled = state.withLock { !$0.memory.isEmpty } || countedDiskBytes() > 0
         if known != summary.deletions, known != nil || filled { clear() }
         if known != summary.deletions { writeHubDeletions(summary.deletions) }
+        guard summary.cold == 0 else {
+            // Nothing is known of the tiles' days yet: from here the deletion sequence alone vouches for them, until
+            // the first whole list.
+            if knownDays() == nil { await noteHubDays([]) }
+            return
+        }
         await noteHubDays(Set(summary.days))
     }
 

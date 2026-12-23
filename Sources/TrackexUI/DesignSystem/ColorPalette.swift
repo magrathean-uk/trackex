@@ -8,9 +8,7 @@ import SwiftUI
 
 public extension Color {
     // Surfaces and text.
-    static let surfaceBase = Color("SurfaceBase", bundle: .module)
     static let surfaceRaised = Color("SurfaceRaised", bundle: .module)
-    static let surfaceControl = Color("SurfaceControl", bundle: .module)
     static let mapBackdrop = Color("MapBackdrop", bundle: .module)
     static let textPrimary = Color("TextPrimary", bundle: .module)
     static let textSecondary = Color("TextSecondary", bundle: .module)
@@ -19,23 +17,13 @@ public extension Color {
     /// Appearance-aware separator and floating-surface border at 8%.
     static let hairline = Color("Hairline", bundle: .module)
 
-    // Accent, route and status.
+    // Accent and route. Status, and the ground and cards of the iPhone screens, are the kit's roles (`MagraColor`).
     /// The accent: primary buttons, selected chips, active toggles, zone rings.
     static let trackexAccent = Color("TrackexAccent", bundle: .module)
-    /// Ink for a text action on a neutral surface.
-    static let trackexActionInk = Color("TrackexActionInk", bundle: .module)
     /// Text and glyphs on the amber primary fill.
     static let onFill = Color("OnFill", bundle: .module)
-    /// Text and glyphs on a filled error action.
-    static let onErrorFill = Color("OnErrorFill", bundle: .module)
     /// The all-time glow colour.
     static let routeGlow = Color("RouteGlow", bundle: .module)
-    /// Something waits: unsent points, pending deletion, cached map, notifications off.
-    static let statusPending = Color("StatusPending", bundle: .module)
-    /// Tracking stopped, quarantined points, re-arm needed, destructive actions.
-    static let statusError = Color("StatusError", bundle: .module)
-    /// "Up to date" and Health background import on; nowhere else.
-    static let statusOK = Color("StatusOK", bundle: .module)
 
     // Speed bands, walk to fast (`TrackexRoute.speedStops`, `SpeedBand`).
     static let speedRamp0 = Color("SpeedRamp0", bundle: .module)

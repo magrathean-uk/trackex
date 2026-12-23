@@ -66,13 +66,6 @@ public enum MapFitLayout {
         guard sharesRow else { return min(nominal, max(room, 0)) }
         return min(nominal, max(room - siblingMinimum - sideMargin, 0))
     }
-
-    /// Whether the key and the return control must stack: side by side they would not both fit.
-    public static func stacksKeyAndReturn(
-        keyWidth: Double, returnWidth: Double, available: Double, sideMargin: Double = 12
-    ) -> Bool {
-        keyWidth + returnWidth + 3 * sideMargin > available
-    }
 }
 
 /// A rectangle in points, apart from CoreGraphics so the arrangement can be tested on the host.

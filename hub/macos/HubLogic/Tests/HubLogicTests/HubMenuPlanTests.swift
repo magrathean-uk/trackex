@@ -21,8 +21,8 @@ private struct MenuCase {
 @Suite struct HubMenuPlanTests {
     private let now = Date(timeIntervalSince1970: 1_781_604_000)
 
-    private func status(running: Bool = true, devices: Int? = 2) -> HubStatus {
-        HubStatus(version: "1.0.0", hubUrl: "https://hub.example.test:8443", lan: true, running: running,
+    private func status(running: Bool = true, state: String? = nil, devices: Int? = 2) -> HubStatus {
+        HubStatus(version: "1.0.0", hubUrl: "https://hub.example.test:8443", lan: true, running: running, state: state,
                   devicesActive: devices, tlsPin: nil)
     }
 
@@ -45,6 +45,12 @@ private struct MenuCase {
             MenuCase(snapshot(loaded: false, read: .notAsked), .stopped, "Hub stopped", false),
             MenuCase(snapshot(read: .checking), .checking, "Checking the hub…", false),
             MenuCase(snapshot(read: .answered(status(running: false))), .starting, "Hub starting, not answering yet", false),
+            MenuCase(snapshot(read: .answered(status(running: false, state: "port_taken"))), .portTaken,
+                     "Another program uses the hub's port", false),
+            MenuCase(snapshot(read: .answered(status(running: false, state: "not_ready"))), .notReady,
+                     "Hub answering, history not available", false),
+            MenuCase(snapshot(read: .answered(status(running: false, state: "migrating"))), .migrating,
+                     "Hub updating its database", false),
             MenuCase(snapshot(read: .failed), .unavailable, "Hub loaded, status not available", false),
             MenuCase(snapshot(read: .answered(status())), .answering, "Hub answering", true)
         ]
@@ -69,6 +75,40 @@ private struct MenuCase {
         #expect(!HubMenuPlan.headline(snapshot(read: .answered(status()))).lowercased().contains("ready"))
     }
 
+    @Test func aHubThatKeepsEndingWithAnErrorIsNotStartingAndShowsItsLastLogLine() {
+        // Another program holds the port and nothing has made a certificate yet, so the status read cannot tell.
+        var state = snapshot(read: .answered(status(running: false, state: "no_answer")))
+        state.failing = true
+        let line = "2026-06-16T10:00:00Z trackex-hub: cannot bind 0.0.0.0:8443: Address already in use"
+        state.lastLogLine = line
+        #expect(state.readiness == .failing)
+        let plan = HubMenuPlan.make(state, now: now)
+        #expect(titles(plan).prefix(2) == ["Hub stopped with an error, trying again", "Log: \(line)"])
+        #expect(entry(plan, .pair)?.enabled == false)
+        // The log line stays beside the better answer, and goes once the hub answers.
+        state.statusRead = .answered(status(running: false, state: "port_taken"))
+        #expect(state.readiness == .portTaken && titles(HubMenuPlan.make(state, now: now)).contains("Log: \(line)"))
+        state.statusRead = .answered(status())
+        #expect(state.readiness == .answering)
+        #expect(!titles(HubMenuPlan.make(state, now: now)).contains { $0.hasPrefix("Log:") })
+        let long = HubMenuPlan.logEntry(String(repeating: "x", count: 400))
+        #expect(long.title.count < 120 && long.detail?.count == 400)
+    }
+
+    @Test func anActionUnderWayIsNamedAndNothingElseCanBeStartedBesideIt() {
+        let plan = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
+        #expect(plan.whileWorking(nil) == plan)
+        let working = plan.whileWorking("Restarting the hub…")
+        #expect(titles(working).first == "Restarting the hub…")
+        for id in [HubMenuPlan.EntryID.pair, .startOrStop, .keepAwake, .removeService, .deleteData] {
+            #expect(entry(plan, id)?.enabled == true && entry(working, id)?.enabled == false, "\(id)")
+        }
+        #expect(entry(working, .openLog)?.enabled == true && entry(working, .quit)?.enabled == true)
+        #expect(entry(working, .quitNote)?.title == "Quit closes this menu only, once this is done.")
+        let empty = HubMenuPlan.make(snapshot(loaded: false, config: false, installed: false, read: .notAsked), now: now)
+        #expect(entry(empty.whileWorking("Setting up the hub…"), .setUp)?.enabled == false)
+    }
+
     @Test func anUnknownDeviceCountIsNotZero() {
         let unknown = snapshot(read: .answered(status(devices: nil)))
         #expect(HubMenuPlan.devicesLine(unknown) == "Paired devices: unknown")
@@ -78,6 +118,24 @@ private struct MenuCase {
         #expect(HubMenuPlan.devicesLine(snapshot(read: .failed)) == nil)
         #expect(HubMenuPlan.devicesLine(snapshot(read: .checking)) == nil)
         #expect(!titles(HubMenuPlan.make(snapshot(read: .failed), now: now)).contains { $0.contains("paired device") })
+    }
+
+    @Test func theLastBackupIsDatedAndANeverBackedUpHubSaysSo() throws {
+        func line(_ json: String) throws -> String? {
+            let decoder = JSONDecoder()
+            decoder.keyDecodingStrategy = .convertFromSnakeCase
+            let text = #"{"version":"1.0.0","hub_url":"https://hub.example.test:8443","lan":true,"running":true,"tls_pin":null,"#
+            let status = try decoder.decode(HubStatus.self, from: Data((text + json + "}").utf8))
+            return HubMenuPlan.backupLine(snapshot(read: .answered(status)))
+        }
+        #expect(try line(#""devices_active":1,"last_backup":null"#) == "No backup yet")
+        let dated = try line(#""devices_active":1,"last_backup":"2026-06-16T03:15:00Z""#)
+        #expect(dated?.hasPrefix("Last backup: ") == true && dated?.contains("2026") == true)
+        // A managed hub reports neither its devices nor a backup, and no answer says nothing at all.
+        #expect(try line(#""devices_active":null,"last_backup":null"#) == nil)
+        #expect(HubMenuPlan.backupLine(snapshot(read: .failed)) == nil)
+        let plan = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
+        #expect(titles(plan).contains("No backup yet"))
     }
 
     @Test func managementElsewhereIsSeparateFromReadiness() {

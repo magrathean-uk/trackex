@@ -106,3 +106,25 @@ extension GRDBPointSink {
     }
 
 }
+
+/// A stored point's idempotency key on the phone, including a known Watch install.
+public struct StoredPointKey: Sendable, Hashable {
+    public var milliseconds: Int64
+    public var source: PointSource
+    public var watchInstall: String?
+
+    public init(_ point: Point, watchInstall: String? = nil) {
+        milliseconds = point.timestamp.storeMilliseconds
+        source = point.source
+        self.watchInstall = point.source == .watch ? watchInstall : nil
+    }
+}
+
+/// What one commit would do, from `GRDBPointSink.preview`: its receipt (`stored` counts the points it
+/// would add) and the keys of those points.
+public struct CommitPreview: Sendable, Hashable {
+    public var receipt = PointSinkReceipt()
+    public var keys: [StoredPointKey] = []
+
+    public init() {}
+}

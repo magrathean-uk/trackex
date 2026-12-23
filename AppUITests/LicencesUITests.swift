@@ -67,6 +67,9 @@ extension TrackexAppUITests {
     /// `##` of ThirdPartyNotices.md) is found by scrolling, so a lazy stack that stops short of the end fails
     /// here. Runs on its own launch, after `testSettingsLicences` pairs the phone.
     @objc func testSettingsLicencesLastSectionAtLargeText() throws {
+        // AX5 notices run to about 50 pages; 80 half-screen drags stop short, and the default 120 s
+        // allowance ends the test while it is still scrolling.
+        executionTimeAllowance = 300
         let app = XCUIApplication()
         try launchPaired(app, location: "always",
                          extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
@@ -75,7 +78,7 @@ extension TrackexAppUITests {
         app.buttons["licences.notices"].tap()
         XCTAssertTrue(app.navigationBars["Notices and attribution"].waitForExistence(timeout: 10), "the notices open")
         let last = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "SentryCrash - Apple-originated code"))
-        scrollLegalText(app, to: last.firstMatch, attempts: 80)
+        scrollLegalText(app, to: last.firstMatch, attempts: 120)
         XCTAssertTrue(last.firstMatch.exists, "the last notice section is reachable at the largest text size")
         designShot(app, "design-licences-notices-end-large")
     }

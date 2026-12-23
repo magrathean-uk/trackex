@@ -255,8 +255,9 @@ async fn auth_pair_refuses_unknown_expired_and_malformed_requests() {
     assert_eq!(ok.status, 200, "{}", ok.raw);
 }
 
+/// Every malformed header shape, over HTTP. `route_gate.rs` goes through the whole route table.
 #[tokio::test]
-async fn auth_every_v1_route_refuses_missing_wrong_and_revoked_bearers() {
+async fn auth_refuses_missing_wrong_malformed_and_revoked_bearers() {
     let hub = Hub::start("gate").await;
     let (device_id, bearer) = hub.pair().await;
     let routes = [
@@ -387,6 +388,61 @@ async fn auth_rotation_keeps_a_grace_window_and_retries_return_the_same_successo
         .query_row("SELECT count(*) FROM hub_secret", [], |r| r.get(0))
         .unwrap();
     assert_eq!(secrets, 1);
+}
+
+/// The reply to a rotation is lost and the phone comes back after the grace window: the replaced
+/// bearer fetches the same successor again and does nothing else, until the successor is used.
+#[tokio::test]
+async fn auth_a_lost_rotation_reply_does_not_end_the_pairing() {
+    let hub = Hub::start("rotate-lost").await;
+    let (_, old) = hub.pair().await;
+    let successor = hub.rotate(&old).await.field("token");
+    hub.set_time(T0 + 3 * DAY);
+    let point = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[1,51]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"synthetic"}}]}"#;
+    for (method, path, body) in [
+        ("GET", "/v1/days", ""),
+        ("GET", "/v1/device/rotate", ""),
+        ("POST", "/v1/device/revoke", ""),
+        ("POST", "/v1/ingest/overland", point),
+        ("DELETE", "/v1/days/2026-06-14", ""),
+        ("GET", "/v1/probe", ""),
+    ] {
+        hub.send(method, path, Some(&old), body)
+            .await
+            .assert_error(503, "rotation_pending");
+    }
+    let stored: i64 = hub
+        .db()
+        .query_row("SELECT count(*) FROM points", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 0);
+
+    // This reply can be lost as well.
+    for _ in 0..2 {
+        assert_eq!(hub.rotate(&old).await.field("token"), successor);
+    }
+    assert_eq!(hub.probe(&successor).await, 404);
+    assert_eq!(hub.probe(&old).await, 401);
+    hub.rotate(&old).await.assert_error(401, "unauthorized");
+}
+
+#[tokio::test]
+async fn auth_a_replaced_bearer_stops_rotating_at_its_own_expiry() {
+    let hub = Hub::start("rotate-lost-expiry").await;
+    let (_, old) = hub.pair().await;
+    let rotated = hub.rotate(&old).await;
+    assert_eq!(rotated.status, 200, "{}", rotated.raw);
+    hub.set_time(T0 + 30 * DAY - 1);
+    hub.send("GET", "/v1/days", Some(&old), "")
+        .await
+        .assert_error(503, "rotation_pending");
+    assert_eq!(
+        hub.rotate(&old).await.field("token"),
+        rotated.field("token")
+    );
+    hub.set_time(T0 + 30 * DAY);
+    assert_eq!(hub.probe(&old).await, 401);
+    hub.rotate(&old).await.assert_error(401, "unauthorized");
 }
 
 #[tokio::test]

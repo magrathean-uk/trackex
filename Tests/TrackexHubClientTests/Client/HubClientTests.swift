@@ -33,6 +33,14 @@ private func pairedClient(_ stub: TLSStub, _ certificate: StubCertificate,
     return client
 }
 
+/// Another device answers for the hub: the stored pairing keeps its pin and bearer.
+func repoint(_ store: InMemorySecureItemStore, to url: URL) throws {
+    let records = HubCredentialStore(secureStore: store)
+    var record = try #require(try records.load())
+    record.hubURL = url
+    try records.save(record)
+}
+
 private let day = LocalDay(year: 2026, month: 6, day: 14)!
 
 @Suite("HubClient pairing and pinned TLS against a local TLS stub")
@@ -79,9 +87,10 @@ struct HubClientPairingTests {
     @Test func aHubPresentingAnotherCertificateGetsNoBearer() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await pairingStub(certificate) { _ in .json(200, #"{"result":"ok"}"#) }
-        let client = try await pairedClient(stub, certificate)
+        let store = InMemorySecureItemStore()
+        let client = try await pairedClient(stub, certificate, store: store)
         let impostor = try await TLSStub(certificate: try StubCertificate.other.get()) { _ in .json(200, #"{"result":"ok"}"#) }
-        _ = try await client.updateHubURL(impostor.url)
+        try repoint(store, to: impostor.url)
 
         await #expect(throws: HubError.pinMismatch) { try await client.ingest([samplePoint()], deviceID: "install-1") }
         await #expect(throws: HubError.pinMismatch) {
@@ -113,20 +122,6 @@ struct HubClientPairingTests {
         // Pairing again clears the state.
         _ = try await client.pair(invitation(stub, pin: certificate.pin), deviceName: "G iPhone")
         #expect(await client.connectionState() == .paired(paired))
-    }
-
-    @Test func theHubAddressIsConfigurable() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let first = try await pairingStub(certificate) { _ in .json(200, #"{"deleted":1}"#) }
-        let client = try await pairedClient(first, certificate)
-        let moved = try await TLSStub(certificate: certificate) { _ in .json(200, #"{"deleted":2}"#) }
-        first.stop()
-
-        let credential = try await client.updateHubURL(moved.url.appendingPathComponent("hub/"))
-        #expect(credential.hubURL.absoluteString == "https://127.0.0.1:\(moved.port)/hub/")
-        #expect(try await client.deleteDay(day) == 2)
-        #expect(moved.requests.map(\.target) == ["/hub/v1/days/2026-06-14"])
-        await #expect(throws: HubError.pinMismatch) { _ = try await client.updateHubURL(URL(string: "http://127.0.0.1:1")!) }
     }
 
     @Test func usedInvitationIsRejectedWithItsCode() async throws {
@@ -294,7 +289,6 @@ struct HubClientPairingTests {
     @Test func callsBeforePairingFailWithNotPaired() async throws {
         let client = HubClient(secureStore: InMemorySecureItemStore())
         await #expect(throws: HubError.notPaired) { try await client.deleteDay(day) }
-        await #expect(throws: HubError.notPaired) { _ = try await client.updateHubURL(URL(string: "https://127.0.0.1:1")!) }
     }
 }
 

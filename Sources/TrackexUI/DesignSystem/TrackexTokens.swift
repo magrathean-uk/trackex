@@ -26,11 +26,7 @@ enum TrackexInk {
 }
 
 public enum TrackexOpacity {
-    public static let subtle: Double = 0.08
     public static let light: Double = 0.12
-    /// An active transport control remains visually solid while preserving the
-    /// control border and its pressed-state depth.
-    public static let activeControl: Double = 0.92
     /// An annotation rule inside a plot: heavier than a gridline, lighter than any data mark.
     public static let reference: Double = 0.35
     /// The neutral veil over base cartography: `surfaceRaised` at this opacity, drawn above the map's land
@@ -39,11 +35,6 @@ public enum TrackexOpacity {
 }
 
 public enum TrackexLayout {
-    /// Settings and Sync rows are 44 pt tall at the default text size (22 pt line, 11 pt above and below);
-    /// iOS 26's own grouped rows are about 50 pt.
-    public static let listRowVerticalInset: CGFloat = 11
-    /// Round map buttons and the back button.
-    public static let floatingButton: CGFloat = 44
     /// Distance from the safe area to floating map chrome.
     public static let mapEdgeInset: CGFloat = MagraSpace.m
     /// The smallest drawn height of a single-line bar (the map and day bars, the stop row and the Zones add
@@ -52,56 +43,24 @@ public enum TrackexLayout {
     public static let compactBarHeight: CGFloat = 36
     /// What a compact bar's background is inset from its 44 pt row at the top and the bottom.
     public static let compactBarInset: CGFloat = (MagraLayout.minimumTapTarget - compactBarHeight) / 2
-    /// Height of the vertical hairline before Status in a single-row map bar.
-    public static let barDivider: CGFloat = 16
     /// Distance from the top safe area to the top row of floating map chrome.
     public static let mapChromeTop: CGFloat = 3
     /// Room kept above the bottom edge for Apple Maps' own logo and "Legal" link, which sit bottom left.
     public static let mapAttributionClearance: CGFloat = 28
-    public static let stripBarMaxHeight: CGFloat = 22
     public static let zoneStroke: CGFloat = 1.5
     public static let zoneStrokeSelected: CGFloat = 3
     /// Full rows the resting Zones list shows before it scrolls in place.
     public static let zonePeekRows = 3
 }
 
-public enum TrackexTabScrollClearance {
-    /// Extra space above the live tab-bar safe area. The tab bar itself is
-    /// contributed by the system `TabView` safe area, so this must not add
-    /// another hardcoded tab-bar height.
-    public static let extraAboveTabBar: CGFloat = MagraSpace.xl
-}
-
-public extension View {
-    func trackexMainTabScrollClearance() -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear
-                .frame(height: TrackexTabScrollClearance.extraAboveTabBar)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-    }
-
-    func trackexMainTabContentColumn() -> some View {
-        // Main tabs contain adaptive grids, charts and maps. Use the width
-        // proposed by their scroll viewport, including iPad split views and
-        // Catalyst windows; the readable-flow cap is for onboarding/overlays.
-        frame(maxWidth: .infinity, alignment: .top)
-    }
-}
-
 /// The text styles magra has no token for. Every style showing figures is tabular (`.monospacedDigit()`).
 public enum TrackexType {
-    /// Hero values. title semibold, tabular figures.
-    public static let heroMetric = Font.system(.title, weight: .semibold).monospacedDigit()
     /// Large standalone icon used in blocking flows.
     public static let heroSymbol = Font.system(.largeTitle, weight: .semibold)
     /// Big metric values. title2 semibold, tabular figures.
     public static let metricValue = Font.system(.title2, weight: .semibold).monospacedDigit()
     /// Secondary big values. title3 semibold, tabular figures.
     public static let metricSecondaryValue = Font.system(.title3, weight: .semibold).monospacedDigit()
-    /// Settings row title and value, regular weight like iOS Settings rows.
-    public static let rowTitle = Font.system(.body)
     /// Caption-size meta rows ("date · distance · time"), tabular.
     public static let caption = Font.system(.caption, weight: .medium).monospacedDigit()
     /// Authored helper and footer text at the caption floor.
@@ -109,16 +68,10 @@ public enum TrackexType {
 
     /// Period pill title. subheadline semibold, tabular.
     public static let mapPill = Font.system(.subheadline, weight: .semibold).monospacedDigit()
-    /// Day count beside the pill title. caption medium, tabular.
-    public static let mapPillDetail = Font.system(.caption, weight: .medium).monospacedDigit()
     /// Authored time strip and legend labels, tabular.
     public static let stripLabel = Font.system(.caption, weight: .semibold).monospacedDigit()
     /// Compact tick labels in a measured chart scale.
     public static let axisLabel = Font.system(.caption, weight: .medium).monospacedDigit()
-    /// Stop row and Status headline. subheadline semibold.
-    public static let bannerTitle = Font.system(.subheadline, weight: .semibold)
-    /// Explanation for an authored status or error.
-    public static let bannerBody = Font.caption
     /// Watch state glyph. title2 semibold.
     public static let watchGlyph = Font.system(.title2, weight: .semibold)
     // The Watch's state word, caption, control and diagnostics use magra type (`MagraType.section`, `caption`,

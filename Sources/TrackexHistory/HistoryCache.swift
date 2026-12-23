@@ -21,6 +21,34 @@ enum CacheKey: Codable, Hashable, Sendable {
         }
     }
 
+    /// The query a cache file holds, from its name alone; nil for any other file.
+    init?(fileName: String) {
+        guard fileName.hasSuffix(".json"), let key = Self.parsed(fileName.dropLast(5)), key.fileName == fileName else { return nil }
+        self = key
+    }
+
+    private static func parsed(_ name: Substring) -> CacheKey? {
+        if name.hasPrefix("days-") {
+            guard let from = LocalDay(String(name.dropFirst(5).prefix(10))), let to = LocalDay(String(name.suffix(10))) else { return nil }
+            return .days(from: from, to: to)
+        }
+        if name.hasPrefix("day-") { return LocalDay(String(name.dropFirst(4))).map(CacheKey.day) }
+        guard name.hasPrefix("tracks-"), let mark = name.range(of: "-L", options: .backwards),
+              let level = Int(name[mark.upperBound...]) else { return nil }
+        let query = name[..<mark.lowerBound].dropFirst(7).split(separator: "-", maxSplits: 1).map(String.init)
+        guard let period = query.first else { return nil }
+        return .tracks(period: period, at: query.count > 1 ? query[1] : nil, level: level)
+    }
+
+    /// The one local day a query is about; nil for a longer one.
+    var oneDay: LocalDay? {
+        switch self {
+        case let .day(day): day
+        case let .tracks("day", at?, _): LocalDay(at)
+        case .days, .tracks: nil
+        }
+    }
+
     /// Whether a confirmed deletion can have changed this query's reply. An area may touch any day.
     func isAffected(by target: DeletionTarget) -> Bool {
         guard case let .day(deleted) = target else { return true }
@@ -42,6 +70,8 @@ struct PageRecord<Item: Codable & Sendable>: Codable, Sendable {
     var next: String?
 }
 
+extension PageRecord: Equatable where Item: Equatable {}
+
 /// A whole query: every cursor page in order.
 struct CacheEntry<Item: Codable & Sendable>: Codable, Sendable {
     var key: CacheKey
@@ -50,15 +80,24 @@ struct CacheEntry<Item: Codable & Sendable>: Codable, Sendable {
     var pages: [PageRecord<Item>]
 
     var items: [Item] { pages.flatMap(\.items) }
+
+    /// When the request of its oldest page was sent: a deletion confirmed before that is in every page.
+    var readSince: Date { pages.map(\.requestedAt).min() ?? fetchedAt }
 }
 
 /// A JSON file per query under one directory. A missing or unreadable file is a cache miss; a
 /// failed write leaves the previous file, so the cache never fails a read that the hub answered.
 struct HistoryDiskCache: Sendable {
     let directory: URL
+    /// The files about one day (points and track lines) kept: at most so many, of so many bytes in all. One is added
+    /// for every day ever opened, unlike the few that hold the whole history, a year or a list.
+    let oneDayFiles: Int
+    let oneDayBytes: Int
 
-    init(directory: URL) {
+    init(directory: URL, oneDayFiles: Int = 400, oneDayBytes: Int = 100 * 1_048_576) {
         self.directory = directory
+        self.oneDayFiles = oneDayFiles
+        self.oneDayBytes = oneDayBytes
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
@@ -76,29 +115,30 @@ struct HistoryDiskCache: Sendable {
     }
 
     func load<Item>(_ key: CacheKey, as _: Item.Type = Item.self) -> CacheEntry<Item>? {
-        guard let data = try? Data(contentsOf: url(key)),
-              let entry = try? Self.decoder.decode(CacheEntry<Item>.self, from: data),
-              entry.key == key
-        else { return nil }
+        (try? Data(contentsOf: url(key))).flatMap { decode($0, as: key) }
+    }
+
+    func decode<Item>(_ data: Data, as key: CacheKey) -> CacheEntry<Item>? {
+        guard let entry = try? Self.decoder.decode(CacheEntry<Item>.self, from: data), entry.key == key else { return nil }
         return entry
     }
 
     @discardableResult
     func save<Item>(_ entry: CacheEntry<Item>) -> Bool {
+        guard write(entry) else { return false }
+        if entry.key.oneDay != nil { trimOneDayFiles() }
+        return true
+    }
+
+    func write<Item>(_ entry: CacheEntry<Item>) -> Bool {
         guard let data = try? Self.encoder.encode(entry) else { return false }
         return (try? data.write(to: url(entry.key), options: .atomic)) != nil
     }
 
-    /// Every cached query key.
+    /// Every cached query key, from the file names: no file is opened.
     func keys() -> [CacheKey] {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.compactMap { name in
-            guard name.hasSuffix(".json"),
-                  let data = try? Data(contentsOf: directory.appendingPathComponent(name)),
-                  let probe = try? JSONDecoder().decode(KeyProbe.self, from: data)
-            else { return nil }
-            return probe.key
-        }
+        return names.compactMap(CacheKey.init(fileName:))
     }
 
     /// Clears every page's `ETag`, so the next read refetches each page whole; the items stay as the
@@ -106,12 +146,10 @@ struct HistoryDiskCache: Sendable {
     func forgetTags<Item: Codable & Sendable>(_ key: CacheKey, as type: Item.Type) {
         guard var entry = load(key, as: type) else { return }
         for index in entry.pages.indices { entry.pages[index].etag = nil }
-        save(entry)
+        _ = write(entry)
     }
 
-    private func url(_ key: CacheKey) -> URL { directory.appendingPathComponent(key.fileName) }
-
-    private struct KeyProbe: Decodable { var key: CacheKey }
+    func url(_ key: CacheKey) -> URL { directory.appendingPathComponent(key.fileName) }
 }
 
 /// Orders overlapping saves for each query. The history actor owns this state.

@@ -53,6 +53,7 @@ case "$mode" in
     ;;
   archive)
     app="$archive/Products/Applications/Trackex.app"
+    /bin/mkdir -p "$archive/dSYMs"
     plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
     [ "${STUB_NO_WATCH:-0}" = 1 ] || \
       plist "$app/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$build" "$commit"

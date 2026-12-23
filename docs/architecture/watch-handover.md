@@ -57,7 +57,7 @@ The Watch then goes back to Armed, except after **Stop**.
 - Inside a zone the Watch sleeps its GPS ("In a zone") and records nothing.
 - If the 30-second wait runs out while the Watch is inside a zone, it does not take over. An iPhone left asleep at home often answers late, and nothing would be recorded there anyway.
 - When the Watch then leaves the zone, it takes over at once, so the recording starts near the zone's edge. It counts as outside once a fix lies beyond the edge by more than 20 m plus the fix's own accuracy, so a coarse fix does not start a recording at home.
-- Where the Watch drops a fix because it was inside a zone, it tells the hub (through the iPhone) that there is a gap at that time, with no position. The hub then never draws a line across the zone.
+- A line between two recorded points that would cross a zone is broken there, so the route is never drawn through it. If you leave a zone on the side where you entered it, the line outside does not cross it: the two points are joined when they are at most 10 minutes apart, and nothing marks the pause. The Watch does not report the fixes it dropped in a zone. The gap records on the hub come from areas you deleted.
 
 ## After the Watch restarts
 
@@ -65,7 +65,7 @@ The background session does not resume by itself after the Watch restarts. The f
 
 ## How Watch points reach the hub
 
-1. The Watch stores its points and seals them into numbered batches. Each batch carries the Watch's install identifier and a sequence number that is never reused.
+1. The Watch stores its points and seals them into numbered batches. Each batch carries the Watch's install identifier and a sequence number that is never reused. If the Watch finds that its counter went back (an old copy of its data was restored) or cannot read it any more, it takes a new install identifier and keeps every batch it still has.
 2. It queues each batch to the iPhone over the Watch connection.
 3. The iPhone stores the points, marks them with source `watch`, adds them to its outbox, and acknowledges the highest sequence number it has committed.
 4. The Watch removes acknowledged batches. A batch that was not acknowledged is sent again.

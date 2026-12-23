@@ -8,8 +8,8 @@
 # cargo registry and target directory live only in the container, which is removed with its
 # anonymous volumes on exit, so no build output persists outside $CLEAN_DEV_BUILDS/trackex.
 # The images are rust-musl-cross cross compilers pinned by digest; each runs natively on an arm64
-# or an amd64 docker host. Needs a running docker daemon (colima). Override the image with
-# TRACKEX_LINUX_IMAGE.
+# or an amd64 docker host. The image's rustup installs the Rust version in hub/rust-toolchain.toml.
+# Needs a running docker daemon (colima). Override the image with TRACKEX_LINUX_IMAGE.
 set -euo pipefail
 
 arch="${1:-amd64}"
@@ -34,6 +34,9 @@ esac
 hub_dir="$(cd "$(dirname "$0")/.." && pwd)"
 out_dir="$CLEAN_DEV_BUILDS/trackex/hub-linux/$arch"
 image="${TRACKEX_LINUX_IMAGE:-$default_image}"
+# The release toolchain, whatever the machine's default is.
+toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' "$hub_dir/rust-toolchain.toml")"
+[ -n "$toolchain" ] || { echo "build-linux: cannot read the version from hub/rust-toolchain.toml" >&2; exit 1; }
 
 docker info >/dev/null 2>&1 || { echo "build-linux: docker is not running (start colima)" >&2; exit 1; }
 mkdir -p "$out_dir"
@@ -47,9 +50,10 @@ trap cleanup EXIT
 # needs to load the manifest) into the container and build it there.
 COPYFILE_DISABLE=1 tar --no-xattrs -C "$hub_dir" -cf - Cargo.toml Cargo.lock src migrations examples \
   | docker run -i --name "$name" \
-      -e CARGO_TARGET_DIR=/target \
+      -e CARGO_TARGET_DIR=/target -e RUSTUP_TOOLCHAIN="$toolchain" \
       "$image" \
       sh -euc "mkdir -p /src && tar -C /src -xf - && cd /src \
+        && rustup toolchain install $toolchain --profile minimal --target $target --no-self-update \
         && cargo build --locked --release -j 3 --target $target --bin trackex-hub \
         && cp /target/$target/release/trackex-hub /trackex-hub"
 

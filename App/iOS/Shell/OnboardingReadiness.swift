@@ -26,6 +26,9 @@ struct OnboardingReadiness: Equatable, Sendable {
 
     enum StageState: Equatable, Sendable {
         case waiting, active, done
+        /// Nothing more happens here now, and not because of a failure: Health was locked, or no import started. The
+        /// text says what follows.
+        case paused(String)
         case failed(String)
     }
 
@@ -50,19 +53,19 @@ struct OnboardingReadiness: Equatable, Sendable {
 
         var title: String {
             switch (id, state) {
-            case (.history, .waiting): "Read history"
+            case (.history, .waiting), (.history, .paused): "Read history"
             case (.history, .active): "Reading history"
             case (.history, .done): "History read"
             case (.history, .failed): "History not read"
             case (.health, .waiting): "Import Health routes"
             case (.health, .active): "Importing Health routes"
             case (.health, .done): "Health routes imported"
-            case (.health, .failed): "Health import paused"
-            case (.outbox, .waiting): "Send waiting points"
+            case (.health, .paused), (.health, .failed): "Health import paused"
+            case (.outbox, .waiting), (.outbox, .paused): "Send waiting points"
             case (.outbox, .active): "Sending waiting points"
             case (.outbox, .done): "Waiting points sent"
             case (.outbox, .failed): "Waiting points not sent"
-            case (.tiles, .waiting): "Refresh map tiles"
+            case (.tiles, .waiting), (.tiles, .paused): "Refresh map tiles"
             case (.tiles, .active): "Refreshing map tiles"
             case (.tiles, .done): "Map tiles refreshed"
             case (.tiles, .failed): "Map tiles not refreshed"
@@ -72,7 +75,7 @@ struct OnboardingReadiness: Equatable, Sendable {
         var detail: String? {
             switch state {
             case .waiting: return "Queued"
-            case let .failed(cause): return cause
+            case let .paused(text), let .failed(text): return text
             case .done: return note
             case .active:
                 if let count, count.total > 0 {
@@ -86,7 +89,7 @@ struct OnboardingReadiness: Equatable, Sendable {
 
         var symbol: String {
             switch state {
-            case .waiting: "clock"
+            case .waiting, .paused: "clock"
             case .active: "arrow.triangle.2.circlepath"
             case .done: "checkmark.circle.fill"
             case .failed: "exclamationmark.triangle.fill"
@@ -95,7 +98,7 @@ struct OnboardingReadiness: Equatable, Sendable {
 
         var tone: OnboardingFactTone {
             switch state {
-            case .waiting: .pending
+            case .waiting, .paused: .pending
             case .active: .accent
             case .done: .good
             case .failed: .bad
@@ -149,6 +152,14 @@ struct OnboardingReadiness: Equatable, Sendable {
         }
     }
 
+    /// The stage stops without having failed; `text` says what follows.
+    mutating func pause(_ id: StageID, text: String) {
+        update(id) {
+            $0.state = .paused(text)
+            $0.count = nil
+        }
+    }
+
     mutating func fail(_ id: StageID, cause: String) {
         update(id) {
             $0.state = .failed(cause)
@@ -197,24 +208,10 @@ struct OnboardingReadiness: Equatable, Sendable {
         }
         if !others.allSatisfy({ $0.state == .done }) { return elapsed >= longWait ? .longWait : .working }
         if let failure { return .failed(failure.id, failure.cause) }
+        // The page stays, so the reason is read before the map opens without the routes.
+        if case let .paused(text)? = stage(.health)?.state { return .failed(.health, text) }
         if !healthPending { return .ready }
         return elapsed >= longWait ? .ready : .working
-    }
-
-    /// "00:24"; "1:02:03" from an hour.
-    static func elapsedText(_ elapsed: Duration) -> String {
-        let seconds = max(0, Int(elapsed.components.seconds))
-        let (hours, minutes, rest) = (seconds / 3600, seconds % 3600 / 60, seconds % 60)
-        let pair = { (value: Int) in value < 10 ? "0\(value)" : "\(value)" }
-        return hours > 0 ? "\(hours):\(pair(minutes)):\(pair(rest))" : "\(pair(minutes)):\(pair(rest))"
-    }
-
-    static func historyNote(days: Int) -> String {
-        switch days {
-        case 0: "No history yet"
-        case 1: "1 day"
-        default: "\(days) days"
-        }
     }
 
     private mutating func update(_ id: StageID, _ change: (inout Stage) -> Void) {
@@ -269,6 +266,7 @@ final class OnboardingReadinessRunner {
     /// is under way from any trigger.
     static func healthOptedIn(_ source: any OnboardingLoadingSource) -> Bool {
         source.healthImportRunning || source.healthImportProgress != nil || source.healthImportFailure != nil
+            || (source as? any OnboardingHealthEndSource)?.healthImportEnd?.waits == true
     }
 
     /// Runs until ready or failed, or until the task is cancelled (leaving the page is not a failure). Call it
@@ -278,9 +276,12 @@ final class OnboardingReadinessRunner {
         running = true
         defer { running = false }
         attemptStart = uptime()
-        let healthFailed = readiness.stage(.health).map { if case .failed = $0.state { true } else { false } } ?? false
+        let healthStopped = switch readiness.stage(.health)?.state {
+        case .failed?, .paused?: true
+        default: false
+        }
         readiness.resetFailed()
-        if healthFailed {
+        if healthStopped {
             readiness.begin(.health)
             await source.retryHealthImport()
         }
@@ -379,6 +380,19 @@ final class OnboardingReadinessRunner {
             if case .failed = health.state { return }
             readiness.fail(.health, cause: cause)
         } else if health.state == .active {
+            endHealth()
+        }
+    }
+
+    /// The import is over, or a retry started none: done only when it did import. A source that does not say how the
+    /// import ended is taken at its word, as before.
+    private func endHealth() {
+        guard let source = source as? any OnboardingHealthEndSource else { return readiness.finish(.health) }
+        // The end is reported a moment after the run stops being shown; until then the stage stays active.
+        guard let end = source.healthImportEnd else { return }
+        if let text = end.onboardingText {
+            readiness.pause(.health, text: text)
+        } else {
             readiness.finish(.health)
         }
     }

@@ -120,12 +120,12 @@ final class ShellLauncher {
         case opening(Task<Void, Never>, retry: Bool)
         case open(AppModel)
         /// The last open or assembly failed; the next build tries again.
-        case failed
+        case failed(StoreOpenFailure)
     }
 
     static let shared = ShellLauncher(
         openStore: { migrating in try AppServices.openStore(migrating: migrating) },
-        assemble: { store in AppModel.make(store: store) })
+        assemble: { store in AppModel.make(store: store) }, openWatch: .live)
     /// How long background session events wait for a build before the system's completion is called.
     static let sessionEventsWait: Duration = .seconds(20)
 
@@ -140,6 +140,9 @@ final class ShellLauncher {
     @ObservationIgnored private var resetTime: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let openStore: @Sendable (_ migrating: () -> Void) throws -> PhoneStore
     @ObservationIgnored private let assemble: @MainActor (PhoneStore) throws -> AppModel
+    /// What a failed open leaves behind: its error, and an alert when it happened in the background.
+    @ObservationIgnored let openWatch: StoreOpenWatch
+    @ObservationIgnored private var setup = DueSetup()
     @ObservationIgnored private var openings = 0
     /// Background time asked for while the store opens, so a background launch is not suspended mid-migration.
     @ObservationIgnored private var openTime: UIBackgroundTaskIdentifier = .invalid
@@ -153,9 +156,9 @@ final class ShellLauncher {
         if case .open(let model) = state { model } else { nil }
     }
 
-    /// True while the last build attempt failed.
-    var buildFailed: Bool {
-        if case .failed = state { true } else { false }
+    /// Why the last build attempt failed; nil while none has.
+    var openFailure: StoreOpenFailure? {
+        if case .failed(let failure) = state { failure } else { nil }
     }
 
     /// The store open in flight, off the main actor.
@@ -168,7 +171,7 @@ final class ShellLauncher {
     init(
         openStore: @escaping @Sendable (_ migrating: () -> Void) throws -> PhoneStore,
         assemble: @escaping @MainActor (PhoneStore) throws -> AppModel,
-        marker: ResetMarker = .live,
+        marker: ResetMarker = .live, openWatch: StoreOpenWatch = StoreOpenWatch(),
         makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = {
             ResetTrackex.live(model: $0, marker: $1, request: $2)
         }
@@ -176,6 +179,7 @@ final class ShellLauncher {
         self.openStore = openStore
         self.assemble = assemble
         self.marker = marker
+        self.openWatch = openWatch
         self.makeReset = makeReset
     }
 
@@ -226,17 +230,23 @@ final class ShellLauncher {
         build()
         model?.sceneBecameActive()
         TrackexTelemetry.sceneBecameActive()
-        if let model {
-            TrackexTelemetry.recordSetup(hubPaired: model.router.isPaired, demo: model.services.demo.isOn,
-                                         history: model.environment.history)
-        }
+        setup.sceneBecameActive()
+        recordSetupIfDue()
+    }
+
+    /// Now, or when the model reports its first read of the pairing (`AppModel.pairingRead`).
+    func recordSetupIfDue() {
+        guard let model, setup.take(pairingKnown: model.router.connection != nil) else { return }
+        model.recordSetup()
     }
 
     /// The build-failed screen's button.
     func tryAgain() { build() }
 
+    /// From Settings, or without a model from the screen that says the history is damaged.
     func resetTrackex() {
-        guard reset == nil, let model else { return }
+        guard reset == nil, model != nil || openFailure?.isDamaged == true else { return }
+        if model == nil { LaunchLocation.discard() }
         beginReset(makeReset(model, marker, WatchErase()))
     }
 
@@ -340,6 +350,7 @@ final class ShellLauncher {
             let built = try assemble(result.get())
             state = .open(built)
             endOpenTime()
+            openWatch.opened(log: built.services.log)
             let lastPhonePoint = built.services.lastPhonePoint
             // A presence ping is often the only wake a phone app that lost Always gets during a walk.
             WatchFeature.setPhoneFixProvider {
@@ -347,7 +358,7 @@ final class ShellLauncher {
                 return await lastPhonePoint()
             }
         } catch {
-            state = .failed
+            state = .failed(openWatch.failed(error, retries: retry))
             endOpenTime()
             // A build asked for while this open ran (the first unlock, an activation) runs now.
             if retry { build() }

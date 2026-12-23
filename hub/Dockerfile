@@ -6,6 +6,10 @@
 FROM rust:1.100-alpine3.24@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
 RUN apk add --no-cache cmake make musl-dev
 WORKDIR /src
+# The base image brings rustup and the C tools; the compiler is the hub's release toolchain, whatever
+# version the image itself carries.
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 # The declared example is copied because cargo needs it to load the manifest.
 COPY Cargo.toml Cargo.lock ./
 COPY src src
@@ -28,7 +32,7 @@ USER trackex
 WORKDIR /var/lib/trackex-hub
 VOLUME ["/var/lib/trackex-hub"]
 EXPOSE 8443
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=15s --start-period=120s --retries=3 \
     CMD ["/bin/sh", "-c", "trackex-hub status | grep -q '\"running\":true'"]
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["serve"]

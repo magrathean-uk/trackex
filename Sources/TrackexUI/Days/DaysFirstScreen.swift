@@ -28,7 +28,9 @@ public struct DaysSummaryPlan: Equatable, Sendable {
 public enum DayThumbnailState: Equatable, Sendable {
     /// The routes are still being read.
     case loading
-    /// Read, and the day has no line of two points to draw (or its geometry is not held).
+    /// The day's route, or the zones and deleted areas to cut out of it, could not be read: a blank tile.
+    case unavailable
+    /// Read, and the day has no line of two points to draw.
     case noLine
     /// Read, and every part of the route lies inside a zone or deleted area.
     case hidden
@@ -37,10 +39,13 @@ public enum DayThumbnailState: Equatable, Sendable {
     /// Drawn, with some of the route cut out by a zone or deleted area.
     case clipped
 
-    /// `content` is nil for a day whose geometry has not been prepared.
-    public static func resolve(content: DayThumbnailContent?, geometryPending: Bool) -> DayThumbnailState {
-        guard let content else { return geometryPending ? .loading : .noLine }
-        return content.state
+    /// `content` is nil for a day whose geometry has not been prepared; `geometryUnavailable` says that it could not be.
+    public static func resolve(
+        content: DayThumbnailContent?, geometryPending: Bool, geometryUnavailable: Bool = false
+    ) -> DayThumbnailState {
+        if let content { return content.state }
+        if geometryPending { return .loading }
+        return geometryUnavailable ? .unavailable : .noLine
     }
 }
 
@@ -81,6 +86,10 @@ extension ThumbnailFragment {
             // A deleted area that cut the track counts as clipping, though the cut happened before the circles.
             result[track.date] = content(
                 of: track, clipCircles: clipCircles, alreadyClipped: tracks[track.date].map { $0.lines != track.lines } ?? false)
+        }
+        // A track the areas took away whole is no longer among them: its day is hidden, not without an entry.
+        for (date, track) in tracks where result[date] == nil {
+            result[date] = DayThumbnailContent(fragments: [], clipped: !track.lines.isEmpty)
         }
         return result
     }

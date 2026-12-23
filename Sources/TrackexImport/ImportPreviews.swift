@@ -105,7 +105,7 @@ public final class ImportPreviews {
     ) {
         fileChecking = "Checking files"
         fileTask = Task {
-            var seen: Set<StoredPointKey> = []
+            var seen = PreviewedPoints()
             var previewedBytes = 0
             for url in urls {
                 if Task.isCancelled { break }

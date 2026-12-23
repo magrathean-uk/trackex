@@ -56,6 +56,7 @@ public final class PhoneStore: Sendable {
     /// Runs every zone edit when the zone backup is attached (DEC-062): the backup reads the Keychain, writes the
     /// merged snapshot there and then applies it in a short transaction. Unset, edits only touch the store.
     public let zoneEditHook = ZoneEditHook()
+    let rulesRevision = RulesRevisionMemory()
 
     /// The data-protection class of the store's folder, file and journal (item 10C), set explicitly instead of
     /// inherited: readable after the first unlock since boot, so background recording and uploads can write while
@@ -77,7 +78,7 @@ public final class PhoneStore: Sendable {
     ) throws {
         Self.protect(directoryOf: path)
         try self.init(
-            writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: nil,
+            writer: DatabaseQueue(path: path, configuration: Self.configuration()), clock: clock, zoneFilter: ZoneFilter(), fault: nil,
             migrationCommit: migrationCommit)
         Self.protect(databaseAt: path)
     }
@@ -129,8 +130,9 @@ public final class PhoneStore: Sendable {
         self.zoneFilter = zoneFilter
         self.fault = fault
         let before = try writer.read { db in try Schema.migrator.appliedMigrations(db) }
-        // An earlier build's store is never a fresh install, even an empty one (DEC-062); the migration records it.
-        let migrator = Schema.migrator(upgrading: !before.isEmpty && !before.contains(Schema.zoneRecordsMigration))
+        // An earlier build's store is never a fresh install, even an empty one (DEC-062); the migration records it. A
+        // first install cut off part way is still one.
+        let migrator = try Schema.migrator(opening: writer)
         if let migrationCommit {
             let observer = MigrationCommitObserver(hook: migrationCommit)
             writer.add(transactionObserver: observer, extent: .observerLifetime)
@@ -139,7 +141,19 @@ public final class PhoneStore: Sendable {
         } else {
             try migrator.migrate(writer)
         }
+        try rulesRevision.follow(writer)
         try writer.write { db in try ZoneCoverage.scrub(db) }
+        // Each on its own, so a held batch that cannot be read or written never keeps the store from opening. An
+        // earlier build left the positions of a deleted day in the filter states and held batches.
+        try? writer.write { db in
+            let days = try Tombstone.fetchAll(db).filter { !$0.isArea }
+            try FilterStateRows.dropCovered(by: days, db)
+            try HeldBatchRows.dropCovered(by: days, db)
+        }
+        let sink = pointSink
+        let nowMs = clock().storeMilliseconds
+        try? writer.write { db in try sink.releaseOverdue(nowMs: nowMs, db) }
+        Self.overwriteFreeSpace(writer, createdNow: before.isEmpty)
     }
 
     /// True for a store this build created empty (DEC-062) that has not adopted a zone snapshot since: the only
@@ -197,7 +211,9 @@ public final class PhoneStore: Sendable {
 
     /// Opens a database file with an abort hook called at each `StoreStep`.
     convenience init(path: String, clock: @escaping @Sendable () -> Date, fault: (@Sendable (StoreStep) throws -> Void)?) throws {
-        try self.init(writer: DatabaseQueue(path: path), clock: clock, zoneFilter: ZoneFilter(), fault: fault)
+        try self.init(
+            writer: DatabaseQueue(path: path, configuration: Self.configuration()), clock: clock, zoneFilter: ZoneFilter(),
+            fault: fault)
     }
 
     /// Migration identifiers already applied, in order.

@@ -212,9 +212,45 @@ pub fn key_windows(keys: &[i64]) -> Vec<(i64, i64, &[i64])> {
     out
 }
 
-/// The interface 3 rule 2 order: timestamp, source priority, device, then source name.
+/// The interface 3 rule 2 order: timestamp, source priority ([`crate::geo::rank`]), device, then
+/// source name.
 const POINT_ORDER: &str = "ts_ms, CASE source WHEN 'phone' THEN 0 WHEN 'watch' THEN 1
     WHEN 'health' THEN 2 WHEN 'gpx' THEN 3 WHEN 'timeline' THEN 3 ELSE 4 END, device_id, source";
+
+/// The place of one point in [`POINT_ORDER`] within its day, from which a later page goes on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointKey {
+    ts_ms: i64,
+    source: Source,
+    device_id: String,
+}
+
+impl PointKey {
+    pub fn of(p: &NewPoint) -> Self {
+        Self {
+            ts_ms: p.ts_ms,
+            source: p.source,
+            device_id: p.device_id.clone(),
+        }
+    }
+
+    /// The key as text, `<ts_ms>:<source>:<device>`; [`PointKey::parse`] reads it back.
+    pub fn to_text(&self) -> String {
+        format!("{}:{}:{}", self.ts_ms, self.source.as_str(), self.device_id)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.splitn(3, ':');
+        let ts_ms = parts.next()?.parse().ok()?;
+        let name = parts.next()?;
+        let source = source_of(name);
+        Some(Self {
+            ts_ms,
+            source: (source.as_str() == name).then_some(source)?,
+            device_id: parts.next()?.to_owned(),
+        })
+    }
+}
 
 /// A Watch point breaks before itself when it is the first later point of its install after a
 /// privacy gap, or when a gap of its install lies between it and the install's previous point of
@@ -320,6 +356,40 @@ pub fn day_points_page(
 ) -> Result<Vec<NewPoint>, StoreError> {
     let mut stmt = conn.prepare_cached(&day_points_sql())?;
     let rows = stmt.query_map(params![day, limit, offset], point_from_row)?;
+    Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The query of [`day_points_after`]: `?1` day, `?2` to `?5` timestamp, source rank, device and
+/// source of the point before the page, `?6` limit. The timestamp is given on its own too, so the
+/// index on day and time starts at the page instead of at the start of the day.
+pub fn day_points_after_sql() -> String {
+    format!(
+        "SELECT {POINT_COLUMNS} FROM points
+         WHERE day = ?1 AND ts_ms >= ?2 AND ({POINT_ORDER}) > (?2, ?3, ?4, ?5)
+         ORDER BY {POINT_ORDER} LIMIT ?6"
+    )
+}
+
+/// At most `limit` points of `day` after the point at `after`, in interface 3 rule 2 order. The
+/// points before it are not read, so a page costs the same wherever in the day it lies.
+pub fn day_points_after(
+    conn: &Connection,
+    day: &str,
+    after: &PointKey,
+    limit: i64,
+) -> Result<Vec<NewPoint>, StoreError> {
+    let mut stmt = conn.prepare_cached(&day_points_after_sql())?;
+    let rows = stmt.query_map(
+        params![
+            day,
+            after.ts_ms,
+            crate::geo::rank(after.source),
+            after.device_id,
+            after.source.as_str(),
+            limit
+        ],
+        point_from_row,
+    )?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 

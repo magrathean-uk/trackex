@@ -3,7 +3,7 @@
 #
 #   smoke.sh <url>          GET <url>/healthz must answer 200 {"status":"ok"} and
 #                           GET <url>/readyz 200 {"status":"ready"}
-#   smoke.sh <url> --live   also: on the box (SSH host alias $TRACKEX_SMOKE_HOST, default `vps`) the
+#   smoke.sh <url> --live   also: on the box (SSH host alias $TRACKEX_SMOKE_HOST, default `trackex-hub`) the
 #                           port listens on the URL's host (the WireGuard address) and on no other
 #                           address, and from here the port does not answer on any other address
 #                           the box reports (`hostname -I`)
@@ -36,7 +36,7 @@ check /healthz '{"status":"ok"}'
 check /readyz '{"status":"ready"}'
 [ "$live" -eq 1 ] || exit 0
 
-box="${TRACKEX_SMOKE_HOST:-vps}"
+box="${TRACKEX_SMOKE_HOST:-trackex-hub}"
 listeners="$(ssh -o BatchMode=yes "$box" "ss -Hltn 'sport = :$port'" | awk '{print $4}')" || fail "cannot list listeners on $box"
 [ -n "$listeners" ] || fail "nothing listens on port $port on $box"
 while read -r local; do

@@ -173,8 +173,8 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Keeps `keep` snapshots (`trackex-*.sqlite`) in `dir` and removes the rest, oldest first by name
-/// (the UTC stamp); returns the removed paths. `published`, the one just written, always stays: with
+/// Keeps `keep` snapshots (files named as [`snapshot_name`] names them) in `dir` and removes the rest,
+/// oldest first by name (the UTC stamp); returns the removed paths. `published`, the one just written, always stays: with
 /// a wrong clock its stamp can be older than the others'. Copies whose schema version a newer
 /// snapshot also has go before any other, and until the upgrade is `finished` nothing else goes, so
 /// its retries never remove the only snapshot at the schema it started from.
@@ -189,7 +189,11 @@ pub fn prune(
         let entry = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if name.starts_with("trackex-") && name.ends_with(".sqlite") && entry.file_type()?.is_file()
+        // The exact name, because `dir` can be a folder of the owner's own: a copy they named
+        // themselves is not one of these.
+        if !name.starts_with('.')
+            && crate::cli::is_snapshot_file(name)
+            && entry.file_type()?.is_file()
         {
             snapshots.push((entry.path(), schema_version(&entry.path())));
         }

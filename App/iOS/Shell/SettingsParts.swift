@@ -54,6 +54,8 @@ struct TrackingCard: View {
             // G, 24 Nov 2026: no big Fix button; the system's bordered button at the regular size.
             Button("Fix", action: fix)
                 .buttonStyle(.bordered)
+                .frame(minHeight: MagraLayout.minimumTapTarget)
+                .contentShape(Rectangle())
                 .accessibilityIdentifier("settings.fix")
         }
     }

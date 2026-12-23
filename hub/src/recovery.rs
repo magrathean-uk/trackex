@@ -20,6 +20,12 @@ mod crash_tests;
 #[cfg(all(test, unix))]
 mod digest_tests;
 #[cfg(all(test, unix))]
+mod evidence_tests;
+#[cfg(all(test, unix))]
+mod journal_tests;
+#[cfg(all(test, unix))]
+mod lost_volume_tests;
+#[cfg(all(test, unix))]
 mod migrate_tests;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
@@ -203,23 +209,55 @@ impl RecordState {
     }
 }
 
-fn operation_id(record: &Record) -> Option<&str> {
-    record
-        .receipt
-        .as_ref()
-        .map(|r| r.operation_id.as_str())
-        .or_else(|| {
-            record
-                .deletion_receipt
-                .as_ref()
-                .map(|r| r.operation_id.as_str())
-        })
-        .or_else(|| {
-            record
-                .input_receipt
-                .as_ref()
-                .map(|r| r.operation_id.as_str())
-        })
+/// The most points or keys one receipt may name. These limits belong to the journal format and not
+/// to the HTTP routes: a hub that accepts smaller batches must still read every journal an earlier
+/// one wrote, so they may be raised but never lowered.
+const MAX_RECEIPT_POINTS: usize = 1000;
+const MAX_RECEIPT_KEYS: usize = 1000;
+/// The key times one receipt may name, in UTC milliseconds: the years 0 to 9999.
+const RECEIPT_KEY_MILLIS: std::ops::RangeInclusive<i64> = -62_167_219_200_000..=253_402_300_799_999;
+
+// A route that accepts more than the journal can hold would have its writes refused.
+const _: () = assert!(crate::api::ingest::MAX_FEATURES <= MAX_RECEIPT_POINTS);
+const _: () = assert!(crate::api::delete_keys::MAX_KEYS <= MAX_RECEIPT_KEYS);
+
+/// The receipt of the one operation a record carries, by kind.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Operation<'a> {
+    Undo(&'a ImportUndoReceipt),
+    Deletion(&'a DeletionReceipt),
+    Input(&'a InputReceipt),
+}
+
+impl<'a> Operation<'a> {
+    fn of(record: &'a Record) -> Option<Self> {
+        if let Some(receipt) = &record.receipt {
+            Some(Self::Undo(receipt))
+        } else if let Some(receipt) = &record.deletion_receipt {
+            Some(Self::Deletion(receipt))
+        } else {
+            record.input_receipt.as_ref().map(Self::Input)
+        }
+    }
+
+    fn id(self) -> &'a str {
+        match self {
+            Self::Undo(receipt) => &receipt.operation_id,
+            Self::Deletion(receipt) => &receipt.operation_id,
+            Self::Input(receipt) => &receipt.operation_id,
+        }
+    }
+}
+
+/// The committed operation that used `id`, of whatever kind. A caller answers a retry only when
+/// the kind and the request are its own; any other match is a reused operation ID.
+#[cfg(unix)]
+pub(crate) fn committed_operation<'a>(records: &'a [Record], id: &str) -> Option<Operation<'a>> {
+    records
+        .iter()
+        .filter(|record| matches!(record.state, RecordState::Committed))
+        .filter_map(Operation::of)
+        .find(|operation| operation.id() == id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -661,12 +699,11 @@ impl ChainTip {
                     || receipt.cutoff != last.revision
                     || receipt.revision != prepare.revision
                     || receipt.requested.is_empty()
-                    || receipt.requested.len() > crate::api::delete_keys::MAX_KEYS
+                    || receipt.requested.len() > MAX_RECEIPT_KEYS
                     || !receipt
                         .requested
                         .iter()
-                        .copied()
-                        .all(crate::api::delete_keys::valid_utc_key_millis)
+                        .all(|ms| RECEIPT_KEY_MILLIS.contains(ms))
                     || !receipt.requested.windows(2).all(|w| w[0] < w[1])
                     || !self.operation_ids.insert(receipt.operation_id.clone()))
             {
@@ -690,7 +727,7 @@ impl ChainTip {
                     || !valid_hash(&receipt.delta_digest)
                     || receipt.cutoff != last.revision
                     || receipt.revision != prepare.revision
-                    || receipt.received > crate::api::ingest::MAX_FEATURES
+                    || receipt.received > MAX_RECEIPT_POINTS
                     || receipt
                         .added
                         .checked_add(receipt.dropped_deleted)
@@ -739,8 +776,8 @@ impl ChainTip {
                         return Err(Held::InvalidChain);
                     }
                     // The aborted operation never took effect, so its ID is free for the retry.
-                    if let Some(id) = operation_id(prepare) {
-                        self.operation_ids.remove(id);
+                    if let Some(operation) = Operation::of(prepare) {
+                        self.operation_ids.remove(operation.id());
                     }
                 }
                 RecordState::Prepared => return Err(Held::InvalidChain),

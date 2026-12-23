@@ -2,7 +2,7 @@ import XCTest
 
 /// Drives the real app against a scratch hub that `tools/e2e/ui-test.sh` seeded with six days: one in
 /// 2024 and five in 2025, of which three are in June 2025, the latest on 2025-06-16. Every day follows
-/// one straight route, so a tap at the centre of the fitted map lands on one of them. The script passes the
+/// one straight route, so a tap on a drawn route pixel opens one of them. The script passes the
 /// hub's invitation line in `TRACKEX_INVITE` and checks afterwards that the hub no longer holds 2025-06-16.
 /// The tests attach the build 13 design screenshots (DEC-027): Map healthy, badged and with the opaque bar;
 /// Days populated and after a deletion; Day and Day details from Map and from Days; Settings recording,
@@ -48,7 +48,16 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-day-from-map")
         openDayDetails(app)
         XCTAssertTrue(app.buttons["day.exportGPX"].waitForExistence(timeout: 5), "Day details offers Export GPX")
-        XCTAssertTrue(app.buttons["day.delete"].waitForExistence(timeout: 5), "Day details offers Delete this day")
+        // The sheet opens at medium, and Delete this day sits below the chart, so the list has to scroll
+        // before that row is in the accessibility tree.
+        let deleteFromMap = app.buttons["day.delete"]
+        let detailsSheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
+        for _ in 0..<8 where !deleteFromMap.exists {
+            detailsSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: detailsSheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+            sleep(1)
+        }
+        XCTAssertTrue(deleteFromMap.waitForExistence(timeout: 5), "Day details offers Delete this day")
         designShot(app, "design-day-details-from-map")
         app.buttons["day.detailsDone"].tap()
         dayBack(app).tap()
@@ -90,17 +99,18 @@ final class TrackexAppUITests: XCTestCase {
         // details, and the day view returns to Days once the hub confirms; ui-test.sh then asks the hub.
         openDayDetails(app)
         let delete = app.buttons["day.delete"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5), "Day details offers Delete this day")
         let screen = app.windows.firstMatch.frame
         // The drag runs in the sheet's own side margin (the screen padding inside its scroll view): on the speed
         // chart a drag reads the chart, and beside the sheet it pans the map. The first drag lifts the sheet to
-        // its large detent, the next ones scroll it.
+        // its large detent, the next ones scroll it. Delete sits below the chart, so the row is not in the tree
+        // until the list has scrolled.
         let sheet = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
-        for _ in 0..<8 where !screen.contains(delete.frame) {
+        for _ in 0..<8 where !delete.exists || !screen.contains(delete.frame) {
             sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
                 .press(forDuration: 0.05, thenDragTo: sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
             sleep(1)
         }
+        XCTAssertTrue(delete.waitForExistence(timeout: 5), "Day details offers Delete this day")
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is on screen")
         designShot(app, "design-day-details")
         delete.tap()
@@ -223,96 +233,5 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertFalse(app.buttons["settings.fix"].exists, "no Fix while tracking runs")
         XCTAssertFalse(app.descendants(matching: .any)["settings.stopCause"].exists, "no stop cause while tracking runs")
         designShot(app, "design-settings-recording")
-    }
-
-    // MARK: Helpers
-
-    /// The card says Stopped with the cause, and offers exactly one Fix with a 44 pt hit area.
-    func expectStopCard(_ app: XCUIApplication, cause: String) {
-        let label = app.descendants(matching: .any)["settings.stopCause"].firstMatch
-        XCTAssertTrue(label.waitForExistence(timeout: 15), "the stop cause shows (\(cause))")
-        let match = NSPredicate(format: "label CONTAINS %@", cause)
-        let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: label)], timeout: 15)
-        XCTAssertEqual(result, .completed, "the card names \(cause) (saw \(label.label))")
-        XCTAssertEqual(app.buttons.matching(identifier: "settings.fix").count, 1, "one Fix button")
-        XCTAssertGreaterThanOrEqual(app.buttons["settings.fix"].frame.height, minimumTargetSide, "Fix has a 44 pt hit area")
-    }
-
-    /// Fix brings iOS Settings to the foreground; the test takes no step inside Settings and returns.
-    private func expectFixOpensSettings(_ app: XCUIApplication) {
-        app.buttons["settings.fix"].tap()
-        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 15), "Fix opens iOS Settings")
-        app.activate()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "trackex is back in front")
-    }
-
-    /// Taps the fitted all-time routes, which opens one of their days.
-    func openDayFromRoute(_ app: XCUIApplication) {
-        let map = app.descendants(matching: .any)["map.view"]
-        let frame = map.frame
-        // The map fits the routes into the area between a 120 pt top and 160 pt bottom inset.
-        let dy = (120 + (frame.height - 160)) / 2 / frame.height
-        map.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: dy)).tap()
-    }
-
-    /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second
-    /// to finish its transition; with TRACKEX_UI_SHOTS set, ui-test.sh exports it as `<name>.png`.
-    func designShot(_ app: XCUIApplication, _ name: String) {
-        sleep(1)
-        let shot = XCTAttachment(data: app.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-        shot.name = name
-        shot.lifetime = .keepAlways
-        add(shot)
-    }
-
-    /// Launches the app with Location set to `location` (the app's UI-test launch argument) and waits for
-    /// the tab bar, pairing first when an earlier test has not.
-    func launchPaired(_ app: XCUIApplication, location: String, extra: [String] = []) throws {
-        // The literal must equal `LocationSetting.uiTestArgument` (App/iOS/Shell/Permissions.swift), which the app
-        // reads; the UI test target cannot import app code.
-        app.launchArguments = ["-trackexUITestLocation", location] + extra
-        app.launch()
-        if !waitForTab(app, "tab.map", "Map", timeout: 15) {
-            let invite = try XCTUnwrap(
-                ProcessInfo.processInfo.environment["TRACKEX_INVITE"], "TRACKEX_INVITE is not set; run tools/e2e/ui-test.sh")
-            pairAndFinishOnboarding(app, invite: invite)
-        }
-        XCTAssertTrue(waitForTab(app, "tab.map", "Map", timeout: 30), "the tab bar shows (Location \(location))")
-    }
-
-    /// A tab bar button, by identifier where the system exposes it, otherwise by its title.
-    func tabButton(_ app: XCUIApplication, _ identifier: String, _ title: String) -> XCUIElement {
-        let byIdentifier = app.buttons[identifier]
-        return byIdentifier.exists ? byIdentifier : app.tabBars.buttons[title]
-    }
-
-    func waitForTab(_ app: XCUIApplication, _ identifier: String, _ title: String, timeout: TimeInterval) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if tabButton(app, identifier, title).exists { return true }
-            usleep(500_000)
-        }
-        return false
-    }
-
-    func selectTab(_ app: XCUIApplication, _ identifier: String, _ title: String) {
-        XCTAssertTrue(waitForTab(app, identifier, title, timeout: 15), "the \(title) tab shows")
-        tabButton(app, identifier, title).tap()
-    }
-
-    func goBack(_ app: XCUIApplication, from title: String) {
-        let bar = app.navigationBars[title]
-        bar.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 10), "back from \(title)")
-    }
-
-    /// Waits for the map's spoken state, e.g. "6 recorded days".
-    func waitForMapValue(_ app: XCUIApplication, _ text: String, _ message: String) {
-        let map = app.descendants(matching: .any)["map.view"]
-        XCTAssertTrue(map.waitForExistence(timeout: 30), "map view: \(message)")
-        let match = NSPredicate(format: "value BEGINSWITH %@", text)
-        let result = XCTWaiter().wait(for: [expectation(for: match, evaluatedWith: map)], timeout: 45)
-        XCTAssertEqual(result, .completed, "\(message) (saw \(map.value as? String ?? "nil"))")
     }
 }

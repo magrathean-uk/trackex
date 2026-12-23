@@ -8,12 +8,7 @@ extension DaysModel {
     var isSaved: Bool { origin == .cache }
 
     func summary(today: LocalDay = DaysSummary.today()) -> DaysSummary {
-        DaysSummary(days: days, today: today, calendar: .current)
-    }
-
-    /// Years with an uncovered or changed row whose thumbnail needs geometry, newest first.
-    static func yearsNeedingTracks(_ days: [DaySummary], readWith summaries: [LocalDay: DaySummary]) -> [Int] {
-        Set(days.filter { summaries[$0.date] != $0 }.map(\.date.year)).sorted(by: >)
+        summaryCache.summary(of: days, today: today, calendar: .current)
     }
 
     /// The whole day index in one read and one saved copy, so a new year or decade never needs a window
@@ -44,13 +39,62 @@ final class MonthsCache {
     }
 }
 
+/// The last summary of the Days index and what it was worked out from. A redraw of the list for a thumbnail does not
+/// add up, sort and walk every recorded day again; a new index, a new date or another calendar does.
+@MainActor
+final class SummaryCache {
+    private struct Source: Equatable {
+        let days: [DaySummary]
+        let today: LocalDay
+        let calendar: Calendar
+    }
+
+    private var cached: (source: Source, summary: DaysSummary)?
+
+    func summary(of days: [DaySummary], today: LocalDay, calendar: Calendar) -> DaysSummary {
+        let source = Source(days: days, today: today, calendar: calendar)
+        if let cached, cached.source == source { return cached.summary }
+        let summary = DaysSummary(days: days, today: today, calendar: calendar)
+        cached = (source, summary)
+        return summary
+    }
+}
+
 /// Reads the Days index from the history: the whole range at once, or an older hub's windows.
 @MainActor
 struct DaysIndexReader {
     struct Read {
         let value: HistoryValue<[DaySummary]>?
         let windows: Bool
-        var recoveryHeld = false
+        /// Set when the hub's history is withheld.
+        var held: HistoryHeld?
+        /// Why nothing was read, when the connection or the pairing is to blame; nil for any other failure.
+        var cause: HistoryCacheCause?
+
+        init(value: HistoryValue<[DaySummary]>, windows: Bool) {
+            self.value = value
+            self.windows = windows
+        }
+
+        init(failed error: any Error, windows: Bool) {
+            value = nil
+            self.windows = windows
+            held = HistoryHeld(error)
+            cause = Self.cause(error)
+        }
+
+        /// A hub that answered but kept moving on during the read (`history_busy`) is catching up, not out of reach.
+        private static func cause(_ error: any Error) -> HistoryCacheCause? {
+            guard let error = error as? HubError else { return nil }
+            switch error {
+            case .server(status: _, code: "history_busy"): return .slow
+            case .unreachable, .server: return .unreachable
+            case .unauthorized: return .unauthorized
+            case .pinMismatch: return .pinMismatch
+            case .notPaired: return .notPaired
+            case .rejected, .malformedReply: return nil
+            }
+        }
     }
 
     let history: any HistoryReading
@@ -58,7 +102,7 @@ struct DaysIndexReader {
 
     /// The whole index in one read; a hub that refuses the whole range is read in windows, concurrently. The
     /// refusal is not remembered past this read, so a hub updated since is asked for the whole range again at
-    /// the next load (one cheap 400 at most per load against an older hub). Nil when any part failed: a missing
+    /// the next load (one cheap 400 at most per load against an older hub). Failed when any part did: a missing
     /// window would make partial records. `windows` says whether this read used them.
     func read() async -> Read {
         do {
@@ -66,29 +110,28 @@ struct DaysIndexReader {
             return Read(value: value, windows: false)
         } catch HubError.rejected(let status, _, _) where status == 400 {
             // An older hub: read its windows below.
-        } catch let error as HubError where error.holdsRecoveredHistory {
-            return Read(value: nil, windows: false, recoveryHeld: true)
         } catch {
-            return Read(value: nil, windows: false)
+            return Read(failed: error, windows: false)
         }
         let history = history
         let windows = DaysModel.olderHubWindows(today: today())
-        let parts = await withTaskGroup(of: (Int, HistoryValue<[DaySummary]>?).self) { group -> [HistoryValue<[DaySummary]>]? in
-            for (offset, window) in windows.enumerated() {
-                group.addTask { (offset, try? await history.days(from: window.0, to: window.1)) }
-            }
-            var parts: [Int: HistoryValue<[DaySummary]>] = [:]
-            for await (offset, part) in group {
-                guard let part else {
-                    group.cancelAll()
-                    return nil
+        do {
+            // The first window to fail ends the read: the group cancels the others as its error leaves.
+            let parts = try await withThrowingTaskGroup(
+                of: (Int, HistoryValue<[DaySummary]>).self, returning: [HistoryValue<[DaySummary]>].self
+            ) { group in
+                for (offset, window) in windows.enumerated() {
+                    group.addTask { (offset, try await history.days(from: window.0, to: window.1)) }
                 }
-                parts[offset] = part
+                var parts: [Int: HistoryValue<[DaySummary]>] = [:]
+                for try await (offset, part) in group { parts[offset] = part }
+                // In date order, whatever order they arrived in.
+                return parts.sorted { $0.key < $1.key }.map(\.value)
             }
-            // In date order, whatever order they arrived in.
-            return parts.sorted { $0.key < $1.key }.map(\.value)
+            return Read(value: Self.joined(parts), windows: true)
+        } catch {
+            return Read(failed: error, windows: true)
         }
-        return Read(value: parts.map(Self.joined), windows: true)
     }
 
     /// The saved copy of the index read `read` would make, without asking the hub: the whole range, else an

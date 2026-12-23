@@ -31,6 +31,7 @@ DAY_FIXTURE = REPO / "fixtures" / "history" / "valid" / "day-detail--zone-day.js
 PHONE = (50.0, 10.0)
 T0 = 1781420400.0  # 2026-06-14T07:00:00Z, the fixture day
 TOKEN = "stub-tool-token"
+TOKEN_REF = "op://test/hub-tool/token"
 
 
 def iso(t):
@@ -466,7 +467,7 @@ class HubOutingTests(LogDirTest):
     def setUp(self):
         super().setUp()
         op = Path(self.dir).parent / f"op-cached-{os.getpid()}-{id(self)}"
-        op.write_text(f"#!/bin/sh\n[ \"$1\" = \"{report.DEFAULT_TOKEN_REF}\" ] && echo {TOKEN}\n", encoding="utf-8")
+        op.write_text(f"#!/bin/sh\n[ \"$1\" = \"{TOKEN_REF}\" ] && echo {TOKEN}\n", encoding="utf-8")
         op.chmod(op.stat().st_mode | stat.S_IXUSR)
         self.op = op
         self.env = mock.patch.dict(os.environ, {"TRACKEX_OP_CACHED": str(op)})
@@ -484,7 +485,7 @@ class HubOutingTests(LogDirTest):
         log = Log()
         log.outing("o1", T0, self.times, deliver=False)
         log.write(self.dir)
-        code, out = run(["outing", "--logs", self.dir, "--hub-api", "--hub-url", hub.url])
+        code, out = run(["outing", "--logs", self.dir, "--hub-api", "--hub-url", hub.url, "--token-ref", TOKEN_REF])
         return code, out, hub
 
     def test_every_watch_point_on_the_hub_once_passes(self):
@@ -525,12 +526,23 @@ class HubOutingTests(LogDirTest):
         self.assertEqual(code, 2)
         self.assertIn("hub token", out)
 
+    def test_the_token_reference_has_no_default(self):
+        log = Log()
+        log.outing("o1", T0, self.times, deliver=False)
+        log.write(self.dir)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("TRACKEX_HUB_TOKEN_REF", None)
+            code, out = run(["outing", "--logs", self.dir, "--hub-api", "--hub-url", "https://10.0.0.1:8443"])
+        self.assertEqual(code, 2)
+        self.assertIn("--token-ref", out)
+
     def test_https_hub_needs_a_pinned_fingerprint(self):
         Log().write(self.dir)
         log = Log()
         log.outing("o1", T0, self.times)
         log.write(self.dir)
-        code, out = run(["outing", "--logs", self.dir, "--hub-api", "--hub-url", "https://10.0.0.1:8443"])
+        code, out = run(["outing", "--logs", self.dir, "--hub-api", "--hub-url", "https://10.0.0.1:8443",
+                         "--token-ref", TOKEN_REF])
         self.assertEqual(code, 2)
         self.assertIn("needs --fingerprint", out)
 
@@ -664,7 +676,7 @@ class HubDbOutingTests(LogDirTest):
         os.chmod(stub, 0o755)
         return stub, record
 
-    def test_ssh_route_runs_the_generated_command_readonly_on_the_vps(self):
+    def test_ssh_route_runs_the_generated_command_readonly_on_the_hub_host(self):
         import hubdb
         for name in ("hub.sqlite", "copy#2.sqlite"):
             path = os.path.join(self.dbdir, name)
@@ -676,7 +688,7 @@ class HubDbOutingTests(LogDirTest):
             code, out = self.run_db(env={"TRACKEX_HUB_SSH": stub, "TRACKEX_HUB_DB": "", "TRACKEX_HUB_DB_PATH": path})
             self.assertEqual(code, 0, out)
             args = Path(record).read_text(encoding="utf-8").split("\n")
-            self.assertEqual(args[:2], ["--", "vps"])
+            self.assertEqual(args[:2], ["--", "trackex-hub"])
             self.assertEqual(args[2], hubdb.remote_command(path))
             for part in ("sudo -n sqlite3", "-init /dev/null", "-readonly", "?mode=ro"):
                 self.assertIn(part, args[2])

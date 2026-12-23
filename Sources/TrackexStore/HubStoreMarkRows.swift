@@ -62,8 +62,10 @@ extension PhoneStore {
         }
     }
 
-    /// The cutoff a re-sent delete carries (`before_ms`), only while a store mark is held: that mark is proof the hub
-    /// sends the header and so takes the member (an older hub would refuse it). Nil for any other delete.
+    /// The cutoff a delete carries (`before_ms`): when the owner asked for it (`hubCutoff`), or for one sent again after a
+    /// restore the time of the first deletion. Only while a store mark is held: that mark is proof the hub sends the
+    /// header and so takes the member (an older hub would refuse it). Nil for an import undo and for a delete an
+    /// earlier build queued.
     public func resendCutoff(of operation: Int64) async throws -> Date? {
         try await writer.read { db in
             guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true else { return nil }
@@ -85,14 +87,15 @@ extension PhoneStore {
     private static func requeueConfirmedDeletes(nowMs: Int64, _ db: Database) throws -> Bool {
         // One request for each target, also when it was deleted more than once: the latest cutoff covers the others.
         let confirmed = try Row.fetchAll(db, sql: """
-            SELECT MAX(tombstone.deleted_ms) AS cutoff_ms, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
+            SELECT MAX(MAX(tombstone.deleted_ms, COALESCE(o.resend_before_ms, 0))) AS cutoff_ms,
+                   o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
             FROM tombstone JOIN outbox_operation o ON o.id = tombstone.operation_id
             WHERE o.kind = 'delete' AND o.state = 'acknowledged'
             GROUP BY o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
             ORDER BY MIN(tombstone.id)
             """)
         for row in confirmed {
-            // Sent again with the tombstone's `deleted_at` as the cutoff, so it removes only what the hub held when
+            // Sent again with the first deletion's cutoff, so it removes only what the hub held when
             // the phone deleted: points recorded and uploaded since stay (the phone's own copy covers the same).
             try db.execute(sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,

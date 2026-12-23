@@ -137,7 +137,9 @@ extension MapModel {
 
     /// The days whose hub copy in the tiles is not drawn because the glow overlay strokes them itself (#299): with
     /// tiles on, today's loaded lines, which the tiles hold too once uploaded, so the same ink is never drawn twice
-    /// and a stroke twice as heavy. Pending days are not in it: their uploaded part exists only in the tiles.
+    /// and a stroke twice as heavy. Only their own visit goes: a road earlier days travelled too keeps those visits
+    /// under today's line (`RouteTileGeometry.drawnVisits`). Pending days are not in it: their uploaded part exists
+    /// only in the tiles.
     public func hubCopiesHidden(today: LocalDay?) -> Set<LocalDay> {
         guard drawsFromTiles, rulesConfirmed else { return [] }
         return Set(displayedDays(on: today).filter { $0.lines.contains { $0.coordinates.count >= 2 } }.map(\.date))

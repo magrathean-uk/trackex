@@ -51,22 +51,7 @@ import TrackexCore
 
     @Test func aBatchLeftInFlightAtMigration0018IsNotHandedOffAfterTheUpgrade() async throws {
         let database = try TempDatabase()
-        do {
-            let store = try database.open()
-            _ = try await store.pointSink.commit([makePoint(0, metresNorth: 500)], origin: .phone, endOfStream: true)
-            let batch = try #require(try await store.formBatch())
-            try await store.markInFlight(batch.id)
-            // Back to the build 14 schema: migrations 0019 and 0020 not yet applied.
-            try await store.writer.write { db in
-                try db.execute(sql: """
-                    ALTER TABLE outbox_operation DROP COLUMN handed_off;
-                    ALTER TABLE outbox_operation DROP COLUMN landing_until_ms;
-                    ALTER TABLE point DROP COLUMN upload_withdrawn;
-                    DELETE FROM grdb_migrations WHERE identifier IN (
-                        '0019-point-upload-withdrawn', '0020-outbox-handed-off', '0021-outbox-landing-window');
-                    """)
-            }
-        }
+        try makeBuild14Store(at: database.path, pending: [makePoint(0, metresNorth: 500)])
         let store = try database.open()
         #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
         try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
@@ -103,25 +88,8 @@ import TrackexCore
     @Test func aDeleteBehindABatchLeftInFlightByBuild14WaitsForItsLandingWindow() async throws {
         let database = try TempDatabase()
         let clock = TestClock()
-        let points = track(from: 0, count: 3)
-        var batch: Int64 = 0
-        do {
-            let store = try database.open(clock: clock)
-            _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
-            batch = try #require(try await store.formBatch()).id
-            try await store.markInFlight(batch)
-            _ = try await store.deleteLocally(.day(day1))
-            // Back to the build 14 schema (0018): the batch is in flight, the delete queued behind it.
-            try await store.writer.write { db in
-                try db.execute(sql: """
-                    ALTER TABLE outbox_operation DROP COLUMN handed_off;
-                    ALTER TABLE outbox_operation DROP COLUMN landing_until_ms;
-                    ALTER TABLE point DROP COLUMN upload_withdrawn;
-                    DELETE FROM grdb_migrations WHERE identifier IN (
-                        '0019-point-upload-withdrawn', '0020-outbox-handed-off', '0021-outbox-landing-window');
-                    """)
-            }
-        }
+        // The batch is in flight and empty, since the day was deleted after it went out; the delete is behind it.
+        let batch = try makeBuild14Store(at: database.path, pending: [], deleting: day1)
         let store = try database.open(clock: clock)
         // The first start: no background task holds the batch any more.
         try await store.settleHandoffs(live: [])

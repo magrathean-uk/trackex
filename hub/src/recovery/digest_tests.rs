@@ -134,7 +134,7 @@ mod legacy {
         Journal, Record, RecordState, is_legacy_digest, legacy_v1_digest, logical_digest,
         record_hash,
     };
-    use crate::store::Store;
+    use crate::store::migrations;
 
     struct Fixture {
         dir: PathBuf,
@@ -183,6 +183,12 @@ mod legacy {
     /// with the version 1 digest, and optionally an interrupted ordinary revision whose SQLite
     /// commit never happened.
     fn v1_fixture(pending: bool) -> Fixture {
+        v1_fixture_at(migrations::LATEST, pending, |_| {})
+    }
+
+    /// [`v1_fixture`] on the first `schema` migrations, with the rows `add` writes before the
+    /// history is enrolled.
+    fn v1_fixture_at(schema: u32, pending: bool, add: impl FnOnce(&Connection)) -> Fixture {
         let dir = std::env::temp_dir()
             .canonicalize()
             .unwrap()
@@ -197,9 +203,15 @@ mod legacy {
             private_dir(root);
         }
         let database = recovery.journal.join("history.sqlite");
-        drop(Store::open(&database).unwrap());
-        let conn = Connection::open(&database).unwrap();
+        write_private(&database, b"");
+        let mut conn = Connection::open(&database).unwrap();
+        let mode: String = conn
+            .pragma_update_and_check(None, "journal_mode", "WAL", |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        migrations::migrate_to(&mut conn, schema).unwrap();
         super::point(&conn, "phone-a", 1_000, 51.5);
+        add(&conn);
         let digest = legacy_v1_digest(&conn).unwrap();
         assert_ne!(digest, logical_digest(&conn).unwrap());
         let identity = token::new_uuid();
@@ -300,7 +312,6 @@ mod legacy {
     #[test]
     fn a_v1_history_on_the_previous_schema_is_reenrolled_before_it_migrates() {
         use crate::recovery::migrate_tests::{PREVIOUS, model_previous_schema};
-        use crate::store::migrations;
         let f = v1_fixture(false);
         model_previous_schema(&f.database);
         let gate = RecoveryGate::new(f.database.clone(), f.recovery.clone());
@@ -324,6 +335,80 @@ mod legacy {
         RecoveryGate::new(f.database.clone(), f.recovery.clone())
             .open_check()
             .unwrap();
+    }
+
+    /// Enrol the history again and upgrade it. Returns the upgrade's receipt after checking that
+    /// the chain, the marker and a full scan agree on the result.
+    fn reenrol_and_migrate(f: &Fixture) -> crate::recovery::MigrationReceipt {
+        let mut conn = Connection::open(&f.database).unwrap();
+        let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn).unwrap();
+        assert!(is_legacy_digest(
+            &witness.migrate_schema(&mut conn).unwrap_err().0
+        ));
+        let head = witness.reenrol_v1(&mut conn).unwrap();
+        let upgraded = witness.migrate_schema(&mut conn).unwrap().unwrap();
+        assert_eq!(upgraded.identity, head.identity);
+        assert_eq!((upgraded.generation, upgraded.revision), (0, 1));
+        assert_eq!(migrations::version(&conn).unwrap(), migrations::LATEST);
+        drop(witness);
+        RecoveryGate::new(f.database.clone(), f.recovery.clone())
+            .open_check()
+            .unwrap();
+        let journal: Journal = serde_json::from_slice(
+            &std::fs::read(f.recovery.journal.join("journal.json")).unwrap(),
+        )
+        .unwrap();
+        let last = journal.records.last().unwrap();
+        assert_eq!(last.digest, logical_digest(&conn).unwrap());
+        last.migration_receipt.clone().unwrap()
+    }
+
+    /// The managed upgrade from what hub 1.0.1 shipped: schema 12 and the version 1 digest.
+    #[test]
+    fn a_history_of_hub_1_0_1_is_reenrolled_and_migrated() {
+        const SHIPPED: u32 = 12;
+        let f = v1_fixture_at(SHIPPED, false, |conn| {
+            conn.execute(
+                "INSERT INTO deleted_keys VALUES ('phone-a', 2000, 'phone')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-b', 2500)",
+                [],
+            )
+            .unwrap();
+        });
+        let receipt = reenrol_and_migrate(&f);
+        assert_eq!((receipt.from, receipt.to), (SHIPPED, migrations::LATEST));
+    }
+
+    /// Purged runs exist from migration 15 on, and migration 18 rewrites the ones recorded too
+    /// wide. The upgrade must declare that change of the digest and end on it.
+    #[test]
+    fn a_managed_upgrade_witnesses_the_split_of_wide_purged_runs() {
+        let f = v1_fixture_at(17, false, |conn| {
+            conn.execute_batch(
+                "INSERT INTO deleted_keys VALUES
+                     ('phone-a', 10000, 'phone'),
+                     ('phone-a', 20000, 'phone'),
+                     ('phone-a', 10000000, 'phone');
+                 INSERT INTO purged_run VALUES ('phone-a', 10000, 10000000);",
+            )
+            .unwrap();
+        });
+        let receipt = reenrol_and_migrate(&f);
+        assert_eq!(receipt.from, 17);
+        assert!(receipt.transforms.contains(&18), "{receipt:?}");
+        let conn = Connection::open(&f.database).unwrap();
+        let runs: Vec<(i64, i64)> = conn
+            .prepare("SELECT from_ms, to_ms FROM purged_run ORDER BY from_ms")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(runs, [(10_000, 20_000), (10_000_000, 10_000_000)]);
     }
 
     /// Settling an interrupted version 1 revision names the version 1 digest instead of failing

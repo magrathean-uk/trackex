@@ -72,9 +72,11 @@ import TrackexCore
         await monitor.noteFixInside()
         await settle("dwell cancelled") { dwell.held == 0 }
         // The monitor repeats its outside estimate: the vetoed exit stays cancelled.
+        let handled = await monitor.eventsHandled
         await backend.send("sleep1-zone0", .unsatisfied)
-        dwell.releaseAll()
+        await settle("the repeated estimate handled") { await monitor.eventsHandled == handled + 1 }
         await drainTasks()
+        #expect(dwell.held == 0)
         #expect(dwell.started == 1)
         #expect(!returned.isSet)
         // A fresh transition is a new tentative exit, which the dwell confirms.
@@ -84,6 +86,7 @@ import TrackexCore
         dwell.releaseAll()
         try await task.value
         #expect(returned.isSet)
+        #expect(dwell.started == 2, "one dwell for each tentative exit, none for the vetoed estimate")
     }
 
     @Test func aCoarseOrOldFixOrADepartureInsideDoesNotCancelARealExit() async throws {

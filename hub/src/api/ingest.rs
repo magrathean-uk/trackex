@@ -536,6 +536,14 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
         return Err(format!("latitude {lat} out of range"));
     }
     let (ts_ms, utc_offset_min) = parse_timestamp(&p.timestamp)?;
+    // Here and not in `parse_timestamp`: a key deletion still takes year 0000, for a point an older
+    // hub stored.
+    if crate::geo::is_before_first_date(ts_ms, utc_offset_min) {
+        return Err(format!(
+            "timestamp {} falls before 0001-01-01",
+            echo(&p.timestamp)
+        ));
+    }
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
     }
@@ -806,6 +814,35 @@ mod tests {
             ingest_line("0123abcd", batch.len(), counts),
             "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
         );
+    }
+
+    /// A point whose UTC or local date lies before year 1 is refused, and its batch with it; the
+    /// first instant of year 1 on both clocks is not.
+    #[test]
+    fn a_point_dated_before_year_one_is_refused() {
+        let body = |ts: &str| {
+            format!(
+                r#"{{"locations":[{{"type":"Feature","geometry":{{"type":"Point","coordinates":[10,50]}},"properties":{{"timestamp":"{ts}"}}}}]}}"#
+            )
+        };
+        for refused in [
+            "0000-06-14T11:00:00Z",
+            "0000-12-31T23:59:59.999Z",
+            // Year 1 in UTC only, then on the local calendar only.
+            "0000-12-31T23:00:00-05:00",
+            "0001-01-01T01:00:00+05:00",
+        ] {
+            let e = parse_batch(body(refused).as_bytes()).expect_err(refused);
+            assert_eq!(e.code, "invalid_body", "{refused}");
+            assert!(e.message.contains("before 0001-01-01"), "{}", e.message);
+        }
+        for accepted in [
+            "0001-01-01T00:00:00Z",
+            "0001-01-01T05:00:00+05:00",
+            "0001-01-01T00:00:00-05:00",
+        ] {
+            assert_eq!(parse_batch(body(accepted).as_bytes()).unwrap().len(), 1);
+        }
     }
 
     /// HUB-08: a late privacy gap drops the built geometry of every day whose derived Watch

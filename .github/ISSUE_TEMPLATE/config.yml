@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/magrathean-uk/trackex/blob/main/SECURITY.md
     about: Report vulnerabilities privately by email, never in an issue.
   - name: Legal notice
-    url: mailto:contact@magrathean.uk?subject=LEGAL%20NOTICE
-    about: Send copyright, trade mark or other legal notices privately.
+    url: https://github.com/magrathean-uk/trackex/blob/main/SUPPORT.md
+    about: Send copyright, trade mark or other legal notices privately, by email to the address on this page.

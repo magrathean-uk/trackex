@@ -34,6 +34,8 @@ final class ScriptedLocationSource: LocationSampleSource {
     /// Finishes every stream once its segment is delivered, not only the last one.
     let endsEachStream: Bool
     let holdsCancelledWaits: Bool
+    /// Events each stream reports as dropped from its full buffer.
+    let overflow: Int
     private let log = Mutex<[Call]>([])
     private let nextSegment = Mutex(0)
     private let waits = Mutex(Waits())
@@ -41,8 +43,10 @@ final class ScriptedLocationSource: LocationSampleSource {
 
     init(
         segments: [[LocationEvent]], holdsOpen: Bool = false, authorization: LocationAuthorization = .always,
-        exitsAtOnce: Bool = false, endsEachStream: Bool = false, holdsCancelledWaits: Bool = false
+        exitsAtOnce: Bool = false, endsEachStream: Bool = false, holdsCancelledWaits: Bool = false,
+        overflow: Int = 0
     ) {
+        self.overflow = overflow
         self.endsEachStream = endsEachStream
         self.segments = segments
         self.holdsOpen = holdsOpen
@@ -95,13 +99,13 @@ final class ScriptedLocationSource: LocationSampleSource {
         } else {
             open.withLock { $0.append(continuation) }
         }
-        let closed = Flag()
+        let closed = Flag(), overflow = overflow
         return LocationSubscription(stream: stream, finishProducing: { [weak self] in
             guard !closed.isSet else { return }
             closed.set()
             self?.note(.updatesCancelled)
             continuation.finish()
-        }, epoch: epoch)
+        }, overflow: { overflow }, epoch: epoch)
     }
 
     /// Adds events to the newest stream (they are dropped once it is closed).
@@ -363,8 +367,8 @@ struct EngineRig {
         return sink.points
     }
 
-    /// Yields until `condition` holds or the yield limit is reached.
+    /// Yields until `condition` holds; records an issue when it never does.
     func settle(_ condition: () -> Bool) async {
-        for _ in 0..<10_000 where !condition() { await Task.yield() }
+        await TrackexTrackingTests.settle { condition() }
     }
 }

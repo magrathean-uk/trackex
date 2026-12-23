@@ -6,9 +6,9 @@ import TrackexCore
 /// breaks kept, fitted with an 8 pt inset and drawn in its speed colours on `mapBackdrop`, with no tiles,
 /// labels or rings. Without geometry it stays a dark tile, and the tile says why (#302): a small progress
 /// indicator while the routes are read, a slashed pin for a day with no line to draw, a slashed eye when a zone or
-/// deleted area hides all of the route, and the same eye as a badge on a route that is partly hidden. Decorative:
-/// the row reads the day's words. The clipping is done once per change, off the main thread
-/// (`ThumbnailFragment.build`), not in the view.
+/// deleted area hides all of the route, and the same eye as a badge on a route that is partly hidden. A tile whose
+/// route or zones could not be read stays blank. Decorative: the row reads the day's words. The clipping is done
+/// once per change, off the main thread (`ThumbnailFragment.build`), not in the view.
 public struct DayThumbnail: View {
     let fragments: [ThumbnailFragment]
     let state: DayThumbnailState
@@ -19,17 +19,19 @@ public struct DayThumbnail: View {
         state = fragments.isEmpty ? .noLine : .drawn
     }
 
-    /// Clips `track` here. Nil `clipCircles` (a clip source could not be read) draws a dark tile with no line.
+    /// Clips `track` here. Nil `clipCircles` (a clip source could not be read) leaves the tile blank.
     public init(track: DayTrack?, clipCircles: [ZoneCircle]?) {
         let pieces = clipCircles.map { ThumbnailFragment.fragments(track, clipCircles: $0) } ?? []
         fragments = pieces
-        state = pieces.isEmpty ? .noLine : .drawn
+        state = clipCircles == nil ? .unavailable : (pieces.isEmpty ? .noLine : .drawn)
     }
 
-    /// A day's prepared content, or nil while its geometry is still to come (`geometryPending` says whether it is).
-    public init(content: DayThumbnailContent?, geometryPending: Bool) {
+    /// A day's prepared content, or nil while its geometry is still to come (`geometryPending` says whether it is) or
+    /// when it could not be read (`geometryUnavailable`).
+    public init(content: DayThumbnailContent?, geometryPending: Bool, geometryUnavailable: Bool = false) {
         fragments = content?.fragments ?? []
-        state = DayThumbnailState.resolve(content: content, geometryPending: geometryPending)
+        state = DayThumbnailState.resolve(
+            content: content, geometryPending: geometryPending, geometryUnavailable: geometryUnavailable)
     }
 
     public var body: some View {
@@ -70,7 +72,7 @@ extension DayThumbnail {
             Image(systemName: "eye.slash").font(TrackexType.footnote).imageScale(.small).foregroundStyle(TrackexInk.text2)
                 .padding(MagraSpace.xs)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-        case .drawn:
+        case .drawn, .unavailable:
             EmptyView()
         }
     }

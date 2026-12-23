@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import TrackexCore
 
 extension BackgroundBatchUploader {
@@ -49,6 +50,20 @@ extension BackgroundBatchUploader {
             stored.rePairRequired = true
             return stored
         }) ?? false
+    }
+
+    /// Whether the certificate is the pinned one, kept with the pairing as `HubClient` keeps it, so a screen that
+    /// reads the pairing knows of a mismatch no request of the app itself has met.
+    func pinMatches(_ leaf: SecCertificate, of stored: HubDeviceCredential) -> Bool {
+        let matches = HubTransport.fingerprint(leaf) == stored.tlsPin
+        if stored.certificateChanged == matches {
+            _ = try? credentials.update(ifStill: stored) { current in
+                var current = current
+                current.certificateChanged = !matches
+                return current
+            }
+        }
+        return matches
     }
 
     /// A task's `operation|file|start` description, the start in seconds since 1970.

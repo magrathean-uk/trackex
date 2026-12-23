@@ -5,7 +5,7 @@ import UserNotifications
 import WidgetKit
 
 extension WatchEraseCheckpoint {
-    private static var url: URL { PilotPaths.support.deletingLastPathComponent().appendingPathComponent("watch-erase.json") }
+    private static var url: URL { TrackerPaths.support.deletingLastPathComponent().appendingPathComponent("watch-erase.json") }
 
     static func load() throws -> Self? { try load(from: url) }
 
@@ -57,7 +57,7 @@ extension WatchTracker {
         ticker = nil
         presenceTimer?.cancel()
         presenceTimer = nil
-        deadManScheduled = nil
+        recordingCheck = RecordingCheck()
 
         await chain?.value
         await recordingCheckUpdate?.value
@@ -95,15 +95,12 @@ extension WatchTracker {
         snapshot = TrackerSnapshot()
         stateLoadPending = false
         queueOpenFailing = false
-        unpersisted = []
-        persistFailing = false
-        persistRetryQueued = false
+        recorder.reset()
         spacing.reset()
         pendingLogExports = []
         syncThrottle = WatchSyncThrottle()
         unsentPing = nil
         fixSummary = FixSummary()
-        deadManCleared = true
         lastFix = nil
         logExportStatus = nil
         pendingPoints = 0
@@ -113,7 +110,7 @@ extension WatchTracker {
 
     private static func removeWatchFiles() throws {
         let manager = FileManager.default
-        let files = [PilotPaths.support] + manager.urls(for: .documentDirectory, in: .userDomainMask)
+        let files = [TrackerPaths.support] + manager.urls(for: .documentDirectory, in: .userDomainMask)
         var failure: (any Error)?
         for url in files {
             do { try manager.removeItem(at: url) } catch CocoaError.fileNoSuchFile { continue } catch { failure = error }

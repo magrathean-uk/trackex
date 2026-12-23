@@ -145,10 +145,4 @@ public enum TrackingLiveText {
         if calendar.isDate(date, inSameDayAs: now) { return time }
         return date.formatted(date: .abbreviated, time: .shortened)
     }
-
-    /// True for the states that show a positive, live indicator. Only a saved point earns it.
-    public static func isPositive(_ live: TrackingEvidence.Live) -> Bool {
-        if case .recording = live { return true }
-        return false
-    }
 }

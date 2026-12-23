@@ -1,6 +1,6 @@
 import Foundation
 
-/// Whether this install offers the pilot Diagnostics (item 6): the Settings row, the five-tap Build alias, its
+/// Whether this install offers Diagnostics (item 6): the Settings row, the five-tap Build alias, its
 /// accessibility action and route on the iPhone, and the long press on the watch. Compiled into both apps
 /// (App/iOS/Shell/DiagnosticsAccess.swift is a link to this file).
 ///

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for tools/release/testflight.sh with stubbed asc, op-cached, xcodegen,
 # xcodebuild and codesign in a throwaway repository. Covers the upload path, a
-# dirty tree, a lower build number, an external group and setup's G step.
+# dirty tree, a lower build number, missing credentials, the dSYM upload and setup's G step.
 # Run by tools/release/tests/run.sh.
 set -uo pipefail
 
@@ -17,10 +17,18 @@ for tool in asc op-cached xcodegen xcodebuild codesign; do
   chmod +x "$work/bin/$tool"
 done
 
+# sentry-cli stand-in: STUB_DSYM=fail refuses the upload, as the crash server does.
+cat >"$work/bin/sentry-cli" <<'SH'
+#!/bin/sh
+printf 'sentry-cli %s\n' "$*" >> "$STUB_LOG"
+[ "${STUB_DSYM:-ok}" = ok ] || { echo "error: API request failed" >&2; exit 1; }
+SH
+chmod +x "$work/bin/sentry-cli"
+
 # A throwaway repository with the release config and the declaration files setup checks.
 repo="$work/repo"
 git init -q -b main "$repo"
-for f in Config/Release.env App/iOS/Info.plist App/Watch/Info.plist App/iOS/Trackex.entitlements \
+for f in Config/Release.env scripts/upload-dsyms.sh App/iOS/Info.plist App/Watch/Info.plist App/iOS/Trackex.entitlements \
   App/Watch/TrackexWatch.entitlements App/WatchWidget/TrackexWatchWidget.entitlements; do
   mkdir -p "$repo/$(dirname "$f")"
   cp "$src/$f" "$repo/$f"
@@ -45,7 +53,8 @@ run_case() {
   (
     cd "$repo" || exit 99
     unset ASC_PROFILE ASC_KEY_ID ASC_ISSUER_ID ASC_PRIVATE_KEY_PATH
-    export SKIP_DSYM_UPLOAD=1 PATH="$work/bin:$PATH" STUB_LOG="$log" STUB_WORK="$work" TRACKEX_ROOT="$repo" \
+    unset SENTRY_AUTH_TOKEN SENTRY_TOKEN_REF
+    export ASC_OP_ITEM="op://test/asc-key" SKIP_DSYM_UPLOAD=1 PATH="$work/bin:$PATH" STUB_LOG="$log" STUB_WORK="$work" TRACKEX_ROOT="$repo" \
       CLEAN_DEV_BUILDS="$work/builds"
     for e in "${envs[@]+"${envs[@]}"}"; do export "${e?}"; done
     "$script" "$@"
@@ -83,12 +92,16 @@ run_case "upload stamps and prints the build identity" 0 "build: 13 commit: $sha
 logged "build number above every earlier one" "CURRENT_PROJECT_VERSION=13"
 logged "commit stamped as TRACKEX_COMMIT" "TRACKEX_COMMIT=$sha"
 logged "archive is for devices" "-destination generic/platform=iOS"
-logged "credentials come from op-cached" "op-cached --path op://Personal/"
+logged "credentials come from op-cached" "op-cached --path op://test/asc-key/credential"
 logged "uploads under the app record of the bundle" "apps list --bundle-id com.magrathean.trackex"
 logged "uploads the exported package" "builds upload --app app-1 --ipa $work/builds/trackex/release/13."
-logged "adds the build to the internal group by ID" "builds add-groups --build-id bld-new --group grp-1"
-not_logged "never touches the external group" "grp-other --"
-not_logged "never submits for beta review" "--submit"
+not_logged "adds the build to no TestFlight group" "add-groups"
+not_logged "never submits for review" "submit"
+if grep -qF "scripts/upload-dsyms.sh trackex '$work/builds/trackex/release/13." "$out"; then
+  passed=$((passed + 1)); echo "PASS skipped dSYMs end with the command that sends them later"
+else
+  failed=$((failed + 1)); echo "FAIL skipped dSYMs end with the command that sends them later"
+fi
 if [ -z "$(git -C "$repo" status --porcelain)" ]; then
   passed=$((passed + 1)); echo "PASS tree stays clean"
 else
@@ -96,8 +109,20 @@ else
 fi
 run_case "explicit higher build number is used" 0 "build: 40 commit: $sha" -- upload --build-number 40
 run_case "first build of a new app is 1" 0 "build: 1 commit: $sha" STUB_BUILDS= -- upload
-run_case "build ID found by number when the receipt lacks it" 0 "build: 13" STUB_UPLOAD='{}' -- upload
-logged "build looked up by number" "builds add-groups --build-id bld-found --group grp-1"
+run_case "failed upload is a failure" 1 "asc builds upload failed" STUB_UPLOAD=FAIL -- upload
+
+# Settings without a default, said before anything is read or built.
+run_case "missing App Store Connect item refuses" 1 "ASC_OP_ITEM is not set" ASC_OP_ITEM= -- upload
+not_logged "missing App Store Connect item builds nothing" "xcodebuild"
+run_case "missing dSYM token refuses" 1 "set SENTRY_AUTH_TOKEN or SENTRY_TOKEN_REF" SKIP_DSYM_UPLOAD=0 -- upload
+not_logged "missing dSYM token builds nothing" "xcodebuild"
+
+# The dSYM upload: a refused one stops before the build reaches App Store Connect and names the VPN profile.
+run_case "refused dSYM upload names the VPN profile" 1 "refuses the DNS-only VPN profile" \
+  SKIP_DSYM_UPLOAD=0 SENTRY_AUTH_TOKEN=not-a-token STUB_DSYM=fail -- upload
+not_logged "refused dSYM upload sends no build" "builds upload"
+run_case "dSYMs are uploaded from the archive" 0 "build: 13" SKIP_DSYM_UPLOAD=0 SENTRY_AUTH_TOKEN=not-a-token -- upload
+logged "dSYMs go to the project" "sentry-cli debug-files upload --org magrathean --project trackex"
 
 # Dirty tree: untracked and modified files both refuse before anything else.
 touch "$repo/stray.txt"
@@ -124,13 +149,6 @@ run_case "exported package with another build number refuses" 1 "build number is
   STUB_EXPORT_BUILD=9 -- upload
 not_logged "mismatched package is not uploaded" "builds upload"
 
-# External group.
-run_case "external group refuses" 1 "is external; builds go to the internal group only" STUB_GROUP_INTERNAL=false -- upload
-not_logged "external group builds nothing" "xcodebuild"
-not_logged "external group adds nothing" "add-groups"
-run_case "missing group refuses" 1 "TestFlight group 'Trackex Internal' not found" STUB_GROUPS=none -- upload
-run_case "build left in an external group fails" 1 "is in 1 external group(s)" STUB_EXTERNAL=1 -- upload
-
 # Other refusals.
 run_case "missing app record points to setup" 1 "no App Store Connect app record for com.magrathean.trackex" \
   STUB_APP=none -- upload
@@ -147,12 +165,11 @@ logged "setup creates the watch bundle ID" "bundle-ids create --identifier com.m
 logged "setup creates the widget bundle ID" "bundle-ids create --identifier com.magrathean.trackex.watchkitapp.widget "
 logged "setup enables HealthKit" "bundle-ids capabilities add --bundle rid-new-com.magrathean.trackex --capability HEALTHKIT"
 not_logged "setup creates no app record without a session" "web apps create"
-run_case "setup with a web session completes" 0 "setup: complete (app app-1)" STUB_WEB=true STUB_APP=after-create STUB_GROUPS=none -- setup
+run_case "setup with a web session completes" 0 "setup: complete (app app-1)" STUB_WEB=true STUB_APP=after-create -- setup
 not_logged "existing bundle IDs are not recreated" "bundle-ids create"
 logged "App Group assigned to the watch app" "web app-groups assign --developer-team NPSQV9WYS5 --group ag-1 --bundle-id rid-com.magrathean.trackex.watchkitapp --confirm"
 logged "App Group assigned to the widget" "--bundle-id rid-com.magrathean.trackex.watchkitapp.widget --confirm"
 logged "app record created without renaming" "web apps create --name Trackex --bundle-id com.magrathean.trackex --sku TRACKEX --platform IOS --if-exists skip --auto-rename=false"
-logged "internal group created" "testflight groups create --app app-1 --name Trackex Internal --internal"
 run_case "setup stops when the app record is not created" 3 "G STEP: the app record" STUB_WEB=true STUB_APP=none -- setup
 /usr/libexec/PlistBuddy -c 'Set :com.apple.security.application-groups:0 group.other' "$repo/App/Watch/TrackexWatch.entitlements"
 run_case "setup refuses entitlements that disagree with the config" 1 "lacks the App Group group.com.magrathean.trackex.watch" -- setup

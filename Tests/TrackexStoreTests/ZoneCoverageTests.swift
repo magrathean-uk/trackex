@@ -99,8 +99,8 @@ private func coordinates(in data: Data) throws -> [Coordinate] {
             let raw = [makePoint(100, metresNorth: 300, source: .watch), makePoint(110, metresNorth: 480, source: .watch)]
             try await store.writer.write { db in
                 try db.execute(
-                    sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, 2, ?, 0)",
-                    arguments: [watchInstall.uuidString, try JSONEncoder().encode(raw)])
+                    sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, 2, ?, ?)",
+                    arguments: [watchInstall.uuidString, try JSONEncoder().encode(raw), Int64(noonDay1 * 1000)])
             }
         }
         let store = try database.open()

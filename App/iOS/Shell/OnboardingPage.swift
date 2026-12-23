@@ -391,9 +391,10 @@ struct OnboardingTextButton: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.large)
+        .frame(minHeight: MagraLayout.minimumTapTarget)
+        .contentShape(Rectangle())
         .accessibilityIdentifier(identifier ?? title)
     }
 }
-
 /// The large glyph on the Settings pairing sheet (`PairingView`): the same hero as first run.
 typealias OnboardingGlyph = OnboardingHeroTile

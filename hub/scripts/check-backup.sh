@@ -4,7 +4,7 @@
 #
 #   check-backup.sh              copy the newest trackex-<stamp>.sqlite under $TRACKEX_BACKUP_DIR
 #                                (directly in it or in a <stamp>/ subdirectory, as the nightly dump writes
-#                                it) from the box over SSH (host alias $TRACKEX_BACKUP_HOST, default `vps`), newest by
+#                                it) from the box over SSH (host alias $TRACKEX_BACKUP_HOST, default `trackex-hub`), newest by
 #                                snapshot name, and check the copy
 #   check-backup.sh <snapshot>   check a local snapshot (copied first; the original is not opened)
 #
@@ -17,7 +17,7 @@
 # TRACKEX_BACKUP_ALLOW_EMPTY=1 for a hub that holds no points yet.
 set -euo pipefail
 
-host="${TRACKEX_BACKUP_HOST:-vps}"
+host="${TRACKEX_BACKUP_HOST:-trackex-hub}"
 remote_dir="${TRACKEX_BACKUP_DIR:-}"
 max_age="${TRACKEX_BACKUP_MAX_AGE_HOURS:-36}"
 scratch_root="${TRACKEX_SCRATCH_ROOT:-/private/tmp}"

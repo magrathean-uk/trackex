@@ -13,7 +13,7 @@ The policy for reporting a vulnerability, and the full threat model this page ex
 | Hub computer | The database, certificate key, backups | File permissions and whoever administers that computer |
 | Your network | Every connection to the hub | Your router, Wi-Fi password and VPN. The hub refuses public addresses (below) |
 
-There is no Trackex server between any of these. Separately, the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers: always on, with no in-app switch (only Magrathean's server switch can stop them), no identifier, nothing about locations, zones, routes or the hub, and not linked to the user. The apps have no advertising or tracking SDKs, and the hub sends nothing to any other host.
+There is no Trackex server between any of these. The background map comes from Apple Maps: the phone asks Apple for the area on screen, never sending it your recorded points or zones. Separately, the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers: always on, with no in-app switch (only Magrathean's server switch can stop them), no identifier, nothing about locations, zones, routes or the hub, and not linked to the user. The apps have no advertising or tracking SDKs, and the hub sends nothing to any other host.
 
 ## Pairing
 
@@ -42,15 +42,15 @@ The phone pins the certificate itself, not a certificate authority. It checks th
 
 **What this protects against.** A device on your network that is not your hub, or one that sits between your phone and the hub, cannot present a certificate with the pinned SHA-256. The phone refuses the connection, so that device cannot read or change the traffic and never sees the bearer token.
 
-**What it does not protect against.** The pin arrives with the code. Someone who photographs or copies the QR code before your phone uses it can pair a device of their own. Treat an unused invitation like a password, and let it expire if you are not sure.
+**What it does not protect against.** The pin arrives with the code. Someone who photographs or copies the QR code before your phone uses it can pair a device of their own. Treat an unused invitation like a password. If you are not sure who saw it, run `trackex-hub invite --cancel`, which ends every unused invitation at once.
 
-If you lose the certificate and key (for example by restoring the database without them), every phone has to pair again. [Maintenance](../hub/maintenance.md) says what to back up.
+If you lose the certificate and key (for example by restoring the database without them), every phone has to pair again. The hub does not make another pair by itself while a phone is paired: it refuses to start and names the missing file, so that you can put it back. `trackex-hub new-identity --yes` accepts the loss. [Maintenance](../hub/maintenance.md) says what to back up.
 
 ## Bearer tokens
 
 - Every request except pairing and the health checks (`/healthz`, `/readyz`) needs a bearer token.
 - Each phone has its own token. Tokens are random and stored by the hub only as SHA-256 hashes.
-- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours so a lost reply does not lock the phone out. At 180 days the phone has to pair again.
+- A token expires 30 days after its last use at the latest, and never lives past 180 days from pairing. The app rotates it before then; the token it replaces keeps working for 24 hours. If the reply with the new token is lost, the old one can still fetch that same new token, and do nothing else, until the old one would have expired or somebody uses the new one, so a phone that was away for days is not locked out: when the hub refuses its token, the app asks for the successor once before it says that you have to pair again. At 180 days the phone has to pair again.
 - `trackex-hub revoke <device-id>` ends a token at once. `trackex-hub devices` lists the device ids. When you pair a phone again or choose **Unpair**, the app also tries to revoke its previous token on that hub; if that fails, the old token stays valid until it expires, so revoke it with `trackex-hub revoke`.
 
 Worked example, removing a lost phone. Run on the hub computer:
@@ -76,7 +76,7 @@ revoked 0b7c2e4a-1111-4c2d-9e3f-000000000001
 
 From then on that phone gets `401 unauthorized` on every request. Points already on the lost phone stay on it.
 
-On a hub with managed recovery (a `[recovery]` section in its configuration), `backup` is refused; such a hub runs `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and the `recovery` commands. `status` and `devices` only read, and `revoke` first proves the database against the recovery authority ([Maintenance](../hub/maintenance.md#managed-recovery), [CLI](../hub/cli.md#revoke)). Managed recovery is experimental in 1.0.
+On a hub with managed recovery (a `[recovery]` section in its configuration), `backup` is refused; such a hub runs `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `export`, `new-identity` and the `recovery` commands. `status`, `devices` and `export` only read, and `revoke` first proves the database against the recovery authority ([Maintenance](../hub/maintenance.md#managed-recovery), [CLI](../hub/cli.md#revoke)). Managed recovery is experimental.
 
 ## The network listener
 
@@ -104,6 +104,7 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 - **A stolen bearer token.** The hub cannot tell which device presents a token. Whoever holds one and can reach the hub over your private network can read the whole history, upload points, delete days or areas, and rotate or revoke that token. It cannot pair other devices, read other tokens, or reach the hub from the internet. Revoke it and pair again.
 - **An unlocked phone.** It shows the map and days and can delete history through the app. Trackex has no app lock of its own; it relies on the iPhone passcode.
 - **A locked phone.** The local database is protected by iOS data protection (available after the first unlock since the phone started) and the token is in the Keychain. Revoke the phone on the hub; points already on it stay there.
+- **A backup of the phone.** It holds the points and zones on the phone, but no hub token that works on another phone. Apple holds the key to an iCloud backup unless Advanced Data Protection is on, and an unencrypted computer backup can be read by anyone with that disk. [Data and retention](data-and-retention.md#in-backups-of-your-iphone) says how to leave Trackex out.
 - **A lost Watch.** It holds the centre and radius of each of your zones (often home and work), the points it has not handed over yet and a recent position of its own, saved even while it is only Armed. watchOS keeps the files encrypted only until the first unlock after a restart. It has no hub token, so it cannot read your history or reach the hub. Reset Trackex on the iPhone erases it only when it next connects, so erase a lost Watch with Apple's Find My.
 
 ## What is not protected
@@ -116,7 +117,7 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 
 ## Zones and what leaves the phone
 
-Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. Zones are never uploaded to or stored by the hub. The one exception is a deletion: when you accept removing the points already inside a new zone, the app sends that circle once in the delete request, and the hub keeps no record of it. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
+Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. Zones are never uploaded to or stored by the hub. The one exception is a deletion: when you accept removing the points already inside a new zone, the app sends that circle once in the delete request, and the hub keeps no record of it. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. The zones are also in the app's database, which [backups of the iPhone](data-and-retention.md#in-backups-of-your-iphone) include. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
 
 ## Logs
 

@@ -13,7 +13,6 @@ import Testing
 
     @Test func reduceMotionResolvesToTheFade() {
         #expect(TrackexMotion.acknowledge(reduceMotion: true) == TrackexMotion.fade)
-        #expect(TrackexMotion.valueChange(reduceMotion: true) == TrackexMotion.fade)
         #expect(TrackexMotion.pageSlide(reduceMotion: true) == TrackexMotion.fade)
         #expect(TrackexMotion.pageSlide(reduceMotion: false) == TrackexMotion.pageCurve)
         #expect(TrackexMotion.acknowledge(reduceMotion: false) == TrackexMotion.acknowledgeCurve)
@@ -38,12 +37,10 @@ import Testing
 
     @Test func typeTokensMatchTheDesignTable() {
         let tabular: [(Font, Font)] = [
-            (TrackexType.heroMetric, .system(.title, weight: .semibold)),
             (TrackexType.metricValue, .system(.title2, weight: .semibold)),
             (TrackexType.metricSecondaryValue, .system(.title3, weight: .semibold)),
             (TrackexType.caption, .system(.caption, weight: .medium)),
             (TrackexType.mapPill, .system(.subheadline, weight: .semibold)),
-            (TrackexType.mapPillDetail, .system(.caption, weight: .medium)),
             (TrackexType.stripLabel, .system(.caption, weight: .semibold)),
             (TrackexType.axisLabel, .system(.caption, weight: .medium))
         ]
@@ -52,26 +49,19 @@ import Testing
             #expect(token != base)
         }
         let plain: [(Font, Font)] = [
-            (TrackexType.bannerTitle, .system(.subheadline, weight: .semibold)),
-            (TrackexType.bannerBody, .caption),
             (TrackexType.watchGlyph, .system(.title2, weight: .semibold)),
             (TrackexType.footnote, .system(.caption, weight: .medium))
         ]
         for (token, expected) in plain { #expect(token == expected) }
-        #expect(TrackexType.heroMetric != .system(.title, design: .rounded, weight: .bold))
     }
 
     @Test func layoutAndRadiusTokensMatchTheDesignTable() {
-        #expect(TrackexLayout.floatingButton == 44)
         #expect(TrackexLayout.mapEdgeInset == MagraSpace.m)
         #expect(TrackexLayout.mapEdgeInset == 12)
         #expect(TrackexLayout.compactBarHeight == 36)
         #expect(TrackexLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
-        #expect(TrackexLayout.barDivider == 16)
         #expect(TrackexLayout.zonePeekRows == 3)
         #expect(TrackexLayout.mapChromeTop == 3)
-        #expect(MagraLayout.minimumTapTarget - 2 * TrackexLayout.listRowVerticalInset == 22)  // a 22 pt line in a 44 pt row
-        #expect(TrackexLayout.stripBarMaxHeight == 22)
         #expect(TrackexLayout.zoneStroke == 1.5)
         #expect(TrackexLayout.zoneStrokeSelected == 3)
         #expect(MagraRadius.card == 10)
@@ -126,9 +116,7 @@ import Testing
     }
 
     static let palette: [Swatch] = [
-        Swatch(.surfaceBase, "SurfaceBase", 0x08090B, 1, light: 0xF2F2F7),  // magra-allow: raw-value asset under test
         Swatch(.surfaceRaised, "SurfaceRaised", 0x131518, 1, light: 0xFFFFFF),  // magra-allow: raw-value asset under test
-        Swatch(.surfaceControl, "SurfaceControl", 0x1C1F23, 1, light: 0xE8E9ED),  // magra-allow: raw-value asset under test
         Swatch(.mapBackdrop, "MapBackdrop", 0x0B0D10, 1),  // magra-allow: raw-value asset under test
         Swatch(.textPrimary, "TextPrimary", 0xF2F3F5, 1, light: 0x16181C),  // magra-allow: raw-value asset under test
         Swatch(.textSecondary, "TextSecondary", 0xA1A5AD, 1, light: 0x3F4650),  // magra-allow: raw-value asset under test
@@ -136,12 +124,7 @@ import Testing
         Swatch(.hairline, "Hairline", 0xFFFFFF, 0.08, light: 0x000000),  // magra-allow: raw-value asset under test
         Swatch(.trackexAccent, "TrackexAccent", 0xFFA845, 1),  // magra-allow: raw-value asset under test
         Swatch(.onFill, "OnFill", 0x17100A, 1),  // magra-allow: raw-value asset under test
-        Swatch(.trackexActionInk, "TrackexActionInk", 0xFFC681, 1, light: 0x804400),  // magra-allow: raw-value asset under test
-        Swatch(.onErrorFill, "OnErrorFill", 0x17100A, 1, light: 0xFFFFFF),  // magra-allow: raw-value asset under test
         Swatch(.routeGlow, "RouteGlow", 0xFF9E33, 1),  // magra-allow: raw-value asset under test
-        Swatch(.statusPending, "StatusPending", 0xF4C452, 1, light: 0x755000),  // magra-allow: raw-value asset under test
-        Swatch(.statusError, "StatusError", 0xFF6159, 1, light: 0xB2222A),  // magra-allow: raw-value asset under test
-        Swatch(.statusOK, "StatusOK", 0x5FD49B, 1, light: 0x16623A),  // magra-allow: raw-value asset under test
         Swatch(WatchColorRoles.ground, "WatchGround", 0x000000, 1),  // magra-allow: raw-value asset under test
         Swatch(WatchColorRoles.card, "WatchCard", 0x1C1C1E, 1),  // magra-allow: raw-value asset under test
         Swatch(WatchColorRoles.well, "WatchWell", 0x2C2C2E, 1),  // magra-allow: raw-value asset under test
@@ -221,14 +204,14 @@ import Testing
     }
 
     /// Tertiary labels are small text on every surface they sit on (A11-14).
-    @Test(arguments: [Color.surfaceBase, Color.surfaceRaised, Color.surfaceControl])
+    @Test(arguments: [Color.mapBackdrop, Color.surfaceRaised])
     func tertiaryTextMeetsAA(surface: Color) {
         #expect(Self.contrast(.textTertiary, surface) >= 4.5)
     }
 
     /// Every band colour is a graphic on the dark map and the surfaces: 3:1 (WCAG 1.4.11), and faster
     /// bands are brighter, so the scale reads without hue (A11-14).
-    @Test(arguments: [Color.mapBackdrop, Color.surfaceBase, Color.surfaceRaised])
+    @Test(arguments: [Color.mapBackdrop, Color.surfaceRaised])
     func speedBandColoursStayVisible(surface: Color) {
         for band in Color.speedBandColours { #expect(Self.contrast(band, surface) >= 3) }
         let luminances = Color.speedBandColours.map { Self.luminance($0) }
@@ -334,29 +317,39 @@ import Testing
     }
 
     @Test(arguments: [ColorScheme.light, .dark])
-    func nativeTextAndActionRolesKeepTheirContrast(scheme: ColorScheme) {
-        let text: [Color] = [.textPrimary, .textSecondary, .textTertiary, .trackexActionInk, .statusPending, .statusError, .statusOK]
-        for surface in [Color.surfaceBase, .surfaceRaised, .surfaceControl] {
-            for role in text { #expect(Self.contrast(role, surface, scheme: scheme) >= 4.5) }
+    func textAndPrimaryActionKeepTheirContrast(scheme: ColorScheme) {
+        for role in [Color.textPrimary, .textSecondary, .textTertiary] {
+            #expect(Self.contrast(role, .surfaceRaised, scheme: scheme) >= 4.5)
         }
         #expect(Self.contrast(.onFill, .trackexAccent, scheme: scheme) >= 4.5)
-        #expect(Self.contrast(.onErrorFill, .statusError, scheme: scheme) >= 4.5)
+    }
+
+    /// The kit's roles the iPhone screens draw captions and states in, on its ground and its cards. Measured against
+    /// the kit's own values of the two, because the Mac that runs this test has other system grounds than an iPhone.
+    @MainActor @Test(arguments: [ColorScheme.light, .dark])
+    func screenRolesKeepTheirContrast(scheme: ColorScheme) {
+        let surfaces = scheme == .dark
+            ? [MagraContrast.groundDark, MagraContrast.cardDark] : [MagraContrast.groundLight, MagraContrast.cardLight]
+        let roles: KeyValuePairs<String, Color> = [
+            "text2": MagraColor.text2, "success": MagraColor.success, "info": MagraColor.info,
+            "warning": MagraColor.warning, "danger": MagraColor.danger
+        ]
+        for surface in surfaces {
+            let under = MagraContrast.luminance(surface)
+            for (name, role) in roles {
+                let ink = Self.luminance(role, scheme: scheme)
+                let ratio = (max(ink, under) + 0.05) / (min(ink, under) + 0.05)
+                #expect(ratio >= 4.5, "\(name) on #\(String(surface, radix: 16)) is \(ratio):1")
+            }
+        }
     }
 
     @Test func contrastMeasureMatchesWCAG() {
         // Hand-computed WCAG 2 ratios of the table hex values.
         #expect(abs(Self.contrast(.textSecondary, .surfaceRaised) - 7.40) < 0.05)
-        #expect(abs(Self.contrast(.trackexAccent, .surfaceBase) - 10.38) < 0.05)
-        #expect(abs(Self.contrast(.surfaceBase, .surfaceBase) - 1) < 0.001)
+        #expect(abs(Self.contrast(.trackexAccent, .surfaceRaised) - 9.53) < 0.05)
+        #expect(abs(Self.contrast(.surfaceRaised, .surfaceRaised) - 1) < 0.001)
         // Two near-black surfaces must measure far below 4.5:1.
-        #expect(Self.contrast(.surfaceControl, .surfaceBase) < 2)
-    }
-
-    @Test func backgroundAndSurfacesUseThePalette() {
-        #expect(Color.surfaceBase == .surfaceBase)
-        #expect(Color.surfaceRaised == .surfaceRaised)
-        #expect(Color.surfaceControl == .surfaceControl)
-        #expect(Color.surfaceBase == .surfaceBase)
-        #expect(Color.hairline == .hairline)
+        #expect(Self.contrast(.surfaceRaised, .mapBackdrop) < 2)
     }
 }

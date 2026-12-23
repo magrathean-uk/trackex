@@ -4,8 +4,8 @@ import TrackexImport
 import TrackexUI
 
 /// The Health offer, shared by the Import screen and page 7 of first run. On the Import screen (`compact` false)
-/// it is the rows of the Apple Health section: what Trackex does, "Allow Health and import" or "Import Health
-/// routes now", and the latest note. On first run (`compact` true) the page owns the explanation and the pinned
+/// it is the rows of the Apple Health section: what Trackex does, "Allow Health and Import" or "Import Health
+/// Routes Now", and the latest note. On first run (`compact` true) the page owns the explanation and the pinned
 /// Allow and Skip actions, so this shows only the live state: the preview being read, the import running, any
 /// error and the note.
 struct HealthOfferContent: View {

@@ -5,21 +5,40 @@
 //! day's generation has not moved, so even a day of millions of points never holds the lock for
 //! its build; requests get the lock between days. A nudge during a pass starts another pass when
 //! this one ends (a [`Notify`] permit is never lost), so a day cleared again is picked up.
+//!
+//! A phone that is recording uploads a point or two at a time, and each one clears its whole day.
+//! So a pass waits until uploads pause, for a minute at most, unless someone is looking: a read
+//! that met a cold day starts it at once ([`hurry`]).
+//!
+//! Beside it runs the build of the `visits` index (`geo::visits`), which lives in memory and is
+//! empty after every start: it reads the history a few days at a time on a connection of its own,
+//! outside the store lock and, on a managed hub, outside the admission every request holds.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use super::{ApiState, log_stderr};
 use crate::geo::day::{build_levels, next_cold, write_built};
+use crate::geo::visits::VisitCache;
+use crate::store::StoreError;
 
 /// Pause between days, so waiting requests take the store lock.
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 /// Pause before trying again after the store could not be used.
 const ERROR_PAUSE: Duration = Duration::from_secs(5);
+
+/// How long uploads must have paused before a pass they asked for starts.
+const QUIET_PAUSE: Duration = Duration::from_secs(5);
+/// The longest such a pass waits for that pause, and the shortest time between two passes that
+/// nobody is waiting for.
+const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// Points one step of the visit index build reads, more only for a single larger day.
+const INDEX_STEP_POINTS: i64 = 50_000;
 
 /// How many times one pass tries a day again after its read or write failed.
 const DAY_RETRIES: u8 = 3;
@@ -31,6 +50,10 @@ pub struct Warmer {
     started: AtomicBool,
     wake: Notify,
     hinted: Mutex<BTreeSet<String>>,
+    /// Set by a read that met a cold day: the next pass does not wait for a pause.
+    hurried: AtomicBool,
+    /// Asks the visit index build for another round.
+    index: Notify,
 }
 
 impl Warmer {
@@ -55,6 +78,27 @@ impl Warmer {
             .unwrap_or_else(PoisonError::into_inner)
             .insert(day.to_owned());
         true
+    }
+
+    /// Waits, after a nudge, for the moment to start the pass: once nothing has nudged for `quiet`,
+    /// and no sooner than `longest` after the pass before, but never longer than `longest`. Returns
+    /// at once when a read is waiting ([`hurry`]). Nudges it takes in are served by that pass.
+    async fn settle(&self, last_pass: Option<Instant>, quiet: Duration, longest: Duration) {
+        let latest = Instant::now() + longest;
+        let earliest = last_pass.map(|at| at + longest);
+        loop {
+            if self.hurried.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            let paused = (Instant::now() + quiet).min(latest);
+            let at = earliest.map_or(paused, |earliest| paused.max(earliest));
+            if tokio::time::timeout_at(at, self.wake.notified())
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
     }
 
     fn take_hint(&self) -> Option<String> {
@@ -82,6 +126,76 @@ pub(super) fn nudge(state: &ApiState, warmer: &Warmer, unreadable: Vec<String>) 
     warmer.wake.notify_one();
 }
 
+/// As [`ApiState::nudge_warmer`] for a read that met a cold day, so the pass starts at once.
+pub(super) fn hurry(state: &ApiState, unreadable: Vec<String>) {
+    if let Some(warmer) = state.warmer() {
+        warmer.hurried.store(true, Ordering::SeqCst);
+    }
+    state.nudge_warmer(unreadable);
+}
+
+/// Asks the background to index the days whose visits changed; it starts with the warmer.
+pub(super) fn index_visits(state: &ApiState) {
+    if let Some(warmer) = state.warmer() {
+        warmer.index.notify_one();
+    }
+}
+
+/// Keeps the visit index filled: the whole history once at the start, then whatever a request found
+/// too much to read itself.
+async fn keep_visits_indexed(state: ApiState) {
+    let Some(warmer) = state.warmer() else {
+        return;
+    };
+    loop {
+        // One ordinary use of the store first: it is open and migrated then, and a managed hub has
+        // proved its history. The reads after it hold no admission. What they index stays in
+        // memory and is served only by an admitted request, which compares the generation of every
+        // day first.
+        while state.with_store(|_| Ok(())).await.is_err() {
+            tokio::time::sleep(ERROR_PAUSE).await;
+        }
+        if let Err(e) = index_round(&state).await {
+            log_stderr(&format!("trackex-hub: indexing visits failed: {e}"));
+        }
+        warmer.index.notified().await;
+    }
+}
+
+/// Indexes changed days until none is left, each step one short read transaction. The refresh lock
+/// is let go between steps, so a request waits for one step at most.
+async fn index_round(state: &ApiState) -> Result<(), String> {
+    let cache = state.visit_cache();
+    let database = state.inner.database.clone();
+    let mut conn = tokio::task::spawn_blocking(move || super::open_reader(&database))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    loop {
+        let turn = cache.exclusive().await;
+        let filling = Arc::clone(&cache);
+        let (used, done) = tokio::task::spawn_blocking(move || {
+            let done = index_step(&mut conn, &filling);
+            (conn, done)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        drop(turn);
+        conn = used;
+        if done.map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+    }
+}
+
+/// One step of [`index_round`] in one snapshot; true when no changed day is left.
+fn index_step(conn: &mut rusqlite::Connection, cache: &VisitCache) -> Result<bool, StoreError> {
+    let tx = conn.transaction()?;
+    let done = cache.index_some(&tx, INDEX_STEP_POINTS)?;
+    tx.commit()?;
+    Ok(done)
+}
+
 /// Whether the warmer has logged that it is paused: once per hold (a managed hub holding its
 /// history refuses every store step, retried every [`ERROR_PAUSE`]), then once when it resumes.
 #[derive(Default)]
@@ -106,9 +220,18 @@ async fn run(state: ApiState) {
     let Some(warmer) = state.warmer() else {
         return;
     };
+    let indexing = state.clone();
+    tokio::spawn(async move { keep_visits_indexed(indexing).await });
     let mut pause = PauseLog::default();
+    // The first pass finds what a migration or an unfinished pass left cold, and waits for nobody.
+    let mut waits = false;
+    let mut last_pass = None;
     loop {
         warmer.wake.notified().await;
+        if std::mem::replace(&mut waits, true) {
+            warmer.settle(last_pass, QUIET_PAUSE, LONGEST_WAIT).await;
+            last_pass = Some(Instant::now());
+        }
         let mut before: Option<String> = None;
         let mut tries = HashMap::new();
         loop {
@@ -168,6 +291,49 @@ async fn run(state: ApiState) {
 mod tests {
     use super::{DAY_RETRIES, PauseLog, Warmer};
     use std::collections::HashMap;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::time::{Instant, timeout};
+
+    const LONG: Duration = Duration::from_secs(3_600);
+
+    /// A pass nobody waits for keeps its distance from the one before, and uploads that never pause
+    /// put it off only up to the limit.
+    #[tokio::test]
+    async fn a_pass_after_uploads_waits_for_a_pause_within_its_limit() {
+        let warmer = Warmer::default();
+        let limit = Duration::from_millis(200);
+        let started = Instant::now();
+        warmer.settle(Some(started), Duration::ZERO, limit).await;
+        assert!(started.elapsed() >= limit, "too soon after the last pass");
+
+        warmer.wake.notify_one();
+        let started = Instant::now();
+        timeout(LONG / 60, warmer.settle(None, LONG, limit))
+            .await
+            .expect("the pause never came, so the limit ends the wait");
+        assert!(started.elapsed() >= limit, "an upload did not put it off");
+    }
+
+    /// A tile or tracks read that met a cold day must not wait out the uploads.
+    #[tokio::test]
+    async fn a_read_that_met_a_cold_day_ends_the_wait() {
+        let warmer = Arc::new(Warmer::default());
+        let waiting = Arc::clone(&warmer);
+        let pass = tokio::spawn(async move {
+            waiting.settle(Some(Instant::now()), LONG, LONG).await;
+        });
+        tokio::task::yield_now().await;
+        assert!(!pass.is_finished());
+        warmer.hurried.store(true, Ordering::SeqCst);
+        warmer.wake.notify_one();
+        timeout(LONG / 60, pass)
+            .await
+            .expect("still waiting")
+            .unwrap();
+        assert!(!warmer.hurried.load(Ordering::SeqCst), "used up");
+    }
 
     /// Review residual: a day whose read or write failed is queued first again, a bounded number
     /// of times a pass, instead of staying cold until another request nudges the warmer.

@@ -8,6 +8,7 @@ import TrackexUI
 struct DaysRoot: View {
     let model: AppModel
     @State private var days: DaysModel
+    @State private var uploads = DaysUploadRefresh()
     @State private var path: [LocalDay] = []
     @Environment(\.scenePhase) private var scenePhase
 
@@ -48,7 +49,11 @@ struct DaysRoot: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await days.load() } }
         }
-        .onChange(of: model.outboxStatus?.lastUploadAt) { Task { await days.load() } }
+        .onChange(of: model.outboxStatus?.lastUploadAt) {
+            // Uploads in the background wait for the load on the return to the foreground.
+            guard scenePhase == .active else { return }
+            Task { await uploads.uploaded { await days.load() } }
+        }
         // A deletion confirmed (or given up): "Updating" figures return with the next read.
         .onChange(of: model.outboxStatus?.pendingDeletions) { Task { await days.load() } }
         .onChange(of: ImportRuntime.shared(for: model.environment).model.finishedRuns) {
@@ -75,7 +80,7 @@ struct ChooseDayScreen: View {
     var body: some View {
         DaysContent(
             days: days, showSummary: false, pendingPoints: model.outboxStatus?.pendingPoints ?? 0, textRows: true,
-            link: { SettingsPage.day($0, purpose) })
+            link: { SettingsPage.day($0, purpose) }, openHub: { model.settingsPagePending = .hub })
             .navigationTitle(purpose.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
@@ -130,6 +135,8 @@ extension DaysModel {
     /// The app's Days data: its history (or the UI tests' stand-in), zones and deletions.
     convenience init(model: AppModel, listOnly: Bool = false) {
         let environment = model.environment
+        // The path monitor starts here, before the first read, so an offline launch is known as one.
+        _ = NetworkPath.shared
         self.init(
             history: DaysUITest.history(environment.history), zones: SampleReaderZones.of(environment),
             deletions: environment.deletions,

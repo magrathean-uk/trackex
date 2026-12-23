@@ -3,8 +3,9 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// Aborts each write transaction at every step, reopens the database and checks that either all of
-/// the transaction's rows exist or none do.
+/// Aborts the point commit, the held Watch batch and the local deletion at every step, reopens the database and checks
+/// that either all of the transaction's rows exist or none do. `AbortedTransactionTests` does the same for the import
+/// undo, the repeat of deletions after a hub restore, the split of a refused batch and Send again.
 @Suite struct CrashSafetyTests {
     private struct Snapshot: Equatable {
         var pending: [Point]

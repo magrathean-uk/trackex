@@ -96,11 +96,21 @@ struct PreflightAuthority {
 
 /// Per-request recovery authority. The middleware keeps this handle alive until the response
 /// finishes and exposes it to managed handlers, which use the already-held witness lock instead
-/// of trying to acquire the process flock again.
+/// of trying to acquire the process flock again. A write whose client hung up keeps running and
+/// holds this handle, so the next request waits for the serial instead of meeting a held flock.
 pub struct ManagedAdmission {
     head: BlockingMutex<TrustedHead>,
     witness: BlockingMutex<Witness>,
     deltas: PathBuf,
+    /// Declared after the witness, so its flock is free by the time the next request's turn comes.
+    _serial: OwnedMutexGuard<()>,
+}
+
+/// A full proof with the locks it was made under, released in this order.
+struct Verified {
+    head: TrustedHead,
+    witness: Witness,
+    serial: OwnedMutexGuard<()>,
 }
 
 impl ManagedAdmission {
@@ -174,9 +184,10 @@ impl RecoveryGate {
         let gate = self.clone();
         tokio::spawn(async move {
             let _proof = proof;
-            let _serial = gate.inner.serial.lock().await;
-            let ready = gate.verify(false).await.is_ok();
-            *gate.readiness() = Some((Instant::now(), ready));
+            let serial = Arc::clone(&gate.inner.serial).lock_owned().await;
+            let ready = gate.verify(false, serial).await.is_ok();
+            // The proof has replaced an earlier result itself, while it still held the serial.
+            gate.readiness().get_or_insert((Instant::now(), ready));
             ready
         })
         .await
@@ -234,11 +245,11 @@ impl RecoveryGate {
     /// The caller holds both guards for the database step, and releases them before building.
     pub(super) async fn admit_warmer(&self) -> Result<(Witness, OwnedMutexGuard<()>), ApiError> {
         let serial = Arc::clone(&self.inner.serial).lock_owned().await;
-        let (_, witness) = self
-            .verify(false)
+        let verified = self
+            .verify(false, serial)
             .await
             .map_err(|_| history_unavailable("history recovery proof is unavailable"))?;
-        Ok((witness, serial))
+        Ok((verified.witness, verified.serial))
     }
 
     /// Settle an interrupted ordinary revision with the offline proofs before serving: commit it
@@ -273,8 +284,6 @@ impl RecoveryGate {
         .map_err(|e| format!("recovery admission task failed: {e}"))?
     }
 
-    /// Whether a presented bearer belongs to a current or grace device, read through a read-only
-    /// connection so an unproved database is neither migrated, created nor written.
     /// Whether a pairing code names a redeemable invitation, read through a read-only connection
     /// so an unproved database is neither migrated, created nor written.
     async fn invitation_open(
@@ -295,6 +304,9 @@ impl RecoveryGate {
         .ok()?
     }
 
+    /// Whether a presented bearer belongs to a current or grace device, or may still ask for the
+    /// successor of a rotation (`require_bearer` then lets it do only that), read through a
+    /// read-only connection so an unproved database is neither migrated, created nor written.
     async fn recognises(&self, database: PathBuf, bearer: &str, clock: Clock) -> Option<bool> {
         let hash = crate::auth::token::sha256(bearer.as_bytes());
         tokio::task::spawn_blocking(move || {
@@ -303,7 +315,7 @@ impl RecoveryGate {
                 OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .ok()?;
-            crate::store::auth::recognises(&conn, &hash, &*clock).ok()
+            crate::store::auth::recognises_for_rotation(&conn, &hash, &*clock).ok()
         })
         .await
         .ok()?
@@ -311,44 +323,64 @@ impl RecoveryGate {
 
     /// Prove the journal and history once at service start, through the serving cache so the
     /// first request reuses the result. The error names a version 1 history explicitly
-    /// ([`crate::recovery::is_legacy_digest`]).
+    /// ([`crate::recovery::is_legacy_digest`]). Evidence missing from the deltas root does not hold
+    /// the history, so it is logged here, before the owner needs it for a restore.
     pub fn open_check(&self) -> Result<(), String> {
-        prove_blocking(
+        let (_, witness) = prove_blocking(
             &self.inner.database,
             &self.inner.authority,
             &self.inner.journal,
             &self.inner.deltas,
             &self.inner.proofs,
-        )
-        .map(|_| ())
+        )?;
+        let gaps = witness
+            .replay_gaps()
+            .unwrap_or_else(|e| vec![format!("the deltas root cannot be checked: {e}")]);
+        for gap in gaps {
+            crate::api::log_stderr(&format!("trackex-hub: warning: {gap}"));
+        }
+        Ok(())
     }
 
     /// Prove the journal and history. With `settle`, an ordinary pending prepare is settled first
     /// (only for requests whose bearer has already been recognised, so no unauthenticated request
-    /// can force settlement proofs). The caller holds the request serial.
-    async fn verify(&self, settle: bool) -> Result<(TrustedHead, Witness), String> {
-        let database = self.inner.database.clone();
-        let authority = self.inner.authority.clone();
-        let journal = self.inner.journal.clone();
-        let deltas = self.inner.deltas.clone();
-        let proofs = Arc::clone(&self.inner.proofs);
-        let verified = tokio::task::spawn_blocking(move || {
+    /// can force settlement proofs). The proof owns the request serial, which it gives back with its
+    /// result: a caller that hangs up does not stop it, and the next request waits until it is done.
+    async fn verify(&self, settle: bool, serial: OwnedMutexGuard<()>) -> Result<Verified, String> {
+        let gate = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let Inner {
+                database,
+                authority,
+                journal,
+                deltas,
+                proofs,
+                ..
+            } = &*gate.inner;
             // A prepare left by an interrupted writer in this process is settled here, under the
             // request serial, rather than holding every request until a restart.
-            if settle && pending_revision(&authority) {
-                match settle_blocking(&database, &authority, &journal, &deltas, &proofs) {
+            if settle && pending_revision(authority) {
+                match settle_blocking(database, authority, journal, deltas, proofs) {
                     Ok(settlement) => log_settlement(settlement.as_ref()),
                     Err(error) => crate::api::log_stderr(&format!(
                         "trackex-hub: interrupted revision held: {error}"
                     )),
                 }
             }
-            prove_blocking(&database, &authority, &journal, &deltas, &proofs)
+            let proved = prove_blocking(database, authority, journal, deltas, proofs);
+            gate.note_proof(proved.as_ref().err());
+            proved.map(|(head, witness)| Verified {
+                head,
+                witness,
+                serial,
+            })
         })
         .await
-        .unwrap_or_else(|e| Err(format!("recovery admission task failed: {e}")));
-        self.note_proof(verified.as_ref().err());
-        verified
+        .unwrap_or_else(|e| {
+            let error = format!("recovery admission task failed: {e}");
+            self.note_proof(Some(&error));
+            Err(error)
+        })
     }
 }
 
@@ -783,10 +815,10 @@ pub(crate) async fn admit_request(
             }
         }
     }
-    let (head, witness) = match gate.verify(!is_pair).await {
-        Ok(verified) => verified,
-        Err(_) => return held("history recovery proof is unavailable"),
+    let Ok(verified) = gate.verify(!is_pair, serial).await else {
+        return held("history recovery proof is unavailable");
     };
+    let head = verified.head.clone();
     let is_status = path == "/v1/history/status";
     if !is_status && !is_pair && credential_action.is_none() {
         let supplied_id = value(request.headers(), RECOVERY_ID);
@@ -852,11 +884,12 @@ pub(crate) async fn admit_request(
         }
     }
 
-    request.extensions_mut().insert(head.clone());
+    request.extensions_mut().insert(head);
     let admission = Arc::new(ManagedAdmission {
-        head: BlockingMutex::new(head.clone()),
-        witness: BlockingMutex::new(witness),
+        head: BlockingMutex::new(verified.head),
+        witness: BlockingMutex::new(verified.witness),
         deltas: gate.inner.deltas.clone(),
+        _serial: verified.serial,
     });
     request.extensions_mut().insert(Arc::clone(&admission));
     let mut response = next.run(request).await;
@@ -867,12 +900,12 @@ pub(crate) async fn admit_request(
         let head = admission.head();
         let limit = gate.inner.credential_write_limit;
         let held_admission = Arc::clone(&admission);
-        // The detached task owns the serial and the admission, so a cancelled request cannot
+        // The detached task owns the admission with both locks, so a cancelled request cannot
         // release them while the write runs. It also bounds the write: a hung authority fsync
         // fails the request after `limit` and releases both locks, and the write, abandoned,
         // never lands once the fsync returns. Success is only ever reported after the fsync.
         let raising = tokio::spawn(async move {
-            let _held = (serial, held_admission);
+            let _held = held_admission;
             let abandon = crate::recovery::witness::Abandon::default();
             let work = tokio::task::spawn_blocking({
                 let abandon = abandon.clone();

@@ -313,7 +313,7 @@ final class VirtualClock {
 
 /// A notification centre whose `schedule` can be held, to land a recorded point mid-scheduling.
 final class GatedWatchdogCentre: WatchdogNotificationCentre {
-    let base = FakeWatchdogCentre()
+    let base: FakeWatchdogCentre
     private struct Gate {
         var holding = false
         var afterAdd = false
@@ -321,10 +321,10 @@ final class GatedWatchdogCentre: WatchdogNotificationCentre {
     }
 
     private let gate = Mutex(Gate())
-
-    var delivered: [WatchdogNotification] { base.delivered }
+    init(clock: VirtualClock? = nil) { base = FakeWatchdogCentre(clock: clock) }
+    @MainActor var delivered: [WatchdogNotification] { base.delivered }
     var isHeld: Bool { gate.withLock { $0.waiter != nil } }
-
+    var isHolding: Bool { gate.withLock { $0.holding || $0.waiter != nil } }
     /// Holds the next scheduling before its add.
     func holdSchedules() { gate.withLock { $0.holding = true; $0.afterAdd = false } }
     /// Holds the next scheduling after its add has landed (the completion is late).

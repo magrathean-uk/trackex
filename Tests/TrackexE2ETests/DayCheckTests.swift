@@ -94,4 +94,15 @@ private func point(north metres: Double) -> Point {
         let passed = try dayVerdict(day: testDay, points: points, zones: [clear], levels: complete)
         #expect(passed.contains("4 lines"))
     }
+
+    /// An empty list, bare or under `zones`, is refused: the check would otherwise pass having compared nothing.
+    @Test(arguments: ["[]", #"{"zones":[]}"#])
+    func aZonesFileWithoutAZoneIsAUsageError(_ text: String) throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-zones-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(text.utf8).write(to: file)
+        #expect(throws: UsageError.self) { try loadZones(file) }
+        try Data(#"[{"lat":10,"lon":-30,"radius_m":100}]"#.utf8).write(to: file)
+        #expect(try loadZones(file).count == 1)
+    }
 }

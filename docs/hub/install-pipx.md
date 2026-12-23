@@ -18,7 +18,7 @@ trackex-hub setup
 | Computer | One that stays on at home: a Mac (macOS 13 or later, Apple silicon or Intel), a Linux machine (x86_64 or 64-bit ARM such as a Raspberry Pi 4 or 5 with a 64-bit system, any distribution with systemd) or a Windows 10 or 11 PC with WSL2 |
 | Python and pipx | Python 3.9 or later and pipx; step 2 installs both |
 | Network | The computer on your home network; `pypi.org` and `files.pythonhosted.org` reachable while installing |
-| Rights | `sudo` only to install pipx with your system's package manager. The hub itself runs as you, from your home folder |
+| Rights | `sudo` only to install pipx with your system's package manager. The hub itself runs as you, from your home folder. Run `pipx` and `trackex-hub setup` as that ordinary user, not as root or with `sudo`: `setup` refuses to install the hub for root |
 
 ## Step 1: open a terminal
 

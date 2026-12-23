@@ -276,6 +276,108 @@ fn setup_systemd_units_quote_paths_and_differ_by_kind() {
     assert!(system.contains("\nUser=ann\n"), "{system}");
     assert!(system.contains("WantedBy=multi-user.target\n"), "{system}");
     assert!(system.contains("After=network-online.target\n"), "{system}");
+    // The system unit is confined; the file system is read-only outside the hub's own folder.
+    for setting in [
+        "\nCapabilityBoundingSet=\n",
+        "\nPrivateDevices=true\n",
+        "\nProtectSystem=strict\n",
+        "\nReadWritePaths=\"-/home/a b/.local/share/trackex-hub\"\n",
+    ] {
+        assert!(system.contains(setting), "missing {setting:?} in\n{system}");
+        assert!(!user.contains(setting), "{user}");
+    }
+}
+
+/// A database kept elsewhere stays writable for the confined system service.
+#[test]
+fn setup_system_unit_can_write_the_database_the_config_names() {
+    let home = scratch("unit-database");
+    let layout = Layout::for_host(&host(Os::Linux, &home));
+    std::fs::create_dir_all(&layout.data_dir).unwrap();
+    std::fs::write(
+        &layout.config,
+        "bind = \"192.168.77.20:8443\"\ndatabase = \"/srv/100%/hub/trackex.sqlite\"\n",
+    )
+    .unwrap();
+    let unit = setup::systemd_unit(Path::new("/opt/hub"), &layout, Some("ann"));
+    let line = unit
+        .lines()
+        .find(|line| line.starts_with("ReadWritePaths="))
+        .unwrap();
+    assert!(line.ends_with(" \"-/srv/100%%/hub\""), "{line}");
+}
+
+/// SQLite keeps the sidecars of a linked database beside the file the link leads to, and `pre-upgrade`
+/// can be a link as well, so those folders are writable for the confined system service.
+#[cfg(unix)]
+#[test]
+fn setup_system_unit_can_write_a_database_behind_a_link() {
+    let home = scratch("unit-link");
+    let layout = Layout::for_host(&host(Os::Linux, &home));
+    let disk = home.join("disk");
+    std::fs::create_dir_all(&disk).unwrap();
+    std::fs::create_dir_all(&layout.data_dir).unwrap();
+    std::fs::write(disk.join("trackex.sqlite"), "").unwrap();
+    std::os::unix::fs::symlink(disk.join("trackex.sqlite"), &layout.database).unwrap();
+    let copies = home.join("copies");
+    std::fs::create_dir_all(&copies).unwrap();
+    std::os::unix::fs::symlink(&copies, layout.data_dir.join("pre-upgrade")).unwrap();
+    std::fs::write(
+        &layout.config,
+        format!(
+            "bind = \"192.168.77.20:8443\"\ndatabase = \"{}\"\n",
+            layout.database.display()
+        ),
+    )
+    .unwrap();
+    let unit = setup::systemd_unit(Path::new("/opt/hub"), &layout, Some("ann"));
+    let line = unit
+        .lines()
+        .find(|line| line.starts_with("ReadWritePaths="))
+        .unwrap();
+    for dir in [&disk, &copies] {
+        assert!(line.contains(&format!("\"-{}\"", dir.display())), "{line}");
+    }
+}
+
+/// The hub accepts connections from the network, so `setup` never makes a service of it for root.
+#[test]
+fn setup_refuses_root_before_it_writes_anything() {
+    let home = scratch("root");
+    let root = Host {
+        uid: 0,
+        user: "root".to_owned(),
+        ..host(Os::Linux, &home)
+    };
+    let layout = Layout::for_host(&root);
+    let exe = exe(&home);
+    let mut fake = Fake::linux();
+    let error = setup::install(&root, &layout, &exe, &options(), &mut fake)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("ordinary user"), "{error}");
+    assert!(error.contains("Debian package"), "{error}");
+    assert!(fake.take().is_empty());
+    assert!(!layout.data_dir.exists());
+}
+
+/// A hub that does not start is explained by the log its own kind of service writes.
+#[test]
+fn setup_names_the_log_of_the_service_that_runs() {
+    let home = Path::new("/home/tester");
+    let linux = host(Os::Linux, home);
+    let layout = Layout::for_host(&linux);
+    let hint = |installed: &Installed| setup::log_hint(&linux, &layout, installed);
+    let user = hint(&Installed::Service { changed: true });
+    assert!(
+        user.contains("journalctl --user -u trackex-hub.service"),
+        "{user}"
+    );
+    let system = hint(&Installed::SystemService);
+    assert!(
+        system.contains("sudo journalctl -u trackex-hub-tester.service"),
+        "{system}"
+    );
 }
 
 #[test]

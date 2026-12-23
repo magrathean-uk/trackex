@@ -65,3 +65,36 @@ public enum HistoryCacheCause: Sendable, Hashable {
         }
     }
 }
+
+/// Hub history withheld because a hub with managed recovery could not be verified, for another reason than a recovery
+/// the hub itself reported. Whoever shows history withdraws it as for that one and can say what to do about it.
+public struct HistoryHeld: Error, Sendable, Hashable {
+    /// Why; nil when neither the connection nor the pairing is to blame (a reply that could not be read, an error of
+    /// the phone's own store).
+    public let cause: HistoryCacheCause?
+
+    public init(cause: HistoryCacheCause?) { self.cause = cause }
+
+    /// The hold `error` stands for: one of these, or the hub's own report of a recovery; nil for any other error.
+    public init?(_ error: any Error) {
+        if let held = error as? HistoryHeld {
+            self = held
+        } else if let error = error as? HubError, error.holdsRecoveredHistory {
+            self.init(cause: .recoveryHeld)
+        } else {
+            return nil
+        }
+    }
+
+    /// One sentence for the owner.
+    public var detail: String {
+        switch cause {
+        case .recoveryHeld: "Trackex could not verify the hub’s recovery."
+        case .unreachable: "History is held until the hub can be reached."
+        case .slow: "History is held until the hub answers."
+        case .notPaired, .unauthorized: "Pairing needed. History is held until this iPhone is paired with the hub again."
+        case .pinMismatch: "The hub’s certificate changed. History is held until this iPhone is paired with the hub again."
+        case nil: "History is held until it can be checked with the hub."
+        }
+    }
+}

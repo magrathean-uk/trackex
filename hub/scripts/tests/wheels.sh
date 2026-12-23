@@ -44,6 +44,14 @@ grep -qx 'readme = "PYPI-README.md"' "$py" || fail "pyproject readme"
 pin="$(sed -n 's/^requires = \["maturin==\([0-9.]*\)"\]$/\1/p' "$py")"
 [ -n "$pin" ] || fail "maturin is not pinned exactly in pyproject"
 grep -q "maturin_spec=\"maturin\[zig\]==$pin\"" "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh pins another maturin than pyproject ($pin)"
+# The zig that links the Linux wheels is fixed by a cut-off date, and the Rust version by the toolchain file.
+grep -qE '^tools_before="[0-9]{4}-[0-9]{2}-[0-9]{2}T00:00:00Z"$' "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh sets no cut-off date for zig"
+# shellcheck disable=SC2016 # the literal text of the script
+grep -qF 'uvx --exclude-newer "$tools_before" --from "$maturin_spec"' "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh does not apply the cut-off date"
+grep -qE '^channel = "[0-9]+\.[0-9]+\.[0-9]+"$' "$hub_dir/rust-toolchain.toml" || fail "rust-toolchain.toml names no exact version"
+for script in build-wheels build-macos build-linux; do
+  grep -q '^toolchain=.*/rust-toolchain\.toml")"$' "$hub_dir/scripts/$script.sh" || fail "$script.sh does not use the version in rust-toolchain.toml"
+done
 grep -qx 'license = "AGPL-3.0-only"' "$hub_dir/Cargo.toml" || fail "Cargo licence differs"
 grep -qx 'strip = "symbols"' "$hub_dir/Cargo.toml" || fail "the release profile does not strip symbols"
 grep -q -- '--remap-path-prefix=' "$hub_dir/scripts/build-wheels.sh" || fail "build-wheels.sh does not remap build paths"

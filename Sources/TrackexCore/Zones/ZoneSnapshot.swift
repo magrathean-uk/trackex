@@ -27,9 +27,6 @@ public struct ZoneSnapshot: Sendable, Hashable, Codable {
     /// The live zones (records not deleted).
     public var zones: [Zone] { records.compactMap(\.zone) }
 
-    /// The highest version of any record; 0 for an empty snapshot.
-    public var maxVersion: Int { records.map(\.version).max() ?? 0 }
-
     public var isEmpty: Bool { records.isEmpty }
 
     public func record(_ id: UUID) -> ZoneRecord? { records.first { $0.id == id } }

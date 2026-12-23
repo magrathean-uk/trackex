@@ -51,4 +51,19 @@ extension StoreOutbox {
         await flush(trigger: .sendAgain)
         return moved
     }
+
+    /// "Send history again", for a hub that lost points: queues every point this phone still stores for upload once
+    /// more (`PhoneStore.queueStoredPoints`) and starts a flush without waiting for it. The hub ignores the points it
+    /// holds. A restore the store mark shows does the same by itself; one with no deletion since the backup shows
+    /// nothing. Returns how many points were queued; none for a hub with managed history, which proves its own
+    /// restores.
+    @discardableResult
+    public func sendHistoryAgain() async throws -> Int {
+        guard !stopped, !paused(), await !hub.managedHistoryKnown() else { return 0 }
+        let queued = try await store.queueStoredPoints()
+        guard queued > 0 else { return 0 }
+        signals.send()
+        Task { await self.flush(trigger: .sendAgain) }
+        return queued
+    }
 }

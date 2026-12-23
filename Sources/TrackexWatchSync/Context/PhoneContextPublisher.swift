@@ -3,8 +3,9 @@ import TrackexCore
 
 /// Owns every field of the interface 7 phone context and publishes it whole whenever any field
 /// changes and on every launch, so no update drops another field: a zone edit keeps the latest
-/// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones or
-/// threshold change. A publish that throws leaves the state as set; `publish()` sends it again.
+/// acknowledgement, an acknowledgement keeps the zones. `configVersion` rises when the zones
+/// change; a changed threshold is put in as the context goes out (`LivePhoneContext`). A publish that
+/// throws leaves the state as set; `publish()` sends it again.
 ///
 /// Zones are unknown until they were set once (the `zones` init argument, `launch(zones:)` or `setZones`)
 /// from a successful read: until then every publish throws `ZonesUnknown`, because an empty list sent for a
@@ -22,7 +23,7 @@ public actor PhoneContextPublisher {
     private var zones: [ZoneCircle]
     /// False until the zones were set once; the initial `[]` is a placeholder, not a read.
     private var zonesKnown: Bool
-    private var staleAfterSeconds: Int
+    private let staleAfterSeconds: Int
     private var configVersion: Int
     /// Rises with every zone update; Int64 so it cannot wrap on a 32-bit watch build.
     public private(set) var zonesGeneration: Int64 = 0
@@ -65,16 +66,6 @@ public actor PhoneContextPublisher {
     @discardableResult
     public func setZones(_ zones: [ZoneCircle]) async throws -> PhoneContext {
         replaceZones(zones)
-        return try await publish()
-    }
-
-    @discardableResult
-    public func setStaleAfter(seconds: Int) async throws -> PhoneContext {
-        let value = Self.clamp(seconds)
-        if value != staleAfterSeconds {
-            staleAfterSeconds = value
-            configVersion += 1
-        }
         return try await publish()
     }
 

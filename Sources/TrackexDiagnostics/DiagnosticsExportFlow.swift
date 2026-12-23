@@ -39,10 +39,6 @@ public struct DiagnosticsExportFlow: Sendable, Equatable {
         if case let .reviewing(_, _, warning) = phase { warning } else { nil }
     }
 
-    public var reviewKind: Kind? {
-        if case let .reviewing(kind, _, _) = phase { kind } else { nil }
-    }
-
     /// The files for the share sheet, nil while the sheet is closed.
     public var shareURLs: [URL]? {
         if case let .sharing(_, urls) = phase { urls } else { nil }

@@ -55,7 +55,7 @@ enum WatchFeature: FeatureEntry {
     }
 
     @MainActor static func requestLogs() async throws {
-        guard let runtime else { throw PilotLogRequests.Failure.unavailable }
+        guard let runtime else { throw WatchLogRequests.Failure.unavailable }
         _ = try await runtime.link.requestLogs()
     }
 }
@@ -160,17 +160,19 @@ struct WatchRuntime {
     let run: Task<Void, Never>
 
     static func start(
-        _ environment: AppEnvironment, settings: PilotSettingsStore, defaults: UserDefaults = .standard
+        _ environment: AppEnvironment, settings: HeartbeatSettingsStore, defaults: UserDefaults = .standard
     ) -> WatchRuntime {
         let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let backup = ZoneRestore.backup
         let context = ContextPublisher(
             zoneStore: environment.zones, settings: settings, restored: { await backup?.waitUntilSettled() },
-            send: { try link.send($0) })
+            diagnostics: environment.diagnostics, send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
             holdTime: { body in try? await BackgroundTimeGrant.run(named: "trackex.presence", body) })
+        // A Watch heard before the journal kept its own list counts at the next reset as well.
+        if let install = UserDefaultsWatchInstallStore(defaults: defaults).load() { link.eraseJournal.note(install) }
         // The last watch context (its floor) is applied after the launch context and before newer deliveries.
         receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)

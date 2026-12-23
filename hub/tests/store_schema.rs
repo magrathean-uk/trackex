@@ -650,6 +650,16 @@ fn store_history_queries_use_their_indexes() {
         "{points}"
     );
     assert!(!points.contains("SCAN points"), "{points}");
+    // A later page starts at its own place in the index, not at the start of the day.
+    let later = plan(
+        conn,
+        &geometry::day_points_after_sql(),
+        ("2026-06-14", 1_781_420_400_000_i64, 0, "dev", "phone", 5001),
+    );
+    assert!(
+        later.contains("SEARCH points USING INDEX points_by_day (day=? AND ts_ms>?)"),
+        "{later}"
+    );
 }
 
 #[test]
@@ -830,6 +840,99 @@ fn store_deleted_points_leave_no_coordinates_in_the_file() {
         !carvable(&db.0),
         "a deleted point's latitude is still in the database file"
     );
+}
+
+/// The days of the box index tests, each a point of its own apart from the others.
+const BOX_POINTS: [(i64, f64, f64); 3] = [
+    (1_781_420_400_000, 50.0, 10.0),
+    (1_781_506_800_000, 51.234_5, 11.345_6),
+    (1_781_593_200_000, 52.345_6, 12.456_7),
+];
+
+/// The four edges of the boxes of `day` as the R*Tree stores them, 32-bit and big-endian.
+fn box_edges(conn: &Connection, day: &str) -> Vec<[u8; 4]> {
+    store::tiles::day_boxes(conn, day)
+        .unwrap()
+        .iter()
+        .flat_map(|b| [b.min_lon, b.max_lon, b.min_lat, b.max_lat])
+        .map(|edge| (edge as f32).to_be_bytes())
+        .collect()
+}
+
+fn holds_any(path: &std::path::Path, needles: &[[u8; 4]]) -> bool {
+    let bytes = std::fs::read(path).unwrap();
+    bytes.windows(4).any(|w| needles.iter().any(|n| w == n))
+}
+
+/// The box index keeps the outermost coordinates of each day. SQLite leaves the last box of a node
+/// readable behind the ones it still counts, so deleting the newest day left its box in the file.
+#[test]
+fn store_a_deleted_days_box_leaves_no_coordinates_in_the_file() {
+    let db = TempDb::new("box-delete");
+    let store = Store::open(&db.0).unwrap();
+    for (t, lat, lon) in BOX_POINTS {
+        let p = NewPoint {
+            lat,
+            lon,
+            ..point(t)
+        };
+        assert!(insert_point(store.conn(), &p).unwrap());
+    }
+    let day = day_key(BOX_POINTS[2].0, 60);
+    let edges = box_edges(store.conn(), &day);
+    assert_eq!(edges.len(), 4);
+    store::truncate_wal(store.conn());
+    assert!(holds_any(&db.0, &edges), "fixture must hold the box");
+    store
+        .conn()
+        .execute("DELETE FROM points WHERE day = ?1", [&day])
+        .unwrap();
+    store::tiles::retake_bounds(store.conn(), &day).unwrap();
+    drop(store);
+    assert!(
+        !holds_any(&db.0, &edges),
+        "a deleted day's box is still in the database file"
+    );
+    let store = Store::open(&db.0).unwrap();
+    let kept = day_key(BOX_POINTS[0].0, 60);
+    assert_eq!(box_edges(store.conn(), &kept).len(), 4);
+    let sound: String = store
+        .conn()
+        .query_row("SELECT rtreecheck('day_bounds')", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sound, "ok");
+}
+
+/// A database whose days were deleted by an older hub is cleared when this one opens it.
+#[test]
+fn store_opening_clears_boxes_an_older_hub_left() {
+    let db = TempDb::new("box-older");
+    let day = day_key(BOX_POINTS[2].0, 60);
+    let edges = {
+        let store = Store::open(&db.0).unwrap();
+        for (t, lat, lon) in BOX_POINTS {
+            let p = NewPoint {
+                lat,
+                lon,
+                ..point(t)
+            };
+            assert!(insert_point(store.conn(), &p).unwrap());
+        }
+        let edges = box_edges(store.conn(), &day);
+        store
+            .conn()
+            .execute("DELETE FROM points WHERE day = ?1", [&day])
+            .unwrap();
+        // What an older hub did, and no more.
+        store
+            .conn()
+            .execute("DELETE FROM day_bounds WHERE day = ?1", [&day])
+            .unwrap();
+        edges
+    };
+    assert!(holds_any(&db.0, &edges), "fixture must start with residue");
+    drop(Store::open(&db.0).unwrap());
+    assert!(!holds_any(&db.0, &edges), "the box is still in the file");
 }
 
 #[test]

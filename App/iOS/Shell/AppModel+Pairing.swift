@@ -96,7 +96,6 @@ extension AppModel {
             return "The pairing could not be removed from this iPhone. Try again."
         }
         BearerRotation(defaults: .standard).forget()
-        router.clearCertificateChanged()
         await router.refresh()
         return nil
     }

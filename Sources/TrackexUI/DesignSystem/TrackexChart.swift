@@ -24,20 +24,6 @@ public enum TrackexChart {
 
     public static var gridColor: Color { TrackexInk.grid }
 
-    /// A background band annotating a plot region — heater segments, confidence intervals.
-    ///
-    /// Bands are washes, not data. This is the one place a hue is legally drawn below full alpha;
-    /// a *mark* in the same hue must stay opaque.
-    ///
-    /// Takes a `Color` rather than a `TrackexSeriesRole` because every band in the app so far is a
-    /// caveat *about* the data rather than a series *in* it — the heater segments on the charge
-    /// curve are amber for that reason. A role-typed overload existed and had no call site; if a
-    /// band ever needs to echo a specific series, reintroduce it then rather than carrying it
-    /// unused. `TrackexChart.bandFill(.cautionAmber)` resolves here.
-    public static func bandFill(_ color: Color) -> Color {
-        color.opacity(MagraOpacity.tint)
-    }
-
     /// The reference rule behind a trend — the 100% line, the target, the prior-period baseline.
     /// An annotation, not a series: heavier than the grid, lighter than any data mark.
     public static var referenceRuleColor: Color { .secondary.opacity(TrackexOpacity.reference) }

@@ -132,15 +132,19 @@ extension TrackLine {
         return line
     }
 
-    /// Whether the line's bounding box comes within `maskReachRadii` radii of the circle's rim.
+    /// Whether the line's bounding box comes within `maskReachRadii` radii of the circle's rim. Longitudes are taken
+    /// the short way round from the circle's centre, so a line across the antimeridian from it is measured as near
+    /// as it is.
     private func reaches(_ circle: ZoneCircle) -> Bool {
         guard let first = coordinates.first else { return false }
-        var south = first.latitude, north = first.latitude, west = first.longitude, east = first.longitude
+        func short(_ c: Coordinate) -> Double { ZoneGeometry.unwrapped(c.longitude, near: circle.centre.longitude) }
+        var south = first.latitude, north = first.latitude, west = short(first), east = west
         for c in coordinates.dropFirst() {
+            let longitude = short(c)
             south = min(south, c.latitude)
             north = max(north, c.latitude)
-            west = min(west, c.longitude)
-            east = max(east, c.longitude)
+            west = min(west, longitude)
+            east = max(east, longitude)
         }
         let nearest = Coordinate(
             latitude: min(max(circle.centre.latitude, south), north),

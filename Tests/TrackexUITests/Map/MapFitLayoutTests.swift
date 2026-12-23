@@ -28,8 +28,6 @@ import Testing
 
     @Test func theExpandedKeyNeverCrowdsTheReturnControlOffAFixedRow() {
         // 375 points, 12 each side: the nominal 292 leaves 59 before any gap.
-        #expect(MapFitLayout.stacksKeyAndReturn(keyWidth: 292, returnWidth: 150, available: 375))
-        #expect(!MapFitLayout.stacksKeyAndReturn(keyWidth: 174, returnWidth: 150, available: 428))
         #expect(MapFitLayout.keyWidth(nominal: 292, available: 375, sharesRow: false) == 292)
         #expect(MapFitLayout.keyWidth(nominal: 292, available: 320, sharesRow: false) == 292)
         #expect(MapFitLayout.keyWidth(nominal: 292, available: 320, sharesRow: true) == 240, "room left beside the control")

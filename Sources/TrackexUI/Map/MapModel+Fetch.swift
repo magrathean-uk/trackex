@@ -80,6 +80,7 @@ extension MapModel {
     }
 
     func handleFetchFailure(_ error: Error, period: TrackPeriod) {
+        if error is HistoryHeld { return holdRecoveredHistory(.cannotVerify) }
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
             return

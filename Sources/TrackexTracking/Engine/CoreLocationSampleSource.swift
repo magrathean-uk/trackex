@@ -62,7 +62,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     /// whose fallback has not subscribed yet). It carries the event's fix and the relay's subscription
     /// epoch; the shell hands it to `PhoneTrackingEngine.recover(unheard:)`. Pass nil to remove it.
     public func setUnheardEventHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
-        relay.setUnheardHandler(handler)
+        relay.events.setUnheardHandler(handler)
     }
 
     @MainActor
@@ -96,7 +96,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     public func updates() -> LocationSubscription {
         let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(512))
         let continuation = CountingContinuation(raw)
-        let relay = relay
+        let relay = relay.events
         let (subscription, epoch) = relay.subscribe(continuation)
         let live = Task {
             // Unknown at first, so every new stream reports its first value: a restarted stream must
@@ -158,30 +158,10 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     public func waitUntilOutside(_ zones: [ZoneCircle]) async throws {
         guard !zones.isEmpty else { return }
         let zoneExits = zoneExits
-        let relay = relay
+        let relay = relay.events
         try await ZoneExitRace.firstExit(
             monitor: { try await zoneExits.waitUntilOutside(zones) },
-            fallback: { try await Self.waitForFixOutside(zones, relay: relay, exits: zoneExits) })
-    }
-
-    /// The backstop: returns once a significant-change, visit or requested fix confirms the exit
-    /// (`ZoneExitHysteresis.confirmsExit`); one clearly inside a zone cancels the monitor's tentative exit.
-    private static func waitForFixOutside(
-        _ zones: [ZoneCircle], relay: LocationRelay, exits: ZoneExitMonitor
-    ) async throws {
-        let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
-        let subscription = relay.subscribe(CountingContinuation(raw)).id
-        defer { relay.unsubscribe(subscription) }
-        for await event in stream {
-            let sample: LocationSample
-            switch event {
-            case .sample(let fix), .visit(_, let fix): sample = fix
-            default: continue
-            }
-            if ZoneExitHysteresis.confirmsExit(sample, from: zones) { return }
-            await exits.noteFallback(event, in: zones, now: Date())
-        }
-        throw CancellationError()
+            fallback: { try await relay.waitForFixOutside(zones, exits: zoneExits) })
     }
 
     private static func block(of update: CLLocationUpdate) -> LocationBlock? {
@@ -246,58 +226,22 @@ final class SystemMonitor {
     }
 }
 
-/// Forwards the location manager's callbacks to every open subscription. Each subscription gets the next
-/// epoch; an event nobody hears goes to the unheard handler with the epoch it was observed at.
+/// The location manager's delegate: turns its callbacks into events for `LocationEventRelay`.
 final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
-    private struct Subscribers {
-        var open: [UUID: CountingContinuation] = [:]
-        var epoch = 0
-    }
-
-    private let subscribers = Mutex(Subscribers())
+    let events = LocationEventRelay()
     private let authorizationHandler = Mutex<(@Sendable (LocationAuthorization) -> Void)?>(nil)
-
-    private let unheardHandler = Mutex<(@Sendable (UnheardLocationEvent) -> Void)?>(nil)
 
     func setAuthorizationHandler(_ handler: (@Sendable (LocationAuthorization) -> Void)?) {
         authorizationHandler.withLock { $0 = handler }
     }
 
-    func setUnheardHandler(_ handler: (@Sendable (UnheardLocationEvent) -> Void)?) {
-        unheardHandler.withLock { $0 = handler }
-    }
-
-    func subscribe(_ continuation: CountingContinuation) -> (id: UUID, epoch: Int) {
-        let id = UUID()
-        let epoch = subscribers.withLock { state in
-            state.epoch += 1
-            state.open[id] = continuation
-            return state.epoch
-        }
-        return (id, epoch)
-    }
-
-    func unsubscribe(_ id: UUID) {
-        _ = subscribers.withLock { $0.open.removeValue(forKey: id) }
-    }
-
-    private func broadcast(_ event: LocationEvent) {
-        let (open, epoch) = subscribers.withLock { (Array($0.open.values), $0.epoch) }
-        for continuation in open { continuation.yield(event) }
-        guard open.isEmpty, let handler = unheardHandler.withLock({ $0 }) else { return }
-        handler(UnheardLocationEvent(event: event, epoch: epoch))
-    }
-
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        for location in locations { broadcast(.sample(LocationSample(location))) }
+        for location in locations { events.broadcast(.sample(LocationSample(location))) }
     }
 
     func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
-        if visit.departureDate == .distantFuture {
-            broadcast(.visit(.arrived, LocationSample(visit, at: visit.arrivalDate)))
-        } else {
-            broadcast(.visit(.left, LocationSample(visit, at: visit.departureDate)))
-        }
+        let (kind, time) = VisitTimes.event(arrival: visit.arrivalDate, departure: visit.departureDate, now: Date())
+        events.broadcast(.visit(kind, LocationSample(visit, at: time)))
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -306,29 +250,7 @@ final class LocationRelay: NSObject, CLLocationManagerDelegate, Sendable {
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
-        if (error as? CLError)?.code == .denied { broadcast(.blocked(.denied)) }
-    }
-}
-/// Wraps a stream continuation: once `finish` is called nothing more is admitted, and every event the
-/// full buffer dropped is counted.
-final class CountingContinuation: Sendable {
-    private let continuation: AsyncStream<LocationEvent>.Continuation
-    private let state = Mutex<(sealed: Bool, dropped: Int)>((false, 0))
-
-    init(_ continuation: AsyncStream<LocationEvent>.Continuation) { self.continuation = continuation }
-
-    var dropped: Int { state.withLock { $0.dropped } }
-
-    func yield(_ event: LocationEvent) {
-        state.withLock { state in
-            guard !state.sealed else { return }
-            if case .dropped = continuation.yield(event) { state.dropped += 1 }
-        }
-    }
-
-    func finish() {
-        state.withLock { $0.sealed = true }
-        continuation.finish()
+        if (error as? CLError)?.code == .denied { events.broadcast(.blocked(.denied)) }
     }
 }
 

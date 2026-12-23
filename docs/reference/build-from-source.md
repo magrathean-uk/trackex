@@ -8,10 +8,10 @@ If you only want to run a hub, you do not need to build anything: install it fro
 
 | To build | You need |
 | --- | --- |
-| The hub only | Linux, macOS or Windows with WSL2; current stable Rust (`rustup`), a C compiler and CMake (for the TLS library) |
+| The hub only | Linux, macOS or Windows with WSL2; Rust through `rustup`, which installs the version in `hub/rust-toolchain.toml` when you run `cargo` in `hub/`; a C compiler and CMake (for the TLS library) |
 | The iPhone and Watch apps | A Mac with Xcode 27.2, XcodeGen and SwiftLint |
-| The Mac hub app | A Mac with Xcode 27.2 and both Rust targets: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` |
-| The whole gate | The first two of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks` and Python 3. `shellcheck` and the Docker CLI are used when present |
+| The Mac hub app | A Mac with Xcode 27.2, and Rust 1.98.1 with both targets: `rustup toolchain install 1.98.1 --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin` |
+| The whole gate | The first two of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks`, `jq` and Python 3. `shellcheck` and the Docker CLI are used when present |
 
 The build, test and lint scripts in `scripts/` write their output under `$CLEAN_DEV_BUILDS/trackex` and refuse to run without that variable. Set it once per shell to any folder you like:
 
@@ -68,6 +68,8 @@ Run these on a Mac from the repository root.
 
    This runs `xcodegen generate` (the Xcode project is generated from `project.yml` and not committed), then `xcodebuild`. It also compiles the app's unit and UI tests, but does not run them. It prints nothing more on success and exits 0.
 
+   This is a Debug build. Before an archive, also run `scripts/build-apps.sh --release`: it builds the Release configuration for a real iPhone, still unsigned, and finds code that only a Debug build accepts.
+
 2. Run the Swift package tests:
 
    ```sh
@@ -113,29 +115,34 @@ scripts/lint-design.sh
 scripts/gate.sh
 ```
 
-The gate runs every check below, carries on past a failure, and exits non-zero if any failed. It prints `== <step>` before each step and, at the end, `GATE FAILED:` with the names of the steps that failed.
+The gate runs every check below, carries on past a failure, and exits non-zero if any failed. It prints `== <step>` before each step. The last line is `GATE PASSED`, or `GATE FAILED:` with the names of the steps that failed, and in brackets what was not run.
 
 | Step | What it checks |
 | --- | --- |
-| `swift-test` | Swift package tests |
+| `hub-build` | The hub builds; the steps up to `hub-check-backup` use it |
+| `swift-test` | Swift package tests, with the phone's end-to-end cases against that hub |
+| `e2e-upload`, `e2e-deletions`, `e2e-tests` | The phone's store, outbox and client upload to and delete from a scratch hub, and these checks fail on seeded faults |
+| `hub-smoke`, `hub-check-backup` | The hub's smoke and backup check scripts against a scratch hub |
 | `build-apps` | iPhone and Watch apps build, and `AppTests` and `AppUITests` compile |
 | `lint` | SwiftLint, `cargo fmt`, no em dashes in markdown |
 | `lint-design` | Colours and fonts only in the design system |
-| `audit-deps` | `cargo audit`, hub licence policy (`cargo deny check licenses` with `hub/deny.toml`), exact Swift dependency pins, and an advisory lookup for the Swift pins |
+| `audit-deps` | `cargo audit` for the hub and its fuzz builds, yanked crates included, hub licence policy (`cargo deny check licenses` with `hub/deny.toml`), exact Swift dependency pins, and an advisory lookup for the Swift pins |
 | `gitleaks` | No secrets in the working tree |
 | `history-secrets` | No secrets anywhere in the git history |
 | `provenance` | Code taken from other projects names its source |
 | `contract` | Every API fixture matches its schema |
+| `magra` | The copied design kit is unedited (`magra.lock`) |
 | `appstore` | App Store readiness: `Info.plist` keys, purpose strings, privacy manifests, version, entitlements |
-| `legal`, `legal-test` | Third-party licence files are up to date |
-| `e2e-ui-test-static`, `e2e-watch-shots-static`, `e2e-day-check-db` | The end-to-end scripts against stand-ins, and the day check against a fixture database (no simulator, no hub) |
+| `appstore-listing` | The App Store text is the one for this version; listed as not run until the owner has copied it |
+| `legal`, `legal-test` | Third-party licence files are up to date, and the tests of the scripts in `scripts/` |
+| `tool-tests` | The tests of the release, contract, provenance and pilot tools and of the design lint |
+| `e2e-ui-test-static`, `e2e-watch-shots-static`, `e2e-day-check-db` | The end-to-end scripts against stand-ins, and the day check against a fixture database (no simulator, no hub). The first also runs the tests of `tools/e2e/reset_check.py`, which checks what a reset leaves on the phone |
 | `hub-test`, `hub-clippy` | The hub's tests, and Clippy without warnings |
 | `hub-logic` | The Mac hub app's menu and pairing logic |
-| `hub-service` | Hardening and paths of the systemd unit |
-| `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker` | Hub packaging scripts, in their static modes (no containers) |
+| `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker` | Hub packaging scripts, in their static modes (no containers); `hub-deb` also checks the systemd unit that ships |
 | `hub-macos-package` | Builds the Mac hub app and DMG, without starting the service |
 
-The gate does not run `AppTests` or `AppUITests`, which need a simulator (`tools/e2e/ui-test.sh`; set `TRACKEX_UI_APP_TESTS=1` to include `AppTests`), or the scripts that need a running hub, such as `tools/e2e/tests/run.sh`. The header of `scripts/gate.sh` has the full list. Say in your pull request if your change needs one of them.
+The gate does not run `AppTests` or `AppUITests`, which need a simulator (`tools/e2e/ui-test.sh`; set `TRACKEX_UI_APP_TESTS=1` to include `AppTests`), the Release build, or the live modes of the packaging tests. A step that could not check anything on your computer, such as `hub-docker` without Docker, is listed as not run too. The header of `scripts/gate.sh` has the full list. Say in your pull request if your change needs one of them.
 
 The advisory lookup needs the network. Without it, set `TRACKEX_AUDIT_OFFLINE=1`; the step then skips the lookup with a warning.
 

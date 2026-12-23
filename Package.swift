@@ -28,7 +28,7 @@ let package = Package(
         .target(name: "TrackexStore", dependencies: [
             "TrackexCore", .product(name: "GRDB", package: "GRDB.swift")
         ]),
-        .target(name: "TrackexTracking", dependencies: ["TrackexCore", "TrackexDiagnostics"]),
+        .target(name: "TrackexTracking", dependencies: ["TrackexCore"]),
         .target(name: "TrackexHubClient", dependencies: ["TrackexCore", "TrackexStore"]),
         .target(name: "TrackexHistory", dependencies: ["TrackexCore", "TrackexStore"]),
         .target(name: "TrackexImport", dependencies: [
@@ -43,7 +43,7 @@ let package = Package(
         .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),
         .testTarget(name: "TrackexWatchSyncTests", dependencies: ["TrackexWatchSync", "TrackexStore", "TrackexDiagnostics"]),
         .testTarget(name: "TrackexStoreTests", dependencies: ["TrackexStore"]),
-        .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
+        .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking", "TrackexStore"]),
         .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),
         .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory", "TrackexImport"]),
         // GPX tests read synthetic files relative to #filePath.

@@ -10,7 +10,7 @@ extension HistoryStore {
     /// it adds while the fresh days keep their own, later read time.
     func filledFromSaved(_ days: [DayTrack], key: CacheKey) async throws -> ([DayTrack], [LocalDay: Date]) {
         guard let saved = cache.load(key, as: DayTrackRecord.self) else { return (days, [:]) }
-        let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
+        let scrub = try await self.scrub(for: key, readSince: saved.readSince)
         let fresh = Set(days.map(\.date))
         let filled = saved.pages.map { scrub.tracks($0) }.flatMap(\.items).map(\.value).filter { !fresh.contains($0.date) }
         let readAt = Dictionary(filled.map { ($0.date, saved.fetchedAt) }, uniquingKeysWith: { first, _ in first })

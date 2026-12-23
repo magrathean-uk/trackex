@@ -35,8 +35,26 @@ trackex-hub 1.2.0
 | 1.0.0 | 10 | Published |
 | 1.0.1 | 12 | Tagged; covered by the 1.0.2 notes |
 | 1.0.2 | 19 | Published |
-| 1.1.0 | 19 | Published to PyPI on 15 December 2026 |
-| 1.2.0 | 20 | Published to PyPI on 19 December 2026; this is the version in `hub/Cargo.toml` |
+| 1.1.0 | 19 | Published to PyPI only, on 15 December 2026; not tagged |
+| 1.2.0 | 20 | Published to PyPI only, on 19 December 2026; not tagged; this is the version in `hub/Cargo.toml` |
+
+The Mac app, the Debian packages and the Docker kit come from the releases on GitHub, and the newest there is 1.0.2.
+
+## Steps of a release
+
+A release is finished when every step is done. For the hub:
+
+1. Publish to PyPI ([how](../../hub/README.md#pypi)).
+2. From the same commit, build the other packages with `hub/scripts/release-hub.sh`, put the published PyPI files in place of the ones it built and sign the checksums ([how](../../hub/README.md#release)).
+3. Tag that commit `v<version>`, signed with the release key. `RELEASE.txt` names it.
+4. Publish the release on GitHub under that tag, with every file in the release folder.
+5. Update the newest versions in [Choose an install](../hub/README.md#choose-an-install), the table above, the [changelog](../../CHANGELOG.md) and [Channel evidence](channel-evidence.md).
+
+If a version is to stay on PyPI only, steps 1, 3 and 5 still apply, and the table in step 5 says so.
+
+For the apps: once a version is on the App Store, tag the commit its build came from `YYYY.M.N`, push the tag, and record the version in the changelog and in [Channel evidence](channel-evidence.md). The commit must be in this repository: it is the source the app's **Source code** link and [NOTICE](../../NOTICE) promise.
+
+Not done yet: hub 1.1.0 and 1.2.0 and the app versions from 2026.12.0 on have no tag in this repository, so nothing here names their source commits except [Channel evidence](channel-evidence.md). The source of hub 1.2.0 and app 2027.1.0 came into this repository in one step, with commit `033143ef`; the commits named in Channel evidence are from before that and are not here. For app 2027.1.0, `033143ef` is the source to read: the files the apps are built from are the same as in the commit recorded for build 8, except that `Config/Version.xcconfig` now says build 8. Hub 1.1.0 and app 2026.12.0 have no commit of their own here. The source of hub 1.1.0 is its source distribution on PyPI.
 
 ## Which app and hub versions work together
 

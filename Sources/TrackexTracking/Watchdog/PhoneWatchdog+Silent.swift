@@ -34,6 +34,9 @@ extension PhoneWatchdog {
             // example one a re-arm inside a zone answered) closes and the badge and Fix go, although the
             // inside fix stored no point.
             if reason == .zoneSleep, episode.isStoppedEpisodeOpen() { closeStoppedEpisode(reason: "zone_sleep") }
+            // A sleep or a stop also takes back a stopped alert still waiting for its time. A pause does not: it is
+            // no proof that recording works again.
+            if reason != .pause { withdrawStoppedAlert() }
         }
     }
 
@@ -43,8 +46,7 @@ extension PhoneWatchdog {
         episodeOwner = nil
         episodeToken += 1
         record("episode_closed", ["reason": .string(reason)])
-        let centre = centre
-        enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+        removeStoppedAlert()
     }
 
     /// Foreground and Settings (R1 ten-minute alert): when "Tracking is off" has fired and the engine is idle,

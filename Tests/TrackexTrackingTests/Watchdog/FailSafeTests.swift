@@ -15,6 +15,7 @@ import TrackexCore
         let chain = ChainRig(source, zones: [Zones.a], clockStart: Fix.time(seconds))
         chain.engine.start(launch: .user)
         await settle("sleep") { chain.engine.isZoneSleeping && source.isWaiting }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -25,11 +26,8 @@ import TrackexCore
         let chain = ChainRig(source, clockStart: Fix.time(600))
         chain.engine.start(launch: .user)
         await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
+        await chain.dog.notificationsSettled()
         return chain
-    }
-
-    private func stoppedAlertsScheduled(_ chain: ChainRig) -> Int {
-        chain.centre.base.scheduledIdentifiers.filter { $0 == WatchdogIdentifiers.stoppedAlert }.count
     }
 
     // MARK: Blocker: a stand-in fix is re-checked against the candidate the drain ends with
@@ -104,7 +102,7 @@ import TrackexCore
         chain.rig.sink.hold { $0.contains { $0.timestamp == Fix.time(605) } }
         chain.exit(north: 500)
         await settle("zone-entry commit held") { chain.rig.sink.isHeld }
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await settle("settle deadline armed") { chain.clock.installed == 2 }
 
@@ -156,11 +154,12 @@ import TrackexCore
     /// episode is not reconciled away.
     @Test func theWatchdogsStopRetiresAnAlertBeingScheduledBeforeTheShellExits() async {
         let chain = await silentChain()
-        chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
         chain.centre.holdSchedules()
-        chain.clock.advance(61)
+        chain.exit(north: 500)
+        await chain.timer(1)
         await settle("scheduling in flight") { chain.centre.isHeld }
+        chain.clock.advance(61)
+        await settle("episode opened") { chain.episode.isStoppedEpisodeOpen() }
 
         chain.engine.stop()
         let stopping = chain.dog.trackingStopped()
@@ -168,13 +167,13 @@ import TrackexCore
         #expect(chain.episode.isStopPending())
         chain.centre.release()
         await stopping.value
-        #expect(chain.alerts == 0, "removed before the shell may exit")
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "removed before the shell may exit")
 
         chain.engine.start(launch: .user)
         chain.exit(north: 500)
-        await settle("next timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
         chain.clock.advance(61)
-        await settle("next alert") { chain.alerts == 1 }
+        await chain.alerted("next alert")
         #expect(!chain.episode.isStopPending(), "a later episode survives the next launch")
         chain.engine.stop()
     }
@@ -203,18 +202,20 @@ import TrackexCore
     @Test func aRecordingStartedByARetryGetsItsOwnAlertDeadline() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("A's timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
-        await settle("A's alert") { chain.alerts == 1 }
+        await chain.alerted("A's alert")
         chain.source.endStream()
         await settle("A gave up") { !chain.engine.isRunning }
 
         chain.exit(north: 900)
         #expect(chain.watchdogEvents().last == "retry")
         #expect(chain.engine.isRunning, "the retry started B")
-        await settle("B's own timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
         chain.clock.advance(61)
-        await settle("B's alert") { stoppedAlertsScheduled(chain) == 2 }
+        await settle("B's alert") { chain.watchdogEvents().filter { $0 == "alert" }.count == 2 }
+        await chain.dog.notificationsSettled()
+        #expect(chain.stoppedAdds == 2)
         chain.engine.stop()
     }
 
@@ -231,9 +232,10 @@ import TrackexCore
         chain.engine.start(launch: .user)
         chain.exit(north: 900)
         #expect(chain.watchdogEvents().last == "restart", "B's exit is not suppressed by A's episode")
-        await settle("B's timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
-        await settle("B's alert") { stoppedAlertsScheduled(chain) == 1 }
+        await chain.alerted("B's alert")
+        #expect(chain.stoppedAdds == 1)
         chain.engine.stop()
     }
 
@@ -243,7 +245,7 @@ import TrackexCore
     @Test func aRecordingStartedDuringAnotherRecordingsGraceGetsItsOwnDeadline() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("A's timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         // The restart's stream may open after the timer is installed; end that stream, not the closed one.
         await settle("A's stream") { chain.source.updatesCount == 2 }
         chain.source.endStream()
@@ -253,9 +255,9 @@ import TrackexCore
         chain.clock.advance(61)
         await settle("B's deadline") { chain.watchdogEvents().contains("rearmed") }
         #expect(!chain.watchdogEvents().contains("abandoned"))
-        await settle("B's timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
         chain.clock.advance(61)
-        await settle("B's alert") { chain.alerts == 1 }
+        await chain.alerted("B's alert")
         chain.engine.stop()
     }
 
@@ -269,14 +271,14 @@ import TrackexCore
         chain.exit(north: nil)
         #expect(chain.watchdogEvents() == ["probe"])
         await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.rig.zones.publish([Zones.resized(Zones.a, radius: 120)])
         await settle("edit applied") { chain.rig.snapshots == 2 }
         #expect(chain.engine.watchdogState.probe == nil, "the edit ended the engine's probe")
 
         chain.exit(north: 600)
-        #expect(chain.log.events.last?.fields["reason"] == .string("recovering"), "an armed deadline, not a probe")
-        #expect(chain.log.events.last?.fields["classification"] == nil, "no classification against an empty set")
+        #expect(chain.decisions.last?.fields["reason"] == .string("recovering"), "an armed deadline, not a probe")
+        #expect(chain.decisions.last?.fields["classification"] == nil, "no classification against an empty set")
         chain.clock.advance(61)
         await settle("expiry") {
             chain.watchdogEvents().contains("alert") || chain.watchdogEvents().contains("inconclusive")

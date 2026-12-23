@@ -79,11 +79,20 @@ fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$CLEAN_DEV_BUILDS/trackex/cargo}"
 export MACOSX_DEPLOYMENT_TARGET=13.0
 jobs="${TRACKEX_CARGO_JOBS:-3}"
+# The release toolchain, whatever the machine's default is.
+toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' "$hub_dir/rust-toolchain.toml")"
+[ -n "$toolchain" ] || die "cannot read the version from hub/rust-toolchain.toml"
+export RUSTUP_TOOLCHAIN="$toolchain"
 # A Mac's own toolchain has only its own architecture's standard library.
 if command -v rustup >/dev/null 2>&1; then
   rustup target add aarch64-apple-darwin x86_64-apple-darwin >/dev/null 2>&1 \
-    || die "a Rust target is missing; run: rustup target add aarch64-apple-darwin x86_64-apple-darwin"
+    || die "Rust $toolchain or a target of it is missing; run: rustup toolchain install $toolchain --profile minimal \
+--target aarch64-apple-darwin --target x86_64-apple-darwin"
 fi
+case "$(rustc --version 2>/dev/null)" in
+  "rustc $toolchain "*) ;;
+  *) die "Rust $toolchain is needed (hub/rust-toolchain.toml), not $(rustc --version 2>&1 | head -n 1)" ;;
+esac
 for target in aarch64-apple-darwin x86_64-apple-darwin; do
   cargo build -q -j "$jobs" --locked --release --manifest-path "$hub_dir/Cargo.toml" \
     --bin trackex-hub --target "$target"

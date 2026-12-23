@@ -49,13 +49,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.sendAgainLabel(held) == "Send 3 points again")
         #expect(SyncText.sendAgainLabel(OutboxStatus(quarantinedOperations: 1)) == "Send the unsent uploads again")
     }
-
-    @Test func theQueueCountsItemsNotOperations() {
-        #expect(SyncText.queue(OutboxStatus(queuedOperations: 1)) == "1 item, 0 points")
-        #expect(SyncText.queue(OutboxStatus(queuedOperations: 3)) == "3 items, 0 points")
-        #expect(SyncText.queue(OutboxStatus()) == "0 items, 0 points")
-        #expect(SettingsText.queue(OutboxStatus(pendingPoints: 40, queuedOperations: 2)) == "2 items, 40 points")
-    }
 }
 
 @Suite struct ShellWordingTests {

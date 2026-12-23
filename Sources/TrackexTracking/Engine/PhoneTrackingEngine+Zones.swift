@@ -160,28 +160,3 @@ extension PhoneTrackingEngine {
         return false
     }
 }
-
-/// Adapts the pilot shell's output closure to `PointSink`.
-struct OutputPointSink: PointSink {
-    let output: PhoneTrackingEngine.Output
-
-    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
-        if !points.isEmpty { await output(points) }
-        return PointSinkReceipt(stored: points.count)
-    }
-
-    func ackedSeq(installID: UUID) async throws -> Int { 0 }
-}
-
-/// No zones, for the pilot shell.
-struct NoZones: ZoneStoring {
-    func zones() async throws -> [Zone] { [] }
-    func save(_ zone: Zone) async throws {}
-    func remove(id: UUID) async throws {}
-    func updates() -> AsyncStream<[Zone]> {
-        AsyncStream { continuation in
-            continuation.yield([])
-            continuation.finish()
-        }
-    }
-}

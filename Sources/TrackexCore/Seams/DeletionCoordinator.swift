@@ -46,4 +46,12 @@ public protocol DeletionCoordinator: Sendable {
     func updates(for id: DeletionID) -> AsyncStream<DeletionState>
     /// Queued and in-flight deletions, oldest first.
     func pending() async throws -> [DeletionTicket]
+    /// The day deletions the hub refused and nothing has replaced since, oldest first, one for each day. The day is
+    /// gone from this phone and still on the hub. Such a deletion is never sent again by itself; `delete` with a new
+    /// confirmation from the owner makes a new one, and the hub's answer to that settles both.
+    func refusedDays() async throws -> [DeletionTicket]
+}
+
+extension DeletionCoordinator {
+    public func refusedDays() async throws -> [DeletionTicket] { [] }
 }

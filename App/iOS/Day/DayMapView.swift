@@ -19,6 +19,8 @@ struct DayMapView: UIViewRepresentable {
     let routeIndex: DayRouteIndex
     /// Space the floating chrome covers; the route is fitted inside the rest.
     let chromeInsets: UIEdgeInsets
+    /// Where the moment read on the speed chart was; nil while no finger is on it.
+    var scrubPlace: DayScrubPlace?
     /// The settled height of Day details from the screen's bottom edge; nil while it is closed.
     var sheetHeight: CGFloat?
     /// False under Reduce Motion: refits and the camera restore are not animated.
@@ -51,6 +53,7 @@ struct DayMapView: UIViewRepresentable {
             DayOverlayContent(
                 day: day, lines: lines, clipCircles: clipCircles, marks: marks, index: routeIndex),
             insets: chromeInsets, sheetHeight: sheetHeight, on: mapView)
+        context.coordinator.scrubMark.show(scrubPlace, on: mapView)
     }
 
     static func dismantleUIView(_ mapView: MKMapView, coordinator: Coordinator) {
@@ -69,6 +72,7 @@ struct DayMapView: UIViewRepresentable {
         private var plan = DayCameraPlan()
         /// The camera from before the sheet opened, to return to when it closes untouched.
         private var cameraBeforeSheet: MKMapCamera?
+        let scrubMark = DayScrubMark()
         var animated = true
 
         func attach(to mapView: MKMapView) {
@@ -141,6 +145,14 @@ struct DayMapView: UIViewRepresentable {
             return MKOverlayRenderer(overlay: overlay)
         }
 
+        /// The scrubbed place is the map's only annotation.
+        func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: DayScrubMark.reuseIdentifier)
+                ?? DayScrubMarkView(annotation: annotation, reuseIdentifier: DayScrubMark.reuseIdentifier)
+            view.annotation = annotation
+            return view
+        }
+
         /// True while the coordinator itself moves the camera, so only the owner's pan, pinch or rotation counts.
         private var programmatic = false
         /// The owner's gesture started a change; a change MapKit makes on its own (a fit, a restore) has no gesture.
@@ -154,6 +166,7 @@ struct DayMapView: UIViewRepresentable {
             if gestureChange { plan.userMovedCamera() }
             gestureChange = false
             evaluate(on: mapView)
+            scrubMark.update(on: mapView)
         }
 
         /// MapKit has no public "the user moved it" flag; its own gesture recognisers on the first subview tell.

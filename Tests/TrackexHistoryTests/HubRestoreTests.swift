@@ -139,6 +139,24 @@ import TrackexStore
         #expect(outbox.flushes == 1)
     }
 
+    /// The copy ends at the backup: a read that notices it queues what the phone uploaded since, once.
+    @Test func aReadThatNoticesARestoreQueuesThePointsThePhoneStillStores() async throws {
+        let rig = try Rig(clock: TestClock(noon(day10) + 3600))
+        await serveEverything(rig, mark: confirmed)
+        _ = try await rig.store.pointSink.commit(walk(on: day10), origin: .phone, endOfStream: true)
+        let batch = try #require(try await rig.store.formBatch())
+        try await rig.store.markInFlight(batch.id)
+        try await rig.store.acknowledgeBatch(batch.id)
+        _ = try await rig.history.days(from: day1, to: day10)
+        #expect(try await rig.store.pendingPoints().isEmpty, "a hub that kept its data gets nothing again")
+
+        rig.clock.advance(60)
+        await serveEverything(rig, mark: before)
+        _ = try await rig.history.days(from: day1, to: day10)
+        #expect(try await rig.store.pendingPoints().map(\.timestamp) == walk(on: day10).map(\.timestamp))
+        #expect(try await rig.store.hubStoreMark() == before)
+    }
+
     @Test func aNewDatabaseInstanceCountsAsARestoreToo() async throws {
         let rig = try Rig()
         await serveEverything(rig, mark: before)

@@ -9,22 +9,22 @@
     "hub-test": {
       "host": "linux",
       "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo test --locked",
-      "reason": "Rust hub; 373 passed on Hostman 2 Dec 2026; run from synced repo root (fixtures)"
+      "reason": "Rust hub; run from the repository root of a synced copy (fixtures)"
     },
     "hub-fmt": {
       "host": "linux",
       "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo fmt --check",
-      "reason": "Rust format check; passed on Hostman 2 Dec 2026"
+      "reason": "Rust format check"
     },
     "hub-audit": {
       "host": "linux",
-      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo audit && cargo deny check licenses",
-      "reason": "cargo audit and licence check; passed on Hostman 2 Dec 2026"
+      "cmd": "export RUSTUP_TOOLCHAIN=1.98.1; for lock in hub/Cargo.lock hub/fuzz/Cargo.lock hub/fuzz/afl/Cargo.lock; do cargo audit --deny yanked --file $lock || exit 1; done; cd hub && cargo deny check licenses",
+      "reason": "cargo audit of the three lock files, a yanked crate included, and licence check"
     },
     "hub-packaging": {
       "host": "linux",
       "cmd": "hub/scripts/tests/deb.sh",
-      "reason": "Debian package static test for Linux hub; verify on Hostman"
+      "reason": "Debian package static test for Linux hub"
     },
     "swift-test": {
       "host": "mac",
@@ -44,7 +44,7 @@
     "lint-design": {
       "host": "linux",
       "cmd": "scripts/lint-design.sh",
-      "reason": "grep-style design lint; verify on Hostman"
+      "reason": "grep-style design lint"
     },
     "contract": {
       "host": "linux",
@@ -54,12 +54,17 @@
     "legal": {
       "host": "mac",
       "cmd": "python3 -I scripts/generate-third-party-legal.py --check",
-      "reason": "needs the SwiftPM checkouts that swift-test resolves on the Mac (failed on Hostman 2 Dec 2026)"
+      "reason": "needs the SwiftPM checkouts that swift-test resolves on the Mac"
     },
     "hub-clippy": {
       "host": "linux",
       "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.98.1 cargo clippy --locked --all-targets -- -D warnings",
-      "reason": "Rust hub Clippy checks on Hostman"
+      "reason": "Rust hub Clippy checks"
+    },
+    "hub-msrv": {
+      "host": "linux",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.89 cargo check --locked",
+      "reason": "Proves rust-version in hub/Cargo.toml, the lowest Rust that compiles the hub"
     }
   }
 }

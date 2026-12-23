@@ -5,11 +5,13 @@ import SystemConfiguration
 struct HubInvitation {
     let line: String
     let hubURL: String
+    let tlsPin: String
     let expiresAt: Date
 
     init(line: String) throws {
         struct Wire: Decodable {
             let hubUrl: String
+            let tlsPin: String
             let expiresAt: String
         }
         let decoder = JSONDecoder()
@@ -25,6 +27,7 @@ struct HubInvitation {
         }
         self.line = line
         hubURL = wire.hubUrl
+        tlsPin = wire.tlsPin
         expiresAt = expires
     }
 }
@@ -136,8 +139,23 @@ final class HubService {
 
     // MARK: launchd
 
-    var isLoaded: Bool {
-        (try? ProcessRunner.run(Self.launchctl, ["print", env.serviceTarget], timeout: 15))?.succeeded == true
+    var isLoaded: Bool { job() != nil }
+
+    /// What launchd says about the hub's job, or nil when it is not loaded.
+    func job() -> HubJob? {
+        guard let result = try? ProcessRunner.run(Self.launchctl, ["print", env.serviceTarget], timeout: 15),
+              result.succeeded else { return nil }
+        return HubJob(launchctlPrint: result.output)
+    }
+
+    /// The last line the hub wrote to its log.
+    func lastLogLine() -> String? {
+        guard let file = try? FileHandle(forReadingFrom: env.standardErrorLog) else { return nil }
+        defer { try? file.close() }
+        guard let size = try? file.seekToEnd() else { return nil }
+        try? file.seek(toOffset: size > HubLog.tailBytes ? size - HubLog.tailBytes : 0)
+        guard let tail = try? file.readToEnd() else { return nil }
+        return HubLog.lastLine(of: tail)
     }
 
     /// Installs or refreshes the plist and starts the hub; a stopped (disabled) hub is enabled
@@ -265,6 +283,13 @@ final class HubService {
             throw HubError("Creating a pairing code failed: \(result.reason)")
         }
         return try HubInvitation(line: String(line))
+    }
+
+    /// Ends every code that no phone has used. False when the hub could not do it: such a code still ends at
+    /// its own expiry, so nothing waits for this to succeed.
+    @discardableResult
+    func cancelInvitations() -> Bool {
+        (try? hub(["invite", "--cancel"]))?.succeeded == true
     }
 
     private func hub(_ arguments: [String], timeout: TimeInterval = 30) throws -> ProcessResult {

@@ -2,7 +2,7 @@ import CoreLocation
 import Testing
 @testable import Trackex
 
-/// The stop banner's cause for each Location setting, and whether the status dot treats tracking as running.
+/// The stop banner's cause for each Location setting.
 @Suite struct MapStopCauseTests {
     @Test(arguments: [
         (CLAuthorizationStatus.authorizedWhenInUse, CLAccuracyAuthorization.fullAccuracy, MapStopCause?.some(.whileUsing)),
@@ -16,7 +16,6 @@ import Testing
     func cause(authorisation: CLAuthorizationStatus, accuracy: CLAccuracyAuthorization, expected: MapStopCause?) {
         let setting = LocationSetting(authorisation: authorisation, accuracy: accuracy)
         #expect(MapStopCause(setting) == expected)
-        #expect(setting.allowsTracking == (authorisation == .authorizedAlways && accuracy == .fullAccuracy))
     }
 
     @Test func messages() {
@@ -29,7 +28,8 @@ import Testing
     /// The UI tests' launch argument names each state; anything else, or no value, leaves iOS in charge.
     @Test func uiTestLaunchArgument() {
         let argument = LocationSetting.uiTestArgument
-        #expect(LocationSetting.uiTestOverride([argument, "always"])?.allowsTracking == true)
+        let always = LocationSetting(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
+        #expect(LocationSetting.uiTestOverride([argument, "always"]) == always)
         let causes = ["whileUsing", "off", "preciseOff"].map { value in
             LocationSetting.uiTestOverride(["app", argument, value]).flatMap(MapStopCause.init)
         }
@@ -50,13 +50,11 @@ import Testing
         let cause = MapStopCause.current(location: always, runtimeStopped: true)
         #expect(cause == .paused)
         #expect(cause?.message == "Recording is paused")
-        #expect(cause?.fixRearms == true)
     }
 
     @Test func permissionCauseLeads() {
         let cause = MapStopCause.current(location: whileUsing, runtimeStopped: true)
         #expect(cause == .whileUsing)
-        #expect(cause?.fixRearms == false)
     }
 
     @Test func healthyOrUnknown() {
@@ -90,6 +88,14 @@ import Testing
     @Test func aStopKeepsItsOwnWords() {
         #expect(SettingsBadge.count(stopCause: .locationOff, recordingHeld: true) == 1)
         #expect(SettingsBadge.accessibilityValue(stopCause: .locationOff, recordingHeld: true) == "Tracking stopped")
+    }
+
+    @Test func uploadsWaitingForADayBadgeSettingsAfterEveryTrackingCause() {
+        #expect(SettingsBadge.count(stopCause: nil, recordingHeld: false, uploadsOverdue: true) == 1)
+        #expect(SettingsBadge.accessibilityValue(stopCause: nil, recordingHeld: false, uploadsOverdue: true) == "Uploads are waiting")
+        #expect(SettingsBadge.count(stopCause: .paused, recordingHeld: true, uploadsOverdue: true) == 1)
+        #expect(SettingsBadge.accessibilityValue(stopCause: .paused, recordingHeld: true, uploadsOverdue: true) == "Tracking stopped")
+        #expect(SettingsBadge.accessibilityValue(stopCause: nil, recordingHeld: true, uploadsOverdue: true) == "Recording on hold")
     }
 
     @Test func nothingWrongNoBadge() {

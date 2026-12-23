@@ -14,6 +14,14 @@ public struct HealthImportReport: Sendable, Hashable {
     public var duplicates = 0
     /// Points left out: an impossible position or time, or a known accuracy worse than 100 m.
     public var skipped = 0
+    /// Points left out because another recording of the same trip is held already (`RecordingCut`).
+    public var overlapping = 0
+    /// Routes Health could not read, while it could read others.
+    public var routesUnreadable = 0
+    /// How many of those are tried again at the next run, for which the anchor waits. The rest failed too often.
+    public var routesToRetry = 0
+    /// What held the whole run back before it read anything; nil when nothing did, and for a locked Health store.
+    public var hold: HealthImportHold?
     public var anchorAdvanced = false
     /// The run was cancelled: every route counted above is whole and recorded, the rest is left for the
     /// next run and the anchor is unchanged.

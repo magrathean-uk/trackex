@@ -9,24 +9,26 @@ A zone is a circle on the map that Trackex never records: your home, your work, 
 - Zones apply to imports too: points inside a zone are left out of a Health or GPX import, and the preview says how many ([import-and-export.md](import-and-export.md)).
 - The Map and Days draw your history with your zones cut out.
 - Zones are not uploaded as zones. The hub does not know where they are.
-- So that your zones survive deleting and reinstalling the app, Trackex keeps a copy of each zone's centre and radius in your Keychain. If you use iCloud Keychain, Apple syncs it, encrypted end to end. Nothing else about your zones is stored there.
+- So that your zones survive deleting and reinstalling the app, Trackex keeps a copy of each zone in your Keychain: its name, centre and radius, with the time of its last change, and a marker without name or place for a zone you deleted. If you use iCloud Keychain, Apple syncs it, encrypted end to end. Nothing else about your zones is stored there.
 
 ## Add a zone
 
 1. Open **Settings > Zones**. The map shows a cross at its centre.
 2. Move the map until the cross is over the place. The map opens at your last known position, or your last recorded point, or your region. Until you have moved it, a note above **Add Zone Here** says **Move the map to the place first**, and the button waits.
 3. Choose **Add Zone Here**. A circle appears, named **Zone 1**, **Zone 2** and so on, with a radius of 150 m.
-4. Change the **Name** if you like. Drag the **Radius** slider: 25 m up to 5 km, in steps of 5 m. A zone made in an earlier version keeps its own radius. Make the circle a little bigger than the place, so the edge of your garden is not recorded either.
+4. Change the **Name** if you like. Drag the **Radius** slider: 25 m up to 5 km, in steps of 5 m. In a region that uses miles the radius is shown in yards or feet, and in miles. A zone made in an earlier version keeps its own radius. Make the circle a little bigger than the place, so the edge of your garden is not recorded either.
 5. Choose **Save**. Choose **Cancel** to throw the zone away. **Delete Zone** appears apart, below them, for a zone you have already saved.
 
-You can have up to 100 zones. A zone cannot be centred beyond 84 degrees of latitude, near where the map ends.
+You can have up to 100 zones; Trackex says so when you try to add another. A zone cannot be centred beyond 84 degrees of latitude, near where the map ends.
 
 ### Points you have already recorded
 
-After you save a new zone, Trackex asks **Delete or keep the points inside this zone?** It says how it works: the points are deleted from the phone and from your hub, and this cannot be undone.
+After you save a new zone, or make a saved one larger, Trackex asks **Delete or keep the points inside this zone?** It says how it works: the points are deleted from the phone and from your hub, and this cannot be undone.
 
 - **Delete Points** deletes them. The panel then shows how many were removed on the phone and, once the hub confirms, on the hub. If the hub does not accept the request it says so, and the points on the hub stay.
-- **Keep Points** leaves them stored but hidden. They stay hidden while the zone exists, and show again if you delete the zone.
+- **Keep Points** leaves them stored but hidden, on the hub too if they were already sent. They stay hidden while the zone exists, and show again if you delete the zone.
+
+If the app closes before you answer, Trackex asks again the next time you open **Settings > Zones**.
 
 ## Change or delete a zone
 
@@ -36,7 +38,7 @@ After you save a new zone, Trackex asks **Delete or keep the points inside this 
 
 ## After a reinstall
 
-When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything at all, inside or outside them. Settings shows **Recording on hold** and a **Restoring zones** card, with a badge on the tab, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add zones**, **Done adding zones** (once you have added one) and **Start without zones**. Recording starts when the zones are back or you choose one of the last two; the time before that is not recorded. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
+When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything at all, inside or outside them. Settings shows **Recording on hold** and a **Restoring zones** card, with a badge on the tab, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add Zones**, **Done Adding Zones** (once you have added one) and **Start Without Zones**. If there is no zone in your iCloud Keychain, the card is called **Places to leave out** and offers the same choices. Recording starts when the zones are back or you choose one of the last two; the time before that is not recorded. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
 
 To erase all zones and their iCloud Keychain copy along with other app data, use [Reset Trackex](import-and-export.md#reset-trackex).
 
@@ -63,7 +65,11 @@ Your history goes only to the hub you paired with, over HTTPS, pinned to the hub
 - The date, or the circle, of a day or an area you delete, so the hub can delete the points.
 - Your iPhone's name, so you can recognise it in `trackex-hub devices`.
 
-Also sent, to Magrathean's own servers and never to anyone else: anonymous crash reports and one batch of usage counts a day (the app and iOS version, device class, language and region, whether a Watch and a hub are paired, a rough range for days of history, and whether GPX import has been used). They are always on, have no setting in the app, carry no identifier, location, zone or route, and are not linked to you. Not collected: accounts, advertising, tracking. The developer sees none of your locations or history. The full text is the [privacy notice](../../PRIVACY.md).
+Also sent, to Magrathean's own servers and never to anyone else: anonymous crash reports and one batch of usage counts a day (the app and iOS version, device class, language and region, whether a Watch and a hub are paired, a rough range for days of history, and whether GPX import has been used). A crash report has the stack trace, the app and iOS version, the device model, the state of the device (such as memory, battery and connection type) and recent system events. Once per installation the app also sends that it was opened for the first time. They are always on, have no setting in the app, carry no identifier, location, zone or route, and are not linked to you. Not collected: accounts, advertising, tracking. The developer sees none of your locations or history. The full text is the [privacy notice](../../PRIVACY.md).
+
+The background map comes from Apple Maps. To draw it, your iPhone asks Apple for the area on screen, which can be a place you have been. Trackex does not send Apple your recorded points or your zones. If the app has no location and no history yet, it asks Apple's map search for your country or region by name. Sample data asks Apple Maps for its fictional routes.
+
+Backups of your iPhone, in iCloud or on a computer, include the points and zones stored on the phone. An iCloud backup is end-to-end encrypted only with Advanced Data Protection. What a backup holds and how to leave Trackex out: [data and retention](../architecture/data-and-retention.md#in-backups-of-your-iphone).
 
 The key that lets the app talk to your hub is kept in the Keychain on this iPhone only and is never synced.
 

@@ -1,6 +1,6 @@
 # Architecture overview
 
-Trackex has three parts: the iPhone app, the Apple Watch app and the hub. The iPhone app records where you go, the Watch records when the iPhone is left behind, and the hub stores the whole history and draws it back for the map. There is no Trackex cloud, account or relay: the only server is the hub you run.
+Trackex has three parts: the iPhone app, the Apple Watch app and the hub. The iPhone app records where you go, the Watch records when the iPhone is left behind, and the hub stores the whole history and draws it back for the map. There is no Trackex cloud, account or relay: your history goes only to the hub you run.
 
 ```text
  Apple Watch                    iPhone                            Hub (your computer)
@@ -41,7 +41,7 @@ How the two decide who records is in [Watch handover](watch-handover.md).
 
 1. The iPhone gets a location fix. If it is inside a zone it is dropped here.
 2. The point is written to the phone's database and joins the outbox.
-3. The outbox sends a batch to the hub (`POST /v1/ingest/overland`) over HTTPS, after checking the hub's certificate against the pin it took at pairing.
+3. The outbox sends a batch to the hub (`POST /v1/ingest/overland`) over HTTPS, after checking the hub's certificate against the pin it took at pairing. While the app records in the background, new points wait to share an upload, which goes out about once a minute; an arrival, a stop, the entry into a zone and Watch points are sent at once.
 4. The hub stores the batch in one transaction and replies with how many points it added. A point it already holds is not added again.
 5. The phone marks the batch as delivered. The point stays in the phone's database.
 6. The hub clears the cached route and tiles of the day the point belongs to and rebuilds them on the next read or in the background.

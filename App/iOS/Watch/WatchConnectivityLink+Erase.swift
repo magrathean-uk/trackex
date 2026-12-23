@@ -28,7 +28,11 @@ extension WatchConnectivityLink {
         let session = WCSession.default
         await activateForErase()
         if session.activationState == .activated, !Self.hasWatchApp(session) {
-            try lock.withLock { try eraseJournal.discardPending() }
+            // Kept for another paired Watch: WatchConnectivity speaks of the active one only.
+            try lock.withLock {
+                try eraseJournal.queue(request)
+                try eraseJournal.settleWithoutWatch()
+            }
             return .noWatch
         }
         let delivery = WatchEraseDelivery(queue: eraseJournal.queue) { request in
@@ -42,7 +46,10 @@ extension WatchConnectivityLink {
                 return true
             }
             guard active else { return nil }
-            guard Self.hasWatchApp(session) else { return .noWatch }
+            guard Self.hasWatchApp(session) else {
+                try? self.eraseJournal.settleWithoutWatch()
+                return .noWatch
+            }
             guard session.isReachable else { return nil }
             return await self.requestImmediateErase(pending, session: session)
         }
@@ -86,12 +93,10 @@ extension WatchConnectivityLink {
 
     /// Persisted on the phone until the watch confirms erasure. WC's queued transfer and latest context
     /// both carry the request, so delivery doesn't depend on the two apps being open together.
+    ///
+    /// An active Watch without the app leaves the request pending: it may be for another paired Watch.
     func publishPendingErase(_ session: WCSession) {
-        guard let request = eraseJournal.pending() else { return }
-        guard Self.hasWatchApp(session) else {
-            if (try? eraseJournal.discardPending()) != nil { Self.notifyEraseResolved() }
-            return
-        }
+        guard let request = eraseJournal.pending(), Self.hasWatchApp(session) else { return }
         for transfer in session.outstandingUserInfoTransfers where WatchErase(userInfo: transfer.userInfo)?.id != request.id {
             transfer.cancel()
         }
@@ -99,6 +104,38 @@ extension WatchConnectivityLink {
             session.transferUserInfo(request.userInfo)
         }
         try? session.updateApplicationContext(request.userInfo)
+    }
+
+    /// Whether to take `inbound`. A Watch that still holds data from before the last reset is refused and gets the
+    /// request again. Its batches stay unacknowledged, so it keeps them until it has erased.
+    func admits(_ inbound: WatchInbound, sentAt: Date?) -> Bool {
+        var install: UUID?, oldestFix: Date?
+        switch inbound {
+        case .batch(let body):
+            let batch = try? WatchPayloadCodec.decodeBatch(body)
+            install = batch?.installID
+            oldestFix = batch?.points.map(\.timestamp).min()
+        case .watchContext(let body), .storedWatchContext(let body):
+            install = (try? WatchPayloadCodec.decodeWatchContext(body))?.installID
+        case .presencePing:
+            break
+        }
+        switch eraseJournal.verdict(install: install, oldestFix: oldestFix, sentAt: sentAt) {
+        case .accept: return true
+        case .refuse: return false
+        case .eraseFirst(let request):
+            requestErase(request)
+            return false
+        }
+    }
+
+    private func requestErase(_ request: WatchErase) {
+        guard WCSession.isSupported() else { return }
+        let session = WCSession.default
+        guard session.activationState == .activated, Self.hasWatchApp(session),
+              !session.outstandingUserInfoTransfers.contains(where: { WatchErase(userInfo: $0.userInfo)?.id == request.id })
+        else { return }
+        session.transferUserInfo(request.userInfo)
     }
 
     private static func notifyEraseResolved() {

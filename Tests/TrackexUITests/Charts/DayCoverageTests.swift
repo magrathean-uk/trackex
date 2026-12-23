@@ -56,6 +56,18 @@ struct DayCoverageTests {
         #expect(rig.model.coverage.coverage == nil)
     }
 
+    /// The count of covered points is kept with each read, so it follows a refresh that brings more of them.
+    @Test func pointsCoveredByAnotherSourceAreCountedAtEachRead() async {
+        let rig = make()
+        let covered = [15.0, 25].map { ChartsFixture.point($0, east: $0 * 10, source: .gpx) }
+        await rig.history.setPoints(ChartsFixture.steady + covered.prefix(1))
+        await rig.model.load()
+        #expect(rig.model.coverage.coverage == "1 point is not shown because another source covers it.")
+        await rig.history.setPoints(ChartsFixture.steady + covered)
+        await rig.model.refresh()
+        #expect(rig.model.coverage.coverage == "2 points are not shown because another source covers them.")
+    }
+
     @Test func anUnreadableDayStillSaysDeleteTakesTheWholeDate() async {
         let rig = make()
         await rig.history.setFailing(true)

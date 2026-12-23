@@ -54,6 +54,24 @@ struct ImportUndoTextTests {
         #expect(!refused.text.contains("not replied"))
     }
 
+    /// Only a run known to have been cut off says so, and with what adds the rest.
+    @Test func aRunCutOffSaysWhatAddsTheRest() {
+        var cut = run()
+        #expect(ImportUndoText.incompleteText(for: cut, importing: false) == nil, "an older run is unknown, not incomplete")
+        cut.completion = .unfinished
+        #expect(ImportUndoText.incompleteText(for: cut, importing: false)
+            == "Incomplete: choose the file again to add the rest.")
+        #expect(ImportUndoText.incompleteText(for: cut, importing: true) == nil, "it may still be going in")
+        cut.source = .health
+        #expect(ImportUndoText.incompleteText(for: cut, importing: false)
+            == "Incomplete: the next Health import adds the rest.")
+        cut.undone = Date()
+        #expect(ImportUndoText.incompleteText(for: cut, importing: false) == nil)
+        cut.undone = nil
+        cut.completion = .finished(Date())
+        #expect(ImportUndoText.incompleteText(for: cut, importing: false) == nil)
+    }
+
     @Test func inFlightShowsOnlyRemoving() throws {
         let state = try #require(ImportUndoText.state(for: run(), inFlight: true))
         #expect(state.word == "Removing")

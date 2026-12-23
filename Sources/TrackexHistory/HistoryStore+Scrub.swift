@@ -1,0 +1,86 @@
+import Foundation
+import Synchronization
+import TrackexCore
+import TrackexStore
+
+extension HistoryStore {
+    /// The deletions and import undos to apply to pages of `key` whose oldest request was sent at `since`.
+    func scrub(for key: CacheKey, readSince since: Date) async throws -> TombstoneScrub {
+        let tombstones = try await store.historyTombstones()
+        if case let .day(day) = key {
+            return TombstoneScrub(tombstones: tombstones, undone: try await store.historyUndoneKeys(on: day))
+        }
+        return TombstoneScrub(tombstones: tombstones, undoneDays: try await store.historyUndoneDays(confirmedSince: since))
+    }
+
+    /// Takes everything deleted on this phone out of the saved replies, in the files a deletion can have touched. A
+    /// read scrubs only its own query, and a deleted day is not listed any more, so its files would never be read
+    /// again. Runs at launch and after every change of the store's rules (`DeletionFollower`), whichever screen made
+    /// the deletion; a run cut short is made up for by the next.
+    func scrubSavedReplies() async {
+        guard !stopped else { return }
+        var mark = cache.scrubMark()
+        guard let tombstones = try? await store.historyTombstones(),
+              let undone = try? await store.historyUndoneDays(confirmedSince: .distantPast, after: mark.lastUndo)
+        else {
+            savedScrubDue = true
+            return
+        }
+        let deletedMs = { (tombstone: HistoryTombstone) in Int64((tombstone.deletedAt.timeIntervalSince1970 * 1000).rounded()) }
+        let fresh = tombstones.filter { mark.deletions[$0.sequence] != deletedMs($0) }
+        savedScrubDue = false
+        guard !fresh.isEmpty || !undone.isEmpty else { return }
+        savedScrubs += 1
+        let undoneDays = Set(undone.map(\.day))
+        for key in cache.keys() where fresh.contains(where: key.canHold) || undoneDays.contains(where: { key.isAffected(by: .day($0)) }) {
+            var keys: [HistoryUndoneKey] = []
+            if case let .day(day) = key, undoneDays.contains(day) {
+                guard let read = try? await store.historyUndoneKeys(on: day) else {
+                    savedScrubDue = true
+                    return
+                }
+                keys = read
+            }
+            guard !stopped else { return }
+            guard rewrite(key, with: TombstoneScrub(tombstones: tombstones, undone: keys, undoneDays: undone)) else {
+                savedScrubDue = true
+                return
+            }
+            // Many files can hold a deleted area; reads the screen waits for go in between.
+            await Task.yield()
+        }
+        guard !stopped else { return }
+        mark.deletions = Dictionary(tombstones.map { ($0.sequence, deletedMs($0)) }, uniquingKeysWith: max)
+        mark.lastUndo = max(mark.lastUndo, undone.map(\.operation).max() ?? 0)
+        cache.saveScrubMark(mark)
+    }
+
+    private func rewrite(_ key: CacheKey, with scrub: TombstoneScrub) -> Bool {
+        switch key {
+        case .days: cache.rewrite(key, as: DaySummaryRecord.self) { $0.map(scrub.days) }
+        case .day: cache.rewrite(key, as: Point.self, scrub: scrub.detail)
+        case .tracks: cache.rewrite(key, as: DayTrackRecord.self) { $0.map(scrub.tracks) }
+        }
+    }
+}
+
+extension CacheKey {
+    /// Whether a saved reply to this query can hold something `tombstone` deleted: any day for an area, up to the
+    /// last one its deletion can reach.
+    func canHold(_ tombstone: HistoryTombstone) -> Bool {
+        guard isAffected(by: tombstone.target) else { return false }
+        guard case .area = tombstone.target, let oneDay else { return true }
+        return oneDay <= TombstoneScrub.latestDay(of: tombstone.deletedAt)
+    }
+}
+
+/// Holds the task that follows the deletions of one `HistoryStore` and ends it with the store.
+final class DeletionFollower: Sendable {
+    private let task = Mutex<Task<Void, Never>?>(nil)
+
+    func follow(_ following: Task<Void, Never>) { task.withLock { $0 = following } }
+
+    func stop() { task.withLock { $0?.cancel() } }
+
+    deinit { stop() }
+}

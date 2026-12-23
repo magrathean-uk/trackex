@@ -48,11 +48,14 @@ enum ManagedInputRows {
     static func record(_ pointID: Int64, position: HubRecoveryPosition?, _ db: Database) throws {
         guard let position else { return }
         try validate(position)
-        try db.execute(sql: """
+        // Cached: an import runs it once for every point.
+        let insert = try db.cachedStatement(sql: """
             INSERT INTO point_input_position (point_id, recovery_identity, generation, revision)
             VALUES (?, ?, ?, ?)
             ON CONFLICT (point_id) DO NOTHING
-            """, arguments: [pointID, position.identity, Int64(position.generation), Int64(position.revision)])
+            """)
+        try insert.execute(
+            arguments: [pointID, position.identity, Int64(position.generation), Int64(position.revision)])
     }
 
     static func position(for batch: Int64, _ db: Database) throws -> HubRecoveryPosition? {

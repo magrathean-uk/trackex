@@ -27,18 +27,12 @@ final class WatchTracker {
     @ObservationIgnored let location = WatchLocation()
     @ObservationIgnored let motion = WatchMotionMonitor()
     @ObservationIgnored let link = WatchLink()
-    @ObservationIgnored let notifications = PilotNotifications()
+    @ObservationIgnored let notifications = WatchNotifications()
     @ObservationIgnored let stateFile = TrackerStateFile(url: TrackerPaths.state)
-    @ObservationIgnored let filter: any ZoneFiltering = ZoneFilter()
     @ObservationIgnored var queue: WatchBatchQueue?
     @ObservationIgnored var queueOpenFailing = false
-    /// Filter input not yet in the queue, in order, replayed from the saved filter state by the next point,
-    /// stretch end or flush item. No cap: nothing is dropped while the queue cannot be written.
-    @ObservationIgnored var unpersisted: [FilterInput] = []
-    /// A write failed and `unpersisted` holds accepted inputs only in memory; observed by the status caption.
-    var persistFailing = false
-    /// A tick queued a retry of `unpersisted` that has not run yet.
-    @ObservationIgnored var persistRetryQueued = false
+    /// Holds filter input until its points are in the queue; its `isFailing` is observed by the status caption.
+    @ObservationIgnored let recorder = PointRecorder()
     @ObservationIgnored var spacing = PointSpacing()
     @ObservationIgnored var ticker: Task<Void, Never>?
     @ObservationIgnored var connectivityTasks: [WKWatchConnectivityRefreshBackgroundTask] = []
@@ -55,9 +49,7 @@ final class WatchTracker {
     /// The presence ping asked for before WatchConnectivity activated; it goes out at activation.
     @ObservationIgnored var unsentPing: PresencePing?
     @ObservationIgnored var fixSummary = FixSummary()
-    /// How the current press reached the app (`action_button`, `complication`, `app`), for `tracking_start`.
-    @ObservationIgnored var deadManScheduled: Date?
-    @ObservationIgnored var deadManCleared = false
+    @ObservationIgnored var recordingCheck = RecordingCheck()
     @ObservationIgnored var recordingCheckUpdate: Task<Void, Never>?
     /// The state file exists but could not be read at launch: saving waits until it has been read.
     @ObservationIgnored var stateLoadPending = false
@@ -107,9 +99,6 @@ final class WatchTracker {
 
     var policy: WatchTrackingPolicy { snapshot.policy }
 
-    /// The boot this process runs in, as mirrored for the complication.
-    var bootTime: TimeInterval? { snapshot.boot?.bootTime }
-
     var appIsActive: Bool { WKApplication.shared().applicationState == .active }
 
     // MARK: Launch
@@ -142,9 +131,11 @@ final class WatchTracker {
         BootMirror.write(boot.record)
         record(.launch, [
             "reason": .string(reason), "after_restart": .bool(boot.restarted),
-            "boot_id": .string(boot.record.id), "mechanism": .string(PilotLog.mechanism),
+            "boot_id": .string(boot.record.id), "mechanism": .string(SessionLines.mechanism),
             "watch_state": .string(policy.state.rawValue)
         ])
+        // A restart ends in the re-arm episode, which has its own notification.
+        recordingCheck.launched(recording: policy.needsRecordingCheck && !boot.restarted)
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
         // A wait saved by an earlier process: its ping goes out again at activation (an undelivered copy is
         // cancelled first; a delivered one is answered twice, and the second answer is ignored) and the wait
@@ -163,7 +154,7 @@ final class WatchTracker {
         locationAccessChanged()
         refreshNotificationAccess()
         // A zone sleep stored by an earlier build may point at a zone the phone no longer sends (the removed
-        // pilot test zone): leave it now rather than at the next zone change.
+        // test zone): leave it now rather than at the next zone change.
         zonesChanged()
     }
 
@@ -205,6 +196,7 @@ final class WatchTracker {
         do {
             let opened = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
             queue = opened
+            recordRepairs(opened.openingRepairs)
             // A restart between the queue's write and the state file's keeps the queue's filter state (issue 80);
             // a held fix an older build saved after a rollback (later than the queue's checkpoint) stays.
             let resolved = StoredFilterState(opened.openedFilterState(orStored: snapshot.filterState.state))
@@ -265,7 +257,7 @@ final class WatchTracker {
     /// Every tick: a recent walk counts as movement again while dormant (Core Motion reports only changes, so
     /// a walk that began while the phone was present would otherwise never count; the policy bounds how long
     /// a report counts), then the heartbeat is evaluated, the fix summary written when due, points a failed
-    /// write left behind written again, a missing session followed up and the dead-man notification pushed forward.
+    /// write left behind written again, a missing session followed up and the dead-man notification brought up to date.
     func tick(at now: Date = Date()) {
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
         retryStateLoad()
@@ -308,7 +300,7 @@ final class WatchTracker {
         if before.state != policy.state {
             record(.session, [
                 "event": .string("state"), "from": .string(before.state.rawValue), "to": .string(policy.state.rawValue),
-                "mechanism": .string(PilotLog.mechanism), "reason": .string(reason)
+                "mechanism": .string(SessionLines.mechanism), "reason": .string(reason)
             ])
         }
         logSessionTransitions(from: before, reason: reason)
@@ -386,6 +378,7 @@ extension WatchTracker {
 
     private func stretchStarted() {
         spacing.reset()
+        recordingCheck.recorded(at: Date())
     }
 
     /// A summary holds one demand: it is written at the change, even when no further fix arrives. The location

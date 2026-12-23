@@ -6,7 +6,8 @@ import Foundation
 /// either side, inclusive, compared in whole milliseconds.
 public enum DisplayedPoints {
     /// A stored speed above this (metres per second, about 1,200 km/h) is a derivation error, not a
-    /// measurement. Day figures and the speed chart treat it as unknown. The hub applies the same number.
+    /// measurement. Day figures and the speed chart treat it as unknown, and a step between two points that needs
+    /// a higher speed ends its segment (`RouteSegments.isJump`). The hub applies the same number.
     public static let maxPlausibleSpeed: Double = 340
 
     /// The points that are shown, in the order given. `points` is one day's points; hidden points stay

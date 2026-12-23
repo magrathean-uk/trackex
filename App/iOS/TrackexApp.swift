@@ -65,14 +65,8 @@ private struct LaunchGate: View {
                     ProgressView().accessibilityLabel("Updating your history")
                 }
             }
-        } else if launcher.buildFailed {
-            gate {
-                ContentUnavailableView {
-                    Label(LaunchGateText.title, systemImage: "exclamationmark.triangle")
-                } description: { Text(LaunchGateText.detail) } actions: {
-                    Button("Try Again") { launcher.tryAgain() }.trackexSecondaryAction()
-                }
-            }
+        } else if let failure = launcher.openFailure {
+            gate { StoreFailureView(failure: failure, launcher: launcher) }
         } else {
             MagraColor.ground.ignoresSafeArea().overlay { ProgressView().accessibilityLabel("Loading Trackex") }
         }
@@ -86,16 +80,6 @@ private struct LaunchGate: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(MagraColor.ground.ignoresSafeArea())
     }
-}
-
-/// What the window says when the services could not be built: true whether the cause is a phone that was
-/// not unlocked since a restart, a full disk or a damaged store.
-enum LaunchGateText {
-    static let title = "trackex could not open its data"
-    static let detail = "If it keeps failing, free some storage or restart your iPhone."
-    static let retry = "Try Again"
-    static let updatingTitle = "Updating your history"
-    static let updatingDetail = "Runs once after an update. Recording carries on."
 }
 
 /// The concrete services built once per process: the `AppEnvironment` the feature entries receive plus
@@ -129,7 +113,8 @@ struct AppServices {
         return base.appendingPathComponent("Trackex", isDirectory: true)
     }
 
-    /// Where the logs received from the watch are kept (`WatchConnectivityLink`).
+    /// Where the logs received from the watch are kept (`WatchConnectivityLink`). The folder name is the first
+    /// builds' own; a reset and the report tool look for it there.
     static func watchLogDirectory() -> URL {
         supportDirectory().deletingLastPathComponent().appendingPathComponent("Pilot/watch-logs", isDirectory: true)
     }
@@ -206,7 +191,10 @@ struct AppServices {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let path = root.appendingPathComponent("trackex.sqlite").path
         if try PhoneStore.needsMigration(path: path) { migrating() }
-        return try PhoneStore(path: path)
+        let store = try PhoneStore(path: path)
+        // An import undo cut off part way (the app was ended) still has points to remove; none is shown or sent.
+        Task(priority: .utility) { _ = try? await store.finishImportUndos() }
+        return store
     }
 
     /// Sample data's gate (item 12G): entered only on a fresh phone, never paired, not recording and with
@@ -287,9 +275,10 @@ struct AppServices {
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)),
-            outbox: outbox)
+            outbox: outbox, diagnostics: log)
         let managedSink = store.pointSink(managedInputAcceptance: { await hub.inputAcceptance() })
-        let sink = FlushingPointSink(base: managedSink, outbox: outbox), zones = store.zoneStore
+        let sink = FlushingPointSink(base: managedSink, outbox: outbox, gathers: { await InProcessSending.gathersPoints })
+        let zones = store.zoneStore
         let tracking = WatchdogTrackingState(defaults: defaults), regionMonitor = CoreLocationWatchdogRegionMonitor()
         let watchdog = makeWatchdog(tracking: tracking, regionMonitor: regionMonitor, location: location, defaults: defaults, log: log)
         regionMonitor.start { [weak watchdog] event in watchdog?.regionDidExit(event) }
@@ -332,6 +321,9 @@ enum InProcessSending {
         guard let engine = ShellLauncher.shared.model?.services.engine else { return false }
         return engine.isRunning && !engine.isZoneSleeping
     }
+
+    /// In the background with a recording that keeps the process running: new points may wait to share an upload.
+    static var gathersPoints: Bool { UIApplication.shared.applicationState == .background && allowed }
 }
 
 /// Extra running time from the system (`UIApplication` background task) for work that must not be cut

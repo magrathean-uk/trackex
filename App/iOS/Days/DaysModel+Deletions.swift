@@ -2,6 +2,13 @@ import Foundation
 import TrackexCore
 
 extension DaysModel {
+    /// The history changed somewhere (a deletion, a refresh on another tab): a local deletion leaves the
+    /// shown snapshot at once, offline included, then everything is read again.
+    func historyChanged(deletion target: DeletionTarget?) async {
+        if let target { applyLocalDeletion(target) }
+        await load()
+    }
+
     /// Days with a deletion not yet confirmed, and whether any area deletion is unconfirmed.
     func pendingDeletions() async -> (days: Set<LocalDay>, area: Bool) {
         guard let deletions, let pending = try? await deletions.pending() else { return ([], false) }

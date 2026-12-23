@@ -7,10 +7,10 @@
 <p align="center">Self-hosted location and speed history for iPhone and Apple Watch.</p>
 
 <p align="center">
+  <a href="https://apps.apple.com/app/id6842465010">App Store</a> ·
   <a href="https://magrathean.uk/solutions/trackex/">Website</a> ·
   <a href="https://github.com/magrathean-uk/trackex/tree/main/docs">Documentation</a> ·
-  <a href="https://github.com/magrathean-uk/trackex/releases">Releases</a> ·
-  <a href="https://pypi.org/project/trackex-hub/">Hub on PyPI</a>
+  <a href="https://github.com/magrathean-uk/trackex/releases">Releases</a>
 </p>
 
 - **iPhone** and Apple Watch apps record your location and speed in the background, written in Swift.
@@ -65,7 +65,7 @@ Away from home, the phone reaches the hub through a VPN into your home network: 
   <img src="docs/assets/screenshot-watch.png" width="200" alt="The Apple Watch app showing Tracking with a Stop button">
 </p>
 
-The screenshots use sample data: fictional trips in San Jose. More are in [docs/assets/](docs/assets/).
+The screenshots use sample data: fictional trips in San Jose. They were taken in version 1.0.2, and some screens look different now.
 
 ## Security
 

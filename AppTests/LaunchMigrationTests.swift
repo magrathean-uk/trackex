@@ -63,7 +63,7 @@ import TrackexTracking
         #expect(assembled.withLock { $0 }, "the model is assembled once the migration completed")
         #expect(opens.withLock { $0 } == 2, "the build asked for during the open ran once, after it")
         #expect(!launcher.updatingHistory)
-        #expect(launcher.buildFailed, "an assembly failure takes the existing failed path and its retry")
+        #expect(launcher.openFailure != nil, "an assembly failure takes the existing failed path and its retry")
         #expect(launcher.opening == nil)
     }
 
@@ -77,7 +77,7 @@ import TrackexTracking
             assemble: { _ in throw Stop() })
         launcher.build()
         await launcher.opening?.value
-        #expect(launcher.buildFailed)
+        #expect(launcher.openFailure != nil)
         #expect(!launcher.updatingHistory)
         launcher.tryAgain()
         await launcher.opening?.value
@@ -202,7 +202,7 @@ import TrackexTracking
         gate.release()
         #expect(await Self.eventually { attempts.withLock { $0 } == 2 }, "the retry runs once the open failed")
         await launcher.opening?.value
-        #expect(launcher.buildFailed)
+        #expect(launcher.openFailure != nil)
         #expect(attempts.withLock { $0 } == 2, "one retry, not a loop")
     }
 

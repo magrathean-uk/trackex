@@ -36,7 +36,7 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 | **No recorded days yet.** | Nothing is recorded yet |
 | **Showing saved history**, or a reason such as **Offline: showing cached history** | The map is drawn from the copy on the phone because the hub cannot be reached right now |
 | **Offline.** or **Map history could not be loaded.**, with **Try Again** | The map could not be read |
-| **Hub history is held during recovery** | The hub is restoring or checking its history ([maintenance.md](../hub/maintenance.md#managed-recovery)); managed recovery is experimental in 1.0 |
+| **Hub history is held during recovery** | The hub is restoring or checking its history ([maintenance.md](../hub/maintenance.md#managed-recovery)); managed recovery is experimental |
 | **Your routes come back once the hub confirms the latest change.** | A large history is drawn from the hub's map tiles. While a deletion is waiting for the hub to confirm it, the map shows only today until the tiles return |
 | **Recording is on hold until your zones are set up.** | Recording waits for your zones to be restored or set aside ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)). Settings carries the same hold as a **Recording on hold** badge |
 | A **Pair** card | The phone is not paired, or the pairing was lost. **Pair Again** appears when it was lost ([pairing](../hub/pairing.md)) |
@@ -44,11 +44,11 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 
 ## Days
 
-The Days tab lists every day you have recorded, newest first, in month groups. Each row has the date, a thumbnail of the route and three readings: distance, duration and top speed. Pull down to refresh.
+The Days tab lists every day you have recorded, newest first, in month groups. Each row has the date, a thumbnail of the route and three readings: distance, duration and top speed. Pull down to refresh. The calendar button at the top goes to a date: choose one and the list moves to the nearest day you recorded.
 
-At the top a summary shows **This month**. Tap **This year and records** below it for **This year**, **Longest day**, **Fastest** and **Most days in a row**. While the hub has not confirmed the deletion of an area, the summary reads **Updating**.
+At the top a summary shows **This month**. Tap **This year and records** below it for **This year**, **Longest day**, **Fastest** and **Most days in a row**. While the hub has not confirmed the deletion of an area or the undo of an import, the summary reads **Updating**.
 
-If the hub cannot be reached, Days shows **Showing saved days** with the reason and when the copy was saved. Pairing problems add **Open Settings > Hub**.
+If the hub cannot be reached, Days shows **Showing saved days** with the reason and when the copy was saved. Pairing problems add **Open Settings > Hub**. **History is held** means that the days are withheld until they can be checked with the hub; the line below it says what is missing.
 
 ## Day
 
@@ -56,7 +56,7 @@ Tap a day on the Map or in Days to open it. The route fills the screen. Buttons 
 
 | Reading | Meaning |
 | --- | --- |
-| Distance | the day's total distance |
+| Distance | the day's total distance; a stray position that nothing could have reached in the time is left out |
 | Duration | the day's total time |
 | Max speed | the highest recorded speed |
 | Mean speed | the average speed |
@@ -64,7 +64,7 @@ Tap a day on the Map or in Days to open it. The route fills the screen. Buttons 
 The round chart button at the bottom right opens **Day details**:
 
 - **Date**, and **Saved copy** when the day comes from the copy on the phone.
-- **Speed over time**: a chart for the day. Drag across it to read the speed at that moment. The speed key sits below it.
+- **Speed over time**: a chart for the day. Drag across it to read the speed at that moment; a dot on the map above shows where you were, except inside a zone or an area you deleted. The speed key sits below it.
 - **Export GPX**: saves or shares the day as a file ([import-and-export.md](import-and-export.md#export-a-day-as-gpx)).
 - **Delete This Day**: asks first, naming the date (**Delete <date>?**), and says every point of the day is removed from this phone and from the hub ([import-and-export.md](import-and-export.md#delete-a-day)).
 
@@ -74,7 +74,7 @@ Tap the close button at the top right to close the sheet.
 
 Everything else is in Settings, on one scrolling page.
 
-A red badge on the Settings tab shows when tracking has stopped; **Recording on hold** is the badge when recording waits for your zones.
+A red badge on the Settings tab shows when tracking has stopped; **Recording on hold** is the badge when recording waits for your zones. It also shows when points have not reached your hub for a day.
 
 **The card at the top** says what tracking is doing:
 
@@ -92,6 +92,8 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 | **Stopped** | Tracking has stopped. The line under it says why, for example **Location is set to While Using**, **Location is off**, **Precise location is off**, **Location is not set up** or **Recording is paused**. **Fix** opens the iPhone's settings for Trackex, asks for Location when it was never asked (**Location is not set up**), or re-arms tracking after a pause |
 | **Sample data** | Recording and uploads are off |
 
+Under the card, **Background App Refresh is off. Recording may not resume by itself.** shows while that iPhone setting is off for Trackex. Recording still works, but iOS may not start Trackex again after closing it in the background. **Open iPhone Settings** takes you there.
+
 **Tracking**
 
 - **Watch**: the Apple Watch's state, when it last reported and how many groups of points it has sent that are not yet saved ([apple-watch.md](apple-watch.md)).
@@ -101,8 +103,9 @@ A red badge on the Settings tab shows when tracking has stopped; **Recording on 
 **Sync and hub**
 
 - **Hub**: shows **Paired**, or why it is not. Open it for the hub's **Address** (with a copy button), the **Pairing** state and when the current term ends (a pairing renews itself while you use it), **Test Connection**, and **Pair Again**. Pair Again needs a new invitation and keeps the current pairing until the new one replaces it. **Unpair** (in red) asks first. It asks the hub to revoke this iPhone's access and removes the pairing from the iPhone, also when the hub does not answer; the page then says how to revoke it on the hub. Your history on the hub is not touched by either.
-- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **From Apple Watch** (points the Watch has not handed over), **On this iPhone** (points and uploads waiting for the hub), **Deletions waiting**, **Last upload** and **History**. If the hub refused something, a **Not sent** group lists **Points**, **Operations** and the **Hub reason**, and offers **Send Again** for the points and for a refused import undo.
-- A line saying **Cannot reach your hub.** and what to check appears when points are waiting and the hub has been unreachable for ten minutes. A VPN is mentioned only when the hub's address is not on your local network ([away-from-home.md](../hub/away-from-home.md)).
+- **Upload details**: the row says how things stand, with a count when it is not zero: **12 waiting**, **3 not sent**, **1 deletion waiting**, or **Up to date**. Open it for **From Apple Watch** (points the Watch has not handed over), **On this iPhone** (points and uploads waiting for the hub), **Deletions waiting**, **Last upload** and **History**. If the hub refused something, a **Not sent** group lists **Points**, **Operations** and the **Hub reason**, and offers **Send Again** for the points and for a refused import undo. Points in an area you deleted stay held and are never sent. **Not deleted on the hub** lists the days whose deletion the hub refused, each with a button that asks for it again after you confirm. **Send History Again** queues every point stored on the iPhone for upload once more, for a hub that lost history. It does not show for a hub with managed recovery.
+- A line saying **Cannot reach your hub.** and what to check appears when points are waiting and the hub has been unreachable for ten minutes. A VPN is mentioned only when the hub's address is not on your local network ([away-from-home.md](../hub/away-from-home.md)). After a day, one notification says **Uploads are waiting**.
+- A pairing lasts 180 days at most. For its last two weeks the **Hub** row says **Pair again before** and the date in a warning colour, the Map shows a **Pair Again** card, and one notification says **Pair again soon**. Another says **Pairing ended** when the hub no longer accepts the iPhone.
 
 **Data**
 

@@ -1,0 +1,176 @@
+import Foundation
+import Synchronization
+import Testing
+import TrackexCore
+import TrackexHubClient
+import TrackexTracking
+import TrackexUI
+@testable import Trackex
+
+/// A notification centre that keeps what stands in it.
+final class StandingAlerts: WatchdogNotificationCentre {
+    private let state = Mutex((standing: [String: WatchdogNotification](), scheduled: 0))
+
+    var scheduled: Int { state.withLock { $0.scheduled } }
+    func standing(_ identifier: String) -> WatchdogNotification? { state.withLock { $0.standing[identifier] } }
+
+    func schedule(_ notification: WatchdogNotification) async {
+        state.withLock {
+            $0.standing[notification.identifier] = notification
+            $0.scheduled += 1
+        }
+    }
+
+    func remove(identifiers: [String]) async {
+        state.withLock { state in identifiers.forEach { state.standing[$0] = nil } }
+    }
+}
+
+/// The alerts about the hub: one for each cause, kept across relaunches, taken back when the cause ends.
+@Suite @MainActor struct HubAlertsTests {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let day: TimeInterval = 24 * 3600
+    private let centre = StandingAlerts()
+    private let defaults = freshDefaults()
+
+    private func alerts(now: Date) -> HubAlerts { HubAlerts(defaults: defaults, centre: centre, now: now) }
+
+    private func credential(expiresAt: Date, atMaxLifetime: Bool) -> HubCredential {
+        HubCredential(
+            hubURL: URL(string: "https://hub.example.test:8443")!, tlsPin: String(repeating: "a", count: 64), deviceID: UUID(),
+            expiresAt: expiresAt, atMaxLifetime: atMaxLifetime)
+    }
+
+    @Test func anUnreachableHubIsReportedOnceADayLaterAlsoAfterARelaunch() async {
+        let waiting = OutboxStatus(pendingPoints: 12)
+        let first = alerts(now: start)
+        first.noteUploads(waiting, unreachableSince: start, now: start)
+        first.noteUploads(waiting, unreachableSince: start, now: start.addingTimeInterval(60))
+        await first.settled()
+        #expect(centre.standing(HubAlerts.Identifier.uploads)?.trigger == .after(seconds: day))
+        #expect(centre.scheduled == 1 && !first.uploadsOverdue)
+
+        // The relaunched app does not know since when the hub was away, only what was kept.
+        let later = start.addingTimeInterval(day + 60)
+        let second = alerts(now: later)
+        #expect(second.uploadsOverdue, "the badge is there before any upload is tried")
+        second.noteUploads(waiting, unreachableSince: nil, now: later)
+        await second.settled()
+        #expect(centre.scheduled == 1 && second.uploadsOverdue)
+
+        let uploaded = OutboxStatus(pendingPoints: 3, lastUploadAt: later)
+        second.noteUploads(uploaded, unreachableSince: nil, now: later)
+        await second.settled()
+        #expect(centre.standing(HubAlerts.Identifier.uploads) == nil && !second.uploadsOverdue)
+    }
+
+    @Test func aPairingThatCannotRenewIsAnnouncedTwoWeeksBeforeItsEnd() async {
+        let end = start.addingTimeInterval(20 * day)
+        let model = alerts(now: start)
+        model.notePairing(.paired(credential(expiresAt: end, atMaxLifetime: false)), now: start)
+        await model.settled()
+        #expect(centre.scheduled == 0, "it still renews itself")
+
+        for _ in 0..<2 { model.notePairing(.paired(credential(expiresAt: end, atMaxLifetime: true)), now: start) }
+        await model.settled()
+        #expect(centre.standing(HubAlerts.Identifier.pairingEnds)?.trigger == .after(seconds: 6 * day))
+        #expect(centre.scheduled == 1)
+
+        model.notePairing(.paired(credential(expiresAt: end.addingTimeInterval(30 * day), atMaxLifetime: false)), now: start)
+        await model.settled()
+        #expect(centre.standing(HubAlerts.Identifier.pairingEnds) == nil, "paired again")
+    }
+
+    @Test func aRefusedPairingIsAnnouncedOnceAndReplacesTheUploadAlert() async {
+        let refused = HubConnectionState.rePairRequired(credential(expiresAt: start, atMaxLifetime: true))
+        let model = alerts(now: start)
+        model.noteUploads(OutboxStatus(pendingPoints: 1), unreachableSince: start, now: start)
+        model.notePairing(refused, now: start)
+        alerts(now: start).notePairing(refused, now: start)
+        await model.settled()
+        #expect(centre.standing(HubAlerts.Identifier.pairingEnded)?.trigger == .immediate)
+        #expect(centre.standing(HubAlerts.Identifier.uploads) == nil)
+        #expect(centre.scheduled == 2, "one for the uploads, one for the pairing, none after the relaunch")
+
+        model.notePairing(.unpaired, now: start)
+        await model.settled()
+        #expect(centre.standing(HubAlerts.Identifier.pairingEnded) == nil)
+    }
+
+    @Test func theComingEndShowsOnlyInItsLastTwoWeeks() {
+        let end = start.addingTimeInterval(20 * day)
+        let last = PairingState.paired(credential(expiresAt: end, atMaxLifetime: true))
+        #expect(PairingEnd.near(last, now: start) == nil)
+        #expect(PairingEnd.near(last, now: start.addingTimeInterval(6 * day)) == end)
+        let renews = PairingState.paired(credential(expiresAt: end, atMaxLifetime: false))
+        #expect(PairingEnd.near(renews, now: start.addingTimeInterval(19 * day)) == nil)
+        #expect(PairingEnd.near(.unpaired, now: start) == nil)
+    }
+}
+
+/// Settings opened before the map: where the history came from is read there.
+@Suite @MainActor struct HistoryCheckTests {
+    private let mapAnswer = HistoryFreshness(
+        origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000),
+        lastConfirmedAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+    private func history(_ mode: DaysUITestHistory.Mode) -> DaysUITestHistory {
+        DaysUITestHistory(base: UnreadHistory(), mode: mode)
+    }
+
+    @Test func settingsReadsTheHistoryItselfUntilTheMapReports() async {
+        let check = HistoryCheck()
+        await check.read(history(.empty))
+        #expect(StatusHeadline(OutboxStatus(), history: check.freshness, historyFailure: check.failure).title == "Up to date")
+        check.mapReports(mapAnswer)
+        await check.read(history(.unreachable))
+        #expect(check.freshness == mapAnswer && check.failure == nil, "the map answers now, so nothing is read")
+    }
+
+    @Test func aHubThatDoesNotAnswerIsNamed() async {
+        let check = HistoryCheck()
+        await check.read(history(.unreachable))
+        #expect(check.freshness == nil && check.failure == .unreachable)
+    }
+
+    @Test func aMapThatWithdrawsItsHistoryTakesTheOlderAnswerWithIt() async {
+        let check = HistoryCheck()
+        await check.read(history(.empty))
+        check.mapReports(nil)
+        #expect(check.freshness != nil, "the map has not read anything yet")
+        check.mapReports(mapAnswer)
+        check.mapReports(nil)
+        #expect(check.freshness == nil)
+    }
+}
+
+private struct UnreadHistory: HistoryReading {
+    struct Unused: Error {}
+    func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> { throw Unused() }
+    func day(_ date: LocalDay) async throws -> HistoryValue<DayDetail> { throw Unused() }
+    func tracks(period: TrackPeriod, level: Int) async throws -> HistoryValue<TrackSet> { throw Unused() }
+    func clipCircles() async throws -> [ZoneCircle] { [] }
+    func invalidate(after target: DeletionTarget) async {}
+}
+
+/// The setup statistic and what a launch asks the server.
+@Suite struct TelemetryLaunchTests {
+    @Test func theSetupWaitsForThePairingAndGoesOnceForEachActivation() {
+        var setup = DueSetup()
+        let owedBeforeActivation = setup.take(pairingKnown: true)
+        #expect(!owedBeforeActivation, "a launch in the background owes none")
+        setup.sceneBecameActive()
+        let owedBeforePairing = setup.take(pairingKnown: false)
+        #expect(!owedBeforePairing)
+        let owedOnce = setup.take(pairingKnown: true)
+        #expect(owedOnce)
+        let owedAgain = setup.take(pairingKnown: true)
+        #expect(!owedAgain)
+    }
+
+    @Test func aLaunchAsksTheServerOnlyWithoutARecentAnswer() {
+        let quiet = TrackexTelemetry.launchSwitchURL(cached: true)
+        #expect(quiet.isFileURL && !FileManager.default.fileExists(atPath: quiet.path))
+        #expect(TrackexTelemetry.launchSwitchURL(cached: false).scheme == "https")
+    }
+}

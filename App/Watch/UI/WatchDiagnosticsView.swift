@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexUI
 import TrackexWatchSync
 
-/// Hidden pilot controls attached to the active tracker rather than a second tracking runtime.
+/// Hidden controls attached to the active tracker rather than a second tracking runtime.
 struct WatchDiagnosticsView: View {
     let tracker: WatchTracker
 

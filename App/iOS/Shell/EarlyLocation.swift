@@ -220,6 +220,12 @@ enum LaunchLocation {
         return taken
     }
 
+    /// A reset begins although no model was ever built: what the launch held belongs to what is being erased.
+    static func discard() {
+        prepared?.capture?.release()
+        prepared = nil
+    }
+
     /// Once the model launched: ends what its engine did not adopt and logs what was held and discarded.
     static func settle(log: any DiagnosticsLog) {
         guard let capture = current else { return }

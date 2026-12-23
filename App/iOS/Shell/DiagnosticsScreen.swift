@@ -15,7 +15,7 @@ private struct ActivityView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// The pilot Diagnostics screen (the Settings row, or five taps on the Settings build line; absent from an App
+/// The Diagnostics screen (the Settings row, or five taps on the Settings build line; absent from an App
 /// Store install, see `DiagnosticsAccess`): build identity, the watch staleness threshold, "exit in background",
 /// "stop relaunch services and exit" for the device checks, the log export and the zones file for
 /// `tools/e2e/day-check.sh`.
@@ -85,7 +85,7 @@ struct DiagnosticsScreen: View {
                 value: Binding(
                     get: { model.settings.staleAfterSeconds },
                     set: { value in model.update { $0.staleAfterSeconds = value } }),
-                in: PilotSettings.staleRange, step: 30)
+                in: HeartbeatSettings.staleRange, step: 30)
         }
     }
 

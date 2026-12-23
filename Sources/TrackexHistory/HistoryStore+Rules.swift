@@ -14,7 +14,7 @@ extension HistoryStore {
     public nonisolated func rulesRevisionNow() -> Int64? { try? store.rulesRevisionNow() }
 
     static func areas(_ tombstones: [HistoryTombstone]) -> [PurgedArea] {
-        tombstones.compactMap { tombstone in
+        TombstoneScrub.standing(tombstones).compactMap { tombstone in
             guard case let .area(circle) = tombstone.target else { return nil }
             return PurgedArea(circle: circle, deletedAt: tombstone.deletedAt, confirmedAt: tombstone.confirmedAt)
         }

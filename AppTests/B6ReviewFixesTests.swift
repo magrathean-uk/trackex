@@ -32,14 +32,15 @@ import UniformTypeIdentifiers
         #expect(InvitationInput.intake(repeated, now: before) == .unrecognised(.unreadable))
     }
 
-    @Test func aPhotoOverTheByteOrPixelCeilingIsRefusedBeforeDecoding() throws {
+    @Test func aPhotoOverTheByteOrPixelCeilingIsRefusedBeforeDecoding() async throws {
         let big = Data(count: InvitationInput.maxPhotoBytes + 1)
-        #expect(throws: InvitationInput.Failure.photoTooLarge) { try InvitationInput.qrText(in: big) }
+        await #expect(throws: InvitationInput.Failure.photoTooLarge) { try await invitationChoice(inPhoto: big) }
         // 8000 x 8000 = 64 MP, a small PNG of one colour.
         let huge = try png(width: 8000, height: 8000)
         #expect(huge.count < InvitationInput.maxPhotoBytes)
-        #expect(throws: InvitationInput.Failure.photoTooLarge) { try InvitationInput.qrText(in: huge) }
-        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: try png(width: 64, height: 64)) }
+        await #expect(throws: InvitationInput.Failure.photoTooLarge) { try await invitationChoice(inPhoto: huge) }
+        let blank = try png(width: 64, height: 64)
+        #expect(try await invitationChoice(inPhoto: blank) == .none)
     }
 
     @Test func aSlowPhotoNeverReplacesANewerInput() {

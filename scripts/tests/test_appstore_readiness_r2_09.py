@@ -1,4 +1,6 @@
 import hashlib
+import json
+import os
 import plistlib
 import re
 import shutil
@@ -8,6 +10,87 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+CHECK = str(ROOT / "scripts/check-appstore-readiness.sh")
+VERSION = re.search(r"^MARKETING_VERSION\s*=\s*(\S+)", (ROOT / "Config/Version.xcconfig").read_text(), re.M)[1]
+
+
+def tree_with_listing(folder, version, text="Bug fixes."):
+    """This checkout, linked, with a metadata.md whose What's New is for `version`."""
+    root = Path(folder) / "tree"
+    root.mkdir()
+    for entry in ROOT.iterdir():
+        if entry.name not in ("docs", ".git"):
+            (root / entry.name).symlink_to(entry)
+    for part in ("appstore", "legal"):
+        (root / "docs" / part).mkdir(parents=True)
+        for entry in (ROOT / "docs" / part).glob("*.md"):
+            shutil.copyfile(entry, root / "docs" / part / entry.name)
+    metadata = root / "docs/appstore/metadata.md"
+    section = f"## What's New\n\nVersion: {version}\n\n```text\n{text}\n```\n\n"
+    changed, count = re.subn(r"(?ms)^## What's New\n.*?(?=^## )", section, metadata.read_text())
+    assert count == 1, "metadata.md has one What's New section"
+    metadata.write_text(changed)
+    return dict(os.environ, TRACKEX_ROOT=str(root))
+
+
+class ListingTests(unittest.TestCase):
+    def run_check(self, environment, *arguments):
+        result = subprocess.run([CHECK, *arguments], capture_output=True, text=True, env=environment)
+        return result.returncode, result.stdout + result.stderr
+
+    def test_only_a_text_for_this_version_closes_the_gap(self):
+        for version, text, code in ((VERSION, "Bug fixes.", 0), ("1.0.0", "Bug fixes.", 77), (VERSION, "", 77)):
+            with self.subTest(version=version, text=text), tempfile.TemporaryDirectory() as temporary:
+                environment = tree_with_listing(temporary, version, text)
+                got, out = self.run_check(environment, "--listing")
+                self.assertEqual((got, "GAP:" in out), (code, code == 77), out)
+                # The tree itself is sound either way: the plain check passes and still names the gap.
+                got, out = self.run_check(environment)
+                self.assertEqual((got, "GAP:" in out), (0, code == 77), out)
+
+    def test_a_text_over_the_limit_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            got, out = self.run_check(tree_with_listing(temporary, VERSION, "x" * 4001))
+            self.assertEqual((got, "What's New is 4001 characters" in out), (1, True), out)
+
+
+class PictureTests(unittest.TestCase):
+    def test_a_screen_changed_after_the_capture_is_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            environment = tree_with_listing(temporary, VERSION)
+            root = Path(environment["TRACKEX_ROOT"])
+            (root / "App").unlink()
+            shutil.copytree(ROOT / "App", root / "App")
+
+            def git(*arguments):
+                identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+                return subprocess.run(["git", *identity, *arguments], cwd=root, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            def commit(message):
+                git("add", "App")
+                git("commit", "-qm", message)
+                return git("rev-parse", "HEAD")
+
+            def pictures_gap(taken_from):
+                folder = root / "docs/appstore/screenshots"
+                folder.mkdir(exist_ok=True)
+                shot = {"kind": "iphone", "scene": "appstore-06-settings", "commit": taken_from}
+                (folder / "receipts.json").write_text(json.dumps({"format": 1, "screenshots": [shot]}))
+                result = subprocess.run([CHECK], capture_output=True, text=True, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stderr
+
+            git("init", "-q")
+            before = commit("before")
+            self.assertNotIn("GAP:", pictures_gap(before))
+            screen = root / "App/iOS/Shell/SettingsRoot.swift"
+            screen.write_text(screen.read_text() + "// changed\n")
+            after = commit("after")
+            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before))
+            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before + "+changes"))
+            self.assertNotIn("GAP:", pictures_gap(after))
+            self.assertIn("does not hold", pictures_gap("0123456789"))
 
 
 class ArchiveManifestTests(unittest.TestCase):
@@ -17,9 +100,9 @@ class ArchiveManifestTests(unittest.TestCase):
             app = archive / "Products/Applications/Trackex.app"
             watch = app / "Watch/TrackexWatch.app"
             widget = watch / "PlugIns/TrackexWatchWidget.appex"
-            config = (ROOT / "Config/Version.xcconfig").read_text()
-            version = re.search(r"^MARKETING_VERSION = (\S+)", config, re.M)[1]
+            version = VERSION
             commit = "ab" * 20
+            environment = tree_with_listing(temporary, version)
             for bundle, source, suffix in ((app, "iOS", ""), (watch, "Watch", ".watchkitapp"),
                                            (widget, "WatchWidget", ".watchkitapp.widget")):
                 bundle.mkdir(parents=True)
@@ -31,9 +114,8 @@ class ArchiveManifestTests(unittest.TestCase):
                 (bundle / source).write_bytes(source.encode())
                 (bundle / source).chmod(0o755)
             report = Path(temporary) / "report.md"
-            command = [str(ROOT / "scripts/check-appstore-readiness.sh"), "--archive", str(archive),
-                       "--report", str(report), "--candidate", commit, "42"]
-            good = subprocess.run(command, capture_output=True, text=True)
+            command = [CHECK, "--archive", str(archive), "--report", str(report), "--candidate", commit, "42"]
+            good = subprocess.run(command, capture_output=True, text=True, env=environment)
             self.assertEqual(good.returncode, 0, good.stderr)
             for source in ("iOS", "Watch", "WatchWidget"):
                 self.assertIn(hashlib.sha256(source.encode()).hexdigest(), report.read_text())
@@ -45,10 +127,14 @@ class ArchiveManifestTests(unittest.TestCase):
                     path = bundle / "Info.plist"
                     original = path.read_bytes()
                     path.write_bytes(plistlib.dumps({**plistlib.loads(original), key: wrong}))
-                    bad = subprocess.run(command, capture_output=True, text=True)
+                    bad = subprocess.run(command, capture_output=True, text=True, env=environment)
                     self.assertEqual(bad.returncode, 1, bad.stderr)
                     self.assertFalse(report.exists())
                     path.write_bytes(original)
+            stale = tree_with_listing(tempfile.mkdtemp(dir=temporary), "1.0.0")
+            refused = subprocess.run(command, capture_output=True, text=True, env=stale)
+            self.assertEqual((refused.returncode, report.exists()), (1, False), refused.stderr)
+            self.assertIn("What's New is for 1.0.0", refused.stderr)
 
     def test_a_packaged_manifest_must_keep_source_reasons(self):
         with tempfile.TemporaryDirectory() as temporary:

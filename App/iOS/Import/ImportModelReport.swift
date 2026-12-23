@@ -12,7 +12,7 @@ extension ImportModel {
         var line = ImportReportLine(
             title: "Health", read: r.routesImported, readUnit: "routes", kept: r.stored,
             droppedInZone: r.droppedInZone, droppedByTombstone: r.droppedByTombstone, duplicates: r.duplicates,
-            skipped: r.skipped)
+            overlapping: r.overlapping, skipped: r.skipped)
         if r.cancelled {
             let total = r.routesSeen - r.routesAlreadyImported
             line.cancelledNote = "Cancelled: \(r.routesImported) of \(total) routes were imported first. "
@@ -26,6 +26,7 @@ extension ImportReportLine {
     var summary: ImportResultSummary {
         ImportResultSummary(
             title: title, readUnit: readUnit, read: read, kept: kept, droppedInZone: droppedInZone,
-            droppedByTombstone: droppedByTombstone, duplicates: duplicates, skipped: skipped, partialNote: cancelledNote)
+            droppedByTombstone: droppedByTombstone, duplicates: duplicates, overlapping: overlapping, skipped: skipped,
+            partialNote: cancelledNote)
     }
 }

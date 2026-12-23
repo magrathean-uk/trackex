@@ -328,8 +328,8 @@ public protocol HubAPI: Sendable {
     /// Returns `n` of `{"deleted": n}`.
     func deleteDay(_ date: LocalDay) async throws -> Int
     func deleteArea(_ circle: ZoneCircle) async throws -> Int
-    /// The same, limited to points recorded before `before` (`"before_ms"`, issue #216). Only a re-sent deletion
-    /// to a hub that sent a store mark carries it: an older hub would refuse the unknown member, and a managed hub
+    /// The same, limited to points recorded before `before` (`"before_ms"`, issue #216). Every day or area
+    /// deletion to a hub that sent a store mark carries it: an older hub would refuse the unknown member, and a managed hub
     /// neither takes nor needs it. Nil is the plain request.
     func deleteDay(_ date: LocalDay, before: Date?) async throws -> Int
     func deleteArea(_ circle: ZoneCircle, before: Date?) async throws -> Int

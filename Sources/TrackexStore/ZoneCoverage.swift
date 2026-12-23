@@ -66,7 +66,7 @@ enum ZoneCoverage {
     }
 
     /// Resolve tied rows as one group: both orders are possible in the hub's source sequence.
-    private static func markWithdrawnBreaks(source: String, start: Int64, active: ZoneSet, _ db: Database) throws {
+    static func markWithdrawnBreaks(source: String, start: Int64, active: ZoneSet, _ db: Database) throws {
         var owed = false
         var owedInstalls: Set<String> = []
         var breaks: [Int64] = []

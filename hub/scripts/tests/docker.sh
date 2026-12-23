@@ -3,7 +3,9 @@
 # hub/packaging/linux/docker-entrypoint.sh).
 #
 # Usage: docker.sh          static checks and the entrypoint against a stub binary; the compose
-#                           checks need the docker CLI (skipped without it), not a daemon
+#                           checks need the docker CLI with its compose plugin, not a daemon. Without
+#                           them they do not run and the script exits 77 when all else passed, so a
+#                           caller can tell that from a pass
 #        docker.sh --live   also builds the image, starts it with compose published on 127.0.0.1
 #                           only, checks health, status, invite, the published address and a
 #                           connection from the host to the published port, checks
@@ -27,6 +29,8 @@ done < <(awk '/^FROM /{print $2}' "$dockerfile")
 [ "$(grep -c '^FROM ' "$dockerfile")" -eq 2 ] || fail "Dockerfile is not a two-stage build"
 grep -qx 'USER trackex' "$dockerfile" || fail "Dockerfile does not switch to the trackex user"
 grep -q '^ENTRYPOINT \["/usr/local/bin/docker-entrypoint.sh"\]' "$dockerfile" || fail "Dockerfile entrypoint"
+grep -qx 'COPY rust-toolchain.toml ./' "$dockerfile" && grep -qx '!rust-toolchain.toml' "$hub_dir/.dockerignore" \
+  || fail "Dockerfile does not build with the release toolchain"
 grep -q 'cargo build --locked --release' "$dockerfile" || fail "Dockerfile does not build --locked --release"
 ! grep -qE '^(ADD|RUN .*(curl|wget) )' "$dockerfile" || fail "Dockerfile fetches remote content"
 [ "$(head -n 2 "$hub_dir/.dockerignore" | tail -n 1)" = "*" ] || fail ".dockerignore does not start by excluding everything"
@@ -172,6 +176,7 @@ grep -qxF '      - no-new-privileges:true' "$compose_file" || fail "compose.yaml
 ! grep -qE '^ *(network_mode|privileged|cap_add):' "$compose_file" || fail "compose.yaml: host network, privileged or added capabilities"
 pass "compose.yaml publishes one port on the given address and stays locked down"
 
+result=0
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   compose=(docker compose -f "$hub_dir/compose.yaml" --project-directory "$hub_dir")
   if env -u TRACKEX_PUBLISH_ADDRESS "${compose[@]}" config >/dev/null 2>"$tmp/err"; then
@@ -217,10 +222,11 @@ sys.exit(0 if [x.get("host_ip") for x in p] == ["fd00::20"] else 1)' "$tmp/compo
   pass "compose publishes only on the private address it is given (IPv4 or IPv6)"
 else
   echo "skip - compose config checks (no docker compose)"
+  result=77
 fi
 
 [ "$bad" -eq 0 ] || exit 1
-[ "${1:-}" = "--live" ] || exit 0
+[ "${1:-}" = "--live" ] || exit "$result"
 
 # ---- live: build, run on 127.0.0.1, check, tear down ---------------------------------------------
 docker info >/dev/null 2>&1 || { echo "not ok - docker is not running (start colima)" >&2; exit 1; }

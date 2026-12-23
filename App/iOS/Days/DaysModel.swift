@@ -30,24 +30,27 @@ final class DaysModel {
     private var trackReadAt: [LocalDay: Date] = [:]
     /// Each day's clipped thumbnail, built off the main thread once per change of tracks, circles or areas.
     private(set) var thumbnailContent: [LocalDay: DayThumbnailContent] = [:]
-    var thumbnails: [LocalDay: [ThumbnailFragment]] {  // Days with fragments to draw; rows read `thumbnailContent`.
-        thumbnailContent.compactMapValues { $0.fragments.isEmpty ? nil : $0.fragments }
-    }
     /// Routes still being read or prepared: a tile without content is then waiting, not empty (#302).
     var geometryPending: Bool { tracksPending || thumbnailsPending }
     private(set) var tracksPending = false
     private(set) var thumbnailsPending = false
     /// The months of `days`, grouped once per index and not per thumbnail that arrives (#302).
     let monthsCache = MonthsCache()
+    /// The figures above them, likewise.
+    let summaryCache = SummaryCache()
     /// Where the shown snapshot came from; `.cache` means the saved days.
     private(set) var origin: HistoryOrigin?
     private(set) var fetchedAt: Date?
+    /// Why the hub's answer is not shown; nil after one, or when neither the connection nor the pairing is to blame.
     private(set) var cacheCause: HistoryCacheCause?
     /// Bumped on every finished read, so VoiceOver can announce a change once.
     private(set) var revision = 0
-    /// True when the last read ended while the phone knew it had no network path ("Offline").
-    private(set) var offline = false
-    private(set) var recoveryHeld = false
+    /// Whether the phone knows now that it has no network path ("Offline"): live, not as the last read ended, because
+    /// the system can report the path after a read has failed.
+    var offline: Bool { isOffline() }
+    /// Set while the hub's history is withheld, with the reason.
+    private(set) var held: HistoryHeld?
+    var recoveryHeld: Bool { held != nil }
 
     private let history: any HistoryReading
     private let zones: (any ZoneStoring)?
@@ -74,7 +77,7 @@ final class DaysModel {
     private var trackedSummaries: [LocalDay: DaySummary] = [:]
     /// The deleted areas the shown thumbnails were clipped with.
     private var clipAreas: [PurgedArea] = []
-    /// The tracks, their read time and the clip `thumbnails` were built from.
+    /// The tracks, their read time and the clip `thumbnailContent` was built from.
     private var builtFrom: Built?
 
     init(
@@ -105,13 +108,6 @@ final class DaysModel {
             refreshQueued = false
             await readOnce()
         } while refreshQueued
-    }
-
-    /// The history changed somewhere (a deletion, a refresh on another tab): a local deletion leaves the
-    /// shown snapshot at once, offline included, then everything is read again.
-    func historyChanged(deletion target: DeletionTarget?) async {
-        if let target { applyLocalDeletion(target) }
-        await load()
     }
 
     /// Takes a locally deleted day out of the shown snapshot, or marks every figure as updating and redraws
@@ -155,11 +151,7 @@ final class DaysModel {
     /// the tracks, read after it on their own (`readTracks()`), only add thumbnails. Pending deletions are read
     /// after each reply, so a deletion made while it was out still applies.
     private func readOnce() async {
-        defer {
-            // Read when the result arrives, so the wording matches the connection at that moment.
-            offline = isOffline()
-            revision += 1
-        }
+        defer { revision += 1 }
         deletedDuringRead = []
         areaDeletedDuringRead = false
         let clock = ContinuousClock()
@@ -176,7 +168,7 @@ final class DaysModel {
         }
         let read = await indexReader.read()
         let index = read.value
-        recoveryHeld = read.recoveryHeld
+        held = read.held
         let indexTime = clock.now - started
         let pending = await pendingDeletions()
         let gone = pending.days.union(deletedDuringRead)
@@ -189,7 +181,7 @@ final class DaysModel {
         } else if recoveryHeld {
             holdRecoveredDays()
         } else {
-            keepRowsAfterFailedRead(gone: gone, areaPending: areaPending)
+            keepRowsAfterFailedRead(cause: read.cause, gone: gone, areaPending: areaPending)
         }
         // The thumbnails already known stay, for the days still listed.
         let shown = Set(days.map(\.date))
@@ -208,15 +200,11 @@ final class DaysModel {
     }
 
     /// Nothing could be read: the rows kept on screen are old, so they show the saved-copy notice, not the last hub read.
-    private func keepRowsAfterFailedRead(gone: Set<LocalDay>, areaPending: Bool) {
+    private func keepRowsAfterFailedRead(cause: HistoryCacheCause?, gone: Set<LocalDay>, areaPending: Bool) {
         remove(gone)
         if areaPending { days = days.map(Self.updating) }
-        if phase != .ready {
-            phase = .failed
-        } else {
-            origin = .cache
-            cacheCause = .unreachable
-        }
+        cacheCause = cause
+        if phase == .ready { origin = .cache } else { phase = .failed }
     }
 
     private func holdRecoveredDays() {
@@ -248,6 +236,12 @@ final class DaysModel {
     }
 
     // MARK: Thumbnails
+
+    /// Whether a day without thumbnail content is unknown rather than empty: the clip rules could not be read, or no
+    /// complete answer of the hub covers the route of the day as it is listed now.
+    func thumbnailUnavailable(_ day: DaySummary) -> Bool {
+        thumbnailContent[day.date] == nil && (clipCircles == nil || trackedSummaries[day.date] != day)
+    }
 
     private func setTracks(_ next: [LocalDay: DayTrack]) {
         guard next != tracks else { return }
@@ -299,18 +293,19 @@ final class DaysModel {
             let tracks = tracks
             let readAt = trackReadAt
             let source = Built(tracks: tracks, readAt: readAt, clip: clip)
-            if builtFrom == source { return }
+            let (previous, drawn) = (builtFrom, Set(thumbnailContent.keys))
             // A day without a read time is treated as read before every deletion, so every area cuts it.
             let built = await Task.detached(priority: .utility) {
                 ThumbnailFragment.buildContent(
-                    tracks, fetchedAt: .distantPast, dayFetchedAt: readAt, clipCircles: clip.circles, purgedAreas: clip.areas)
+                    source.toDraw(since: previous, drawn: drawn), fetchedAt: .distantPast, dayFetchedAt: readAt,
+                    clipCircles: clip.circles, purgedAreas: clip.areas)
             }.value
             guard generation == thumbnailGeneration else { return }
             // The circles or areas may have changed while clipping: publish only with the set current now.
             guard await currentClip() == clip, generation == thumbnailGeneration, self.tracks == tracks,
                   trackReadAt == readAt
             else { continue }
-            thumbnailContent = built
+            if !built.isEmpty { thumbnailContent.merge(built) { _, new in new } }
             builtFrom = source
             return
         }
@@ -332,13 +327,12 @@ final class DaysModel {
 // MARK: Thumbnail geometry
 
 extension DaysModel {
-    /// Reads the coarsest routes one year at a time, only for the years `yearsNeedingTracks` names, newest first,
-    /// so no request spans the whole history and a refresh that changed nothing reads none (#179). Runs apart
-    /// from the index read; the routes are applied together once every year has answered, to the days listed
-    /// then. A newer pass supersedes this one.
+    /// Reads the coarsest routes the listed days still need (`tracksToRead`), so no request spans the whole history and
+    /// a refresh that changed nothing reads none (#179). Runs apart from the index read; the routes are applied together
+    /// once every request has answered, to the days listed then. A newer pass supersedes this one.
     private func readTracks() {
-        let years = Self.yearsNeedingTracks(days, readWith: trackedSummaries)
-        guard !years.isEmpty else { return }
+        let periods = Self.tracksToRead(days, readWith: trackedSummaries)
+        guard !periods.isEmpty else { return }
         trackGeneration &+= 1
         let generation = trackGeneration
         // The summaries the routes will stand for: read now, before the requests go out.
@@ -351,41 +345,25 @@ extension DaysModel {
             defer { if generation == self.trackGeneration { self.tracksPending = false } }
             let clock = ContinuousClock()
             let started = clock.now
-            var read: [LocalDay: DayTrack] = [:]
-            var readYears: Set<Int> = []
-            var covered: Set<Int> = []
-            var readAt: [LocalDay: Date] = [:]
-            for year in years {
-                guard generation == self.trackGeneration,
-                      let value = try? await self.history.tracks(period: .year(year), level: MapSimplification.coarsest)
-                else { continue }
-                for day in value.value.days where day.date.year == year {
-                    read[day.date] = day
-                    readAt[day.date] = value.dayFetchedAt[day.date] ?? value.fetchedAt
-                }
-                readYears.insert(year)
-                // Only the hub's complete answer covers a year; a saved or partial one is asked for again.
-                if value.origin == .hub, !value.incomplete { covered.insert(year) }
-            }
+            let read = await DaysTrackReader(history: self.history)
+                .read(periods, listed: Set(summaries.keys)) { generation == self.trackGeneration }
             self.log?.record(DiagnosticsEvent(kind: .session, fields: ["event": .string("days_tracks"),
-                "tracks_ms": .int((clock.now - started).wholeMilliseconds), "years": .int(years.count), "years_ok": .int(readYears.count)]))
-            guard generation == self.trackGeneration, !readYears.isEmpty else { return }
-            self.applyTracks(read, readAt: readAt, covered: covered, summaries: summaries)
+                "tracks_ms": .int((clock.now - started).wholeMilliseconds), "reads": .int(periods.count),
+                "reads_ok": .int(read.answered)]))
+            guard generation == self.trackGeneration, read.answered > 0 else { return }
+            self.applyTracks(read, summaries: summaries)
         }
     }
 
-    /// Applies `read` to the days listed now: a `covered` year's routes are replaced, another year's only updated,
-    /// so a partial or saved answer never takes a thumbnail away. Each route keeps the time it was read.
-    private func applyTracks(
-        _ read: [LocalDay: DayTrack], readAt: [LocalDay: Date], covered: Set<Int>, summaries: [LocalDay: DaySummary]
-    ) {
+    /// Applies `read` to the days listed now: a covered day's route is replaced, another day's only updated, so a
+    /// partial or saved answer never takes a thumbnail away. Each route keeps the time it was read.
+    private func applyTracks(_ read: DaysTrackReader.Read, summaries: [LocalDay: DaySummary]) {
         let shown = Set(days.map(\.date))
-        let kept = tracks.filter { !covered.contains($0.key.year) && shown.contains($0.key) && read[$0.key] == nil }
-        var next = kept
-        for (date, track) in read where shown.contains(date) { next[date] = track }
-        for date in shown where covered.contains(date.year) { trackedSummaries[date] = summaries[date] }
+        let kept = tracks.filter { !read.covered.contains($0.key) && shown.contains($0.key) && read.tracks[$0.key] == nil }
+        let next = kept.merging(read.tracks.filter { shown.contains($0.key) }) { _, new in new }
+        for date in read.covered { trackedSummaries[date] = summaries[date] }
         trackedSummaries = trackedSummaries.filter { shown.contains($0.key) }
-        let times = trackReadAt.filter { kept[$0.key] != nil }.merging(readAt.filter { next[$0.key] != nil }) { _, new in new }
+        let times = trackReadAt.filter { kept[$0.key] != nil }.merging(read.readAt.filter { next[$0.key] != nil }) { _, new in new }
         let rebuild = next == tracks && times != trackReadAt
         trackReadAt = times
         if rebuild { rebuildThumbnails() }

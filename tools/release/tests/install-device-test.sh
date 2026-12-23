@@ -137,8 +137,8 @@ if [ -z "$(git -C "$repo" status --porcelain)" ]; then pass "tree stays clean"; 
 run_case "next install takes the next number" 0 "build: 14 commit: $sha" --
 run_case "explicit higher build number is used" 0 "build: 40 commit: $sha" -- --build-number 40
 counter_last "explicit build recorded" 40
-run_case "counter outside the repository by default" 0 "build: 1 commit: $sha" HOME="$work/home" TRACKEX_BUILDS_FILE= --
-if [ -f "$work/home/dev/machine/records/trackex/builds.txt" ]; then pass "default counter path"; else flunk "default counter path"; fi
+run_case "the build counter has no default" 1 "TRACKEX_BUILDS_FILE is not set" TRACKEX_BUILDS_FILE= --
+not_logged "a missing counter setting builds nothing" "xcodebuild"
 
 # Device choice.
 seed_counter

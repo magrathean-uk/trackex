@@ -4,8 +4,8 @@
 // Adapted for trackex: input is the cached, zone-safe day geometry (`day_geometry`, interface 3)
 // in f64 instead of cleaned f32 drives; the day geometry level for the zoom replaces the RDP and
 // guard tiers; one tile is built per call; a segment is clipped to a margin around the tile so its
-// pixel coordinates always fit i16; a segment across the antimeridian is not drawn (the phone's
-// zone filter sees it the long way round); the per-tile budget stops accumulating at the cap.
+// pixel coordinates always fit i16; a segment across the antimeridian is not drawn (a straight
+// tile line would run the long way round); the per-tile budget stops accumulating at the cap.
 // Projection, the tile walk, pixel rounding, duplicate weighting and the payload v1 layout are the
 // donor's.
 
@@ -27,9 +27,9 @@
 //! y2) in pixels of that tile, sorted, without duplicates. Endpoints may lie outside 0..512 when a
 //! segment leaves the tile (within [`CLIP_MARGIN`] pixels of it); the client clips. Every endpoint
 //! is a vertex of the day geometry rounded to the tile's pixel grid, except where a long segment
-//! is clipped to that margin. A segment across the antimeridian is not drawn: the phone's zone
-//! filter judges the raw edge the long way round, so drawing the short hop could cross a zone it
-//! never checked.
+//! is clipped to that margin. A segment across the antimeridian is not drawn: its ends lie on
+//! opposite edges of the map, so a straight tile line between them would run the long way round
+//! the world, while the edge was walked, and checked by the phone's zone filter, the short way.
 //!
 //! Building a tile: vertices that round to the pixel of the last drawn vertex are skipped (a run
 //! of sub-pixel steps still draws once it has moved a pixel, so overview zooms keep slow routes);
@@ -60,10 +60,11 @@ const DAY_BYTES: usize = 10;
 const SEGMENT_V2_BYTES: usize = 12;
 /// Tile edge, pixels.
 pub const TILE_SIZE: u32 = 512;
-/// Most distinct segments in one payload: a tile with more keeps the heaviest (by weight, then a
-/// fixed hash of the segment), so a dense home tile stays drawable on the phone (12 bytes a segment,
-/// 192 KiB). The 20M bench drew a saturated 65 536-segment city tile in about 300 ms on the Mac; a
-/// quarter of that is the 100 ms per dense tile the map is held to (docs/perf/v11-bench.md).
+/// Most distinct segments in one payload: a tile with more keeps each day's best segment and then
+/// the heaviest (by weight, then a fixed hash of the segment), so a dense home tile stays drawable
+/// on the phone (12 bytes a segment, 192 KiB). The 20M bench drew a saturated 65 536-segment city
+/// tile in about 300 ms on the Mac; a quarter of that is the 100 ms per dense tile the map is held
+/// to (docs/perf/v11-bench.md).
 pub const MAX_SEGMENTS_PER_TILE: usize = 16_384;
 /// Most distinct segments held while building: past it a new segment is not added, while repeats
 /// of held ones still count (memory bound, about 6 MiB). Kept at its earlier size when the payload
@@ -86,8 +87,8 @@ const TILE_HEADER_BYTES: usize = 8;
 const TILE_DIRECTORY_BYTES: usize = 16;
 const SEGMENT_BYTES: usize = 8;
 
-/// The day geometry level drawn at zoom `z`: one 512-pixel tile pixel is about 30 m at z10 and
-/// 4 m at z13 on the equator, so the level's tolerance stays under a pixel or two.
+/// The day geometry level drawn at zoom `z`: one 512-pixel tile pixel is about 76 m at z10 and
+/// 9.6 m at z13 on the equator, so the level's tolerance stays under two pixels.
 pub fn level_for_zoom(z: u8) -> u8 {
     match z {
         0..=7 => 3,

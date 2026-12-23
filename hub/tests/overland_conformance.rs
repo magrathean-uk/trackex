@@ -569,7 +569,7 @@ fn overland_timestamp_forms_and_edge_cases() {
     ] {
         assert!(parse_timestamp(s).is_err(), "{s:?} accepted");
     }
-    // The edges themselves stay valid.
+    // The edges themselves stay valid. Year 0000 is for key deletions: ingest refuses such a point.
     for s in [
         "0000-01-01T00:00:00Z",
         "0000-01-01T14:00:00+14:00",

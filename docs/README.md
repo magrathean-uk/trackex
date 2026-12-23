@@ -57,7 +57,7 @@ New to Trackex? Read [Getting started](guides/getting-started.md) first. It take
 | [Source layout](architecture/source-layout.md) | Where things are in the repository |
 | [HTTP API](reference/http-api.md) | Overview of the hub API |
 | [Hub API v1 and device payloads](api/hub-v1.md) | The full contract, with JSON Schemas in [api/schemas/](api/schemas/) |
-| [Hub restore recovery contract](api/restore-recovery.md) | How the hub and the phone recover history after a restore (experimental in 1.0) |
+| [Hub restore recovery contract](api/restore-recovery.md) | How the hub and the phone recover history after a restore (experimental) |
 | [Swift seams](api/swift-seams.md) | Interfaces between the Swift packages |
 | [Design](design/DESIGN.md) | The design system, with mockups in [design/mockups/](design/mockups/) |
 | [Glossary](../GLOSSARY.md) | The words used in the code and these docs |
@@ -74,6 +74,7 @@ New to Trackex? Read [Getting started](guides/getting-started.md) first. It take
 | [Release 1 acceptance](acceptance/release-1.md) | Acceptance record for release 1, with the earlier [build 10 record](acceptance/release-1-build-10.md) and its [notes](acceptance/release-notes.md) |
 | [Pilot protocol](pilot/protocol.md) | How the pilot builds were tested on the devices |
 | [Map benchmark](perf/v11-bench.md) | Map performance at scale |
+| [Checks on request](perf/on-request.md) | Measurements and pictures no other run starts, with the command for each |
 | [App Store submission](appstore/README.md) | Metadata, review notes, privacy answers and screenshots |
 
 ## Project and legal

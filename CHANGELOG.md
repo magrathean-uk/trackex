@@ -4,6 +4,92 @@ All notable changes to Trackex are listed here, in the [Keep a Changelog](https:
 
 ## [Unreleased]
 
+**Before you upgrade the hub.** It refuses to start, and says why, in cases an older hub let pass:
+
+- `database` in `config.toml` is a relative path. Give the absolute path of the database the hub has used so far.
+- In Docker, `TRACKEX_PORT` differs from the port written to the config on the first start. Set it back, or change `bind` in the config to the same port.
+- The certificate or its key is missing while a phone is paired. Put the files back from your backup, or accept that every phone pairs again with `trackex-hub new-identity --yes`.
+
+`trackex-hub setup` also refuses to run as root.
+
+### Added
+
+iPhone and Apple Watch apps
+- After a hub is restored from an older copy, the phone sends the points it still holds again, and asks again for the deletions and import undos that the copy had lost.
+- **Send History Again** in **Upload details** queues every point the iPhone still stores, for a hub that lost history.
+- **Send Again** also works for an import undo that the hub refused. A refused deletion of a day can be asked for again under **Not deleted on the hub**, or with **Delete Again** on the day.
+- **Start a New History** when the history file on the iPhone is damaged. If the history cannot be opened in the background, a notification says so.
+- One notification after a day without an upload, one before a pairing reaches its 180 days, and one when the hub no longer accepts the iPhone. The Settings badge also shows for uploads that have waited a day.
+- Settings says when Background App Refresh is off.
+- A larger zone also asks what to do with the points already inside it, and a question left open returns on the next visit to **Zones**.
+- Days: **Go to Date** moves to the nearest recorded day.
+- Day: a dot on the map shows the place under your finger on the speed chart.
+- Watch: the screen says when the Watch restarted, when the location question was not answered, and that notifications are off. A notification says when only the app ended in the background.
+
+Hub (`trackex-hub`)
+- `new-identity` makes a new certificate and key when one of them is lost. What is left of the old pair is kept beside it.
+- `invite --cancel` ends every unused invitation. `invite` and `setup` print the certificate's fingerprint, and `invite` says when no hub answers.
+- `backup --keep <n>` deletes the oldest snapshots beyond `<n>`, and `status` shows the time of the last backup.
+- `export --from <date> --to <date> [--out <file.gpx>]` writes the days of a range as one GPX 1.1 file, with the breaks the phone draws.
+- `recovery prune-deltas` removes old input files, which hold the coordinates of deleted points, from a hub with managed recovery.
+- Mac app: the menu shows when the hub starts, stops or restarts, and **Quit** waits for it. The **Pair a Phone** window shows the certificate's fingerprint.
+
+### Changed
+
+iPhone and Apple Watch apps, and hub
+- A line ends at an impossible jump: two points further apart than 340 m/s could cover in the time. A stray position no longer adds to a day's distance, mean speed or line. The phone and the hub apply the same rule, and the hub rebuilds the affected days once when it is upgraded, so some old days show a shorter distance.
+
+iPhone and Apple Watch apps
+- **Pair Again** keeps the current pairing until the new one replaces it. **Unpair** asks the hub to revoke the phone, and says so when the hub did not confirm it.
+- The connection test reports only what it could check.
+- In the background, new points share an upload that goes out about once a minute.
+- **Up to date** needs a confirmed answer from the hub.
+- First run: **Set Up Later** still asks which places to leave out, and **Continue Anyway** goes on when the connection test fails for a hub that is off or out of reach.
+- Before pairing, the first half of the hub's certificate fingerprint is shown, not only its start.
+- A zone's radius is shown in the units of your region.
+- After uploads, Days reads the hub's days at most once a minute.
+
+Hub (`trackex-hub`)
+- `status` asks the hub itself, and tells a hub that is not ready, one that does not answer and another program on the port apart.
+- An upload may take up to two minutes as long as data keeps arriving, for slow connections. It was 15 seconds in all.
+- Uploads and sign-in no longer wait while the hub builds map tiles, reads a dense day or deletes an area.
+- With `backup_before_upgrade = true`, the snapshots from before an upgrade are kept until the upgrade has succeeded.
+- A log that is a plain file, as on a Mac, has the UTC time on each line and starts afresh above 10 MB, with one previous file kept.
+- `remove-data` refuses when the config names a database in another folder, also when the hub cannot use that config.
+- An unknown command or flag exits with status 2, a failed command with status 1.
+- Points dated before year 1 are refused.
+- Mac app: **New Code** and closing the window cancel the code that was shown.
+
+### Fixed
+
+iPhone and Apple Watch apps
+- Deleted points stay deleted after a refused batch, a lost reply, a late Watch batch or a restored hub, and they are overwritten in the phone's database.
+- Points from a Watch that was set up again are no longer held back for good. The Watch no longer sends batches again that are already on their way, and it keeps each batch within the size the connection takes. Batches stored earlier that are too large are split, and one unreadable batch no longer holds up the others.
+- A Watch restored from a backup no longer reuses batch numbers, which made the iPhone drop new points.
+- **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
+- An inaccurate fix no longer makes the Watch leave a zone too early.
+- Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
+- A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
+- Settings shows where the history stands without waiting for the Map to open.
+- Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
+- Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
+- Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
+- Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
+- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
+- The Import screen says when the last automatic Health import failed or is held back, and why.
+- Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
+
+Hub (`trackex-hub`)
+- A phone that missed the reply to a key renewal can fetch its new key later, instead of having to pair again. After the first day the old key is good for nothing else.
+- A revoked phone cannot finish a request that was already under way.
+- `setup --uninstall --delete-data` never deletes the data of a hub that still runs, or of one with managed recovery.
+- Managed recovery: a hub can be migrated again after a restore and restored after its database volume was lost, and it says which evidence is missing.
+- An area deletion sent again leaves routes recorded since then whole.
+
+### Documentation
+
+- Restore steps for each kind of install, what a backup of the iPhone holds, and which version each install gives you.
+
 ## [2027.1.0] - 2026-12-19
 
 App Store update (build 8). Build 7, which held only the design change, was withdrawn before release. The hub version is unchanged.

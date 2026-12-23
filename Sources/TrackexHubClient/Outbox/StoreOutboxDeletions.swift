@@ -74,12 +74,12 @@ extension StoreOutbox {
                 switch await deletionAdmission() {
                 case .legacy:
                     // DEC-064: this reply's database mark, checked before the delete is acknowledged, so a restored
-                    // hub sends every other confirmed deletion again while this one settles as usual.
+                    // hub gets every other confirmed deletion and the stored points again while this one settles as usual.
                     let marks = HubStoreMarks()
                     let sentAt = now()
                     let cutoff = try await store.resendCutoff(of: operation)
                     deleted = try await HubStoreMarks.$current.withValue(marks) { try await delete(target, before: cutoff) }
-                    if let mark = marks.latest { _ = try? await store.observeHubStore(mark, requestedAt: sentAt) }
+                    if let mark = marks.latest { _ = try? await store.repairAfterRestore(mark, requestedAt: sentAt) }
                 case .held, .provisional: throw HubError.server(status: 503, code: "history_unavailable")
                 case .managed:
                     try await store.quarantine(operation, errorCode: "history_recovery_changed")
@@ -163,7 +163,8 @@ extension StoreOutbox {
 
     /// A delete's reply: acknowledged, or, should an upload ahead of it still be able to land (`PhoneStore
     /// .acknowledgeDelete`; `waitForLandings` normally prevents that), kept in flight and sent again once it cannot.
-    /// Everything behind it waits meanwhile, since a resend has no time cutoff and would remove newer points.
+    /// Everything behind it waits meanwhile, since a hub without a store mark takes no time cutoff and
+    /// a resend would remove newer points.
     func settleDelete(_ operation: Int64, hubDeleted: Int, hubKept: Int? = nil) async throws {
         if let again = try await store.acknowledgeDelete(operation, hubDeleted: hubDeleted, hubKept: hubKept) {
             diagnostics.record("delete_unsettled", operation: operation, fields: [

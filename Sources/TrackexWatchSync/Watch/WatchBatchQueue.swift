@@ -11,57 +11,10 @@ public protocol WatchSyncPersistence: Sendable {
     func saveBatch(_ data: Data, seq: Int) throws
     /// Removing a batch that is not stored is not an error.
     func removeBatch(seq: Int) throws
-}
-
-/// One file for the main value and a directory beside it (`<name>.batches/<seq>.json`), each written atomically.
-/// On the watch they stay readable after first unlock, so background launches can append points while the watch
-/// is locked.
-public struct FileWatchSyncPersistence: WatchSyncPersistence {
-    private let url: URL
-
-    public init(url: URL) { self.url = url }
-
-    var batchDirectory: URL { url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".batches") }
-
-    public func load() throws -> Data? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try Data(contentsOf: url)
-    }
-
-    public func save(_ data: Data) throws {
-        try Self.write(data, to: url)
-    }
-
-    public func loadBatches() throws -> [Int: Data] {
-        guard FileManager.default.fileExists(atPath: batchDirectory.path) else { return [:] }
-        var batches: [Int: Data] = [:]
-        for file in try FileManager.default.contentsOfDirectory(at: batchDirectory, includingPropertiesForKeys: nil)
-        where file.pathExtension == "json" {
-            // An atomic write's temporary file, or anything else, is not a batch.
-            guard let seq = Int(file.deletingPathExtension().lastPathComponent) else { continue }
-            batches[seq] = try Data(contentsOf: file)
-        }
-        return batches
-    }
-
-    public func saveBatch(_ data: Data, seq: Int) throws {
-        try Self.write(data, to: batchDirectory.appendingPathComponent("\(seq).json"))
-    }
-
-    public func removeBatch(seq: Int) throws {
-        let file = batchDirectory.appendingPathComponent("\(seq).json")
-        guard FileManager.default.fileExists(atPath: file.path) else { return }
-        try FileManager.default.removeItem(at: file)
-    }
-
-    private static func write(_ data: Data, to file: URL) throws {
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        #if os(iOS) || os(watchOS)
-        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        #else
-        try data.write(to: file, options: .atomic)
-        #endif
-    }
+    /// Moves a main value that cannot be decoded out of the queue's way and keeps it. After it `load` returns nil.
+    func setAsideMain() throws
+    /// The same for one batch: `loadBatches` no longer lists it.
+    func setAsideBatch(seq: Int) throws
 }
 
 public enum WatchBatchQueueError: Error, Equatable {
@@ -79,9 +32,10 @@ public enum WatchBatchQueueError: Error, Equatable {
 /// batches before the main value that moves `lastSeq` past them, so a batch above `lastSeq` was never returned and
 /// is discarded on open; an acknowledgement removes batches in ascending order, so those left are always the ones
 /// above the floor. A main value from before (build 14 and earlier) lists its batches inline: opening it writes
-/// each one out, then the main value without them, and an interrupted migration simply runs again.
+/// each one out, then the main value without them, and an interrupted migration simply runs again. What opening
+/// puts right (a damaged value, a batch too large to send) is in `WatchBatchQueue+Opening.swift`.
 public actor WatchBatchQueue {
-    private struct Snapshot: Codable, Equatable {
+    struct Snapshot: Codable, Equatable {
         var installID: UUID
         var lastSeq: Int
         var pending: [Point]
@@ -104,7 +58,7 @@ public actor WatchBatchQueue {
     }
 
     /// `ZoneFilterState` as stored, with the latest raw fix time it has taken in.
-    private struct FilterCheckpoint: Codable, Equatable {
+    struct FilterCheckpoint: Codable, Equatable {
         var previousRaw: Point?
         var previousRawInside: Bool
         var held: Point?
@@ -136,12 +90,13 @@ public actor WatchBatchQueue {
         }
     }
 
-    private struct Batch: Codable, Equatable {
+    struct Batch: Codable, Equatable {
         var seq: Int
         var points: [Point]
     }
 
     private let persistence: any WatchSyncPersistence
+    private let newInstallID: @Sendable () -> UUID
     private var snapshot: Snapshot
     /// The zones the queue last reconciled against (`reconcile`); every append drops the points they cover.
     private var zones = ZoneSet(circles: [])
@@ -150,47 +105,21 @@ public actor WatchBatchQueue {
     /// The latest raw fix time of a tracker state that won over this queue's checkpoint (`filterState(orStored:)`);
     /// the next checkpoint records it, so a `finish` straight after cannot look older than that state.
     private var adoptedThrough: Int64?
+    /// What opening the queue had to put right, for the diagnostics.
+    public nonisolated let openingRepairs: [WatchQueueRepair]
 
     /// Loads the persisted state, or creates and saves a new install at first launch.
-    public init(persistence: any WatchSyncPersistence, newInstallID: @Sendable () -> UUID = { UUID() }) throws {
+    public init(persistence: any WatchSyncPersistence, newInstallID: @escaping @Sendable () -> UUID = { UUID() }) throws {
         self.persistence = persistence
-        if let data = try persistence.load() {
-            snapshot = try Self.open(try JSONDecoder().decode(Snapshot.self, from: data), persistence)
-        } else {
-            let fresh = Snapshot(installID: newInstallID(), lastSeq: 0, pending: [], unacknowledged: [])
-            try persistence.save(try Self.encodeMain(fresh))
-            snapshot = fresh
-        }
-        openedCheckpoint = snapshot.filter
-    }
-
-    /// The stored batches joined to the main value: batches the main value still lists inline (an older layout)
-    /// are written out first, and a batch above `lastSeq` (from a seal that never completed) is discarded.
-    private static func open(_ main: Snapshot, _ persistence: any WatchSyncPersistence) throws -> Snapshot {
-        var byKey: [Int: Batch] = [:]
-        for (seq, data) in try persistence.loadBatches() {
-            guard seq <= main.lastSeq else {
-                try persistence.removeBatch(seq: seq)
-                continue
-            }
-            byKey[seq] = try JSONDecoder().decode(Batch.self, from: data)
-        }
-        if !main.unacknowledged.isEmpty {
-            // The inline list is the truth for its sequences; a batch only stored separately (written by this layout
-            // before a rollback) stays as well, and at worst the phone sees it again as a repeat.
-            for batch in main.unacknowledged {
-                try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
-                byKey[batch.seq] = batch
-            }
-            try persistence.save(try encodeMain(main))
-        }
-        var opened = main
-        opened.unacknowledged = byKey.keys.sorted().compactMap { byKey[$0] }
-        return opened
+        self.newInstallID = newInstallID
+        let opened = try Self.opened(persistence, newInstallID: newInstallID)
+        snapshot = opened.snapshot
+        openingRepairs = opened.repairs
+        openedCheckpoint = opened.snapshot.filter
     }
 
     /// The main value: everything but the sealed batches.
-    private static func encodeMain(_ snapshot: Snapshot) throws -> Data {
+    static func encodeMain(_ snapshot: Snapshot) throws -> Data {
         try JSONEncoder().encode(snapshot.withoutBatches)
     }
 
@@ -306,7 +235,7 @@ public actor WatchBatchQueue {
     /// as 65,536 bytes; the SDK gives no number), and a refused batch holds back every later one.
     static let maxBodyBytes = 48 * 1024
     /// Room for the body's members around its points: the install, the sequence and the names.
-    private static let bodyOverheadBytes = 128
+    static let bodyOverheadBytes = 128
 
     /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints` and `maxBodyBytes`,
     /// each with the next sequence, persists them and returns them for sending.
@@ -315,17 +244,26 @@ public actor WatchBatchQueue {
         guard !snapshot.pending.isEmpty else { return [] }
         var next = snapshot
         var sealed: [Batch] = []
-        var rest = next.pending[...]
-        while !rest.isEmpty {
+        for points in try Self.cut(next.pending) {
             next.lastSeq += 1
-            let chunk = try rest.prefix(Self.batchLength(rest))
-            sealed.append(Batch(seq: next.lastSeq, points: Array(chunk)))
-            rest = rest.dropFirst(chunk.count)
+            sealed.append(Batch(seq: next.lastSeq, points: points))
         }
         next.pending = []
         next.unacknowledged += sealed
         try commit(next)
         return sealed.map(batch)
+    }
+
+    /// `points` in order, in pieces that each fit in one batch.
+    static func cut(_ points: [Point]) throws -> [[Point]] {
+        var pieces: [[Point]] = []
+        var rest = points[...]
+        while !rest.isEmpty {
+            let piece = try rest.prefix(batchLength(rest))
+            pieces.append(Array(piece))
+            rest = rest.dropFirst(piece.count)
+        }
+        return pieces
     }
 
     /// How many of the first `points` fit in one batch; at least one.
@@ -350,9 +288,20 @@ public actor WatchBatchQueue {
 
     /// Deletes every batch at or below `ack.ackedSeq` when the ack is for this install; returns how
     /// many batches were deleted. An ack for another install, or nil, deletes nothing.
+    ///
+    /// An ack above `lastSeq` cannot be for this counter: an older copy of the queue came back (a restored backup),
+    /// so its numbers were used before and the phone would take new points for repeats. The queue goes on as a new
+    /// install and deletes nothing. The waiting batches keep their numbers, so one write of the main value is the
+    /// whole change; the floor in the next context tells the phone where the new install starts.
     @discardableResult
     public func acknowledge(_ ack: WatchAck?) throws -> Int {
         guard let ack, ack.installID == snapshot.installID else { return 0 }
+        guard ack.ackedSeq <= snapshot.lastSeq else {
+            var renewed = snapshot
+            renewed.installID = newInstallID()
+            try commit(renewed)
+            return 0
+        }
         var next = snapshot
         next.unacknowledged.removeAll { $0.seq <= ack.ackedSeq }
         let removed = snapshot.unacknowledged.count - next.unacknowledged.count

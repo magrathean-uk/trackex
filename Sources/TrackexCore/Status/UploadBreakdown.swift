@@ -27,8 +27,6 @@ public struct UploadBreakdown: Equatable, Sendable {
     }
 
     public var pendingDeletions: Int? { outbox?.pendingDeletions }
-    public var refusedPoints: Int? { outbox?.quarantinedPoints }
-    public var refusedOperations: Int? { outbox?.quarantinedOperations }
 
     public struct Row: Equatable, Sendable {
         public var title: String
@@ -80,12 +78,9 @@ public struct UploadBreakdown: Equatable, Sendable {
 
     // MARK: Times
 
-    /// "Last upload" is the last acknowledgement of points. A deletion's acknowledgement is its own line, so one
-    /// never looks like the other.
-    public var lastPointUpload: Date? { outbox?.lastUploadAt }
-
     /// The latest hub acknowledgement of any kind, shown only when a deletion made it newer than the last
-    /// point upload.
+    /// point upload. "Last upload" is the last acknowledgement of points and has a line of its own, so one never
+    /// looks like the other.
     public var lastAcknowledgement: Date? {
         guard let acknowledged = outbox?.lastAcknowledgementAt, acknowledged != outbox?.lastUploadAt else { return nil }
         return acknowledged
@@ -119,6 +114,8 @@ public enum SendAgainState: Equatable, Sendable {
         case accepted
         /// The hub refused some of them again; `points` is 0 when that was only an import undo.
         case refusedAgain(points: Int)
+        /// This iPhone holds these points back again without sending them, so the hub refused nothing.
+        case heldHere(points: Int)
         /// Nothing moved (nothing held, or sending is paused).
         case nothingMoved
         /// The retry could not run.
@@ -132,12 +129,14 @@ public enum SendAgainState: Equatable, Sendable {
         guard let moved else { return .failed }
         guard moved > 0 else { return .nothingMoved }
         guard let after else { return .queued(points: 0) }
-        // Points of a deleted area stay held without being sent, so they are no new refusal, whatever else is held.
+        // Points of a deleted area, and those the hub could not prove it may take, stay held without being sent, so
+        // they are no new refusal, whatever else is held.
         // Every held import undo was sent again, so one held now was refused again and nothing reads as accepted.
-        let refused = max(0, after.quarantinedPoints - after.deletedAreaPoints)
+        let refused = max(0, after.quarantinedPoints - after.deletedAreaPoints - after.unprovedPoints)
         if refused > 0 || after.quarantinedUndos > 0 { return .refusedAgain(points: refused) }
         let waiting = max(0, after.pendingPoints - after.quarantinedPoints)
-        return waiting > 0 || after.queuedOperations > 0 ? .queued(points: waiting) : .accepted
+        if waiting > 0 || after.queuedOperations > 0 { return .queued(points: waiting) }
+        return after.unprovedPoints > 0 ? .heldHere(points: after.unprovedPoints) : .accepted
     }
 
     public var message: String? {
@@ -148,6 +147,9 @@ public enum SendAgainState: Equatable, Sendable {
         case .refusedAgain(points: 0): return "The hub did not accept an import undo. It stays on this iPhone."
         case let .refusedAgain(points):
             return "The hub refused \(UploadBreakdown.points(points)) again. They stay on this iPhone."
+        case let .heldHere(points):
+            return "This iPhone is still holding back \(UploadBreakdown.points(points)). The hub did not refuse them, but "
+                + "it has not proved that it can accept them."
         case .nothingMoved: return "Nothing was sent again. Held day and area deletions are never sent again."
         case .failed: return "Could not send again. Try again in a moment."
         }

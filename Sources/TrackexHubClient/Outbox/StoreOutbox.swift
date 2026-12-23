@@ -185,7 +185,7 @@ public actor StoreOutbox: Outbox {
     }
 
     public func status() async throws -> OutboxStatus {
-        try await store.outboxStatus()
+        try await Self.status(of: store)
     }
 
     // MARK: Flush
@@ -208,8 +208,7 @@ public actor StoreOutbox: Outbox {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {
                     signals.send()
-                    let count = try await store.batchPoints(formed.id).count
-                    diagnostics.record("batch_formed", operation: formed.id, fields: ["point_count": .int(count)])
+                    diagnostics.record("batch_formed", operation: formed.id, fields: ["point_count": .int(formed.pointCount)])
                     try await step(.batchFormed(formed.id))
                 } else {
                     succeeded()
@@ -373,7 +372,7 @@ extension StoreOutbox {
             let task = Task {
                 var last: OutboxStatus?
                 for await _ in ticks {
-                    guard let current = try? await store.outboxStatus(), current != last else { continue }
+                    guard let current = try? await Self.status(of: store), current != last else { continue }
                     last = current
                     continuation.yield(current)
                 }

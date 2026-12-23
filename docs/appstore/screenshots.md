@@ -2,6 +2,8 @@
 
 The screenshots are native simulator captures of the sample data a customer reaches with "Try with Sample Data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The set for 2027.1.0 (the native iOS 27 design, branch `design-ios27`) is committed under `docs/appstore/screenshots/` for the release step to upload (G, 16 Dec 2026); earlier sets and every original stay out of git.
 
+**To be taken again.** The iPhone pictures are from 18 December 2026 and show build 7, which was withdrawn. In build 8, the one that was released, Days folds the year and the records into **This year and records**, and Settings names the hub section of the sample data **Leave Sample Data**, so `appstore-03-days` and `appstore-06-settings` show screens that a customer does not find. `scripts/check-appstore-readiness.sh` compares the commit each picture was taken from with later changes to the screens and prints a `GAP:` line.
+
 ## Scenes
 
 Order is the storefront order; the map comes first.
@@ -34,11 +36,11 @@ The 6.3-inch set is the 6.9-inch framed picture scaled down (the two aspect rati
 
 ## Re-running
 
-The capture is heavy: run no other build beside it. It builds, creates its own simulators and deletes them at the end.
+The capture is heavy: run no other build beside it. It builds, creates its own simulators and deletes them at the end. `SHOTS` is a folder of your choice outside the repository.
 
 ```sh
-tools/appstore/export-screenshots.sh ~/dev/records/trackex/appstore/screenshots        # iphone, watch or all (default)
-tools/appstore/frame-screenshots.sh ~/dev/records/trackex/appstore/screenshots
+tools/appstore/export-screenshots.sh "$SHOTS"        # iphone, watch or all (default)
+tools/appstore/frame-screenshots.sh "$SHOTS"
 ```
 
 - `export-screenshots.sh` builds the app and UI tests under `$CLEAN_DEV_BUILDS/trackex`, creates an iPhone 17 Pro Max simulator, sets the 9:41 status bar, runs only `TrackexAppStoreScreenshotTests` (`AppUITests/AppStoreScreenshotTests.swift`) with `TRACKEX_APPSTORE_SHOTS=1` and exports its `appstore-*` attachments from the result bundle. For the Watch it builds the Watch app, creates an Apple Watch Ultra simulator and runs `tools/e2e/watch-shots.sh` on it; watchOS refuses the status bar override, so the watch shows the real time. The load gate and warm-up follow `tools/e2e/ui-test.sh`.
@@ -59,10 +61,7 @@ receipts.json                        originals: size, SHA-256, build, commit, si
 
 `asc-screens --check docs/appstore/screenshots/iphone-6.9` validates the iPhone set. asc-screens has no Watch kind, so the Watch picture is checked by size and by having no alpha channel. The 6.3-inch copies are not committed: App Store Connect scales the 6.9-inch set. These were captured with the review extras on (`TRACKEX_APPSTORE_EXTRA=1`, `TRACKEX_APPSTORE_DARK=1`), whose `appstore-review-*` pictures are design review material, not store scenes.
 
-Working copies, outside git:
-
-
-`~/dev/records/trackex/appstore/screenshots/`:
+Working copies, outside git, in `$SHOTS`:
 
 ```
 originals/iphone/appstore-0N-<scene>.png

@@ -89,10 +89,8 @@ struct DayMapScreen: View {
         ZStack {
             Color.mapBackdrop.ignoresSafeArea()
             if model.phase == .ready, !model.dayIsGone {
-                DayMapView(
-                    day: model.day, lines: model.lines, clipCircles: model.clipCircles, marks: model.tripMarks,
-                    routeIndex: model.routeIndex,
-                    chromeInsets: chromeInsets,
+                DayScrubbedMap(
+                    model: model, chromeInsets: chromeInsets,
                     sheetHeight: showDetails ? settledSheetHeight : nil, animated: !reduceMotion)
                     .ignoresSafeArea()
                     .accessibilityLabel("Route of the day")
@@ -244,145 +242,14 @@ struct DayMapScreen: View {
         } actions: {
             Button(origin.backTitle) { dismiss() }
                 .trackexPrimaryAction()
+            // Only a day the hub refused to delete: the question is asked again, and a yes makes a new deletion.
+            if model.canDelete {
+                Button("Delete Again", role: .destructive) { model.askToDelete() }
+                    .trackexSecondaryAction()
+                    .accessibilityIdentifier("day.delete.again")
+            }
         }
         .environment(\.colorScheme, .dark)
-    }
-}
-
-/// The Day's bars (docs/design/DESIGN.md, "Day view"): the date and its three readings as the navigation bar's
-/// title, then Previous day and Next day grouped at the leading end of the bottom toolbar and Day details at
-/// its trailing end. Every item is the system's own glass toolbar button.
-struct DayToolbar: ToolbarContent {
-    let model: DayModel
-    let step: (LocalDay) -> Void
-    let openDetails: () -> Void
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .principal) { DayTitle(model: model) }
-        // Monochrome items over the colourful routes (HIG "Toolbars").
-        ToolbarItemGroup(placement: .bottomBar) {
-            DayStepButton(model: model, direction: -1, step: step, identifier: "day.previous").tint(MagraColor.text)
-            DayStepButton(model: model, direction: 1, step: step, identifier: "day.next").tint(MagraColor.text)
-        }
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        if model.phase == .ready, !model.dayIsGone {
-            ToolbarItem(placement: .bottomBar) {
-                Button(action: openDetails) {
-                    Label("Day details", systemImage: "chart.xyaxis.line")
-                }
-                .tint(MagraColor.text)
-                .accessibilityIdentifier("day.details")
-            }
-        }
-    }
-
-}
-
-/// Previous day or Next day as a toolbar button, disabled at the ends of the recorded days. The Day's bottom
-/// toolbar and the Day details sheet's bar (which covers the bottom toolbar at medium height) both carry it.
-struct DayStepButton: View {
-    let model: DayModel
-    let direction: Int
-    let step: (LocalDay) -> Void
-    let identifier: String
-
-    var body: some View {
-        let target = direction < 0 ? model.previousDay : model.nextDay
-        Button {
-            if let target { step(target) }
-        } label: {
-            Label(direction < 0 ? "Previous day" : "Next day", systemImage: direction < 0 ? "chevron.backward" : "chevron.forward")
-        }
-        .disabled(target == nil)
-        .accessibilityIdentifier(identifier)
-    }
-}
-
-/// The navigation bar's title: the date, and under it "42.7 km · 1 h 15 min · Max 118 km/h", shortened to
-/// fewer whole readings where the line does not fit (Day details has all of them). VoiceOver reads each
-/// reading on its own with its full units.
-struct DayTitle: View {
-    let model: DayModel
-    @Environment(\.locale) private var locale
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Text(TrackexDateText.dayTitle(model.day))
-                .font(MagraType.cardTitle)
-                .foregroundStyle(MagraColor.text)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("day.pill")
-            if model.phase == .ready, !model.dayIsGone {
-                summary
-            }
-        }
-        // Bar titles stop growing where the system's own do.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-    }
-
-    private var summary: some View {
-        let figures = DayFigure.all(model.stats, includeMean: false, locale: locale)
-        return ViewThatFits(in: .horizontal) {
-            line(figures)
-            line(Array(figures.prefix(2)))
-            line(Array(figures.prefix(1)))
-        }
-        .font(TrackexType.caption)
-        .foregroundStyle(MagraColor.text2)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("day.summary")
-    }
-
-    private func line(_ figures: [DayFigure]) -> some View {
-        HStack(spacing: MagraSpace.xs) {
-            ForEach(Array(figures.enumerated()), id: \.element.id) { index, figure in
-                if index > 0 {
-                    Text(verbatim: "\u{00B7}").accessibilityHidden(true)
-                }
-                Text(figure.title == "Max speed" ? "Max \(figure.value)" : figure.value)
-                    .accessibilityLabel(figure.title)
-                    .accessibilityValue(figure.spoken)
-            }
-        }
-        .fixedSize()
-    }
-}
-
-/// Under the navigation bar, only while there is something to say: why a saved copy shows, and the deletion's
-/// progress. A glass surface over the map; empty, it takes no room.
-struct DayNotices: View {
-    let model: DayModel
-
-    var body: some View {
-        if model.phase == .ready, !model.dayIsGone, model.fromCache || model.refreshFailed || model.deletionBanner != nil {
-            VStack(spacing: MagraSpace.xs) {
-                if model.fromCache {
-                    let cause = model.cacheCause ?? .unreachable
-                    Label(model.partial ? cause.partialDayCaption : cause.dayCaption, systemImage: cause.symbolName)
-                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("day.cached")
-                }
-                if model.refreshFailed {
-                    Label("Showing what was read before. The latest refresh failed.", systemImage: "exclamationmark.triangle")
-                        .font(TrackexType.caption).foregroundStyle(MagraColor.text2)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("day.refreshFailed")
-                }
-                if let banner = model.deletionBanner {
-                    Text(banner)
-                        .font(TrackexType.caption).foregroundStyle(MagraColor.danger)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, MagraSpace.m)
-            .padding(.vertical, MagraSpace.s)
-            .frame(maxWidth: .infinity)
-            .trackexFloatingSurface(RoundedRectangle(cornerRadius: MagraRadius.card, style: .continuous))
-            .environment(\.colorScheme, .dark)
-            .accessibilityElement(children: .contain)
-        }
     }
 }
 

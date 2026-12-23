@@ -74,12 +74,14 @@ struct HubClientRequestTests {
                 : .json(200, #"{"result":"ok"}"#)
         }
         let store = try PhoneStore.inMemory()
-        let watch = samplePoint(source: .watch)
+        var watch = samplePoint(source: .watch)
         let installs = [UUID(), UUID()]
         // A Watch point stored without a Watch origin models a legacy row with null watch_install.
         #expect(try await store.pointSink.commit([watch], origin: .phone, endOfStream: true).stored == 1)
         for install in installs {
             let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            // Each Watch measures its own position.
+            watch.latitude += 0.00001
             #expect(try await store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
         }
         let expected = Set(installs.map(\.uuidString) + ["phone-install"])

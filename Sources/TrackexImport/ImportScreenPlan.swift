@@ -14,14 +14,17 @@ public struct ImportResultSummary: Equatable, Sendable {
     public var droppedInZone: Int
     public var droppedByTombstone: Int
     public var duplicates: Int
+    /// Points another recording of the same trip already covers.
+    public var overlapping: Int
     public var skipped: Int
     /// Set when the import was cancelled or stopped part way: how much went in first.
     public var partialNote: String?
 
     public init(
         title: String, readUnit: String, read: Int, kept: Int, droppedInZone: Int, droppedByTombstone: Int,
-        duplicates: Int, skipped: Int = 0, partialNote: String? = nil
+        duplicates: Int, overlapping: Int = 0, skipped: Int = 0, partialNote: String? = nil
     ) {
+        self.overlapping = overlapping
         self.title = title
         self.readUnit = readUnit
         self.read = read
@@ -33,10 +36,13 @@ public struct ImportResultSummary: Equatable, Sendable {
         self.partialNote = partialNote
     }
 
+    /// The preview and the result name the points left out for another recording alike.
+    public static let overlappingTitle = "Overlaps a route you already have"
+
     /// One line: what was added, and the part of the result that is not an addition.
     public var headline: String {
         var parts = ["\(kept.formatted()) \(kept == 1 ? "point" : "points") added"]
-        let left = droppedInZone + droppedByTombstone + duplicates + skipped
+        let left = droppedInZone + droppedByTombstone + duplicates + overlapping + skipped
         if left > 0 { parts.append("\(left.formatted()) left out") }
         if partialNote != nil { parts.append("stopped early") }
         return parts.joined(separator: ", ")
@@ -51,6 +57,7 @@ public struct ImportResultSummary: Equatable, Sendable {
             ("Dropped by deletions", droppedByTombstone.formatted()),
             ("Duplicates", duplicates.formatted())
         ]
+        if overlapping > 0 { lines.append((Self.overlappingTitle, overlapping.formatted())) }
         if skipped > 0 { lines.append(("Skipped (unusable or inaccurate)", skipped.formatted())) }
         return lines
     }
@@ -116,12 +123,12 @@ public enum ImportRefreshPolicy {
     }
 }
 
-/// Whether the phone is kept awake for the screen's own work. Nothing running, previewed or being read means it
+/// Whether the phone is kept awake for the screen's own work. Nothing running, previewed, read or undone means it
 /// may sleep again, so every way a run can end (finished, cancelled, failed) lands here.
 public enum ImportWakePolicy {
     public static func keepsAwake(
-        healthImporting: Bool, filesImporting: Bool, healthChecking: Bool, filesChecking: Bool
+        healthImporting: Bool, filesImporting: Bool, healthChecking: Bool, filesChecking: Bool, undoing: Bool
     ) -> Bool {
-        healthImporting || filesImporting || healthChecking || filesChecking
+        healthImporting || filesImporting || healthChecking || filesChecking || undoing
     }
 }

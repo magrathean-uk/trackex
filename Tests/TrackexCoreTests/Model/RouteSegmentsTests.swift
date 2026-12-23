@@ -50,6 +50,32 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
         }
     }
 
+    /// A walk east whose third fix lies 50 km to the north: it joins neither side, so it adds nothing.
+    @Test func oneStrayFixAddsNoLineAndNoDistance() {
+        let walk = (0..<6).map { point(Double($0) * 10, east: Double($0) * 10, north: $0 == 2 ? 50_000 : 0) }
+        #expect(RouteSegments.split(walk).map(\.count) == [2, 1, 3])
+        let stats = DayStats(points: walk)
+        #expect(abs(stats.distanceMetres - 30) < 0.5, "\(stats.distanceMetres)")
+        #expect(stats.durationSeconds == 30)
+        #expect(stats.pointCount == 6, "the stray fix stays counted")
+    }
+
+    /// The same cases as the hub's `an_edge_ends_a_segment_only_above_the_plausible_speed`.
+    @Test func anEdgeEndsASegmentOnlyAboveThePlausibleSpeed() {
+        func joined(after seconds: Double, metres: Double) -> Bool {
+            RouteSegments.split([point(0, east: 0), point(seconds, east: 0, north: metres)]).count == 1
+        }
+        // An aircraft's 300 m/s stays joined; the limit is 6,800 m in 20 s.
+        #expect(joined(after: 20, metres: 6_000))
+        #expect(joined(after: 20, metres: 6_790))
+        #expect(!joined(after: 20, metres: 6_810))
+        // Fixes less than a second apart, or at the same instant, are measured over one second.
+        #expect(joined(after: 0, metres: 5))
+        #expect(joined(after: 0.1, metres: 330))
+        #expect(!joined(after: 0, metres: 350))
+        #expect(!joined(after: 0.1, metres: 350))
+    }
+
     @Test func aLoneVisitPointDrawsNothing() {
         #expect(RouteSegments.split([point(0, east: 0, event: .left)]).isEmpty)
     }

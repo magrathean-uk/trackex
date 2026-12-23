@@ -45,9 +45,4 @@ enum ImportSanity {
         if value < 0 { return -1 }
         return value <= maximumAccuracyMetres ? value : nil
     }
-
-    /// The device's own UTC offset in minutes at `date`, for files that carry no zone.
-    static func deviceOffsetMinutes(_ date: Date) -> Int {
-        TimeZone.current.secondsFromGMT(for: date) / 60
-    }
 }

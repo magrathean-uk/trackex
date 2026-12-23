@@ -59,7 +59,6 @@ NEAR_PROOF_M = 150.0
 NEAR_PROOF_AGE_S = 60.0
 KINDS = {"session", "fix", "transfer", "heartbeat", "launch", "wake", "zone", "alert", "rearm", "import"}
 REQUIRED_TOUCHES = {"A": 0, "B": 1}
-DEFAULT_TOKEN_REF = "op://Personal/trackex-hub-tool/token"
 PLACEHOLDERS = {"", "-", "?", "...", "tbd", "todo", "n/a", "na", "none", "no data", "pending", "unknown"}
 
 
@@ -588,6 +587,8 @@ def cmd_outing(args):
             url = args.hub_url or os.environ.get("TRACKEX_HUB_URL")
             if not url:
                 raise InputError("hub: --hub-api needs --hub-url or TRACKEX_HUB_URL")
+            if not args.token_ref:
+                raise InputError("hub: --hub-api needs --token-ref or TRACKEX_HUB_TOKEN_REF")
             counts = hub_watch_counts(url, hub_token(args.token_ref), args.fingerprint, days_around(all_points))
         else:
             counts = hub_watch_counts_db(days_around(all_points), args.hub_db)
@@ -891,7 +892,8 @@ def main(argv=None):
     outing.add_argument("--hub-api", action="store_true", help="check delivery through the hub API instead (needs a tool bearer)")
     outing.add_argument("--hub-url", help="hub base URL for --hub-api (default TRACKEX_HUB_URL)")
     outing.add_argument("--fingerprint", help="SHA-256 fingerprint of the hub certificate (https)")
-    outing.add_argument("--token-ref", default=DEFAULT_TOKEN_REF, help="1Password reference read through op-cached")
+    outing.add_argument("--token-ref", default=os.environ.get("TRACKEX_HUB_TOKEN_REF"),
+                        help="1Password reference of the tool bearer, read through op-cached (default TRACKEX_HUB_TOKEN_REF)")
     zone = sub.add_parser("zone-sleep", help="check every zone stay")
     zone.add_argument("--logs", required=True)
     zone.add_argument("--since", help="only lines at or after this ISO 8601 time")

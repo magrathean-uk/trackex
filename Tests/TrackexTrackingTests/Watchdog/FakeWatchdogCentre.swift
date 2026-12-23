@@ -3,7 +3,8 @@ import Synchronization
 import TrackexCore
 @testable import TrackexTracking
 
-/// Scripted immediate notifications, plus a build 3 leftover fixture.
+/// Scripted notifications, plus a build 3 leftover fixture. With a clock, an alert scheduled for later is delivered
+/// only once its time has come, as iOS shows it; without one it counts as delivered at once.
 final class FakeWatchdogCentre: WatchdogNotificationCentre {
     private struct State {
         var pending: [String: WatchdogNotification] = [:]
@@ -14,17 +15,38 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
         var fired: Set<String> = []
         var refusal: String?
         var refusalReads = 0
+        /// When each alert scheduled for later is shown.
+        var due: [String: Date] = [:]
     }
 
     private let state = Mutex(State())
-    var delivered: [WatchdogNotification] { state.withLock { $0.delivered } }
+    private let clock: VirtualClock?
+
+    init(clock: VirtualClock? = nil) { self.clock = clock }
+
+    @MainActor var delivered: [WatchdogNotification] {
+        let now = clock?.now
+        return state.withLock { state in
+            state.delivered.filter { note in
+                guard let now, let due = state.due[note.identifier] else { return true }
+                return due <= now
+            }
+        }
+    }
+
+    /// Everything the centre holds, shown or still waiting for its time.
+    var standing: Set<String> { state.withLock { Set($0.delivered.map(\.identifier)) } }
     var scheduledIdentifiers: [String] { state.withLock { $0.scheduledIdentifiers } }
     var removedIdentifiers: [String] { state.withLock { $0.removedIdentifiers } }
     func pending(_ id: String) -> WatchdogNotification? { state.withLock { $0.pending[id] } }
 
     func schedule(_ notification: WatchdogNotification) async {
+        var due: Date?
+        if case .after(let seconds) = notification.trigger { due = await clock?.now.addingTimeInterval(seconds) }
+        let shownAt = due
         state.withLock {
             $0.scheduledIdentifiers.append(notification.identifier)
+            $0.due[notification.identifier] = shownAt
             $0.pending[notification.identifier] = nil
             $0.delivered.removeAll { $0.identifier == notification.identifier }
             $0.delivered.append(notification)
@@ -83,6 +105,14 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     }
 }
 
+/// Waits until grace timer `number` is installed and the alert scheduled with it is with the notification centre, so
+/// time moved on afterwards cannot overtake the add.
+@MainActor
+func settleTimer(_ number: Int, _ clock: VirtualClock, _ dog: PhoneWatchdog) async {
+    await settle("timer \(number)") { clock.installed == number }
+    await dog.notificationsSettled()
+}
+
 struct FixedRadius: WatchdogSettings {
     var value: Double?
     func leaveRadiusMetres() -> Double? { value }
@@ -100,13 +130,49 @@ enum WatchdogFixtures {
     }
 }
 
+/// Core Location's rule for a leave region: an exit comes only when the phone crosses from inside to outside the
+/// circle set last. A circle set around a place the phone is not in stays silent until the phone has been inside.
 @MainActor
 final class FakeWatchdogRegionMonitor: WatchdogRegionMonitoring {
     private(set) var circles: [ZoneCircle] = []
+    private var phone: Coordinate?
+    private var isInside = false
     private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
+    private var onFix: (@MainActor (WatchdogFix) -> Void)?
+
+    /// A fix was asked for and none has been given yet.
+    var isFixRequested: Bool { onFix != nil }
+
+    init(phone: Coordinate? = nil) { self.phone = phone }
+
     func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void) { self.onExit = onExit }
-    func monitor(_ circle: ZoneCircle) { circles.append(circle) }
-    func exit(_ event: WatchdogRegionExit) { onExit?(event) }
+
+    func monitor(_ circle: ZoneCircle) {
+        circles.append(circle)
+        isInside = holdsPhone(circle)
+    }
+
+    func requestFix(_ onFix: @escaping @MainActor (WatchdogFix) -> Void) { self.onFix = onFix }
+
+    /// Answers the request with `fix`.
+    func give(_ fix: WatchdogFix) {
+        let answer = onFix
+        onFix = nil
+        answer?(fix)
+    }
+
+    /// The phone moves; `fix` is what Core Location knows of its place at that moment.
+    func move(to coordinate: Coordinate, fix: WatchdogFix?) {
+        phone = coordinate
+        guard let circle = circles.last else { return }
+        let wasInside = isInside
+        isInside = holdsPhone(circle)
+        if wasInside, !isInside { onExit?(WatchdogRegionExit(circle: circle, fix: fix)) }
+    }
+
+    private func holdsPhone(_ circle: ZoneCircle) -> Bool {
+        phone.map { WatchdogGeometry.distance(circle.centre, $0) < circle.radiusMetres } ?? false
+    }
 }
 
 actor WatchdogDelay {

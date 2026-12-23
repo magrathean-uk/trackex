@@ -3,9 +3,8 @@ import Foundation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexWatchSync
-import WatchKit
 
-/// Fixes, zone sleep, the zone filter and the background refresh task.
+/// Fixes, zone sleep and the zone filter.
 extension WatchTracker {
     /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`
     /// (or is held after a 50 s stop);
@@ -16,6 +15,7 @@ extension WatchTracker {
     func received(_ fix: WatchFix) {
         guard !erasing, location.demand != .none else { return }
         let now = Date()
+        noteRecording(at: now)
         // Before the motion check: a takeover it triggers must not make this dormant fix count as full.
         let takenUnder = location.demand
         checkDistance(fix, at: now)
@@ -59,6 +59,13 @@ extension WatchTracker {
             insideZone: wasInside)
         noteFix(sample, demand: takenUnder.name, at: now)
         if let later = decision.later { apply(later) }
+    }
+
+    /// A fix arrived, so this process records: the recording check may move, and after a launch that found a recording
+    /// the stillness rule applies again.
+    private func noteRecording(at now: Date) {
+        recordingCheck.recorded(at: now)
+        if policy.awaitsFix == true { dispatch(.firstFix, at: now) }
     }
 
     /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.
@@ -113,36 +120,32 @@ extension WatchTracker {
         await persist(.finish)
     }
 
-    /// Replays every unpersisted input, then `input`, through `ZoneFilter` from the saved filter state, appends
+    /// Replays every waiting input, then `input`, through `ZoneFilter` from the saved filter state, appends
     /// what it releases to the persistent queue and only then saves the new filter state. When the queue cannot
-    /// be opened or written, the inputs stay in `unpersisted` and the saved state is not advanced, so the next
+    /// be opened or written, the inputs stay in `recorder` and the saved state is not advanced, so the next
     /// point, stretch end or flush replays them; nothing is dropped.
     func persist(_ input: FilterInput?) async {
-        if let input { unpersisted.append(input) }
-        guard !unpersisted.isEmpty else { return }
+        if let input { recorder.add(input) }
+        guard recorder.waitingInputs > 0 else { return }
         guard let queue = openedQueue() else {
             notPersisted(error: "queue_unavailable")
             return
         }
-        // The queue's own checkpoint is the one saved with its points; the tracker's copy may be a write behind it.
-        var state = await queue.filterState(orStored: snapshot.filterState.state)
-        let released = unpersisted.replay(through: filter, zones: snapshot.zones.circles, state: &state)
+        let written: PointRecorder.Written
         do {
-            try await queue.append(released, filterState: state)
+            written = try await recorder.write(
+                to: queue, orStored: snapshot.filterState.state, zones: { snapshot.zones.circles })
         } catch {
             notPersisted(error: "\(error)")
             return
         }
-        let written = unpersisted.count
-        unpersisted.removeAll()
-        snapshot.filterState = StoredFilterState(state)
+        snapshot.filterState = StoredFilterState(written.state)
         save()
         pendingPoints = await queue.pendingPointCount
         unacknowledgedPoints = await queue.unacknowledgedPointCount
         // Only now: cleared before the counts, a render could show "All handed over" for the points just written.
-        if persistFailing {
-            record(.session, ["event": .string("points_persisted_after_retry"), "inputs": .int(written)])
-            persistFailing = false
+        if recorder.recovered() {
+            record(.session, ["event": .string("points_persisted_after_retry"), "inputs": .int(written.inputs)])
         }
         if pendingPoints >= Self.sealThreshold { await flush(reason: "threshold") }
     }
@@ -151,22 +154,20 @@ extension WatchTracker {
     /// flush (a heartbeat may have ended the stretch while writes failed). Once written, a stretch that is over
     /// is sealed and sent.
     func retryUnpersisted() {
-        guard !unpersisted.isEmpty, !persistRetryQueued else { return }
-        persistRetryQueued = true
+        guard recorder.queuesRetry() else { return }
         enqueue { tracker in
-            tracker.persistRetryQueued = false
+            tracker.recorder.retryStarted()
             await tracker.persist(nil)
-            if tracker.unpersisted.isEmpty, !tracker.policy.isTracking { await tracker.flush(reason: "retry") }
+            if tracker.recorder.waitingInputs == 0, !tracker.policy.isTracking { await tracker.flush(reason: "retry") }
         }
     }
 
-    /// Logs the first failure of an outage; later ones only grow `unpersisted`.
+    /// Logs the first failure of an outage; later ones only add to what waits.
     private func notPersisted(error: String) {
-        guard !persistFailing else { return }
+        guard recorder.failed() else { return }
         record(.alert, [
-            "type": .string("point_not_persisted"), "error": .string(error), "inputs_kept": .int(unpersisted.count)
+            "type": .string("point_not_persisted"), "error": .string(error), "inputs_kept": .int(recorder.waitingInputs)
         ])
-        persistFailing = true
     }
 
     /// Records a change of location permission, which the screens show.
@@ -206,21 +207,6 @@ extension WatchTracker {
             } catch {
                 tracker.record(.alert, ["type": .string("queue_reconcile_failed"), "error": .string("\(error)")])
             }
-        }
-    }
-
-    // MARK: Background refresh
-
-    /// One background refresh: re-evaluates the heartbeat, takes one fix and schedules the next refresh.
-    func handleRefresh(_ task: WKApplicationRefreshBackgroundTask) {
-        start()
-        dispatch(.tick)
-        Task {
-            let fix = await WatchLocation.oneFix(timeout: .seconds(10))
-            record(.wake, ["task": .string("refresh"), "fix_obtained": .bool(fix != nil), "watch_state": .string(policy.state.rawValue)])
-            if let fix { received(fix) }
-            scheduleRefresh()
-            task.setTaskCompletedWithSnapshot(false)
         }
     }
 }

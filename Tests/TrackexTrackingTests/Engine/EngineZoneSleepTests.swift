@@ -67,6 +67,7 @@ import TrackexCore
         let rig = EngineRig(source, zones: [zone])
         rig.engine.start(launch: .user)
         await rig.settle { source.isWaiting }
+        #expect(rig.engine.isZoneSleeping && source.isWaiting, "asleep, so the stop has a wait to cancel")
         rig.engine.stop()
         await rig.engine.finished()
         #expect(!source.isWaiting)

@@ -53,15 +53,17 @@ final class WatchStatusModel {
     /// Every point the phone has not acknowledged: not yet sent, or sent and waiting for the acknowledgement.
     var waitingPoints: Int { tracker.unacknowledgedPoints }
     /// Accepted fixes a failed write left only in memory, waiting for a storage retry.
-    var unsavedPoints: Bool { tracker.persistFailing }
+    var unsavedPoints: Bool { tracker.recorder.isFailing }
 
     /// The first caption line: what to fix when blocked, otherwise what the watch knows about the phone.
     var phoneLine: String {
         #if DEBUG
         if Self.capturesLocationFailure { return WatchStatus.Blocked.locationOff.fix }
         if Self.capturesTracking {
+            // The watch only tracks while the phone is away, so the picture has to say so.
             return WatchCaption.firstLine(
-                status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false)
+                status: WatchStatus(state: .full), absent: true, checking: false,
+                lastHeard: Date().addingTimeInterval(-15 * 60), far: false)
         }
         #endif
         if status.state == .needsReArm, tracker.needsOpening { return "Open Trackex to resume tracking" }
@@ -126,7 +128,7 @@ final class WatchStatusModel {
             _ = tracker.policy.state
             _ = tracker.startedInForeground
             _ = tracker.unacknowledgedPoints
-            _ = tracker.persistFailing
+            _ = tracker.recorder.isFailing
             _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
             _ = tracker.notificationAccess
@@ -238,7 +240,7 @@ extension WatchTracker {
             content.body = "Open Trackex to resume tracking."
             content.sound = .default
             let request = UNNotificationRequest(
-                identifier: PilotNotifications.reArmIdentifier, content: content, trigger: nil)
+                identifier: WatchNotifications.reArmIdentifier, content: content, trigger: nil)
             do {
                 try await UNUserNotificationCenter.current().add(request)
             } catch {

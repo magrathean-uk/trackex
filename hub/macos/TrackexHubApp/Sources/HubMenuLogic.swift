@@ -1,16 +1,20 @@
 import Foundation
 
-/// What `trackex-hub status` reports (one JSON line; unknown keys are ignored). `running` is a connection
-/// check on the configured port with the schema current (a hub still migrating reports false, `state` "migrating"):
-/// something answers there. It is not the `/readyz` check that
-/// `trackex-hub setup` waits for, so the menu says "answering", never "ready".
+/// What `trackex-hub status` reports (one JSON line; unknown keys are ignored). `running` means that this hub
+/// answers on its port with the certificate that phones pin, and that its database is up to date.
 struct HubStatus: Decodable, Equatable {
     let version: String
     let hubUrl: String
     let lan: Bool
     let running: Bool
+    /// Why `running` is false. "port_taken" (another program answers on the port), "not_ready" (the hub answers
+    /// but cannot serve its history) and "migrating" (its database is being brought up to date) have a headline
+    /// of their own; any other word reads as starting.
+    var state: String?
     let devicesActive: Int?
     let tlsPin: String?
+    /// When the hub's `backup` last wrote a copy, in UTC; nil when it never did or the hub cannot tell.
+    var lastBackup: String?
 }
 
 /// How far the status read has got for one snapshot.
@@ -37,6 +41,10 @@ struct HubSnapshot: Equatable {
     /// Set when another install runs the hub (see `HubService.foreignOwner`).
     var foreignOwner: String?
     var statusRead = HubStatusRead.notAsked
+    /// The hub ended with an error and waits to be started again (`HubJob.isFailing`).
+    var failing = false
+    /// The last line of the hub's log, read only while it is failing.
+    var lastLogLine: String?
     /// When the status read last finished (answered or failed).
     var checkedAt: Date?
 
@@ -45,18 +53,26 @@ struct HubSnapshot: Equatable {
         return nil
     }
 
-    /// The five things the menu can say about the hub, in the order they become true.
+    /// What the menu can say about the hub, in the order they become true.
     enum Readiness: Equatable {
         case notSetUp
         /// The service is not loaded.
         case stopped
         /// Loaded, and the first read has not come back.
         case checking
-        /// Loaded, and nothing answers on the port yet.
+        /// Loaded, and another program answers on the hub's port, so the hub cannot start.
+        case portTaken
+        /// Loaded, and the hub ended with an error. launchd tries again by itself.
+        case failing
+        /// Loaded, and the hub does not answer yet.
         case starting
+        /// Loaded, and the hub is changing its database to a new version. It must not be stopped.
+        case migrating
+        /// The hub answers but cannot serve its history.
+        case notReady
         /// Loaded, and the hub command could not tell: it may be slow or busy.
         case unavailable
-        /// Loaded and the listener accepts connections. Not the `/readyz` check of `setup`.
+        /// Loaded, and the hub itself answers.
         case answering
     }
 
@@ -64,10 +80,18 @@ struct HubSnapshot: Equatable {
         guard read else { return .checking }
         if !configExists && !installed { return .notSetUp }
         if !loaded { return .stopped }
+        if status?.running == true { return .answering }
+        if status?.state == "port_taken" { return .portTaken }
+        if failing { return .failing }
         switch statusRead {
         case .notAsked, .checking: return .checking
         case .failed: return .unavailable
-        case .answered(let status): return status.running ? .answering : .starting
+        case .answered(let status):
+            switch status.state {
+            case "not_ready": return .notReady
+            case "migrating": return .migrating
+            default: return .starting
+            }
         }
     }
 }
@@ -105,11 +129,17 @@ struct HubMenuPlan: Equatable {
         case .notSetUp: return PairAvailability(enabled: false, reason: "Set up the hub first.")
         case .stopped: return PairAvailability(enabled: false, reason: "Start the hub to pair a phone.")
         case .checking: return PairAvailability(enabled: false, reason: "Checking the hub…")
+        case .portTaken: return PairAvailability(enabled: false, reason: "Quit the program that uses the hub's port.")
+        case .failing: return PairAvailability(enabled: false, reason: "The hub must run to pair a phone.")
         case .starting: return PairAvailability(enabled: false, reason: "The hub is not answering yet.")
+        case .migrating: return PairAvailability(enabled: false, reason: "Wait until the update is done. Do not stop the hub.")
+        case .notReady: return PairAvailability(enabled: false, reason: "The hub cannot serve its history. See its log.")
         case .unavailable: return PairAvailability(enabled: false, reason: "The hub did not report. Try again shortly.")
         case .answering: return PairAvailability(enabled: true, reason: nil)
         }
     }
+
+    static let answeringTitle = "Hub answering"
 
     /// The one line that says where the hub is. Management by another install is a separate entry, never part of
     /// this line, because it says nothing about whether the hub works.
@@ -118,9 +148,13 @@ struct HubMenuPlan: Equatable {
         case .notSetUp: "Hub not set up"
         case .stopped: "Hub stopped"
         case .checking: "Checking the hub…"
+        case .portTaken: "Another program uses the hub's port"
+        case .failing: "Hub stopped with an error, trying again"
         case .starting: "Hub starting, not answering yet"
+        case .migrating: "Hub updating its database"
+        case .notReady: "Hub answering, history not available"
         case .unavailable: "Hub loaded, status not available"
-        case .answering: "Hub answering"
+        case .answering: answeringTitle
         }
     }
 
@@ -149,6 +183,23 @@ struct HubMenuPlan: Equatable {
         return devices == 1 ? "1 paired device" : "\(devices) paired devices"
     }
 
+    /// When the hub was last backed up, or that it never was. Nothing for a hub that did not report its devices
+    /// either: one with managed history makes its copies another way.
+    static func backupLine(_ snapshot: HubSnapshot) -> String? {
+        guard let status = snapshot.status else { return nil }
+        guard let text = status.lastBackup else { return status.devicesActive == nil ? nil : "No backup yet" }
+        guard let date = ISO8601DateFormatter().date(from: text) else { return nil }
+        return "Last backup: \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    /// The last line of the hub's log, cut to a width a menu can have; the whole line is its tooltip.
+    static func logEntry(_ line: String) -> Entry {
+        let title = line.count > logLineLimit ? String(line.prefix(logLineLimit)) + "…" : line
+        return Entry(id: .note, title: "Log: \(title)", enabled: false, detail: line)
+    }
+
+    static let logLineLimit = 100
+
     /// What Quit does, said in the menu without hovering.
     static func quitNote(_ snapshot: HubSnapshot) -> String {
         guard snapshot.read else { return "Quit closes this menu only. It does not change the hub." }
@@ -159,12 +210,16 @@ struct HubMenuPlan: Equatable {
 
     static func make(_ snapshot: HubSnapshot, refreshing: Bool = false, now: Date = Date()) -> HubMenuPlan {
         var entries = [Entry(id: .note, title: headline(snapshot), enabled: false)]
+        if snapshot.failing, snapshot.readiness != .answering, let line = snapshot.lastLogLine {
+            entries.append(logEntry(line))
+        }
         if let freshness = freshness(snapshot, refreshing: refreshing, now: now) {
             entries.append(Entry(id: .note, title: freshness, enabled: false))
         }
         if let status = snapshot.status {
             entries.append(Entry(id: .note, title: "Address: \(status.hubUrl)", enabled: false))
-            if let devices = devicesLine(snapshot) { entries.append(Entry(id: .note, title: devices, enabled: false)) }
+            entries += [devicesLine(snapshot), backupLine(snapshot)].compactMap { $0 }
+                .map { Entry(id: .note, title: $0, enabled: false) }
         }
         entries.append(.separator)
         let pair = pairAvailability(snapshot)

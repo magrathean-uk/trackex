@@ -4,8 +4,8 @@ import Testing
 import TrackexCore
 @testable import TrackexTracking
 
-/// The real engine and watchdog wired as the app wires them, on a scripted source, a virtual clock and
-/// silent zone-monitor and fallback fakes (the scripted wait never exits on its own).
+/// The real engine and watchdog wired as the app wires them (`AppServices.followTracking`), on a scripted source, a
+/// virtual clock and silent zone-monitor and fallback fakes (the scripted wait never exits on its own).
 @MainActor
 final class ChainRig {
     let rig: OwnershipRig
@@ -27,19 +27,22 @@ final class ChainRig {
     ) {
         rig = OwnershipRig(source, zones: zones)
         clock = VirtualClock(clockStart)
-        centre = GatedWatchdogCentre()
+        centre = GatedWatchdogCentre(clock: clock)
         let engine = rig.engine, clock = clock
-        dog = PhoneWatchdog(
+        let dog = PhoneWatchdog(
             centre: centre, episode: episode, recentPoint: { [weak self] in self?.lastRecordedAt },
             engineState: { engine.watchdogState }, restart: { engine.restart($0) },
             restoreSleep: { engine.restoreProbedSleep(probe: $0) }, noteOutside: { engine.noteOutsideEvidence(at: $0) },
             settled: { await engine.settled() }, log: log,
             clock: { clock.now }, wait: { try await clock.wait($0) }, holdTime: holdTime)
+        self.dog = dog
         // As `AppServices.make`: the watchdog's receipt handler, then the last-point record.
         engine.onRecorded = dog.receipts(recency: { [weak self] fix in
             guard let self else { return }
             if lastRecordedAt.map({ fix.timestamp > $0 }) ?? true { lastRecordedAt = fix.timestamp }
         }, anyFix: { [weak self] fix in self?.receiptTimes.append(fix.timestamp) })
+        engine.onActivity = { [weak dog] activity in dog?.trackingActivityChanged(activity) }
+        engine.onUsableFix = { [weak dog] in dog?.usableFixReceived() }
     }
 
     /// A region exit with a fix `north` metres up the track, `age` seconds old, or none.
@@ -52,10 +55,30 @@ final class ChainRig {
         dog.regionDidExit(WatchdogRegionExit(circle: Fix.zone(north: 0, radius: 300), fix: fix))
     }
 
-    func watchdogEvents() -> [String] {
-        log.events.compactMap { if case .string(let name) = $0.fields["watchdog"] { name } else { nil } }
+    /// The watchdog's log without the silent alert's lines, which follow the engine's activity.
+    var decisions: [DiagnosticsEvent] {
+        log.events.filter { $0.fields["watchdog"] != .string("silent_alert") }
     }
 
+    func watchdogEvents() -> [String] {
+        decisions.compactMap { if case .string(let name) = $0.fields["watchdog"] { name } else { nil } }
+    }
+
+    /// Waits for grace timer `number`, and for the alert scheduled with it unless the test holds the centre.
+    func timer(_ number: Int) async {
+        if centre.isHolding { await settle("timer") { clock.installed == number } } else { await settleTimer(number, clock, dog) }
+    }
+
+    /// Stopped alerts handed to the notification centre so far.
+    var stoppedAdds: Int { centre.base.scheduledIdentifiers.filter { $0 == WatchdogIdentifiers.stoppedAlert }.count }
+
+    /// Waits until the expiry has run and the stopped alert shows.
+    func alerted(_ what: String = "alert") async {
+        await settle(what) { alerts == 1 && episode.isStoppedEpisodeOpen() }
+        await dog.notificationsSettled()
+    }
+
+    /// Stopped alerts the phone shows now.
     var alerts: Int { centre.delivered.filter { $0.identifier == WatchdogIdentifiers.stoppedAlert }.count }
 }
 
@@ -69,6 +92,7 @@ final class ChainRig {
         chain.engine.start(launch: .user)
         await settle("sleep") { chain.engine.isZoneSleeping && source.isWaiting }
         #expect(chain.lastRecordedAt == Fix.time(0), "the held fix was inserted when the zone entry released it")
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -79,6 +103,7 @@ final class ChainRig {
         let chain = ChainRig(source, clockStart: Fix.time(600))
         chain.engine.start(launch: .user)
         await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -93,7 +118,7 @@ final class ChainRig {
         #expect(!chain.engine.isZoneSleeping, "woken in the same turn")
         #expect(chain.source.updatesCount == 2)
         #expect(chain.watchdogEvents().last == "exit")
-        #expect(chain.log.events.last?.fields["classification"] == .string("outside"))
+        #expect(chain.decisions.last?.fields["classification"] == .string("outside"))
         chain.engine.stop()
     }
 
@@ -102,13 +127,13 @@ final class ChainRig {
         inside.exit(north: 300)
         #expect(inside.engine.isZoneSleeping, "an inside fix is suppressed")
         #expect(inside.watchdogEvents() == ["suppressed"])
-        #expect(inside.log.events.last?.fields["classification"] == .string("inside"))
+        #expect(inside.decisions.last?.fields["classification"] == .string("inside"))
         inside.engine.stop()
 
         let stale = await sleepingChain(after: 60)
         stale.exit(north: 1000, age: 200)
         #expect(stale.watchdogEvents() == ["probe"], "a stale fix is unknown: a tentative probe, not an outside wake")
-        #expect(stale.log.events.last?.fields["classification"] == .string("unknown"))
+        #expect(stale.decisions.last?.fields["classification"] == .string("unknown"))
         stale.engine.stop()
 
         let ambiguous = await sleepingChain(after: 60)
@@ -124,14 +149,14 @@ final class ChainRig {
         chain.exit(north: nil)
         #expect(chain.watchdogEvents() == ["probe"])
         await settle("re-slept after the probe") { chain.engine.isZoneSleeping && chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
 
         chain.clock.advance(30)
         chain.exit(north: 1000)
         #expect(!chain.engine.isZoneSleeping, "the outside exit wakes immediately")
         #expect(chain.source.updatesCount == 3)
         #expect(chain.watchdogEvents().suffix(2) == ["exit", "promoted"])
-        await settle("promoted timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
 
         chain.clock.advance(30)  // the probe's own deadline
         await drainTasks()
@@ -139,9 +164,8 @@ final class ChainRig {
         #expect(!chain.watchdogEvents().contains("inconclusive"))
 
         chain.clock.advance(30)  // the promoted deadline: awake and silent
-        await settle("alert") { chain.alerts == 1 }
-        await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 1)
+        await chain.alerted()
+        #expect(chain.stoppedAdds == 1)
         chain.engine.stop()
     }
 
@@ -150,8 +174,10 @@ final class ChainRig {
     func aNoFixProbeNeverAlertsOnItsOwn(reSleeps: Bool) async {
         let chain = await sleepingChain(after: 300, next: [reSleeps ? [Fix.event(at: 20, north: 260)] : [], []])
         chain.exit(north: nil)
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         if reSleeps { await settle("re-slept") { chain.engine.isZoneSleeping && chain.source.updatesCount == 2 } }
+        await chain.dog.notificationsSettled()
+        #expect(chain.stoppedAdds == 0, "nothing is scheduled for a probe either")
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("inconclusive") }
         await chain.dog.notificationsSettled()
@@ -164,12 +190,12 @@ final class ChainRig {
         let chain = await silentChain()
         chain.exit(north: 500)
         #expect(chain.watchdogEvents() == ["restart"])
-        #expect(chain.log.events.last?.fields["action"] == .string("reopening"), "a running but silent stream is reopened")
+        #expect(chain.decisions.last?.fields["action"] == .string("reopening"), "a running but silent stream is reopened")
         await settle("replacement") { chain.source.updatesCount == 2 }
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
-        await settle("alert") { chain.alerts == 1 }
-        #expect(chain.episode.isStoppedEpisodeOpen())
+        await chain.alerted()
+        #expect(chain.stoppedAdds == 1)
         chain.engine.stop()
     }
 
@@ -177,9 +203,9 @@ final class ChainRig {
     @Test func aSilentReplacementIsRetriedByALaterExitAndByTheTapUntilAStoredFixEndsTheEpisode() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
-        await settle("alert") { chain.alerts == 1 }
+        await chain.alerted()
         let opened = chain.source.updatesCount
 
         chain.exit(north: 900)
@@ -191,7 +217,7 @@ final class ChainRig {
         await settle("tap reopened") { chain.source.updatesCount == opened + 2 }
         #expect(chain.source.calls.filter { $0 == .beginSessions }.count == 1, "the same sessions")
         #expect(chain.clock.installed == 1, "no other timer")
-        #expect(chain.centre.base.scheduledIdentifiers == [WatchdogIdentifiers.stoppedAlert], "no duplicate alert")
+        #expect(chain.stoppedAdds == 1, "no duplicate alert")
         #expect(chain.episode.isStoppedEpisodeOpen(), "the tap leaves the episode open")
 
         chain.source.push(Fix.event(at: 700, north: 900), Fix.event(at: 710, north: 960))
@@ -206,12 +232,12 @@ final class ChainRig {
     @Test func aStopBeforeExpiryAbandonsTheRecovery() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.engine.stop()
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("abandoned") }
         await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 0)
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "the stop took the scheduled alert back")
         chain.exit(north: 900)
         #expect(chain.watchdogEvents().last == "suppressed", "an explicit stop blocks recovery")
         #expect(!chain.engine.isRunning)
@@ -221,14 +247,15 @@ final class ChainRig {
         let chain = await silentChain()
         chain.centre.holdSchedules()
         chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
-        chain.clock.advance(61)
+        await chain.timer(1)
         await settle("scheduling in flight") { chain.centre.isHeld }
+        chain.clock.advance(61)
+        await settle("episode opened") { chain.episode.isStoppedEpisodeOpen() }
         chain.source.push(Fix.event(at: 700, north: 900), Fix.event(at: 710, north: 960))
         await settle("episode closed") { !chain.episode.isStoppedEpisodeOpen() }
         chain.centre.release()
         await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 0, "the removal ran after the scheduling it overtook")
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "the removal ran after the scheduling it overtook")
     }
 
     /// The receipt names the fix actually inserted: a held fix released by an excluded input is older
@@ -248,7 +275,7 @@ final class ChainRig {
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("re_slept") }
         await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 0, "a newer inside fix is a legitimate sleep")
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "a newer inside fix is a legitimate sleep")
         chain.engine.stop()
     }
 }

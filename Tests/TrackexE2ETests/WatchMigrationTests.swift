@@ -66,6 +66,13 @@ import TrackexCore
         try #require(try sqlite(snapshot, keys) == expected)
         let restored = try ScratchHub(binary: source.binary, directory: work.appendingPathComponent("recovered-hub"))
         try files.copyItem(at: snapshot, to: restored.database)
+        // A paired hub does not start without the certificate and key the phones pinned.
+        let identity = ["trackex-hub-cert.pem", "trackex-hub-key.pem"]
+        for name in identity {
+            try files.copyItem(
+                at: source.directory.appendingPathComponent("data/\(name)"),
+                to: restored.directory.appendingPathComponent("data/\(name)"))
+        }
         defer { restored.stop() }
         try restored.start()
         let reader = try Phone(directory: work.appendingPathComponent("fresh-reader"))
@@ -125,7 +132,7 @@ import TrackexCore
     private func replay(
         phone: Phone, hub: ScratchHub, deleted: Point, installs: [UUID]
     ) async throws -> [[String]] {
-        let fix = Track.point(day: 0, index: 0, step: 20, source: .watch)
+        var fix = Track.point(day: 0, index: 0, step: 20, source: .watch)
         let later = Track.point(day: 0, index: 1, step: 20, source: .watch)
         let collisionMs = Int64(fix.timestamp.timeIntervalSince1970 * 1000)
         await phone.outbox.flush(trigger: .relaunch)
@@ -137,6 +144,8 @@ import TrackexCore
         #expect(try sqlite(hub.database, "SELECT COUNT(*) FROM points WHERE day = '\(deleted.day)'") == [["0"]])
         for install in installs {
             let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            // Each Watch measures its own position.
+            fix.latitude += 0.00001
             let receipt = try await phone.store.pointSink.commit([fix], origin: origin, endOfStream: true)
             #expect(receipt.stored == 1 && receipt.ackedSeq == 1)
             let replay = try await phone.store.pointSink.commit([fix], origin: origin, endOfStream: true)

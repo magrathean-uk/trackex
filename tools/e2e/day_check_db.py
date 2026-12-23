@@ -6,8 +6,8 @@
 Exit 1: the day has no points, a point lies inside a zone, or a cached line of day_geometry at a level (0 to 3)
 enters a zone. Exit 3: a level could not be judged (not cached, or its cache is unreadable or stale; the hub builds
 it only on the API route, and this route never writes), so run with TRACKEX_DAYCHECK_ROUTE=api. Exit 2: bad input
-or an unreadable database. A cached empty string is a cached empty level. Rows with vertex_count 0 are skipped, as
-the hub's tracks endpoint skips them. The database is read through tools/pilot/hubdb.py (ssh and sqlite3 -readonly,
+(a zones file that holds no zone included) or an unreadable database. A cached empty string is a cached empty level.
+Rows with vertex_count 0 are skipped, as the hub's tracks endpoint skips them. The database is read through tools/pilot/hubdb.py (ssh and sqlite3 -readonly,
 or TRACKEX_HUB_DB=<copy>). Output names counts and levels, never coordinates.
 """
 
@@ -45,6 +45,8 @@ def load_zones(path):
         data = data.get("zones")
     if not isinstance(data, list):
         raise Usage("zones file must be a JSON array of {lat, lon, radius_m}")
+    if not data:  # every check would pass without looking at anything
+        raise Usage("the zones file holds no zone, so there is nothing to check")
     zones = []
     for entry in data:
         try:

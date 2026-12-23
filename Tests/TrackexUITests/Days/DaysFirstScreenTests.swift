@@ -37,6 +37,8 @@ struct DaysFirstScreenTests {
     func states() {
         #expect(DayThumbnailState.resolve(content: nil, geometryPending: true) == .loading)
         #expect(DayThumbnailState.resolve(content: nil, geometryPending: false) == .noLine)
+        #expect(DayThumbnailState.resolve(content: nil, geometryPending: true, geometryUnavailable: true) == .loading)
+        #expect(DayThumbnailState.resolve(content: nil, geometryPending: false, geometryUnavailable: true) == .unavailable)
         #expect(DayThumbnailState.resolve(content: .init(fragments: [], clipped: false), geometryPending: true) == .noLine)
         #expect(DayThumbnailState.resolve(content: .init(fragments: [], clipped: true), geometryPending: false) == .hidden)
     }
@@ -67,6 +69,14 @@ struct DaysFirstScreenTests {
         #expect(built[date]?.state == .noLine)
         let none = ThumbnailFragment.buildContent([date: DayTrack(date: date, lines: [])], clipCircles: [])
         #expect(none[date]?.state == .noLine)
+    }
+
+    @Test("A day a deleted area takes away whole is hidden, not without an entry")
+    func purgedWhole() {
+        let inside = track([(10.0044, 20), (10.0046, 20)])
+        let area = PurgedArea(circle: zone, deletedAt: Date(timeIntervalSince1970: 1_800_000_000), confirmedAt: nil)
+        let built = ThumbnailFragment.buildContent([date: inside], fetchedAt: .distantPast, clipCircles: [], purgedAreas: [area])
+        #expect(built[date]?.state == .hidden)
     }
 
     @Test("The older build still leaves out days with nothing visible")

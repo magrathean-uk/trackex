@@ -76,7 +76,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
     private let pendingDay = LocalDay("2025-06-01")!
     private var pending: [DayTrack] { [DayTrack(date: pendingDay, lines: [MapFixture.line([(0, 0), (100, 100)])])] }
 
-    private func model(
+    func model(
         history: [DayTrack], answer: RouteTileRefresh, origin: HistoryOrigin = .hub
     ) async -> (MapModel, StubTiles) {
         let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])

@@ -36,11 +36,11 @@ import TrackexHubClient
         #expect(InvitationInput.intake("  ", now: before) == .unrecognised(.empty))
     }
 
-    @Test func theConfirmationCardShowsTheHostAndTheStartOfTheFingerprint() throws {
+    @Test func theConfirmationCardShowsTheHostAndTheFirstHalfOfTheFingerprint() throws {
         let invitation = try InvitationInput.parse(line, now: before)
         let summary = InvitationSummary(invitation)
         #expect(summary.host == "192.0.2.7:8443")
-        #expect(summary.fingerprintPrefix == "9F 9F 9F 9F \u{2026}")
+        #expect(summary.fingerprintPrefix == String(repeating: "9F ", count: 16) + "\u{2026}")
         #expect(InvitationSummary.fingerprintPrefix(of: "6b2f91c4aabbcc") == "6B 2F 91 C4 \u{2026}")
         let named = InvitationSummary(hubURL: URL(string: "https://hub.example")!, tlsPin: pin)
         #expect(named.host == "hub.example")
@@ -81,20 +81,24 @@ import TrackexHubClient
             of: canvas, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
     }
 
-    @Test func aPhotoWithOneInvitationAmongUnrelatedCodesSelectsTheInvitation() throws {
+    @Test func aPhotoWithOneInvitationAmongUnrelatedCodesSelectsTheInvitation() async throws {
         let png = try picture(holding: ["https://example.test/menu", line])
-        #expect(try InvitationInput.qrText(in: png) == line)
+        #expect(try await invitationChoice(inPhoto: png) == .one(line))
     }
 
-    @Test func aPhotoWithTwoInvitationsAsksForAChoiceInsteadOfPickingOne() throws {
+    @Test func aPhotoWithTwoInvitationsAsksForAChoiceInsteadOfPickingOne() async throws {
         let other = line.replacingOccurrences(of: "192.0.2.7", with: "192.0.2.8")
         let png = try picture(holding: [line, other])
-        #expect(throws: InvitationInput.Failure.severalInvitations) { try InvitationInput.qrText(in: png) }
+        guard case let .several(found) = try await invitationChoice(inPhoto: png) else {
+            Issue.record("two invitations should ask")
+            return
+        }
+        #expect(Set(found) == [line, other])
     }
 
-    @Test func aPhotoOfOnlyUnrelatedCodesSaysSoAndCanBeRetried() throws {
+    @Test func aPhotoOfOnlyUnrelatedCodesSaysSoAndCanBeRetried() async throws {
         let png = try picture(holding: ["https://example.test/menu"])
-        #expect(throws: InvitationInput.Failure.noInvitation) { try InvitationInput.qrText(in: png) }
+        #expect(try await invitationChoice(inPhoto: png) == .unrelated(count: 1))
         #expect(InvitationInput.Failure.noInvitation.description.contains("Choose the right photo or paste"))
     }
 }

@@ -38,6 +38,25 @@ jobs:
       - id: check
         run: python3 hub/scripts/pypi-version.py previous/hub/Cargo.toml >> "$GITHUB_OUTPUT"
 
+  # The hub's own tests, on the toolchain the wheels are built with. The whole repository, because they
+  # read the shared fixtures.
+  test:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the hub
+        working-directory: hub
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal
+          export RUSTUP_TOOLCHAIN="$toolchain"
+          cargo test --locked
+
   build:
     needs: version
     if: needs.version.outputs.version != ''
@@ -59,8 +78,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tools"
           source "$RUNNER_TEMP/tools/bin/activate"
           python -m pip install 'uv==0.13.15'
-          rustup toolchain install 1.100.1 --profile minimal
-          export RUSTUP_TOOLCHAIN=1.100.1
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' hub/rust-toolchain.toml)"
+          rustup toolchain install "$toolchain" --profile minimal
           hub/scripts/build-wheels.sh --out "$RUNNER_TEMP/dist"
           hub/scripts/tests/wheels.sh "$RUNNER_TEMP/dist"
           test -s "$RUNNER_TEMP/dist/trackex_hub-$VERSION.tar.gz"
@@ -78,7 +97,7 @@ jobs:
           retention-days: 14
 
   publish:
-    needs: [version, build]
+    needs: [version, test, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: pypi

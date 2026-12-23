@@ -1,6 +1,7 @@
 import CoreLocation
 import Foundation
 import TrackexCore
+import TrackexDiagnostics
 import TrackexWatchSync
 import WatchConnectivity
 
@@ -28,7 +29,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     var receiver: PhoneWatchReceiver?
     var early: [WatchInbound] = []
     var retired = false
-    private let logRequests = PilotLogRequests()
+    private let logRequests = WatchLogRequests()
     var pendingLogRequests: [String] = []
     /// The latest context asked for before activation; it goes out when activation completes.
     var heldContext: PhoneContext?
@@ -149,12 +150,12 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     func requestLogs() async throws -> URL {
         try await logRequests.request { id in
-            guard WCSession.isSupported() else { throw PilotLogRequests.Failure.unavailable }
+            guard WCSession.isSupported() else { throw WatchLogRequests.Failure.unavailable }
             let session = WCSession.default
             try self.lock.withLock {
-                guard !self.retired, self.eraseJournal.pending() == nil else { throw PilotLogRequests.Failure.unavailable }
+                guard !self.retired, self.eraseJournal.pending() == nil else { throw WatchLogRequests.Failure.unavailable }
                 if session.activationState == .activated {
-                    session.transferUserInfo([PilotLogMessage.requestKey: id])
+                    session.transferUserInfo([WatchLogMessage.requestKey: id])
                 } else {
                     self.pendingLogRequests.append(id)
                 }
@@ -205,7 +206,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
             guard state == .activated else { return nil }
             publishPendingErase(session)
             guard !retired, eraseJournal.pending() == nil else { return nil }
-            for id in pendingLogRequests { session.transferUserInfo([PilotLogMessage.requestKey: id]) }
+            for id in pendingLogRequests { session.transferUserInfo([WatchLogMessage.requestKey: id]) }
             pendingLogRequests = []
             if let held = heldContext, let body = try? WatchPayloadCodec.encode(held) {
                 try? update(held, body: body)
@@ -272,7 +273,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     private func hand(_ inbound: WatchInbound, info: [String: Any], heard: Bool = false) {
         let target: PhoneWatchReceiver? = lock.withLock {
-            guard !retired, eraseJournal.allowsTraffic(sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
+            guard !retired, admits(inbound, sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
             if heard { watchContexts.noteInbound(info) }
             // An ordinary context updates the state without counting as a fresh contact.
             switch inbound {
@@ -298,7 +299,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     private func saveLog(_ file: WCSessionFile) {
         let manager = FileManager.default
-        let id = file.metadata?[PilotLogMessage.requestKey] as? String
+        let id = file.metadata?[WatchLogMessage.requestKey] as? String
         // A unique name for each export, even when the build and commit have not changed.
         let name = "\(UUID().uuidString)-\(file.fileURL.lastPathComponent)"
         let target = watchLogDirectory.appendingPathComponent(name)
@@ -306,7 +307,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         do {
             try manager.createDirectory(at: watchLogDirectory, withIntermediateDirectories: true)
             try manager.moveItem(at: file.fileURL, to: target)
-            PilotLogExport.keepOnly(target, in: watchLogDirectory)
+            LogExport.keepOnly(target, in: watchLogDirectory)
             result = .success(target)
         } catch {
             result = .failure(error)

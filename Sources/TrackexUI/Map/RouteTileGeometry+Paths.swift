@@ -9,8 +9,9 @@ extension RouteTileGeometry {
     /// As `path` (with `mapRect` already padded), split by stroke (speed band and visits, from the payload v2
     /// speed bin and weight) when
     /// `byBand`; band nil is no speed, drawn in the glow colour. At most `budget` segments are added, and
-    /// `budget` is reduced by those added. Every segment is its own two-point subpath, and each stroke's
-    /// segments come in paths of at most `maxSegmentsPerPath`, stroked one by one.
+    /// `budget` is reduced by those added. A segment whose newest day is in `hiding` is drawn with one visit fewer,
+    /// or not at all when that day's was its only one (`drawnVisits`). Every segment is its own two-point subpath,
+    /// and each stroke's segments come in paths of at most `maxSegmentsPerPath`, stroked one by one.
     static func paths(
         of tile: RouteTile, within mapRect: MKMapRect, origin: MKMapPoint, byBand: Bool, budget: inout Int,
         hiding: Set<LocalDay> = []
@@ -35,9 +36,9 @@ extension RouteTileGeometry {
             let s = tile.segment(index)
             let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
             if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
-            if !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) { continue }
+            guard let visits = drawnVisits(of: tile, index, hiding: hiding) else { continue }
             let stroke = split
-                ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), bucket: TrackexRoute.visitBucket(tile.weight(index)))
+                ? RouteTileStroke(band: band(ofBin: tile.speedBin(index)), bucket: TrackexRoute.visitBucket(visits))
                 : RouteTileStroke(band: nil, bucket: 0)
             let used = filled[stroke, default: 0]
             if used % perPath == 0 { paths[stroke, default: []].append(CGMutablePath()) }
@@ -51,8 +52,17 @@ extension RouteTileGeometry {
         return paths
     }
 
+    /// The visits a segment is drawn with, nil when it is not drawn. The hub merges the same segment of every day into
+    /// one that carries the newest day alone. When that day is in `hiding`, something else strokes its line, so its
+    /// visit is taken off; the visits of earlier days exist only here and stay.
+    static func drawnVisits(of tile: RouteTile, _ index: Int, hiding: Set<LocalDay>) -> Int? {
+        let weight = tile.weight(index)
+        guard !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) else { return weight }
+        return weight > 1 ? weight - 1 : nil
+    }
+
     /// How many segments `paths` would add for `mapRect` without a budget: the segments whose pixel box meets it,
-    /// less those of `hiding` days. The same test as `paths`, so a share is counted on what is drawn.
+    /// less those only `hiding` days drew. The same test as `paths`, so a share is counted on what is drawn.
     static func segmentCount(of tile: RouteTile, within mapRect: MKMapRect, hiding: Set<LocalDay> = []) -> Int {
         let span = tileSpan(zoom: tile.key.z)
         let perPixel = span / tilePixels
@@ -65,7 +75,7 @@ extension RouteTileGeometry {
             let s = tile.segment(index)
             let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
             if max(x1, x2) < minPx || min(x1, x2) > maxPx || max(y1, y2) < minPy || min(y1, y2) > maxPy { continue }
-            if !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) { continue }
+            if drawnVisits(of: tile, index, hiding: hiding) == nil { continue }
             count += 1
         }
         return count

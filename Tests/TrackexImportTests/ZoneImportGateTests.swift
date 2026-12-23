@@ -90,7 +90,7 @@ struct EmptyVault: ZoneSnapshotVault {
         health.save(UUID(), healthRoute())
         let importer = makeImporter(health, store)
         let coordinator = HealthImportCoordinator(
-            source: health, importer: importer, center: NotificationCenter(), zonesSettled: { false })
+            source: health, importer: importer, center: NotificationCenter(), heldBack: { .zones })
         let plan = try await importer.preview(with: store.pointSink)
         let started = GateFlag()
         let outcome = await coordinator.run(confirmed: plan, onStart: { started.set(true) })
@@ -108,7 +108,7 @@ struct EmptyVault: ZoneSnapshotVault {
         let open = GateFlag()
         let coordinator = HealthImportCoordinator(
             source: health, importer: makeImporter(health, store), center: NotificationCenter(),
-            zonesSettled: { open.value })
+            heldBack: { open.value ? nil : .zones })
         guard case .deferred = await coordinator.run(.backgroundDelivery) else {
             Issue.record("a shut gate must defer")
             return

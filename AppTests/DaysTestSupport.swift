@@ -15,6 +15,8 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         var savedRanges: [(LocalDay, LocalDay)]?
         var tracks: [DayTrack] = []
         var daysFail = false
+        /// What a failed index read throws; nil throws `Failed`.
+        var daysError: HubError?
         var recoveryHeld = false
         var tracksFail = false
         var circlesFail = false
@@ -37,6 +39,11 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     }
     var tracks: [DayTrack] { get { lock.withLock { state.tracks } } set { lock.withLock { state.tracks = newValue } } }
     var daysFail: Bool { get { lock.withLock { state.daysFail } } set { lock.withLock { state.daysFail = newValue } } }
+    /// Fails every index read with this error; nil lets them succeed again.
+    var daysError: HubError? {
+        get { lock.withLock { state.daysError } }
+        set { lock.withLock { (state.daysError, state.daysFail) = (newValue, newValue != nil) } }
+    }
     var recoveryHeld: Bool { get { lock.withLock { state.recoveryHeld } } set { lock.withLock { state.recoveryHeld = newValue } } }
     var tracksFail: Bool { get { lock.withLock { state.tracksFail } } set { lock.withLock { state.tracksFail = newValue } } }
     var circlesFail: Bool { get { lock.withLock { state.circlesFail } } set { lock.withLock { state.circlesFail = newValue } } }
@@ -90,7 +97,10 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         }
         if holdAfter { await park() }
         if recoveryHeld { throw HubError.server(status: 503, code: "history_unavailable") }
-        if fail { throw Failed() }
+        if fail {
+            if let daysError { throw daysError }
+            throw Failed()
+        }
         return HistoryValue(value: index.filter { start <= $0.date && $0.date <= end }, origin: .hub, fetchedAt: Date())
     }
 
@@ -111,8 +121,14 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         if hold { await park() }
         let (fail, tracks) = lock.withLock { (state.tracksFail, state.tracks) }
         if fail { throw Failed() }
-        // As the hub: a year's read holds that year's days only.
-        let inPeriod = tracks.filter { if case let .year(year) = period { $0.date.year == year } else { true } }
+        // As the hub: a year's read holds that year's days only, a day's read that day.
+        let inPeriod = tracks.filter { track in
+            switch period {
+            case let .year(year): track.date.year == year
+            case let .day(day): track.date == day
+            default: true
+            }
+        }
         return HistoryValue(value: TrackSet(period: period, level: level, days: inPeriod), origin: .hub, fetchedAt: Date())
     }
 

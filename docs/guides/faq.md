@@ -80,7 +80,7 @@ Install the hub there, restore from a verified backup with the same certificate 
 Apple Health workout routes and GPX files ([import-and-export.md](import-and-export.md)). Trackex only reads from Health.
 
 **Can I export my data?**
-A day at a time as GPX 1.1. The hub's database is yours too: `trackex-hub backup` writes a standard SQLite file.
+A day at a time as GPX 1.1 in the app. On the hub's computer, `trackex-hub export` writes a month, a year or everything as one GPX file ([cli.md](../hub/cli.md#export)). The hub's database is yours too: `trackex-hub backup` writes a standard SQLite file.
 
 **How do I delete a day, or everything?**
 See [delete a day](import-and-export.md#delete-a-day), [reset the iPhone and Watch apps](import-and-export.md#reset-trackex) and [delete everything](import-and-export.md#delete-everything).

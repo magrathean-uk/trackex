@@ -13,15 +13,15 @@ extension ZoneEditorView {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
             if model.draft != nil {
                 // The result, the error and the editor scroll together, so a long name, the keyboard or a large
-                // text size never pushes a message or Save and Cancel out of reach.
-                ViewThatFits(in: .vertical) {
-                    editorWithMessages
-                    ScrollView { editorWithMessages }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .scrollDismissesKeyboard(.interactively)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("zones.editor")
+                // text size never pushes a message or Save and Cancel out of reach. The scroll view is the
+                // editor UI tests swipe (`zones.editor`); its height follows the content up to the panel cap.
+                let editorCap = max(
+                    panelCap - MagraSpace.m - MagraSpace.s - MagraSpace.s, MagraLayout.minimumTapTarget)
+                ScrollView { editorWithMessages }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(height: min(max(editorContentHeight, MagraLayout.minimumTapTarget), editorCap))
+                    .accessibilityIdentifier("zones.editor")
             } else {
                 messages
                 if ZoneRestore.backupUnreadable {
@@ -72,6 +72,9 @@ extension ZoneEditorView {
             messages
             editor
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if abs(editorContentHeight - height) > 0.5 { editorContentHeight = height }
+        }
     }
 
     private func resultLine(_ offer: PurgeOffer) -> some View {
@@ -111,14 +114,9 @@ extension ZoneEditorView {
         .padding(.bottom, MagraSpace.xs)
     }
 
-    private var radiusValue: String {
-        let metres = model.draft?.circle.radiusMetres ?? 0
-        return metres >= 1000 ? "\((metres / 1000).formatted(.number.precision(.fractionLength(2)))) km" : "\(Int(metres)) m"
-    }
-
     private var radius: some View {
         VStack(alignment: .leading, spacing: MagraSpace.xs) {
-            LabeledContent("Radius") { Text(radiusValue).monospacedDigit() }
+            LabeledContent("Radius") { Text(ZoneRadiusText.short(model.draft?.circle.radiusMetres ?? 0)).monospacedDigit() }
                 .accessibilityHidden(true)  // the slider reads the radius
             // The system slider with its own end labels.
             Slider(
@@ -131,13 +129,13 @@ extension ZoneEditorView {
             ) {
                 Text("Radius")
             } minimumValueLabel: {
-                Text("\(Int(ZoneEditorModel.radiusRange.lowerBound)) m").font(MagraType.caption)
+                Text(ZoneRadiusText.short(ZoneEditorModel.radiusRange.lowerBound)).font(MagraType.caption)
             } maximumValueLabel: {
-                Text(rangeUpperLabel).font(MagraType.caption)
+                Text(ZoneRadiusText.short(ZoneEditorModel.radiusRange.upperBound)).font(MagraType.caption)
             }
             .disabled(model.editsLocked)
             .accessibilityLabel("Radius")
-            .accessibilityValue("\(Int(model.draft?.circle.radiusMetres ?? 0)) metres")
+            .accessibilityValue(ZoneRadiusText.spoken(model.draft?.circle.radiusMetres ?? 0))
             .accessibilityIdentifier("zoneRadiusSlider")
         }
     }
@@ -192,11 +190,6 @@ extension ZoneEditorView {
         .trackexPrimaryAction()
         .disabled(!model.saveStatus.allowsSave)
         .accessibilityIdentifier("zones.save")
-    }
-
-    private var rangeUpperLabel: String {
-        let upper = ZoneEditorModel.radiusRange.upperBound
-        return upper >= 1000 ? "\(Int(upper / 1000)) km" : "\(Int(upper)) m"
     }
 
     // MARK: List
@@ -255,10 +248,10 @@ extension ZoneEditorView {
             centre(on: zone.circle.centre, metres: max(zone.circle.radiusMetres * 6, 600))
         } label: {
             LabeledContent(zone.name) {
-                Text("\(Int(zone.circle.radiusMetres)) m").monospacedDigit()
+                Text(ZoneRadiusText.short(zone.circle.radiusMetres)).monospacedDigit()
             }
             .foregroundStyle(MagraColor.text)
         }
-        .accessibilityLabel("\(zone.name), \(Int(zone.circle.radiusMetres)) metres")
+        .accessibilityLabel("\(zone.name), \(ZoneRadiusText.spoken(zone.circle.radiusMetres))")
     }
 }

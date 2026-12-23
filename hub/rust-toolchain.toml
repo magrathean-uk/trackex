@@ -1,0 +1,7 @@
+# The one toolchain the hub is checked with and released from. rustup uses it for every cargo command run in
+# hub/, and the build scripts, the Dockerfile and the publishing workflow read the version from here. The
+# lowest version that compiles the hub is `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

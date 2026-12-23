@@ -4,7 +4,9 @@
 //! presented bearer to derive its successor. A bearer's expiry slides to
 //! at most [`IDLE_LIFETIME_MS`] from its last use and never past [`MAX_LIFETIME_MS`] from
 //! pairing; after a rotation the replaced bearer stays valid for [`GRACE_MS`], and only the
-//! bearer replaced by the latest rotation has such a window.
+//! bearer replaced by the latest rotation has such a window. Until somebody presents the successor
+//! (its reply may be lost), the replaced bearer may also ask for it again, and nothing else, up to
+//! the expiry it had when it was replaced.
 
 use std::fmt;
 use std::io::Write;
@@ -108,14 +110,18 @@ struct DeviceRow {
     max_expires_ms: i64,
     previous_valid_until_ms: Option<i64>,
     revoked_ms: Option<i64>,
+    /// Set while nobody has presented the current bearer since the rotation that issued it: until
+    /// when the replaced bearer may ask for it again.
+    retry_until_ms: Option<i64>,
 }
 
 fn device_by_bearer(conn: &Connection, hash: &[u8]) -> Result<Option<DeviceRow>, StoreError> {
     Ok(conn
         .query_row(
-            "SELECT device_id, bearer_hash, expires_ms, max_expires_ms,
-                    previous_valid_until_ms, revoked_ms
-             FROM devices WHERE bearer_hash = ?1 OR previous_bearer_hash = ?1",
+            "SELECT d.device_id, d.bearer_hash, d.expires_ms, d.max_expires_ms,
+                    d.previous_valid_until_ms, d.revoked_ms, r.until_ms
+             FROM devices d LEFT JOIN rotation_retry r ON r.device_id = d.device_id
+             WHERE d.bearer_hash = ?1 OR d.previous_bearer_hash = ?1",
             [hash],
             |row| {
                 Ok(DeviceRow {
@@ -125,6 +131,7 @@ fn device_by_bearer(conn: &Connection, hash: &[u8]) -> Result<Option<DeviceRow>,
                     max_expires_ms: row.get(3)?,
                     previous_valid_until_ms: row.get(4)?,
                     revoked_ms: row.get(5)?,
+                    retry_until_ms: row.get(6)?,
                 })
             },
         )
@@ -146,6 +153,15 @@ fn classify(row: &DeviceRow, hash: &[u8], now_ms: i64) -> Option<BearerKind> {
         .then_some(BearerKind::Grace)
 }
 
+/// Whether the bearer hashing to `hash`, which [`classify`] refuses, is a replaced one that may
+/// still ask for its successor: nobody has presented that successor, so its reply may be lost.
+fn may_retry_rotation(row: &DeviceRow, hash: &[u8], now_ms: i64) -> bool {
+    row.revoked_ms.is_none()
+        && now_ms < row.max_expires_ms
+        && row.bearer_hash != hash
+        && row.retry_until_ms.is_some_and(|until| now_ms < until)
+}
+
 fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
     now_ms
         .saturating_add(IDLE_LIFETIME_MS)
@@ -161,14 +177,45 @@ pub fn authenticate(
     hash: &[u8],
     now: Now<'_>,
 ) -> Result<Option<Authenticated>, StoreError> {
+    Ok(match admit(conn, hash, now)? {
+        Admission::Valid(device) => Some(device),
+        Admission::RotateOnly(_) | Admission::Refused => None,
+    })
+}
+
+/// What a presented bearer may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Admission {
+    /// Every route.
+    Valid(Authenticated),
+    /// `POST /v1/device/rotate` and nothing else: the bearer was replaced, its grace window is over
+    /// and nobody has presented the successor. Any other route is to answer an error the phone
+    /// retries, because a 401 would make it give the pairing up.
+    RotateOnly(Authenticated),
+    /// Unknown, expired or revoked.
+    Refused,
+}
+
+/// [`authenticate`] that also tells a bearer apart that may only be rotated.
+pub fn admit(conn: &Connection, hash: &[u8], now: Now<'_>) -> Result<Admission, StoreError> {
     let now_ms = now();
     let Some(row) = device_by_bearer(conn, hash)? else {
-        return Ok(None);
+        return Ok(Admission::Refused);
     };
     let Some(kind) = classify(&row, hash, now_ms) else {
-        return Ok(None);
+        return Ok(if may_retry_rotation(&row, hash, now_ms) {
+            Admission::RotateOnly(Authenticated {
+                device_id: row.device_id,
+                kind: BearerKind::Grace,
+            })
+        } else {
+            Admission::Refused
+        });
     };
     if matches!(kind, BearerKind::Current { .. }) {
+        if row.retry_until_ms.is_some() {
+            successor_presented(conn, hash);
+        }
         let slid = slid_expiry(&row, now_ms);
         if slid >= row.expires_ms.saturating_add(SLIDE_STEP_MS)
             || (slid == row.max_expires_ms && slid > row.expires_ms)
@@ -176,10 +223,23 @@ pub fn authenticate(
             slide(conn, &row.device_id, slid);
         }
     }
-    Ok(Some(Authenticated {
+    Ok(Admission::Valid(Authenticated {
         device_id: row.device_id,
         kind,
     }))
+}
+
+/// Ends the replaced bearer's right to ask again: the current bearer hashing to `hash` arrived.
+/// Best effort like [`slide`]; the next use tries again.
+fn successor_presented(conn: &Connection, hash: &[u8]) {
+    let _ = conn.busy_timeout(Duration::ZERO).and_then(|()| {
+        conn.execute(
+            "DELETE FROM rotation_retry
+             WHERE device_id = (SELECT device_id FROM devices WHERE bearer_hash = ?1)",
+            [hash],
+        )
+    });
+    let _ = conn.busy_timeout(super::BUSY_TIMEOUT);
 }
 
 /// Moves the stored expiry to `slid`, best effort: the bearer is valid without it, and the next
@@ -211,6 +271,19 @@ fn slide(conn: &Connection, device_id: &str, slid: i64) {
 /// expiry or writing anything. Recovery admission uses it before any proof work.
 pub fn recognises(conn: &Connection, hash: &[u8], now: Now<'_>) -> Result<bool, StoreError> {
     Ok(device_by_bearer(conn, hash)?.is_some_and(|row| classify(&row, hash, now()).is_some()))
+}
+
+/// [`recognises`], or a replaced bearer that may still ask for its successor ([`Admission`]).
+/// Read-only as well; the route decides what such a bearer may do.
+pub fn recognises_for_rotation(
+    conn: &Connection,
+    hash: &[u8],
+    now: Now<'_>,
+) -> Result<bool, StoreError> {
+    let now_ms = now();
+    Ok(device_by_bearer(conn, hash)?.is_some_and(|row| {
+        classify(&row, hash, now_ms).is_some() || may_retry_rotation(&row, hash, now_ms)
+    }))
 }
 
 /// The outcome of a rotation request.
@@ -245,8 +318,9 @@ impl fmt::Debug for Rotation {
 /// clock that ran behind must not shorten it), and keeps the
 /// replaced bearer valid for [`GRACE_MS`]. When the expiry already reached the pairing maximum
 /// before this request (`expires_before_ms`, the expiry before this request's use slid it), no
-/// rotation can move it later: it issues nothing and answers [`Rotation::MaxLifetime`]. With the replaced bearer inside its grace window it
-/// re-derives and returns the same successor. `None` for an unknown, expired or revoked bearer.
+/// rotation can move it later: it issues nothing and answers [`Rotation::MaxLifetime`]. With the replaced bearer inside its grace window, or
+/// later while nobody has presented the successor ([`Admission::RotateOnly`]), it re-derives and
+/// returns the same successor. `None` for an unknown, expired or revoked bearer.
 /// `fresh_secret` is stored as the hub secret if there is none yet.
 pub fn rotate_bearer(
     conn: &mut Connection,
@@ -261,8 +335,10 @@ pub fn rotate_bearer(
     let Some(row) = device_by_bearer(&tx, &hash)? else {
         return Ok(None);
     };
-    let Some(kind) = classify(&row, &hash, now_ms) else {
-        return Ok(None);
+    let kind = match classify(&row, &hash, now_ms) {
+        Some(kind) => kind,
+        None if may_retry_rotation(&row, &hash, now_ms) => BearerKind::Grace,
+        None => return Ok(None),
     };
     let secret = hub_secret(&tx, fresh_secret)?;
     let mut successor = token::rotation_successor(&secret, &row.device_id, bearer);
@@ -300,6 +376,11 @@ pub fn rotate_bearer(
                         now_ms.saturating_add(GRACE_MS).min(row.max_expires_ms),
                         new_expiry
                     ],
+                )?;
+                tx.execute(
+                    "INSERT INTO rotation_retry (device_id, until_ms) VALUES (?1, ?2)
+                     ON CONFLICT (device_id) DO UPDATE SET until_ms = excluded.until_ms",
+                    params![row.device_id, row.expires_ms],
                 )?;
                 Rotation::Successor {
                     token: successor,

@@ -11,7 +11,9 @@ public enum WatchdogIdentifiers {
     public static let stoppedAlert = "trackex.watchdog.stopped"
     /// The timed alert armed during tracking and deferred by usable location fixes.
     public static let silentAlert = "trackex.watchdog.silent"
-    public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert, silentAlert]
+    /// The history could not be opened, so nothing is being saved (`StoreOpenAlert`).
+    public static let storeAlert = "trackex.watchdog.store"
+    public static let all: Set<String> = [locationAlert, leaveCircle, stoppedAlert, silentAlert, storeAlert]
 }
 
 /// What the phone engine is doing, for the silent-tracking alert.
@@ -47,12 +49,13 @@ public enum WatchdogTrigger: Sendable, Hashable {
 
 public struct WatchdogNotification: Sendable, Hashable {
     public var identifier: String
-    public var reason: WatchdogReason
+    /// What a tap acts on; nil when it only opens the app.
+    public var reason: WatchdogReason?
     public var title: String
     public var body: String
     public var trigger: WatchdogTrigger
 
-    public init(identifier: String, reason: WatchdogReason, title: String, body: String, trigger: WatchdogTrigger) {
+    public init(identifier: String, reason: WatchdogReason?, title: String, body: String, trigger: WatchdogTrigger) {
         self.identifier = identifier
         self.reason = reason
         self.title = title

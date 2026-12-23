@@ -29,6 +29,8 @@ struct ZoneEditorView: View {
     @State var rowHeights: [UUID: CGFloat] = [:]
     /// The zone list's height as laid out, to turn its scrolling off when every row shows.
     @State var listShownHeight: CGFloat = 0
+    /// The open editor's content height, so the panel stays content-sized and the editor scrolls past the cap.
+    @State var editorContentHeight: CGFloat = 0
     /// The "Add zone here" cell's measured height, so its position can be kept under the bar.
     @State private var addHereHeight: CGFloat = MagraLayout.minimumTapTarget
     @Environment(\.accessibilityReduceMotion) var reduceMotion
@@ -109,6 +111,7 @@ struct ZoneEditorView: View {
         .toolbarColorScheme(.dark, for: .navigationBar)
         .task {
             model.start()
+            await model.askUnanswered()
             await moveToFallbackStart()
         }
         .onDisappear { model.stop() }

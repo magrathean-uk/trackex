@@ -61,11 +61,10 @@ extension DayModel {
             if refreshFailed {
                 parts.append("The latest refresh failed, so this is what was read before.")
             }
-            let hidden = points.count - DisplayedPoints.displayed(points).count
-            if hidden > 0 {
-                parts.append(hidden == 1
+            if hiddenCount > 0 {
+                parts.append(hiddenCount == 1
                     ? "1 point is not shown because another source covers it."
-                    : "\(hidden.formatted()) points are not shown because another source covers them.")
+                    : "\(hiddenCount.formatted()) points are not shown because another source covers them.")
             }
         }
         var unreadable = false

@@ -6,6 +6,7 @@ import TrackexCore
 import TrackexHistory
 import TrackexHubClient
 import TrackexStore
+import TrackexWatchSync
 @testable import Trackex
 
 final class Locked<T>: @unchecked Sendable {
@@ -74,19 +75,15 @@ private let paired = PairingState.paired(credential)
         #expect(working.route == .main && working.pairingLoss == nil && working.isPaired)
     }
 
-    @Test func aChangedCertificateShowsOnlyForThatPairingUntilCleared() async {
-        let defaults = freshDefaults()
-        let router = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
+    @Test func aChangedCertificateShowsUntilTheHubAnswersWithItsOwnAgain() async {
+        let current = Locked(HubConnectionState.certificateChanged(credential))
+        let router = ShellRouter(
+            hub: ScriptedHub(state: paired), defaults: freshDefaults(), connection: { current.value })
         await router.refresh()
-        router.noteCertificateChanged(pin: String(repeating: "b", count: 64))
-        #expect(router.pairingLoss == nil)
-        router.noteCertificateChanged(pin: credential.tlsPin)
         #expect(router.pairingLoss == .certificateChanged && router.isPaired)
-        let relaunched = ShellRouter(hub: ScriptedHub(state: paired), defaults: defaults)
-        await relaunched.refresh()
-        #expect(relaunched.pairingLoss == .certificateChanged)
-        relaunched.clearCertificateChanged()
-        #expect(relaunched.pairingLoss == nil)
+        current.mutate { $0 = .paired(credential) }
+        await router.refresh()
+        #expect(router.pairingLoss == nil && router.isPaired)
     }
 
     @Test func staysInOnboardingUntilTheImportStepIsFinished() async {
@@ -123,20 +120,28 @@ private let paired = PairingState.paired(credential)
         }
     }
 
-    @Test func readsTheInvitationFromAQRCodePicture() throws {
+    @Test func readsTheInvitationFromAQRCodePicture() async throws {
         let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
         filter.setValue(Data(line.utf8), forKey: "inputMessage")
         let code = try #require(filter.outputImage).transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         let png = try #require(CIContext().pngRepresentation(of: code, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
-        #expect(try InvitationInput.qrText(in: png) == line)
+        #expect(try await invitationChoice(inPhoto: png) == .one(line))
     }
 
-    @Test func aPictureWithoutACodeIsRefused() throws {
+    @Test func aPictureWithoutACodeIsRefused() async throws {
         let blank = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
         let png = try #require(CIContext().pngRepresentation(of: blank, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
-        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: png) }
-        #expect(throws: InvitationInput.Failure.noCode) { try InvitationInput.qrText(in: Data("not an image".utf8)) }
+        #expect(try await invitationChoice(inPhoto: png) == .none)
+        await #expect(throws: InvitationInput.Failure.noCode) { try await invitationChoice(inPhoto: Data("not an image".utf8)) }
     }
+}
+
+/// What pairing from a photo makes of these bytes: read from a file, as the picked photo is.
+func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.Choice {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("invitation-test-\(UUID().uuidString)")
+    try photo.write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    return try await InvitationPhoto.choose(fromFileAt: file)
 }
 
 @Suite struct ZonesExportTests {
@@ -248,22 +253,19 @@ private let paired = PairingState.paired(credential)
     }
 }
 
-private enum NotAFeature {}
-
 @Suite @MainActor struct FeatureHostTests {
-    @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
-        #expect(FeatureHost.adopts(ZonesFeature.self))
-        #expect(!FeatureHost.adopts(NotAFeature.self))
+    @Test func launchesTheFeaturesInOrder() {
         // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
-        let expected: [Any.Type] = [WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self]
-        #expect(FeatureHost.launched.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
-        #expect(FeatureHost.launched.allSatisfy(FeatureHost.adopts))
+        let expected: [any FeatureEntry.Type] = [
+            WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self
+        ]
+        #expect(FeatureHost.launched.map { ObjectIdentifier($0) } == expected.map { ObjectIdentifier($0) })
     }
 }
 
 @Suite struct SettingsTests {
     @Test func clampsTheThresholdAndBumpsTheVersionOnContextChanges() {
-        let store = PilotSettingsStore(defaults: freshDefaults())
+        let store = HeartbeatSettingsStore(defaults: freshDefaults())
         #expect(store.update { $0.staleAfterSeconds = 5 }.staleAfterSeconds == 30)
         #expect(store.update { $0.staleAfterSeconds = 99_999 }.staleAfterSeconds == 3600)
         let before = store.current.configVersion
@@ -272,13 +274,13 @@ private enum NotAFeature {}
 
     @Test func persistsAcrossInstances() {
         let d = freshDefaults()
-        PilotSettingsStore(defaults: d).update { $0.staleAfterSeconds = 90 }
-        let s = PilotSettingsStore(defaults: d).current
+        HeartbeatSettingsStore(defaults: d).update { $0.staleAfterSeconds = 90 }
+        let s = HeartbeatSettingsStore(defaults: d).current
         #expect(s.staleAfterSeconds == 90)
     }
 
     @Test func heartbeatIsAThirdOfTheThresholdWithAFloor() {
-        var s = PilotSettings()
+        var s = HeartbeatSettings()
         s.staleAfterSeconds = 300
         #expect(s.heartbeatSeconds == 100)
         s.staleAfterSeconds = 30
@@ -371,6 +373,17 @@ private enum NotAFeature {}
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    /// A point the hub does not have yet exists only on the phone, so its backup has to hold the database.
+    @Test func theHistoryStaysInBackups() throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppServices.openStore(in: root)
+        defer { try? store.close() }
+        for url in [root, root.appendingPathComponent("trackex.sqlite")] {
+            #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
+        }
     }
 
     @Test func anUnpairedStoreFailsAsNotPairedWithoutCrashing() async throws {
