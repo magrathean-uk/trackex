@@ -56,6 +56,7 @@ public final class PhoneStore: Sendable {
     /// Runs every zone edit when the zone backup is attached (DEC-062): the backup reads the Keychain, writes the
     /// merged snapshot there and then applies it in a short transaction. Unset, edits only touch the store.
     public let zoneEditHook = ZoneEditHook()
+    let rulesRevision = RulesRevisionMemory()
 
     /// The data-protection class of the store's folder, file and journal (item 10C), set explicitly instead of
     /// inherited: readable after the first unlock since boot, so background recording and uploads can write while
@@ -140,6 +141,7 @@ public final class PhoneStore: Sendable {
         } else {
             try migrator.migrate(writer)
         }
+        try rulesRevision.follow(writer)
         try writer.write { db in try ZoneCoverage.scrub(db) }
         // On its own, so a held batch that cannot be written never keeps the store from opening.
         let sink = pointSink

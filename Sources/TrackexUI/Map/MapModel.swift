@@ -180,6 +180,9 @@ public final class MapModel {
         if !rulesConfirmed { await loadHistoryCircles() }
         // The tile source first: its summary decides whether tiles draw, and so what to read.
         await refreshTiles()
+        // The saved tiles are drawn from here on: today's tracks, which an unreachable hub can keep waiting for a whole
+        // request timeout, do not hold the map at loading.
+        if phase == .loading, drawsFromTiles, tileRefresh.hasCache { phase = .ready }
         var tried: Slot?
         if tileRefresh.summary == nil {
             // No summary: the coarsest level decides whether tiles draw, and so whether a finer one is needed.

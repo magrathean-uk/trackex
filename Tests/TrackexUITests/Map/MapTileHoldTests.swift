@@ -66,4 +66,26 @@ struct MapTileHoldTests {
         #expect(model.staleNotice.caption == "Map may be out of date.")
         #expect(model.staleNotice.retry)
     }
+
+    /// Saved tiles are on the map as soon as the tile source allows them: today's tracks, still waiting for a hub out
+    /// of reach, do not keep it at loading. Without saved tiles nothing is drawn yet, and the map says so.
+    @Test(arguments: [false, true])
+    func savedTilesEndTheLoadingBeforeTodaysTracksAnswer(savedTiles: Bool) async {
+        let history = bigHistory(days: 30, vertices: 1_000)
+        let answer = RouteTileRefresh(
+            tilesAllowed: true, pending: [], hasCache: savedTiles, summary: RouteTileSummary(
+                revision: "r1", days: history.map(\.date), vertices: 1_000_000,
+                bounds: .init(west: -0.5, south: 50.5, east: 0.5, north: 51.5), points: 0))
+        let spy = MapStubHistory(levels: [3: history])
+        await spy.holdNextTracks()
+        let model = MapModel(history: spy, zones: nil, tiles: StubTiles(answer))
+
+        let load = Task { await model.load() }
+        #expect(await spy.waitUntilHolding())
+        let expected: MapModel.Phase = savedTiles ? .ready : .loading
+        #expect(model.phase == expected)
+        await spy.release()
+        await load.value
+        #expect(model.phase == .ready)
+    }
 }

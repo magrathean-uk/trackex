@@ -89,10 +89,8 @@ struct DayMapScreen: View {
         ZStack {
             Color.mapBackdrop.ignoresSafeArea()
             if model.phase == .ready, !model.dayIsGone {
-                DayMapView(
-                    day: model.day, lines: model.lines, clipCircles: model.clipCircles, marks: model.tripMarks,
-                    routeIndex: model.routeIndex,
-                    chromeInsets: chromeInsets,
+                DayScrubbedMap(
+                    model: model, chromeInsets: chromeInsets,
                     sheetHeight: showDetails ? settledSheetHeight : nil, animated: !reduceMotion)
                     .ignoresSafeArea()
                     .accessibilityLabel("Route of the day")
@@ -244,6 +242,12 @@ struct DayMapScreen: View {
         } actions: {
             Button(origin.backTitle) { dismiss() }
                 .trackexPrimaryAction()
+            // Only a day the hub refused to delete: the question is asked again, and a yes makes a new deletion.
+            if model.canDelete {
+                Button("Delete Again", role: .destructive) { model.askToDelete() }
+                    .trackexSecondaryAction()
+                    .accessibilityIdentifier("day.delete.again")
+            }
         }
         .environment(\.colorScheme, .dark)
     }

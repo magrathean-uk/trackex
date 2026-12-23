@@ -208,9 +208,9 @@ public struct GlowMapView: UIViewRepresentable {
 
         /// Tells the model whether any route is in view (A2), after the camera moved or the content changed.
         func updateRoutesInView(_ mapView: MKMapView) {
-            guard mapView.bounds.width > 0, mapView.visibleMapRect.width > 0 else { return }
+            guard mapView.visibleMapRect.width > 0, let scale = MapScreenScale.mapPointsPerPoint(of: mapView) else { return }
             let rect = mapView.visibleMapRect
-            let zoomScale = MKZoomScale(Double(mapView.bounds.width) / rect.width)
+            let zoomScale = MKZoomScale(1 / scale)
             let shows = MapRoutesReturn.shows(
                 visible: rect, routeBounds: driver.routeBounds(model),
                 drawnInView: driver.routesDrawn(in: rect, zoomScale: zoomScale, model: model))
@@ -242,12 +242,10 @@ public struct GlowMapView: UIViewRepresentable {
             mapView.setVisibleMapRect(padded, edgePadding: fitPadding(for: mapView), animated: animated)
         }
 
-        /// Metres of ground per screen point at the centre of the view.
+        /// Metres of ground per screen point at the centre of the view, whatever the map's heading.
         private func metresPerPoint(_ mapView: MKMapView) -> Double {
-            guard mapView.bounds.width > 0 else { return 0 }
-            let rect = mapView.visibleMapRect
-            let metres = rect.width / MKMapPointsPerMeterAtLatitude(mapView.centerCoordinate.latitude)
-            return metres / Double(mapView.bounds.width)
+            guard let scale = MapScreenScale.mapPointsPerPoint(of: mapView) else { return 0 }
+            return scale / MKMapPointsPerMeterAtLatitude(mapView.centerCoordinate.latitude)
         }
 
         /// The spoken state, then `; zoom <metres per point>` in UI-test launches so a test can tell the camera
@@ -284,9 +282,7 @@ public struct GlowMapView: UIViewRepresentable {
         public func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             fitRoutesOnce(on: mapView)
             updateAccessibilityValue(on: mapView)
-            if mapView.bounds.width > 0, mapView.visibleMapRect.width > 0 {
-                driver.cameraMoved(zoomScale: MKZoomScale(Double(mapView.bounds.width) / mapView.visibleMapRect.width))
-            }
+            if let scale = MapScreenScale.mapPointsPerPoint(of: mapView) { driver.cameraMoved(zoomScale: MKZoomScale(1 / scale)) }
             updateRoutesInView(mapView)
             let metresPerPoint = metresPerPoint(mapView)
             let model = model

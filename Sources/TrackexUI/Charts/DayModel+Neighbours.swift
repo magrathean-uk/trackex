@@ -38,6 +38,13 @@ extension DayModel {
         let index = await neighbourIndex(in: windows) { try? await history.days(from: $0, to: $1) }
         guard !Task.isCancelled else { return }
         setNeighbours(index ?? saved ?? [])
+        if index == nil, saved == nil { neighboursMissing = true }
+    }
+
+    /// Reads the neighbours again once a read brought the day back after a hold or a failure that left it without.
+    func recoverNeighbours() async {
+        guard neighboursMissing, phase == .ready, cacheCause != .recoveryHeld, !refreshFailed, !Task.isCancelled else { return }
+        await loadNeighbours()
     }
 
     func neighbourIndex(
@@ -53,10 +60,17 @@ extension DayModel {
     }
 
     func setNeighbours(_ index: [DaySummary]) {
-        guard cacheCause != .recoveryHeld else { return }
+        guard cacheCause != .recoveryHeld else { return dropNeighbours() }
+        neighboursMissing = false
         let withHistory = index.filter { $0.pointCount > 0 }.map(\.date)
         let neighbours = DayNeighbours.around(day, in: withHistory)
         previousDay = neighbours.previous
         nextDay = neighbours.next
+    }
+
+    /// A held history names no other day either; they are read again when the hold ends.
+    func dropNeighbours() {
+        (previousDay, nextDay) = (nil, nil)
+        neighboursMissing = true
     }
 }

@@ -183,9 +183,9 @@ extension PhoneStore {
         }
     }
 
-    /// The rules revision now, read synchronously (a short read; it waits only for a write in progress).
+    /// The newest committed rules revision, from memory: it never waits for the reads and writes under way.
     public func rulesRevisionNow() throws -> Int64 {
-        try writer.read { db in try GRDBPointSink.rulesRevision(db).value }
+        try rulesRevision.value ?? writer.read { db in try GRDBPointSink.rulesRevision(db).value }
     }
 
     /// The rules revision now and after each zone, deletion or import undo written.

@@ -81,6 +81,48 @@ struct ChartsDayRefreshTests {
         #expect(!rig.model.points.contains { area.covers($0) })
     }
 
+    /// The neighbours a hold took away are read again with the day, by Try Again and by a refresh alike.
+    @Test(arguments: [false, true])
+    func neighboursComeBackWhenAHoldEnds(byTryAgain: Bool) async throws {
+        let rig = make()
+        let previous = try #require(LocalDay("2026-11-12")), next = try #require(LocalDay("2026-11-20"))
+        await rig.history.setDayList([previous, day, next].map {
+            DaySummary(date: $0, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: 10)
+        })
+        await rig.model.load()
+        await rig.model.loadNeighbours()
+        #expect(rig.model.previousDay == previous && rig.model.nextDay == next)
+        await rig.history.setRecoveryHeld()
+        await rig.model.refresh()
+        #expect(rig.model.previousDay == nil && rig.model.nextDay == nil)
+
+        await rig.history.setRecoveryHeld(false)
+        if byTryAgain { await rig.model.load() } else { await rig.model.refresh() }
+        #expect(rig.model.phase == .ready)
+        #expect(rig.model.previousDay == previous && rig.model.nextDay == next)
+        // Known neighbours are not asked for again with every refresh.
+        let asked = await rig.history.dayRequests.count
+        await rig.model.refresh()
+        #expect(await rig.history.dayRequests.count == asked)
+    }
+
+    @Test func neighboursComeBackAfterAFirstReadThatFailed() async throws {
+        let rig = make()
+        let previous = try #require(LocalDay("2026-11-12"))
+        await rig.history.setDayList([
+            DaySummary(date: previous, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: 10)
+        ])
+        await rig.history.setFailing(true)
+        await rig.history.setFailDays(true)
+        await rig.model.load()
+        await rig.model.loadNeighbours()
+        #expect(rig.model.previousDay == nil)
+        await rig.history.setFailing(false)
+        await rig.history.setFailDays(false)
+        await rig.model.load()
+        #expect(rig.model.previousDay == previous)
+    }
+
     /// #178: offline on an older hub, Day finds its neighbours in the index windows build 17 saved (its own last
     /// window ended with this year), not only in the fixed decades.
     @Test("Day finds its neighbours offline in the windows build 17 saved")

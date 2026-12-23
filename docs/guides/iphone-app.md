@@ -64,7 +64,7 @@ Tap a day on the Map or in Days to open it. The route fills the screen. Buttons 
 The round chart button at the bottom right opens **Day details**:
 
 - **Date**, and **Saved copy** when the day comes from the copy on the phone.
-- **Speed over time**: a chart for the day. Drag across it to read the speed at that moment. The speed key sits below it.
+- **Speed over time**: a chart for the day. Drag across it to read the speed at that moment; a dot on the map above shows where you were, except inside a zone or an area you deleted. The speed key sits below it.
 - **Export GPX**: saves or shares the day as a file ([import-and-export.md](import-and-export.md#export-a-day-as-gpx)).
 - **Delete This Day**: asks first, naming the date (**Delete <date>?**), and says every point of the day is removed from this phone and from the hub ([import-and-export.md](import-and-export.md#delete-a-day)).
 

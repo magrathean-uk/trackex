@@ -40,7 +40,7 @@ actor ChartsHistory: HistoryReading {
         self.cause = cause
         self.partial = partial
     }
-    func setRecoveryHeld() { recoveryHeld = true }
+    func setRecoveryHeld(_ value: Bool = true) { recoveryHeld = value }
     func setFailClip(_ value: Bool) { failClip = value }
     func setFailDays(_ value: Bool) { failDays = value }
     /// The ranges with a saved copy of the index, by exact key (as the history cache keeps them).
@@ -102,6 +102,7 @@ actor ChartsDeletions: DeletionCoordinator {
     private(set) var targets: [DeletionTarget] = []
 
     init(script: [DeletionState]) { self.script = script }
+    func setScript(_ value: [DeletionState]) { script = value }
     func setFailDelete(_ value: Bool) { failDelete = value }
     func setHoldDelete(_ value: Bool) { holdDelete = value }
     func release() { held?.resume(); held = nil }
@@ -136,4 +137,7 @@ actor ChartsDeletions: DeletionCoordinator {
     var pendingTickets: [DeletionTicket] = []
     func setPending(_ tickets: [DeletionTicket]) { pendingTickets = tickets }
     func pending() async throws -> [DeletionTicket] { pendingTickets }
+    private var refusedTickets: [DeletionTicket] = []
+    func setRefused(_ tickets: [DeletionTicket]) { refusedTickets = tickets }
+    func refusedDays() async throws -> [DeletionTicket] { refusedTickets }
 }

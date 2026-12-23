@@ -14,13 +14,25 @@ public enum SpeedChartModel {
 
     private struct Sample: Sendable {
         let hours: Double
-        let metresPerSecond: Double
+        let point: Point
+        var metresPerSecond: Double { point.speed }
         /// The point's own UTC offset, so a day that crosses a clock change or a zone reads right.
-        let utcOffsetMinutes: Int
+        var utcOffsetMinutes: Int { point.utcOffsetMinutes }
+    }
+
+    /// The chart, and the point a scrub position reads: made together, so the readout and the mark on the Day map
+    /// always speak of the same moment.
+    struct Prepared: Sendable {
+        let chart: TrackexSeriesCanvas.Model
+        let point: @Sendable (Double) -> Point?
     }
 
     /// Nil when no point has a known speed, so the screen shows an empty state rather than a flat line.
     public static func make(points: [Point], locale: Locale = .autoupdatingCurrent) -> TrackexSeriesCanvas.Model? {
+        prepare(points: points, locale: locale)?.chart
+    }
+
+    static func prepare(points: [Point], locale: Locale) -> Prepared? {
         let ordered = points.sorted { $0.timestamp < $1.timestamp }
         guard let first = ordered.first else { return nil }
         let start = first.timestamp
@@ -33,7 +45,7 @@ public enum SpeedChartModel {
         let readable = runSamples.flatMap { $0 }
         let fallbackOffset = first.utcOffsetMinutes
         let changesOffset = Set(readable.map(\.utcOffsetMinutes)).count > 1
-        return TrackexSeriesCanvas.Model(
+        let chart = TrackexSeriesCanvas.Model(
             series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion, segmentColours: colours)],
             xDomain: 0...xTop,
             primaryDomain: 0...top,
@@ -53,6 +65,7 @@ public enum SpeedChartModel {
                 if changesOffset { time += " " + DayFormat.offsetName(minutes: near.utcOffsetMinutes) }
                 return "\(time), \(DayFormat.speed(near.metresPerSecond, locale: locale))"
             })
+        return Prepared(chart: chart, point: { hours in reading(at: hours, in: runSamples)?.point })
     }
 
     /// The day's runs in chart units, each stretch's band colour and each run's readable samples. Segments and
@@ -83,7 +96,7 @@ public enum SpeedChartModel {
                 if let previous { runColours.append(bandColour((previous + speed) / 2)) }
                 previous = speed
                 run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
-                samples.append(Sample(hours: hours, metresPerSecond: speed, utcOffsetMinutes: point.utcOffsetMinutes))
+                samples.append(Sample(hours: hours, point: point))
             }
             close()
         }
