@@ -17,7 +17,7 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 | Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
 | Errors from opening the database: time and error code | A file beside the database, at most 50 lines | Moved into the diagnostic log the next time the database opens |
 | A damaged database you set aside with **Start a New History** | Folders named `damaged-` and the time, beside the database | Until you reset Trackex or delete the app |
-| Usage counts not yet sent: that the app was opened that day, whether a Watch and a hub are paired, a range of how many days of history there are | `Application Support/MagratheanTelemetry` | Sent the day after, or dropped after seven days; removed by Reset Trackex |
+| Usage counts not yet sent: that the app was opened that day, whether a Watch and a hub are paired, a range of how many days of history there are | `Application Support/MagratheanTelemetry` | Sent the day after, or dropped after seven days, except the note that the app was opened for the first time, which waits until it is sent; removed by Reset Trackex |
 | A crash report not yet sent | The crash reporter's folder `MagratheanTelemetry/com.magrathean.trackex` in the app's caches | Until it is sent; removed by Reset Trackex, and when Magrathean stops the reports |
 
 Points inside a zone are dropped as they are recorded, so they are never stored.

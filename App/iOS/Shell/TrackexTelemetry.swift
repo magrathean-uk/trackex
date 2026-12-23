@@ -70,11 +70,13 @@ enum TrackexTelemetry {
         }
     }
 
-    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase.
+    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase, and waits for the last
+    /// count to be written, so it does not bring the erased folder back.
     @MainActor
     static func stopSending() async {
         sending?.cancel()
         await sending?.value
+        await usage.finishWriting()
     }
 
     // MARK: Usage events (catalogue: stats-collector/catalogue.yaml)
