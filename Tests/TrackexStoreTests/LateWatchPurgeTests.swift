@@ -126,4 +126,39 @@ import TrackexCore
         #expect(upload.allSatisfy { !$0.breakBefore })
         #expect(try await store.watchPrivacyGapsForBatch(batch.id).count == 1)
     }
+
+    /// A day delete leaves no position of the day in the filter state or in a batch held above a gap.
+    @Test func aDayDeleteRemovesTheDaysWatchPositionsKeptOutsideThePoints() async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 7200))
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let last = makePoint(10, source: .watch)
+        let later = makePoint(10_800, source: .watch)
+        _ = try await store.pointSink.commit([makePoint(0, source: .watch), last], origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.pointSink.commit([makePoint(3600, source: .watch), later], origin: watchOrigin(3), endOfStream: true)
+
+        _ = try await store.deleteLocally(.day(day1))
+        try await store.writer.read { db in
+            let stream = GRDBPointSink.streamKey(watchOrigin(1))
+            let state = try FilterStateRows.load(stream, db)
+            let watermark = try FilterStateRows.watermark(stream, db)
+            let batches = try Data.fetchAll(db, sql: "SELECT points FROM watch_held").map(HeldBatch.decoded)
+            #expect(state.previousRaw == nil && state.held == nil)
+            #expect(watermark == last.timestamp.storeMilliseconds)
+            #expect(batches.map { $0.points.map(\.timestamp) } == [[later.timestamp]], "a point after the deletion stays")
+        }
+        let receipt = try await store.pointSink.commit([], origin: watchOrigin(2), endOfStream: true)
+        #expect(receipt.ackedSeq == 3)
+        #expect(receipt.stored == 1)
+    }
+
+    @Test func aDayDeleteKeepsTheBreakTheWatchStreamOwes() async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock(Date(timeIntervalSince1970: noonDay1 + 7200)).function)
+        _ = try await store.pointSink.commit([makePoint(0, source: .watch)], origin: watchOrigin(1), endOfStream: true)
+        let stream = GRDBPointSink.streamKey(watchOrigin(1))
+        try await store.writer.write { db in try FilterStateRows.oweBreak(stream, db) }
+        _ = try await store.deleteLocally(.day(day1))
+        let state = try await store.writer.read { db in try FilterStateRows.load(stream, db) }
+        #expect(state.previousRaw == nil)
+        #expect(state.previousRawInside)
+    }
 }

@@ -58,6 +58,12 @@ import Testing
         #expect(SendAgainState.result(moved: 1, after: OutboxStatus(pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3))
             == .refusedAgain(points: 3))
         #expect(SendAgainState.result(moved: 0, after: OutboxStatus(quarantinedPoints: 3)) == .nothingMoved)
+        // An import undo went again while points of a deleted area stay held: the hub refused nothing.
+        var held = OutboxStatus(pendingPoints: 3, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 3,
+                                quarantineReasons: [OutboxStatus.deletedAreaCode], deletedAreaPoints: 3)
+        #expect(SendAgainState.result(moved: 1, after: held) == .queued(points: 0))
+        held.queuedOperations = 0
+        #expect(SendAgainState.result(moved: 1, after: held) == .accepted)
         #expect(SendAgainState.result(moved: nil, after: nil) == .failed)
         // Unknown queue after a move: queued, not accepted.
         #expect(SendAgainState.result(moved: 1, after: nil) == .queued(points: 0))
@@ -65,6 +71,29 @@ import Testing
         #expect(queued.contains("not confirmed") && !queued.contains("accepted"))
         #expect(SendAgainState.sending.isSending && SendAgainState.sending.message != nil)
         #expect(SendAgainState.finished(.failed).message?.contains("Could not") == true)
+    }
+
+    @Test func pointsOfADeletedAreaAreNeverCountedAsRefusedNextToAnotherRefusal() {
+        // Only an import undo was sent and refused again: no point was refused, and nothing was confirmed.
+        let undo = OutboxStatus(
+            pendingPoints: 3, quarantinedOperations: 2, quarantinedPoints: 3,
+            quarantineReasons: [OutboxStatus.deletedAreaCode, "invalid_request"], deletedAreaPoints: 3, quarantinedUndos: 1)
+        let result = SendAgainState.result(moved: 1, after: undo)
+        #expect(result == .refusedAgain(points: 0))
+        let message = SendAgainState.finished(result).message ?? ""
+        #expect(message.contains("import undo") && !message.contains("point") && !message.contains("confirmed"))
+
+        // A batch refused again next to held points counts only its own points.
+        let batch = OutboxStatus(
+            pendingPoints: 5, quarantinedOperations: 2, quarantinedPoints: 5,
+            quarantineReasons: [OutboxStatus.deletedAreaCode, "invalid_body"], deletedAreaPoints: 3)
+        #expect(SendAgainState.result(moved: 1, after: batch) == .refusedAgain(points: 2))
+
+        // A refused day delete is never sent again, so its reason next to held points is no new refusal.
+        let delete = OutboxStatus(
+            pendingPoints: 3, quarantinedOperations: 2, quarantinedPoints: 3,
+            quarantineReasons: [OutboxStatus.deletedAreaCode, "invalid_request"], deletedAreaPoints: 3)
+        #expect(SendAgainState.result(moved: 1, after: delete) == .accepted)
     }
 
     @Test func aLocalHubNeverImpliesAVPN() {

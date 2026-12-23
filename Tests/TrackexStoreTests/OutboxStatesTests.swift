@@ -29,6 +29,24 @@ import TrackexCore
             pendingDeletions: 0, lastUploadAt: nil, quarantineReasons: ["invalid_feature"]))
     }
 
+    @Test func pointsHeldByAnAreaDeleteAreCountedApartFromRefusedOnes() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(track(from: 0, count: 5), origin: .phone, endOfStream: true)
+        let held = try #require(try await store.formBatch(limit: 3))
+        try await store.quarantine(held.id, errorCode: PhoneStore.deletedAreaCode)
+        let ticket = try await store.deleteLocally(.day(day2))
+        try await store.quarantine(ticket.id.rawValue, errorCode: "invalid_request")
+        let before = try await store.outboxStatus()
+        #expect(before.quarantinedPoints == 3 && before.deletedAreaPoints == 3)
+        #expect(before.quarantinedUndos == 0, "a day delete is no import undo")
+
+        let refused = try #require(try await store.formBatch())
+        try await store.quarantine(refused.id, errorCode: "invalid_body")
+        let after = try await store.outboxStatus()
+        #expect(after.quarantinedPoints == 5 && after.deletedAreaPoints == 3)
+        #expect(SendAgainState.result(moved: 1, after: after) == .refusedAgain(points: 2))
+    }
+
     @Test func splittingARefusedBatchRetiresItIntoTwoQueuedHalvesAndStopsAtTheBudget() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(track(from: 0, count: 5), origin: .phone, endOfStream: true)
@@ -187,5 +205,30 @@ import TrackexCore
         #expect(try await store.operation(batch.id)?.state == .acknowledged)
         #expect(try await store.outboxStatus().lastUploadAt == nil)
         #expect(try await store.operation(9_999) == nil)
+    }
+
+    /// An upload that ended while the phone's date was a week ahead holds a delete for one landing window at most.
+    @Test func aLandingDeadlineFromAClockThatWasAheadIsLowered() async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let today = clock.now
+        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        clock.set(today.addingTimeInterval(7 * 86_400))
+        _ = try store.withCurrentBatch(batch.id) { $0 }
+        try await store.releaseHandoff(batch.id)
+        clock.set(today)
+        let delete = try await store.deleteLocally(.day(day1)).id.rawValue
+        try await store.acknowledgeEmptyBatch(batch.id)
+
+        #expect(try await store.landingDeadline(beforeDelete: delete) == today.addingTimeInterval(PhoneStore.landingWindow))
+        clock.set(today.addingTimeInterval(60))
+        #expect(try await store.landingDeadline(beforeDelete: delete) == today.addingTimeInterval(PhoneStore.landingWindow),
+                "the lowered deadline is stored and does not move")
+        clock.set(today.addingTimeInterval(PhoneStore.landingWindow))
+        #expect(try await store.landingDeadline(beforeDelete: delete) == nil)
+        try await store.markInFlight(delete)
+        #expect(try await store.acknowledgeDelete(delete, hubDeleted: 0) == nil)
     }
 }

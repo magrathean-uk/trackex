@@ -38,6 +38,22 @@ struct HeldBatch: Codable, Equatable {
         return HeldBatch(points: kept, breakAfter: breakAfter || owed, endOfStream: endOfStream)
     }
 
+    /// The batch without the points `tombstone` covers. A break one of them carried passes to the next point.
+    func without(coveredBy tombstone: Tombstone) -> HeldBatch {
+        var kept: [Point] = []
+        var owed = false
+        for var p in points {
+            if tombstone.covers(p) {
+                owed = owed || p.breakBefore
+                continue
+            }
+            if owed { p.breakBefore = true }
+            owed = false
+            kept.append(p)
+        }
+        return HeldBatch(points: kept, breakAfter: breakAfter || owed, endOfStream: endOfStream)
+    }
+
     /// Stored as the plain point array an older build wrote when there is no trailing break and no flag.
     func encoded() throws -> Data {
         breakAfter || endOfStream != nil ? try JSONEncoder().encode(self) : try JSONEncoder().encode(points)
@@ -116,14 +132,23 @@ enum HeldBatchRows {
     static func dropInterior(areas: [ZoneCircle] = [], _ db: Database) throws {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db) + areas)
         guard !zones.isEmpty else { return }
+        try rewrite(db) { $0.withoutInterior(zones) }
+    }
+
+    /// Removes the points a day delete covers from every held batch.
+    static func dropCovered(by tombstone: Tombstone, _ db: Database) throws {
+        try rewrite(db) { $0.without(coveredBy: tombstone) }
+    }
+
+    private static func rewrite(_ db: Database, _ clean: (HeldBatch) -> HeldBatch) throws {
         let rows = try Row.fetchAll(db, sql: "SELECT install_id, seq, points FROM watch_held")
         for row in rows {
             let stored = try HeldBatch.decoded(row["points"])
-            let clean = stored.withoutInterior(zones)
-            guard clean != stored else { continue }
+            let batch = clean(stored)
+            guard batch != stored else { continue }
             try db.execute(
                 sql: "UPDATE watch_held SET points = ? WHERE install_id = ? AND seq = ?",
-                arguments: [try clean.encoded(), row["install_id"] as String, row["seq"] as Int])
+                arguments: [try batch.encoded(), row["install_id"] as String, row["seq"] as Int])
         }
     }
 }
@@ -184,6 +209,25 @@ enum FilterStateRows {
             }
             let clean = state.withoutInterior(zones: zones)
             if clean != state { try save(clean, stream: stream, db) }
+        }
+    }
+
+    /// Removes the last raw point and the held point a day delete covers from every stored state, as
+    /// `GRDBPointSink.guardAfterPurge` does for the next delivery. The break the stream owes and a watch stream's
+    /// watermark stay.
+    static func dropCovered(by tombstone: Tombstone, _ db: Database) throws {
+        for stream in try String.fetchAll(db, sql: "SELECT stream FROM filter_state") {
+            guard let stored = try? load(stream, db) else {
+                try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
+                continue
+            }
+            var state = stored
+            if let held = state.held, tombstone.covers(held) {
+                state.held = nil
+                state.previousRawInside = state.previousRawInside || held.breakBefore
+            }
+            if state.held == nil, let raw = state.previousRaw, tombstone.covers(raw) { state.previousRaw = nil }
+            if state != stored { try save(state, stream: stream, db) }
         }
     }
 

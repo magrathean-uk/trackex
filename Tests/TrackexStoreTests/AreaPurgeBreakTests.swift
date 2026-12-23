@@ -292,6 +292,17 @@ extension AreaPurgeBreakTests {
         #expect(backlogWork <= emptyWork + 2)
     }
 
+    @Test func aZoneSaveSkipsWaitingUploadsFarFromIt() async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = circle(around: 0)
+        let emptyWork = try await withdrawalSteps(store, circle: zone)
+        let points = (0..<512).map { makePoint(Double($0), metresNorth: 5000) }
+        let receipt = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        try #require(receipt.stored == points.count)
+        let backlogWork = try await withdrawalSteps(store, circle: zone)
+        #expect(backlogWork <= emptyWork + 16)
+    }
+
     @Test func aLongHeldSuffixCostsLinearDatabaseWork() async throws {
         let area = circle(around: 150)
         func work(_ count: Int) async throws -> Int {
@@ -309,6 +320,21 @@ extension AreaPurgeBreakTests {
         let small = try await work(24)
         let large = try await work(96)
         #expect(large <= small * 5)
+    }
+}
+
+private func withdrawalSteps(_ store: PhoneStore, circle: ZoneCircle) async throws -> Int {
+    try await store.writer.write { db in
+        var steps = 0
+        try withUnsafeMutablePointer(to: &steps) { count in
+            sqlite3_progress_handler(db.sqliteConnection, 1, { pointer in
+                pointer?.assumingMemoryBound(to: Int.self).pointee += 1
+                return 0
+            }, count)
+            defer { sqlite3_progress_handler(db.sqliteConnection, 0, nil, nil) }
+            try ZoneCoverage.withdrawUploads(inside: [circle], db)
+        }
+        return steps
     }
 }
 

@@ -168,6 +168,27 @@ extension PhoneStore {
         return removed
     }
 
+    /// Queues every import undo in `state` again, behind everything already in the outbox. The rows are kept, not
+    /// copied, because `undoKeys` finds an operation's keys from the operations before it. An authorisation for an
+    /// earlier state of the hub's history goes; `bindImportUndo` gives a new one when the hub needs it. Returns how
+    /// many it queued.
+    static func requeueImportUndos(_ state: OutboxOperationState, _ db: Database) throws -> Int {
+        let undos = try Int64.fetchAll(
+            db, sql: "SELECT id FROM outbox_operation WHERE delete_import IS NOT NULL AND state = ?",
+            arguments: [state.rawValue])
+        guard !undos.isEmpty else { return 0 }
+        let place = (try Int64.fetchOne(db, sql: "SELECT MAX(id) FROM outbox_operation") ?? 0) + 1
+        for id in undos {
+            try db.execute(sql: "DELETE FROM recovery_delete WHERE operation_id = ?", arguments: [id])
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'queued', error_code = NULL, hub_deleted = NULL, hub_kept = NULL,
+                    acked_ms = NULL, order_key = ?
+                WHERE id = ?
+                """, arguments: [place, id])
+        }
+        return undos.count
+    }
+
     /// The keys an undo's hub delete names, with the token of the run that stored them; nil when the
     /// operation names none. They come from the run's own key history, which never changes once it is undone:
     /// the run's delete operations were queued together, each for the next `local_deleted` keys in time order.

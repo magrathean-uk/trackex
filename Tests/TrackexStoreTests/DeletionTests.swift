@@ -1,4 +1,6 @@
 import Foundation
+import GRDB
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexStore
@@ -161,19 +163,102 @@ import TrackexCore
         #expect(try await store.tombstones().count == 1)
     }
 
-    /// R1-ALERTS round 4: deleting a day again by date after the hub acknowledged its delete, with no local
-    /// points left, queues no second delete or tombstone and returns the acknowledged ticket.
-    @Test func deletingAnAcknowledgedDeletedDayAgainQueuesNothing() async throws {
+    /// A day the hub confirmed can fill again there (another phone, a restored copy), so deleting it once more with
+    /// no local points left asks the hub again.
+    @Test func deletingAnAcknowledgedDeletedDayAgainAsksTheHubAgain() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
         let first = try await store.deleteLocally(.day(day1))
         try await store.markInFlight(first.id.rawValue)
         try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 2)
         let second = try await store.deleteLocally(.day(day1))
-        #expect(second.id == first.id)
+        #expect(second.id != first.id)
         #expect(second.localDeleted == 0)
-        #expect(try store.rowCount("tombstone") == 1)
-        #expect(try await store.operations().isEmpty)
-        #expect(try store.rowCount("outbox_operation") == 1)
+        #expect(try await store.operations().map(\.id) == [second.id.rawValue])
+        #expect(try await store.operation(second.id.rawValue)?.state == .queued)
+    }
+
+    /// A Watch-only walk between two deletes of the same day, handed over after the second, is dropped.
+    @Test(arguments: [false, true])
+    func aRepeatedDayDeleteCoversPointsRecordedSinceTheFirst(acknowledged: Bool) async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let first = try await store.deleteLocally(.day(day1))
+        if acknowledged {
+            try await store.markInFlight(first.id.rawValue)
+            try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 0)
+        }
+        let revision = try store.rulesRevisionNow()
+        clock.set(clock.now.addingTimeInterval(7200))
+        let second = try await store.deleteLocally(.day(day1))
+        #expect((second.id == first.id) == !acknowledged)
+        #expect(try store.rowCount("tombstone") == (acknowledged ? 2 : 1))
+        #expect(try store.rulesRevisionNow() > revision)
+
+        let receipt = try await store.pointSink.commit(
+            [makePoint(3600, source: .watch)], origin: watchOrigin(1), endOfStream: true)
+        #expect(receipt.droppedByTombstone == 1)
+        #expect(try store.rowCount("point") == 0)
+    }
+
+    /// A delete sent again after a hub restore keeps the first cutoff, so a new request is never folded into it.
+    @Test func aDayDeletedWhileItsResendWaitsIsQueuedOnItsOwn() async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let first = try await store.deleteLocally(.day(day1))
+        try await store.markInFlight(first.id.rawValue)
+        try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 0)
+        _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
+        clock.set(clock.now.addingTimeInterval(3600))
+        #expect(try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 0), requestedAt: clock.now))
+
+        let again = try await store.deleteLocally(.day(day1))
+        #expect(try await store.pendingDeletes().count == 2)
+        #expect(try await store.resendCutoff(of: again.id.rawValue) == nil)
+    }
+
+    /// A refused delete the owner repeats successfully no longer counts as unconfirmed or held back.
+    @Test func anAcknowledgedDayDeleteSettlesAnEarlierRefusedOne() async throws {
+        let store = try PhoneStore.inMemory()
+        let refused = try await store.deleteLocally(.day(day1))
+        try await store.quarantine(refused.id.rawValue, errorCode: "history_unavailable")
+        let other = try await store.deleteLocally(.day(day2))
+        try await store.quarantine(other.id.rawValue, errorCode: "history_unavailable")
+        for day in [day1, day2] {
+            #expect(try await store.routeTileDeletionState().hasUnconfirmed)
+            let repeated = try await store.deleteLocally(.day(day))
+            try await store.markInFlight(repeated.id.rawValue)
+            try await store.acknowledgeDelete(repeated.id.rawValue, hubDeleted: 0)
+            #expect(try await store.outboxStatus().quarantinedOperations == (day == day1 ? 1 : 0))
+        }
+        #expect(try await store.routeTileDeletionState().hasUnconfirmed == false)
+        #expect(try await store.historyTombstones().allSatisfy { $0.confirmedAt != nil })
+    }
+
+    /// The points of an area go in a few statements, not one each: recording waits for the transaction.
+    @Test func deletingAnAreaTakesFewStatements() async throws {
+        let store = try PhoneStore.inMemory()
+        let points = (0..<600).map { makePoint(Double($0)) }
+        _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        let deletes = StatementCounter(prefix: "DELETE FROM point ")
+        try await store.writer.write { db in db.trace { deletes.record("\($0)") } }
+        let area = ZoneCircle(centre: Coordinate(latitude: baseLat, longitude: baseLon), radiusMetres: 20)
+        #expect(try await store.deleteLocally(.area(area)).localDeleted == 600)
+        #expect(try store.rowCount("point") == 0)
+        #expect((1...3).contains(deletes.count))
+    }
+}
+
+/// Counts the different SQL statements that start with `prefix`. A statement is traced again for each trigger it fires.
+private final class StatementCounter: Sendable {
+    private let prefix: String
+    private let seen = Mutex(Set<String>())
+
+    init(prefix: String) { self.prefix = prefix }
+
+    var count: Int { seen.withLock { $0.count } }
+
+    func record(_ sql: String) {
+        if sql.hasPrefix(prefix) { seen.withLock { _ = $0.insert(sql) } }
     }
 }

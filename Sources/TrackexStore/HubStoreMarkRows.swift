@@ -26,8 +26,9 @@ extension PhoneStore {
     /// Compares the mark a hub reply carried with the last one seen. A mark that is the same database with an equal
     /// or higher count is simply kept. A different instance, or a lower count, means the hub's database is not the
     /// one that confirmed our deletions (an older copy was restored): every tombstone whose delete the hub
-    /// confirmed gets a new queued delete in the outbox and points at it, so it applies again (its `confirmedAt` is
-    /// nil) until the hub confirms the new one under the new mark. Returns true when it did.
+    /// confirmed points at a new queued delete in the outbox, one for each target, so it applies again (its
+    /// `confirmedAt` is nil) until the hub confirms the new one under the new mark. A confirmed import undo is queued
+    /// again itself. Returns true when it did either.
     ///
     /// `requestedAt` is when the request that returned `mark` began. A mark going backwards is believed only when
     /// that is after the stored mark arrived, so two requests that overlapped cannot read as a restore.
@@ -82,25 +83,32 @@ extension PhoneStore {
     }
 
     private static func requeueConfirmedDeletes(nowMs: Int64, _ db: Database) throws -> Bool {
+        // One request for each target, also when it was deleted more than once: the latest cutoff covers the others.
         let confirmed = try Row.fetchAll(db, sql: """
-            SELECT tombstone.id AS tombstone_id, tombstone.deleted_ms, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
+            SELECT MAX(tombstone.deleted_ms) AS cutoff_ms, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
             FROM tombstone JOIN outbox_operation o ON o.id = tombstone.operation_id
             WHERE o.kind = 'delete' AND o.state = 'acknowledged'
-            ORDER BY tombstone.id
+            GROUP BY o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
+            ORDER BY MIN(tombstone.id)
             """)
         for row in confirmed {
             // Sent again with the tombstone's `deleted_at` as the cutoff, so it removes only what the hub held when
-            // the phone first deleted: points recorded and uploaded since stay (the phone's own copy covers the same).
+            // the phone deleted: points recorded and uploaded since stay (the phone's own copy covers the same).
             try db.execute(sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
                                               delete_radius_m, local_deleted, resend_before_ms)
                 VALUES ('delete', 'queued', ?, ?, ?, ?, ?, 0, ?)
                 """, arguments: [nowMs, row["delete_day"], row["delete_lat"], row["delete_lon"], row["delete_radius_m"],
-                                 row["deleted_ms"] as Int64])
-            try db.execute(sql: "UPDATE tombstone SET operation_id = ? WHERE id = ?",
-                           arguments: [db.lastInsertedRowID, row["tombstone_id"] as Int64])
+                                 row["cutoff_ms"] as Int64])
+            try db.execute(sql: """
+                UPDATE tombstone SET operation_id = ? WHERE operation_id IN (
+                    SELECT id FROM outbox_operation WHERE kind = 'delete' AND state = 'acknowledged'
+                        AND delete_day IS ? AND delete_lat IS ? AND delete_lon IS ? AND delete_radius_m IS ?)
+                """, arguments: [db.lastInsertedRowID, row["delete_day"], row["delete_lat"], row["delete_lon"],
+                                 row["delete_radius_m"]])
         }
-        guard !confirmed.isEmpty else { return false }
+        let undos = try requeueImportUndos(.acknowledged, db)
+        guard !confirmed.isEmpty || undos > 0 else { return false }
         // Readers that cache what the tombstones hid refresh on this.
         try db.execute(sql: "UPDATE rules_revision SET value = value + 1")
         return true

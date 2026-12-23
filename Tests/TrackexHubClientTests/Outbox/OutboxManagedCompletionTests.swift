@@ -27,5 +27,12 @@ struct OutboxManagedCompletionTests {
         try await eventually("the flush went on in the managed path after the completion settled") {
             try await rig.store.operations().allSatisfy { $0.state != .inFlight }
         }
+        // The hub gave no receipt for the batch, so its points stay on the phone.
+        let batch = try #require(try await rig.store.operation(1))
+        #expect(batch.state == .quarantined)
+        #expect(batch.errorCode == "input_recovery_unproved")
+        #expect(try await rig.store.pendingPoints().count == 2)
+        #expect(!rig.log.names.contains("acknowledged"))
+        #expect(stub.requests.count == 1)
     }
 }
