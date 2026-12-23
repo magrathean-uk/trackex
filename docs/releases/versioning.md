@@ -52,9 +52,9 @@ A release is finished when every step is done. For the hub:
 
 If a version is to stay on PyPI only, steps 1, 3 and 5 still apply, and the table in step 5 says so.
 
-For the apps: once a version is on the App Store, tag the commit its build came from `YYYY.M.N` and record it in the changelog.
+For the apps: once a version is on the App Store, tag the commit its build came from `YYYY.M.N`, push the tag, and record the version in the changelog and in [Channel evidence](channel-evidence.md). The commit must be in this repository: it is the source the app's **Source code** link and [NOTICE](../../NOTICE) promise.
 
-Not done yet: hub 1.1.0 and 1.2.0 and the app versions from 2026.12.0 on have no tag in this repository, so nothing here names their source commits except [Channel evidence](channel-evidence.md).
+Not done yet: hub 1.1.0 and 1.2.0 and the app versions from 2026.12.0 on have no tag in this repository, so nothing here names their source commits except [Channel evidence](channel-evidence.md). The source of hub 1.2.0 and app 2027.1.0 came into this repository in one step, with commit `033143ef`; the commits named in Channel evidence are from before that and are not here. Hub 1.1.0 and app 2026.12.0 have no commit of their own here. The source of hub 1.1.0 is its source distribution on PyPI.
 
 ## Which app and hub versions work together
 

@@ -24,6 +24,16 @@ Points inside a zone are dropped as they are recorded, so they are never stored.
 
 Deleted points are overwritten, not just unlinked: the app zeroes the freed space in its database file. The first start after the update that added this also rewrites the database once, if it is no larger than 128 MB. In a larger one, or while the iPhone has no room for the copy, points deleted before the update can stay in the file's free space until new points reuse it. An iPhone backup made before the deletion still holds the points.
 
+#### In backups of your iPhone
+
+iCloud Backup, and a backup you make on a computer, include the app's database: every point on the phone, the outbox, the deletion records and your zones. They also include the small file that holds where the current recording stands. This is on purpose. A point that has not reached the hub exists only on the phone, and leaving the database out would lose it with the phone. The history read back from the hub, prepared uploads and diagnostic logs are left out, and the hub's token does not work on another phone.
+
+- **iCloud Backup** is encrypted, but Apple holds the key unless you turn on Advanced Data Protection. With it on, the backup is encrypted end to end. (iCloud Keychain, with its copy of your zones, always is.)
+- **A backup on a computer** can be read by anyone who can read that disk, unless you choose to encrypt it.
+- **A deletion or Reset Trackex does not reach backups made earlier.** They keep the points and zones until newer backups replace them or you delete them, and restoring one brings them back to the phone.
+
+To leave Trackex out of iCloud Backup, open the iPhone's Settings, tap your name, then **iCloud** > **iCloud Backup**, choose this iPhone's backup and turn off Trackex in the list of apps. The iPhone asks whether to delete what is already saved there. After that, points still waiting for the hub are lost if the phone is lost.
+
 ### On the Apple Watch
 
 | Data | How long |
@@ -95,6 +105,7 @@ Each GPX file or Health run that stored points is listed under "Recent imports" 
    ```
 
 3. Delete any backups and snapshots you made with `trackex-hub backup`.
+4. Delete older [backups of the iPhone](#in-backups-of-your-iphone), in iCloud and on a computer: they still hold what was on the phone.
 
 Deleting the hub's data cannot be undone. Take a backup first if you might want the history later.
 

@@ -2,6 +2,8 @@
 
 The screenshots are native simulator captures of the sample data a customer reaches with "Try with Sample Data" on Welcome (`docs/appstore/review-notes.md`). Nothing is seeded: a UI test taps that button on a fresh simulator and walks the screens. The originals are kept untouched with a receipt; framed copies with a caption are made from them. The set for 2027.1.0 (the native iOS 27 design, branch `design-ios27`) is committed under `docs/appstore/screenshots/` for the release step to upload (G, 16 Dec 2026); earlier sets and every original stay out of git.
 
+**To be taken again.** The iPhone pictures are from 18 December 2026 and show build 7, which was withdrawn. In build 8, the one that was released, Days folds the year and the records into **This year and records**, and Settings names the hub section of the sample data **Leave Sample Data**, so `appstore-03-days` and `appstore-06-settings` show screens that a customer does not find. `scripts/check-appstore-readiness.sh` compares the commit each picture was taken from with later changes to the screens and prints a `GAP:` line.
+
 ## Scenes
 
 Order is the storefront order; the map comes first.

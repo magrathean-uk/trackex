@@ -1,6 +1,6 @@
 # Architecture overview
 
-Trackex has three parts: the iPhone app, the Apple Watch app and the hub. The iPhone app records where you go, the Watch records when the iPhone is left behind, and the hub stores the whole history and draws it back for the map. There is no Trackex cloud, account or relay: the only server is the hub you run.
+Trackex has three parts: the iPhone app, the Apple Watch app and the hub. The iPhone app records where you go, the Watch records when the iPhone is left behind, and the hub stores the whole history and draws it back for the map. There is no Trackex cloud, account or relay: your history goes only to the hub you run.
 
 ```text
  Apple Watch                    iPhone                            Hub (your computer)

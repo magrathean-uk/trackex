@@ -138,7 +138,7 @@ Result: 4+.
 | Bundle id | com.magrathean.trackex (registered; the Watch app and widget ids are registered too) |
 | SKU | TRACKEX |
 | Price | Free, with no in-app purchases |
-| Availability | iPhone only; the Watch app ships inside the iPhone app; not on Mac or Vision Pro |
+| Availability | Meant to be iPhone only, with the Watch app inside the iPhone app. The store page also offered it on Macs with Apple silicon and on Apple Vision Pro in December 2026. That is set in App Store Connect under Pricing and Availability, not in the build: turn off **Make this app available** for both |
 | Licence agreement | Recorded as Apple's standard EULA on 10 December 2026; the live description links to a Terms of Use page, so check this field in App Store Connect |
 | Content rights | No third-party content |
 | Export compliance | `ITSAppUsesNonExemptEncryption` false in the Info.plist (HTTPS only) |

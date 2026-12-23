@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import plistlib
 import re
@@ -51,6 +52,45 @@ class ListingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             got, out = self.run_check(tree_with_listing(temporary, VERSION, "x" * 4001))
             self.assertEqual((got, "What's New is 4001 characters" in out), (1, True), out)
+
+
+class PictureTests(unittest.TestCase):
+    def test_a_screen_changed_after_the_capture_is_named(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            environment = tree_with_listing(temporary, VERSION)
+            root = Path(environment["TRACKEX_ROOT"])
+            (root / "App").unlink()
+            shutil.copytree(ROOT / "App", root / "App")
+
+            def git(*arguments):
+                identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+                return subprocess.run(["git", *identity, *arguments], cwd=root, check=True, capture_output=True,
+                                      text=True).stdout.strip()
+
+            def commit(message):
+                git("add", "App")
+                git("commit", "-qm", message)
+                return git("rev-parse", "HEAD")
+
+            def pictures_gap(taken_from):
+                folder = root / "docs/appstore/screenshots"
+                folder.mkdir(exist_ok=True)
+                shot = {"kind": "iphone", "scene": "appstore-06-settings", "commit": taken_from}
+                (folder / "receipts.json").write_text(json.dumps({"format": 1, "screenshots": [shot]}))
+                result = subprocess.run([CHECK], capture_output=True, text=True, env=environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stderr
+
+            git("init", "-q")
+            before = commit("before")
+            self.assertNotIn("GAP:", pictures_gap(before))
+            screen = root / "App/iOS/Shell/SettingsRoot.swift"
+            screen.write_text(screen.read_text() + "// changed\n")
+            after = commit("after")
+            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before))
+            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before + "+changes"))
+            self.assertNotIn("GAP:", pictures_gap(after))
+            self.assertIn("does not hold", pictures_gap("0123456789"))
 
 
 class ArchiveManifestTests(unittest.TestCase):

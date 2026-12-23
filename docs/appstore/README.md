@@ -10,6 +10,21 @@ The App Store Connect inputs for Trackex, kept beside the code they describe. `s
 
 Screenshots: `screenshots.md` lists the scenes, sizes and how to capture and frame them from the sample data; the committed set is in `screenshots/`, and the originals stay outside git.
 
+## The preview video
+
+`previews/iphone-6.9/Trackex.mp4` is the finished App Preview for the 6.9-inch iPhone. It shows the sample data on the Map, Days and Day details screens with captions, and was made in December 2026 for version 2027.1.0.
+
+| | |
+|---|---|
+| Size | 27,034,697 bytes |
+| SHA-256 | `72b8e01577e440f330303706057910232a0d5ab64b94272517a311de9d0dcd42` |
+| Format | 886 x 1920, 30 frames a second, 20 seconds, H.264 with stereo AAC sound |
+
+- **Rule for finished store media:** the video and the framed pictures are committed, because this is their only public copy. Originals and working files stay outside git.
+- Nothing builds, checks or reads the video. It is only for the upload to App Store Connect, and nothing here can make it again.
+- What is not recorded: the commit it was filmed from, its poster frame, and whether it is on the store page. Add them here with the next version of the video.
+- Every new version adds about 16 MB to the history for good, so replace it only when the screens it shows have changed.
+
 ## Make and upload a store build
 
 `tools/release/testflight.sh` archives the apps, uploads the archive's dSYMs to the crash server and sends the build to App Store Connect. The name is older than its use: the build goes to no TestFlight group and nothing is submitted for review. It needs a Mac with Xcode, XcodeGen, `jq`, the `asc` command line tool and `op-cached`, and is the maintainer's to run.
@@ -25,6 +40,7 @@ Screenshots: `screenshots.md` lists the scenes, sizes and how to capture and fra
 
 4. From a clean checkout of the commit to release, run `tools/release/testflight.sh upload`. It ends with the path of the archive, the build number and the commit.
 5. Check the archive as below. Then choose the build for the version in App Store Connect. Submitting it is the owner's decision.
+6. Once the version is on the App Store, tag the commit from step 4 and record the release ([Steps of a release](../releases/versioning.md#steps-of-a-release)).
 
 If the dSYM upload cannot work now, `SKIP_DSYM_UPLOAD=1` lets the build go first. Send the dSYMs afterwards, or the crash reports of that build cannot be read:
 

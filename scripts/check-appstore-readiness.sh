@@ -23,6 +23,8 @@
 #     file was compared with App Store Connect, which only the owner can open. So an older or missing one is no fault of
 #     the tree: the plain check names it as a GAP and passes, --listing exits 77 (the gate lists that as not run), and
 #     --candidate, the check before a submission, fails on it.
+#   - The store pictures: screens changed since the commit a picture was taken from (receipts.json) are named as a GAP.
+#     Never a failure: a change to a screen's code often leaves the picture as it was, and only a person can tell.
 # Exit 1 on any failure, listing each.
 set -euo pipefail
 ROOT="${TRACKEX_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -30,7 +32,9 @@ exec python3 -I - "$ROOT" "$@" <<'PY'
 import hashlib
 import os
 import plistlib
+import json
 import re
+import subprocess
 import sys
 
 root = sys.argv[1]
@@ -398,6 +402,24 @@ if gap and candidate:
     fail(gap)
 elif gap:
     print(f"GAP: {gap}", file=sys.stderr)
+
+# ---- the store pictures against the screens as they are now ----
+SCREENS = {"iphone": ["App/iOS", "Sources/TrackexUI"], "watch": ["App/Watch"]}
+receipts_path = os.path.join(appstore, "screenshots/receipts.json")
+if os.path.isfile(receipts_path):
+    captures = {}
+    for shot in json.loads(read(receipts_path))["screenshots"]:
+        captures.setdefault((shot["kind"], shot["commit"]), []).append(shot["scene"])
+    for (kind, commit), scenes in sorted(captures.items()):
+        # "+changes" marks a capture from uncommitted work; the commit under it is the nearest one on record.
+        diff = subprocess.run(["git", "-C", root, "diff", "--name-only", commit.removesuffix("+changes"), "HEAD", "--",
+                               *SCREENS[kind]], capture_output=True, text=True)
+        changed = [f for f in diff.stdout.splitlines() if f.endswith(".swift")]
+        what = f"docs/appstore/screenshots: {len(scenes)} {kind} picture(s) taken from {commit}"
+        if diff.returncode != 0:
+            print(f"GAP: {what}, a commit this repository does not hold: compare them with the app by eye", file=sys.stderr)
+        elif changed:
+            print(f"GAP: {what}, and {len(changed)} file(s) of the screens changed since: {', '.join(changed)}", file=sys.stderr)
 
 # ---- optional: the built archive and its privacy report ----
 if archive:

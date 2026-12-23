@@ -13,7 +13,7 @@ The policy for reporting a vulnerability, and the full threat model this page ex
 | Hub computer | The database, certificate key, backups | File permissions and whoever administers that computer |
 | Your network | Every connection to the hub | Your router, Wi-Fi password and VPN. The hub refuses public addresses (below) |
 
-There is no Trackex server between any of these. Separately, the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers: always on, with no in-app switch (only Magrathean's server switch can stop them), no identifier, nothing about locations, zones, routes or the hub, and not linked to the user. The apps have no advertising or tracking SDKs, and the hub sends nothing to any other host.
+There is no Trackex server between any of these. The background map comes from Apple Maps: the phone asks Apple for the area on screen, never sending it your recorded points or zones. Separately, the iPhone app sends anonymous crash reports and daily usage counts to Magrathean's own servers: always on, with no in-app switch (only Magrathean's server switch can stop them), no identifier, nothing about locations, zones, routes or the hub, and not linked to the user. The apps have no advertising or tracking SDKs, and the hub sends nothing to any other host.
 
 ## Pairing
 
@@ -104,6 +104,7 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 - **A stolen bearer token.** The hub cannot tell which device presents a token. Whoever holds one and can reach the hub over your private network can read the whole history, upload points, delete days or areas, and rotate or revoke that token. It cannot pair other devices, read other tokens, or reach the hub from the internet. Revoke it and pair again.
 - **An unlocked phone.** It shows the map and days and can delete history through the app. Trackex has no app lock of its own; it relies on the iPhone passcode.
 - **A locked phone.** The local database is protected by iOS data protection (available after the first unlock since the phone started) and the token is in the Keychain. Revoke the phone on the hub; points already on it stay there.
+- **A backup of the phone.** It holds the points and zones on the phone, but no hub token that works on another phone. Apple holds the key to an iCloud backup unless Advanced Data Protection is on, and an unencrypted computer backup can be read by anyone with that disk. [Data and retention](data-and-retention.md#in-backups-of-your-iphone) says how to leave Trackex out.
 - **A lost Watch.** It holds the centre and radius of each of your zones (often home and work), the points it has not handed over yet and a recent position of its own, saved even while it is only Armed. watchOS keeps the files encrypted only until the first unlock after a restart. It has no hub token, so it cannot read your history or reach the hub. Reset Trackex on the iPhone erases it only when it next connects, so erase a lost Watch with Apple's Find My.
 
 ## What is not protected
@@ -116,7 +117,7 @@ Someone who has joined your Wi-Fi or LAN, but has no invitation, no token and no
 
 ## Zones and what leaves the phone
 
-Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. Zones are never uploaded to or stored by the hub. The one exception is a deletion: when you accept removing the points already inside a new zone, the app sends that circle once in the delete request, and the hub keeps no record of it. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
+Zones are circles you mark as places never to record. Points inside a zone are dropped on the iPhone, and the Watch sleeps its GPS inside them, so those points never reach the hub. Zones are never uploaded to or stored by the hub. The one exception is a deletion: when you accept removing the points already inside a new zone, the app sends that circle once in the delete request, and the hub keeps no record of it. The phone keeps a copy of them in the Keychain so they survive a reinstall; Apple synchronises that item through iCloud Keychain when you have it on, encrypted end to end. The zones are also in the app's database, which [backups of the iPhone](data-and-retention.md#in-backups-of-your-iphone) include. See [Zones and privacy](../guides/zones-and-privacy.md) and [Data and retention](data-and-retention.md).
 
 ## Logs
 
