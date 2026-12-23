@@ -13,17 +13,15 @@ extension ZoneEditorView {
         VStack(alignment: .leading, spacing: MagraSpace.s) {
             if model.draft != nil {
                 // The result, the error and the editor scroll together, so a long name, the keyboard or a large
-                // text size never pushes a message or Save and Cancel out of reach.
-                ViewThatFits(in: .vertical) {
-                    editorWithMessages
-                    ScrollView { editorWithMessages }
-                        .scrollBounceBehavior(.basedOnSize)
-                        .scrollDismissesKeyboard(.interactively)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityIdentifier("zones.editor")
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("zones.editor")
+                // text size never pushes a message or Save and Cancel out of reach. The scroll view is the
+                // editor UI tests swipe (`zones.editor`); its height follows the content up to the panel cap.
+                let editorCap = max(
+                    panelCap - MagraSpace.m - MagraSpace.s - MagraSpace.s, MagraLayout.minimumTapTarget)
+                ScrollView { editorWithMessages }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollDismissesKeyboard(.interactively)
+                    .frame(height: min(max(editorContentHeight, MagraLayout.minimumTapTarget), editorCap))
+                    .accessibilityIdentifier("zones.editor")
             } else {
                 messages
                 if ZoneRestore.backupUnreadable {
@@ -74,8 +72,9 @@ extension ZoneEditorView {
             messages
             editor
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("zones.editor")
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if abs(editorContentHeight - height) > 0.5 { editorContentHeight = height }
+        }
     }
 
     private func resultLine(_ offer: PurgeOffer) -> some View {

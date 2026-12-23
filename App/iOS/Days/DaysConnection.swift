@@ -82,8 +82,8 @@ enum DaysStateText {
 }
 
 /// UI-test seam for the Days states the seeded hub cannot produce (`-trackexUITestDays <mode>`, Debug builds
-/// only): `empty` answers an empty history, `unreachable` fails every read, `saved` serves the hub's answer as
-/// the saved copy. Combine with `-trackexUITestNetwork offline` for the Offline wording.
+/// only): `empty` answers an empty history, `unreachable` fails the history reads, `saved` serves the hub's
+/// answer as the saved copy. Combine with `-trackexUITestNetwork offline` for the Offline wording.
 enum DaysUITest {
     static let argument = "-trackexUITestDays"
 
@@ -122,14 +122,14 @@ struct DaysUITestHistory: HistoryReading {
         }
     }
 
+    /// Zones and deleted areas live on this phone. An unreachable hub fails the history reads above and
+    /// leaves the rules readable, so the map can say the history could not be loaded.
     func clipCircles() async throws -> [ZoneCircle] {
-        if mode == .unreachable { throw HubError.unreachable }
-        return try await base.clipCircles()
+        try await base.clipCircles()
     }
 
     func purgedAreas() async throws -> [PurgedArea] {
-        if mode == .unreachable { throw HubError.unreachable }
-        return try await base.purgedAreas()
+        try await base.purgedAreas()
     }
 
     func invalidate(after target: DeletionTarget) async { await base.invalidate(after: target) }
