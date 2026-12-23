@@ -50,7 +50,7 @@ extension TrackexAppUITests {
         // scrolls, and the trailing edge is the scroll indicator's lane, where a held press grabs the indicator
         // and the drag scrubs the sheet back towards its top.
         let window = app.windows.firstMatch
-        for _ in 0..<14 where !screen.contains(delete.frame) {
+        for _ in 0..<14 where !delete.exists || !screen.contains(delete.frame) {
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.8))
                 .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.3)))
             sleep(1)
