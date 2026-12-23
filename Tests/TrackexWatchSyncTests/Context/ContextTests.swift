@@ -47,9 +47,6 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         #expect(last.ack?.ackedSeq == 3)
         #expect(last.zones.count == 2)
         #expect(last.configVersion == before + 1)
-        _ = try await p.setStaleAfter(seconds: 120)
-        let after = try #require(await sent.contexts.last)
-        #expect(after.staleAfterSeconds == 120 && after.ack?.ackedSeq == 3 && after.zones.count == 2)
     }
 
     @Test func ackNeverMovesBackAndLaunchRepublishesEverything() async throws {

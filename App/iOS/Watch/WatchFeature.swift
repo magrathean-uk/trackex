@@ -166,7 +166,7 @@ struct WatchRuntime {
         let backup = ZoneRestore.backup
         let context = ContextPublisher(
             zoneStore: environment.zones, settings: settings, restored: { await backup?.waitUntilSettled() },
-            send: { try link.send($0) })
+            diagnostics: environment.diagnostics, send: { try link.send($0) })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,

@@ -23,14 +23,6 @@ struct PairingFailureAdvice: Equatable {
 }
 
 extension InvitationInput {
-    /// The byte count, then the pixel count read from the image header, before anything is decoded.
-    static func checkPhotoSize(_ imageData: Data) throws {
-        guard imageData.count <= maxPhotoBytes else { throw Failure.photoTooLarge }
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-        else { throw Failure.noCode }
-        try checkPhotoSize(source)
-    }
-
     /// The pixel count from the header; nothing is decoded.
     static func checkPhotoSize(_ source: CGImageSource) throws {
         guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

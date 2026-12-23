@@ -6,8 +6,6 @@ import TrackexCore
 /// point, y is the locale's road speed unit (km/h, or mph in a miles locale). Segments and unknown
 /// or implausible speeds split the series into runs, never a line across missing data.
 public enum SpeedChartModel {
-    public static let metresPerSecondToKmh = 3.6
-
     /// A lone sample (a run of one, drawn as a dot) is read only this close to it. Anywhere else off a drawn line
     /// a scrub reads nothing: a gap is a gap however short.
     private static let loneReachHours = 10.0 / 3600

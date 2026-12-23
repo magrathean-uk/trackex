@@ -143,11 +143,6 @@ extension PhoneStore {
         }
     }
 
-    /// A preliminary handoff decision; the transport reads again inside the handoff transaction.
-    public func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
-        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchRows(id, db), db) }
-    }
-
     /// A transport that finished without the hub confirming the batch (a failed in-process send, a background task that
     /// failed or got no reply, a failed unverified resend): no transport holds it now, so a zone written before the
     /// retry withdraws a covered fix from it. A fix the transport did deliver stays on the hub, as one acknowledged

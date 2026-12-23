@@ -20,7 +20,6 @@ enum InvitationInput {
         case expired
         case noCode
         case noInvitation
-        case severalInvitations
         case tooLong
         case photoTooLarge
 
@@ -33,7 +32,6 @@ enum InvitationInput {
             case .expired: "This invitation has expired. Create a new one on your hub."
             case .noCode: "No QR code was found in that image. Choose a clearer photo or a screenshot, or paste the invitation."
             case .noInvitation: "That image has a QR code, but not a Trackex invitation. Choose the right photo or paste the invitation."
-            case .severalInvitations: "That image has more than one Trackex invitation. Choose a clearer photo of one."
             }
         }
     }
@@ -76,21 +74,6 @@ enum InvitationInput {
         guard text.utf8.count <= maxTextBytes else { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return (try? HubInvitation(invitationJSON: Data(trimmed.utf8))) != nil
-    }
-
-    /// The invitation's text in an image, by the one candidate rule (`InvitationCandidates`): a relevant code among
-    /// unrelated ones is the one chosen; two relevant ones throw `severalInvitations`. The byte count and the pixel
-    /// count (read from the image header, before any decoding) are checked first.
-    static func qrText(in imageData: Data) throws -> String {
-        try checkPhotoSize(imageData)
-        guard let source = CGImageSourceCreateWithData(imageData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
-        else { throw Failure.noCode }
-        switch InvitationCandidates.choose(from: try qrTexts(in: source), accepts: isInvitation) {
-        case .none: throw Failure.noCode
-        case .unrelated: throw Failure.noInvitation
-        case let .one(text): return text
-        case .several: throw Failure.severalInvitations
-        }
     }
 
     /// The side the picture is shrunk to before detection: a QR code needs far fewer pixels than a camera gives,

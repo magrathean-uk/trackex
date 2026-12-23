@@ -13,7 +13,7 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 | History read back from the hub (days, routes, tiles) | A cache in the app's storage | Replaced as the hub's history changes. What you delete is taken out of the saved days and routes at once, and the saved tiles go the next time the map loads. Past 400 saved days or 100 MB, the days you opened longest ago go first. Saved days and routes are removed once the hub is known to use managed recovery. Everything goes with Reset Trackex or with the app |
 | Deletion records (which day, area or import you deleted) | The same database | Kept, so that a late upload or a cached reply never brings deleted points back |
 | The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked, removed by Reset Trackex or replaced through pairing |
-| Zones (centre and radius of each circle) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app or reset Trackex |
+| Zones (name, centre and radius of each, with the time of its last change) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app or reset Trackex. A deleted zone leaves a marker without its name or place, until Reset Trackex |
 | Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
 | Errors from opening the database: time and error code | A file beside the database, at most 50 lines | Moved into the diagnostic log the next time the database opens |
 | A damaged database you set aside with **Start a New History** | Folders named `damaged-` and the time, beside the database | Until you reset Trackex or delete the app |
@@ -55,7 +55,7 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Day routes, day summaries and map tiles built from the points | Rebuilt whenever a day changes; they hold nothing the points do not |
 | Deleted keys: install identifier, time and source of each deleted point, no coordinates | Kept, so the same point uploaded again is dropped |
 | Deleted areas: install identifier and the first and last time of each run of points an area deletion removed, no coordinates | Kept, so a late fix from the same stretch is never joined by a line across the cleared area. Area deletions made before 1.0.2 left no such record |
-| Watch gaps: install identifier and time of each fix the Watch dropped inside a zone, no position | Kept, so the route is never drawn across the zone |
+| Watch gaps: install identifier and time of a Watch fix left out because it lay in an area you deleted, no position | Kept, so the route is never joined across that area. A line that would cross a zone is broken on the iPhone before it is uploaded and needs no such record |
 | Paired devices: name, a hash of the bearer, pairing and expiry times | Kept, also after revocation (shown as `revoked` by `trackex-hub devices`) |
 | Invitations: a hash of each code, its expiry and when it was used | Kept; a used, cancelled or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
@@ -96,7 +96,7 @@ Each GPX file or Health run that stored points is listed under "Recent imports" 
 
 ### Delete everything
 
-1. Tap **Reset Trackex** at the bottom of iPhone Settings. It erases the apps' data, the hub pairing and the iCloud Keychain copy of your zones, then returns to Welcome. If the Watch is out of reach, Trackex keeps the erase request until it can deliver it. The request and its receipt contain no recorded history. A short reset log (step names, outcomes and error codes, no personal data) stays on the iPhone until the next reset so a failed step can be diagnosed; if a step fails, the failure screen names it with its error code. See [Reset Trackex](../guides/import-and-export.md#reset-trackex).
+1. Tap **Reset Trackex** at the bottom of iPhone Settings. It erases the apps' data, the hub pairing and the iCloud Keychain copy of your zones, then returns to Welcome. If the Watch is out of reach, Trackex keeps the erase request until it can deliver it. The request and its receipt contain no recorded history. The iPhone also keeps the random install identifiers of the Watches it has heard from, so that a second Watch that was not in use at the reset is refused and erased when it next connects. A short reset log (step names, outcomes and error codes, no personal data) stays on the iPhone until the next reset so a failed step can be diagnosed; if a step fails, the failure screen names it with its error code. See [Reset Trackex](../guides/import-and-export.md#reset-trackex).
 2. On the hub computer, remove the hub with its data. The "Delete everything" column in [Maintenance](../hub/maintenance.md#uninstall) lists the commands for each type of install. For pipx, run the following commands.
 
    ```sh

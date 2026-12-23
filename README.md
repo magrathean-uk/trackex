@@ -65,7 +65,7 @@ Away from home, the phone reaches the hub through a VPN into your home network: 
   <img src="docs/assets/screenshot-watch.png" width="200" alt="The Apple Watch app showing Tracking with a Stop button">
 </p>
 
-The screenshots use sample data: fictional trips in San Jose. They were taken in version 1.0.2, and some screens look different now. More are in [docs/assets/](docs/assets/).
+The screenshots use sample data: fictional trips in San Jose. They were taken in version 1.0.2, and some screens look different now.
 
 ## Security
 

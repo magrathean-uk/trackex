@@ -286,7 +286,7 @@ made a new certificate /home/you/.local/share/trackex-hub/trackex-hub-cert.pem (
 trackex-hub remove-data --yes
 ```
 
-Deletes the directory that holds the config and the database, including snapshots in `pre-upgrade/`. The Mac app runs it for **Delete Hub and Data**. It cannot be undone. Without `--yes` it does nothing. It refuses, and deletes nothing, while a hub uses the database, if the directory holds anything that is not the hub's own, if the folder is a symbolic link, if it is your home folder or a parent of it, or if the config names recovery-managed history.
+Deletes the directory that holds the config and the database, including snapshots in `pre-upgrade/`. The Mac app runs it for **Delete Hub and Data**. It cannot be undone. Without `--yes` it does nothing. It refuses, and deletes nothing, while a hub uses the database, if the directory holds anything that is not the hub's own, if the config names a database outside the directory, if the folder is a symbolic link, if it is your home folder or a parent of it, or if the config names recovery-managed history.
 
 ## recovery
 

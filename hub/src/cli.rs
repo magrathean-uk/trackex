@@ -563,10 +563,11 @@ fn last_backup(database: &Path) -> Option<String> {
 /// runs from it (the Mac app's LaunchAgent, or `serve` in a terminal) keeps its files: the
 /// command refuses while one holds the lock. The Mac app's Delete Hub and Data runs it (issue #190).
 ///
-/// A config that cannot be loaded runs no hub, so the database is then taken to be the default
-/// `trackex.sqlite` beside it, still locked. Only a directory holding nothing but a hub's own files
-/// is removed, and never through a symbolic link, so a config placed in a shared folder can never
-/// take that folder with it.
+/// A config the hub refuses still says where the history is, since a hub started before the edit may
+/// run on it. Only when it names no database, or is not TOML at all, is the database taken to be the
+/// default `trackex.sqlite` beside it, still locked. Only a directory holding nothing but a hub's
+/// own files is removed, and never through a symbolic link, so a config placed in a shared folder
+/// can never take that folder with it.
 fn remove_data(config_path: &Path) -> Result<(), CliError> {
     let refuse = |why: String| CliError(format!("{why}, so nothing was deleted"));
     let given = config_path
@@ -591,7 +592,23 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
         Some(Err(e @ config::ConfigError::RelativeDatabase(_))) => {
             return Err(refuse(e.to_string()));
         }
-        _ => dir.join("trackex.sqlite"),
+        Some(Err(_)) => {
+            let table = config_text
+                .as_deref()
+                .and_then(|text| text.parse::<toml::Table>().ok());
+            match table.as_ref().and_then(|table| table.get("database")) {
+                Some(named) => match named.as_str().map(Path::new) {
+                    Some(path) if path.is_absolute() => resolved_database(path)?,
+                    _ => {
+                        return Err(refuse(
+                            "the config's database is not an absolute path".to_owned(),
+                        ));
+                    }
+                },
+                None => dir.join("trackex.sqlite"),
+            }
+        }
+        None => dir.join("trackex.sqlite"),
     };
     if database.parent() != Some(dir.as_path()) {
         return Err(refuse(format!(

@@ -82,7 +82,7 @@ For a hub with `[recovery]`, take a witnessed snapshot and follow [Managed schem
 
 ### recovery
 
-Optional and experimental in 1.0. A `[recovery]` table turns on managed recovery, an offline procedure that lets a restored or rolled-back copy prove it is the right history. Most home installs do not use it. It has three keys, all required, all absolute paths that are different and not inside each other:
+Optional and experimental. A `[recovery]` table turns on managed recovery, an offline procedure that lets a restored or rolled-back copy prove it is the right history. Most home installs do not use it. It has three keys, all required, all absolute paths that are different and not inside each other:
 
 ```toml
 [recovery]
@@ -97,7 +97,7 @@ deltas = "/srv/trackex/deltas"
 | `journal` | the working journal and the active database |
 | `deltas` | accepted input deltas, copied write-once |
 
-What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `new-identity` and the `recovery` commands run.
+What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke`, `export`, `new-identity` and the `recovery` commands run.
 
 ## What is not configurable
 

@@ -252,16 +252,13 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
     }
 }
 
-private enum NotAFeature {}
-
 @Suite @MainActor struct FeatureHostTests {
-    @Test func reachesOnlyTypesThatAdoptFeatureEntry() {
-        #expect(FeatureHost.adopts(ZonesFeature.self))
-        #expect(!FeatureHost.adopts(NotAFeature.self))
+    @Test func launchesTheFeaturesInOrder() {
         // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
-        let expected: [Any.Type] = [WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self]
-        #expect(FeatureHost.launched.map(ObjectIdentifier.init) == expected.map(ObjectIdentifier.init))
-        #expect(FeatureHost.launched.allSatisfy(FeatureHost.adopts))
+        let expected: [any FeatureEntry.Type] = [
+            WatchFeature.self, ZonesFeature.self, MapFeature.self, ImportFeature.self
+        ]
+        #expect(FeatureHost.launched.map { ObjectIdentifier($0) } == expected.map { ObjectIdentifier($0) })
     }
 }
 
@@ -375,6 +372,17 @@ private enum NotAFeature {}
         var isDirectory: ObjCBool = false
         #expect(FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory) && isDirectory.boolValue)
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    /// A point the hub does not have yet exists only on the phone, so its backup has to hold the database.
+    @Test func theHistoryStaysInBackups() throws {
+        let root = scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try AppServices.openStore(in: root)
+        defer { try? store.close() }
+        for url in [root, root.appendingPathComponent("trackex.sqlite")] {
+            #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
+        }
     }
 
     @Test func anUnpairedStoreFailsAsNotPairedWithoutCrashing() async throws {

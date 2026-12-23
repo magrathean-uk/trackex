@@ -675,6 +675,24 @@ fn cli_remove_data_is_refused_while_a_hub_holds_the_database() {
     assert!(text(&apart.stderr).contains("not beside the config"));
     assert!(other.dir.join("hub.toml").exists());
 
+    // Nor when the hub refuses the config for something else: it still says where the history is.
+    std::fs::write(
+        other.dir.join("hub.toml"),
+        format!(
+            "bind = \"nonsense\"\ndatabase = \"{}\"\n",
+            elsewhere.display()
+        ),
+    )
+    .unwrap();
+    let refused = other.run(&["remove-data", "--yes"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        text(&refused.stderr).contains("not beside the config"),
+        "{}",
+        text(&refused.stderr)
+    );
+    assert!(other.dir.join("hub.toml").exists());
+
     // A config that no longer loads runs no hub; its directory still goes, under the lock of the
     // default database beside it.
     std::fs::write(other.dir.join("hub.toml"), "not toml [").unwrap();

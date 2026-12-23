@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Synchronization
 import TrackexCore
 @testable import TrackexStore
@@ -57,6 +58,13 @@ final class TempDatabase {
     }
 
     deinit { try? FileManager.default.removeItem(at: directory) }
+}
+
+extension PhoneStore {
+    /// The gaps a batch would carry, read without handing it off.
+    func watchPrivacyGapsForBatch(_ id: Int64) async throws -> [WatchPrivacyGap] {
+        try await writer.read { db in try WatchPrivacyGapRows.pending(for: Self.batchRows(id, db), db) }
+    }
 }
 
 struct InjectedAbort: Error, Equatable {

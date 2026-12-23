@@ -19,8 +19,9 @@ SUPPORT = Path("Library/Application Support")
 LOG = "reset-log.txt"  # ResetLog
 STORE = Path("Trackex/trackex.sqlite")
 # What may stand in Application Support after a reset: the folder of the fresh store, the empty folder for logs from
-# the Watch, the reset's log, an erase the Watch has still to confirm, and the anonymous usage counts.
-LEFT_BY_A_RESET = {"Trackex", "Pilot", LOG, "watch-erase.json", "MagratheanTelemetry"}
+# the Watch, the reset's log, an erase the Watch has still to confirm, the random identifiers of the Watches heard from
+# (a second one is erased when it next connects), and the anonymous usage counts.
+LEFT_BY_A_RESET = {"Trackex", "Pilot", LOG, "watch-erase.json", "watch-installs.json", "MagratheanTelemetry"}
 # Tables a store has rows in before anything is recorded: GRDB's list of migrations and two single-row settings.
 FILLED_WHEN_NEW = {"grdb_migrations", "rules_revision", "zone_restore"}
 

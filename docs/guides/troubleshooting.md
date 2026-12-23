@@ -87,7 +87,7 @@ After you restored an older backup of the hub, the days since then are missing t
 
 - **No recorded days yet.** Nothing is recorded or uploaded yet. Check **Settings** says **Recording**, and see [Nothing uploads](#nothing-uploads).
 - **Showing saved history**, **Showing saved days**, **Offline: showing cached history**. The phone is showing its saved copy because it cannot reach the hub. Fix the connection.
-- **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)). Managed recovery is experimental in 1.0.
+- **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)). Managed recovery is experimental.
 - **History is held until ...** A hub with managed recovery could not be asked, so the phone shows nothing it cannot check. The sentence says what is missing: the connection to the hub, or the pairing.
 - **Map history could not be loaded.** Choose **Try Again**.
 - A **Pair** card: the phone is not paired.
@@ -163,8 +163,8 @@ If the hub refuses to delete a day, the day says so and **Upload details** count
 To delete it after all:
 
 1. Update the hub and the app, so that the same request is not refused again.
-2. Open **Settings > Upload details**. **Not deleted on the hub** lists each such day.
-3. Tap **Delete** with the day's date and confirm. This is a new deletion, and the list keeps the day only if the hub refuses it again.
+2. Choose **Delete Again** if the day is still open, or open **Settings > Upload details**, where **Not deleted on the hub** lists each such day, and tap **Delete** with the day's date.
+3. Confirm. Each confirmation makes a new deletion, and the list keeps the day only if the hub refuses it again.
 
 A refused deletion of an area is not in that list. To ask for it again:
 

@@ -3,9 +3,8 @@ import Foundation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexWatchSync
-import WatchKit
 
-/// Fixes, zone sleep, the zone filter and the background refresh task.
+/// Fixes, zone sleep and the zone filter.
 extension WatchTracker {
     /// Every fix: zone transitions, and a point while tracking at full accuracy that passes `PointSpacing`
     /// (or is held after a 50 s stop);
@@ -214,21 +213,6 @@ extension WatchTracker {
             } catch {
                 tracker.record(.alert, ["type": .string("queue_reconcile_failed"), "error": .string("\(error)")])
             }
-        }
-    }
-
-    // MARK: Background refresh
-
-    /// One background refresh: re-evaluates the heartbeat, takes one fix and schedules the next refresh.
-    func handleRefresh(_ task: WKApplicationRefreshBackgroundTask) {
-        start()
-        dispatch(.tick)
-        Task {
-            let fix = await WatchLocation.oneFix(timeout: .seconds(10))
-            record(.wake, ["task": .string("refresh"), "fix_obtained": .bool(fix != nil), "watch_state": .string(policy.state.rawValue)])
-            if let fix { received(fix) }
-            scheduleRefresh()
-            task.setTaskCompletedWithSnapshot(false)
         }
     }
 }

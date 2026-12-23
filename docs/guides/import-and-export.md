@@ -60,12 +60,14 @@ Earlier versions joined two such recordings into one line that jumps between the
 
 The file is GPX 1.1. It leaves out points inside your zones and in areas you have deleted. If they leave nothing to share, Trackex says **Nothing to export**. If making the file fails, it says **No GPX file could be made**, and you can try again.
 
+For a month, a year or your whole history in one file, run `trackex-hub export` on the hub's computer ([command reference](../hub/cli.md#export)).
+
 ## Delete a day
 
 1. Open the day, then **Day details**, then **Delete This Day**. Or open **Settings > Delete a day** and choose the day.
 2. Trackex asks **Delete <date>?**. Check the date and choose **Delete**. Every point of the day is removed from this phone and from the hub.
 
-The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Upload details** counts it under **Deletions waiting**. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** shows it under **Not sent**, and Trackex does not send that deletion again. What to do then is in [troubleshooting.md](troubleshooting.md#a-deletion-the-hub-refused).
+The phone removes the day at once and queues the deletion for the hub, which applies queued deletions in order. Until it confirms, the day shows **Deletion pending on hub**, and **Settings > Upload details** counts it under **Deletions waiting**. Then it shows **Deleted on the hub**. If the hub is away, the deletion waits. If the hub refuses, the day says so and it is still on the hub; **Upload details** lists it under **Not deleted on the hub**. Trackex does not send that deletion again by itself: choose **Delete Again** on the day, or the day's button in **Upload details**, and confirm to ask the hub once more. More is in [troubleshooting.md](troubleshooting.md#a-deletion-the-hub-refused).
 
 ## Delete an area
 
@@ -73,7 +75,7 @@ Save a zone over the place and choose **Delete Points** when Trackex asks **Dele
 
 ## Reset Trackex
 
-Open **Settings**, scroll to the bottom, tap **Reset Trackex** and confirm. Trackex stops recording, removes its history, unsent points, caches, diagnostics and settings from the iPhone, and removes the hub pairing and the iCloud Keychain copy of your zones. The app returns to Welcome. Trackex also stops and erases its data on your Apple Watch. If the Watch is out of reach, the app tells you that the erase will happen when it next connects.
+Open **Settings**, scroll to the bottom, tap **Reset Trackex** and confirm. Trackex stops recording, removes its history, unsent points, caches, diagnostics and settings from the iPhone, and removes the hub pairing and the iCloud Keychain copy of your zones. The app returns to Welcome. Trackex also stops and erases its data on your Apple Watch. If the Watch is out of reach, the app tells you that the erase will happen when it next connects. The iPhone reaches one Watch at a time. If you use a second Watch, it keeps its Trackex data until you next use it with this iPhone; it is erased then, before the iPhone takes any points from it.
 
 Your hub keeps its history. Your original Health data and GPX files saved elsewhere stay where they are.
 
@@ -81,7 +83,7 @@ Your hub keeps its history. Your original Health data and GPX files saved elsewh
 
 1. **On the iPhone and Watch.** Use [Reset Trackex](#reset-trackex).
 2. **On the hub.** Delete the hub's data directory to remove its history and certificate. For pipx, run `trackex-hub setup --uninstall --delete-data`. See [uninstall](../hub/maintenance.md#uninstall).
-3. **Backups.** Copies you made with `trackex-hub backup` hold your history. Delete them too.
+3. **Backups.** Copies you made with `trackex-hub backup` hold your history. Delete them too. Older backups of the iPhone, in iCloud or on a computer, also still hold what was on the phone ([data and retention](../architecture/data-and-retention.md#in-backups-of-your-iphone)).
 
 ## If it does not work
 
