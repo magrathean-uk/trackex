@@ -14,14 +14,16 @@ import TrackexCore
 /// - Awake or idle: a point at most 120 s old suppresses the exit; otherwise the engine restarts (reopens
 ///   a running but silent stream, or starts an idle one) and a 60 s grace period starts. During an open
 ///   stopped episode each such exit retries without a timer or a second alert.
+/// - Every exit handled moves the leave circle to the phone (`followExit`), or no later exit would come.
 /// - Expiry decides from the recovery, the engine's phase and the last recorded point together: a
 ///   tentative probe ends inconclusive, a new sleep resting on an inside fix newer than the latest
 ///   confirmed exit is legitimate, an
-///   explicit stop or a new recording abandons it; otherwise the stopped alert is posted, once per
-///   persisted episode. Expiry never decides while the engine is settling: it awaits the drain's outcome
-///   and re-validates its recovery token. A newer phone fix actually inserted by the current recording
-///   ends recovery and the episode. Alert scheduling and removal run in decision order; scheduling
-///   re-checks its episode token and recording generation before and after the notification centre call
+///   explicit stop or a new recording abandons it; otherwise the stopped episode opens, with one alert per
+///   persisted episode. That alert is scheduled at the exit for the end of the grace period, so it comes
+///   although iOS suspended the app (`PhoneWatchdog+Stopped.swift`). Expiry never decides while the engine
+///   is settling: it awaits the drain's outcome and re-validates its recovery token. A newer phone fix
+///   actually inserted by the current recording ends recovery and the episode. Alert scheduling and removal
+///   run in decision order; scheduling re-checks its episode token and recording generation before and after the notification centre call
 ///   (a stop or a new recording retires it, takes a delivered alert back and closes its episode). The
 ///   background grant lasts until the alert's notification centre call returns.
 /// - Ownership (N22 fix round 2): a recovery and a stopped episode belong to the recording generation they
@@ -101,6 +103,8 @@ public final class PhoneWatchdog: Watchdog {
     var stopSettle: Duration = .seconds(2)
     /// The pre-armed silent-tracking alert (`PhoneWatchdog+Silent.swift`).
     var silent = SilentAlertState()
+    /// The stopped alert scheduled at an exit (`PhoneWatchdog+Stopped.swift`).
+    var stoppedAlert = StoppedAlertState()
     /// Usable fixes received since launch (`usableFixReceived`), so a re-arm can wait for its first one.
     public internal(set) var usableFixes = 0
     /// Told whenever the stopped episode opens or closes, so the shell can badge Settings with a confirmed
@@ -171,13 +175,14 @@ public final class PhoneWatchdog: Watchdog {
             endRecovery()
             record("self_restarted", ["distance_m": .double(WatchdogGeometry.distance(recovery.circle.centre, point.coordinate))])
         }
-        // Only an open episode has an alert to take back.
+        // An open episode has an alert to take back; without one, an earlier process may have left it scheduled.
         if episode.isStoppedEpisodeOpen() {
             setStoppedEpisode(false)
             episodeOwner = nil
             episodeToken += 1
-            let centre = centre
-            enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+            removeStoppedAlert()
+        } else if recovery == nil {
+            withdrawStoppedAlert()
         }
         let radius = currentRadius()
         if let armed = armedCircle, armed.radiusMetres == radius,
@@ -226,6 +231,7 @@ public final class PhoneWatchdog: Watchdog {
         } else {
             awakeExit(event, state: state, now: now)
         }
+        followExit(event, now: now)
     }
 
     public func handleTap(_ reason: WatchdogReason) async -> WatchdogAction {
@@ -239,6 +245,8 @@ public final class PhoneWatchdog: Watchdog {
         case .notRunningWhileMoving:
             // Tapping retries recording (the shell calls the engine's restart), but only a recorded
             // point ends a failed episode.
+            settleTappedRecovery()
+            clearStoppedAlert()
             let centre = centre
             enqueueNotification {
                 await centre.remove(identifiers: [
@@ -271,7 +279,7 @@ public final class PhoneWatchdog: Watchdog {
         // that removal first, so Stop and exit cannot leave it pending behind a held push.
         let silentRemoved = cancelSilentAlert(reason: "stop")
         let centre = centre
-        enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }
+        removeStoppedAlert()
         let limit = stopSettle
         return Task { [weak self] in
             await silentRemoved.value
@@ -309,8 +317,7 @@ public final class PhoneWatchdog: Watchdog {
         guard episode.isStopPending() else { return }
         episode.setStopPending(false)
         if episode.isStoppedEpisodeOpen() { retireEpisode() }
-        let centre = centre
-        await enqueueNotification { await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert]) }.value
+        await removeStoppedAlert().value
     }
 
     /// Returns once every queued alert scheduling and removal has run.
@@ -319,12 +326,6 @@ public final class PhoneWatchdog: Watchdog {
             await tail.value
             if notifications == tail { break }
         }
-    }
-
-    func recenter(_ coordinate: Coordinate) {
-        let circle = ZoneCircle(centre: coordinate, radiusMetres: currentRadius())
-        armedCircle = circle
-        regionMonitor?.monitor(circle)
     }
 
     nonisolated static func reason(for authorization: LocationAuthorization) -> WatchdogReason? {

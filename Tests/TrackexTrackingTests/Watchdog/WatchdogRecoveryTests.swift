@@ -30,13 +30,15 @@ import TrackexCore
 
     @Test(arguments: [0.0, 120.0])
     func recentPointSuppressesExit(age: TimeInterval) {
-        let centre = FakeWatchdogCentre(), monitor = FakeWatchdogRegionMonitor(), log = RecordingLog()
+        let centre = FakeWatchdogCentre(), log = RecordingLog()
+        let monitor = FakeWatchdogRegionMonitor(phone: WatchdogFixtures.origin)
         let restarts = Restarts(), date = now
         let dog = PhoneWatchdog(
             centre: centre, regionMonitor: monitor, recentPoint: { date.addingTimeInterval(-age) },
             engineState: { WatchdogEngineState(phase: .awake) }, restart: { restarts.restart($0) }, log: log, clock: { date })
         monitor.start { dog.regionDidExit($0) }
-        monitor.exit(exit)
+        monitor.monitor(exit.circle)
+        monitor.move(to: WatchdogFixtures.point(metresNorth: 500).coordinate, fix: exit.fix)
         #expect(centre.scheduledIdentifiers.isEmpty)
         #expect(restarts.count == 0)
         #expect(monitor.circles.last?.centre == exit.fix?.coordinate)
@@ -58,12 +60,12 @@ import TrackexCore
     }
 
     @Test func restartRecordsPointWithinGracePeriodSilently() async {
-        let centre = FakeWatchdogCentre(), log = RecordingLog(), clock = VirtualClock(now)
+        let log = RecordingLog(), clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock)
         let restarts = Restarts()
         let dog = PhoneWatchdog(
             centre: centre, restart: { restarts.restart($0) }, log: log, clock: { clock.now }, wait: { try await clock.wait($0) })
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         #expect(centre.delivered.isEmpty)
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 550, at: 301))
         #expect(restarts.count == 1)
@@ -73,16 +75,16 @@ import TrackexCore
         clock.advance(61)
         await drainTasks()
         await dog.notificationsSettled()
-        #expect(centre.scheduledIdentifiers.isEmpty)
+        #expect(centre.standing.isEmpty, "the stored point took the scheduled alert back")
     }
 
     @Test func watchAndReplayedPointsCannotSatisfyRecovery() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now)
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock)
         let old = WatchdogFixtures.point(metresNorth: 0)
         let dog = PhoneWatchdog(
             centre: centre, recentPoint: { old.timestamp }, clock: { clock.now }, wait: { try await clock.wait($0) })
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         var watch = WatchdogFixtures.point(metresNorth: 500, at: 301)
         watch.source = .watch
         await dog.didRecord(watch)
@@ -93,20 +95,20 @@ import TrackexCore
     }
 
     @Test func failedRestartWaitsThenAlertsOnceAcrossExitsTapsAndRelaunches() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), date = now
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now
         let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()
         let dog = PhoneWatchdog(
             centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-121) },
             restart: { restarts.restart($0) }, clock: { clock.now }, wait: { try await clock.wait($0) })
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         #expect(centre.delivered.isEmpty)
         dog.regionDidExit(exit) // Duplicate exit while recovery is in flight.
         #expect(restarts.count == 1)
         clock.advance(61)
-        await settle("alert") { centre.delivered.count == 1 }
+        await settle("alert") { centre.delivered.count == 1 && store.isStoppedEpisodeOpen() }
         #expect(centre.delivered.map(\.title) == ["Tracking has stopped"])
-        #expect(centre.delivered.first?.trigger == .immediate)
+        #expect(centre.delivered.first?.trigger == .after(seconds: 60), "scheduled at the exit")
         dog.regionDidExit(exit)
         #expect(restarts.count == 2, "an exit during the open episode retries")
         #expect(await dog.handleTap(.notRunningWhileMoving) == .rearmTracking)
@@ -123,7 +125,7 @@ import TrackexCore
     }
 
     @Test func recoveryWaitRunsInsideTheHeldBackgroundTime() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), date = now
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now
         let held = Mutex([String]())
         let dog = PhoneWatchdog(
             centre: centre, recentPoint: { date.addingTimeInterval(-121) }, clock: { clock.now },
@@ -134,7 +136,7 @@ import TrackexCore
                 held.withLock { $0.append("end") }
             })
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         #expect(held.withLock { $0 } == ["begin"])
         clock.advance(61)
         await settle("held time ended") { held.withLock { $0 } == ["begin", "end"] }
@@ -142,28 +144,33 @@ import TrackexCore
         #expect(centre.delivered.map(\.title) == ["Tracking has stopped"])
     }
 
-    @Test func stoppedAlertIsRemovedOnlyWhenItsEpisodeWasOpen() async {
+    /// The first stored point of a process also takes back what an earlier one may have left scheduled.
+    @Test func stoppedAlertIsRemovedOnceAndThenOnlyWhenItsEpisodeWasOpen() async {
         let centre = FakeWatchdogCentre(), store = InMemoryWatchdogEpisodeStore(), date = now
         let dog = PhoneWatchdog(centre: centre, episode: store, clock: { date }, wait: { _ in })
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
         await dog.notificationsSettled()
-        #expect(!centre.removedIdentifiers.contains(WatchdogIdentifiers.stoppedAlert))
-        store.setStoppedEpisodeOpen(true)
+        let removals = { centre.removedIdentifiers.filter { $0 == WatchdogIdentifiers.stoppedAlert }.count }
+        #expect(removals() == 1)
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 1, at: 1))
         await dog.notificationsSettled()
-        #expect(centre.removedIdentifiers.filter { $0 == WatchdogIdentifiers.stoppedAlert }.count == 1)
+        #expect(removals() == 1, "nothing is scheduled or open, so nothing is asked of the centre")
+        store.setStoppedEpisodeOpen(true)
+        await dog.didRecord(WatchdogFixtures.point(metresNorth: 1, at: 2))
+        await dog.notificationsSettled()
+        #expect(removals() == 2)
         #expect(!store.isStoppedEpisodeOpen())
     }
 
     /// Build 13: the shell badges Settings from the episode, so every open and close is reported.
     @Test func episodeChangesReachTheShell() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), store = InMemoryWatchdogEpisodeStore()
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), store = InMemoryWatchdogEpisodeStore()
         let dog = PhoneWatchdog(centre: centre, episode: store, clock: { clock.now }, wait: { try await clock.wait($0) })
         var changes: [Bool] = []
         dog.onStoppedEpisodeChange = { changes.append($0) }
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         clock.advance(61)
         await settle("episode open") { store.isStoppedEpisodeOpen() }
         #expect(dog.isStoppedEpisodeOpen)
@@ -176,11 +183,11 @@ import TrackexCore
     }
 
     @Test func newPhonePointEndsEpisodeButWatchAndOldPointsDoNot() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), store = InMemoryWatchdogEpisodeStore()
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), store = InMemoryWatchdogEpisodeStore()
         let dog = PhoneWatchdog(centre: centre, episode: store, clock: { clock.now }, wait: { try await clock.wait($0) })
         await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         clock.advance(61)
         await settle("episode open") { store.isStoppedEpisodeOpen() }
         await dog.notificationsSettled()
@@ -197,9 +204,10 @@ import TrackexCore
         #expect(centre.delivered.isEmpty)
         clock.advance(200)
         dog.regionDidExit(exit)
-        await settle("second timer") { clock.installed == 2 }
+        await settleTimer(2, clock, dog)
         clock.advance(61)
-        await settle("second alert") { centre.scheduledIdentifiers.count == 2 }
+        await settle("second alert") { centre.delivered.count == 1 && store.isStoppedEpisodeOpen() }
+        #expect(centre.scheduledIdentifiers.count == 2)
     }
 
     @Test func replayedPointAfterRelaunchDoesNotEndStoppedEpisode() async {
@@ -259,48 +267,32 @@ import TrackexCore
             #expect(centre.scheduledIdentifiers.isEmpty)
         }
     }
-
-    @Test func exitClassificationUsesFreshnessAndAccuracy() {
-        let circle = ZoneCircle(centre: WatchdogFixtures.origin, radiusMetres: 200)
-        func fix(_ north: Double, accuracy: Double = 10, age: TimeInterval = 0) -> WatchdogFix {
-            WatchdogFix(coordinate: WatchdogFixtures.point(metresNorth: north).coordinate, horizontalAccuracy: accuracy,
-                        timestamp: now.addingTimeInterval(-age))
-        }
-        #expect(PhoneWatchdog.classify(fix(500), against: [circle], now: now) == .outside)
-        #expect(PhoneWatchdog.classify(fix(500, age: 121), against: [circle], now: now) == .unknown)
-        #expect(PhoneWatchdog.classify(fix(500, age: 120), against: [circle], now: now) == .outside)
-        #expect(PhoneWatchdog.classify(fix(205, accuracy: 10), against: [circle], now: now) == .unknown)
-        #expect(PhoneWatchdog.classify(fix(100, accuracy: 10), against: [circle], now: now) == .inside)
-        #expect(PhoneWatchdog.classify(fix(195, accuracy: 10), against: [circle], now: now) == .unknown)
-        #expect(PhoneWatchdog.classify(nil, against: [circle], now: now) == .unknown)
-        #expect(PhoneWatchdog.classify(fix(500, accuracy: -1), against: [circle], now: now) == .unknown)
-    }
 }
 
-/// Issue #39: retries after a failed stopped-alert add (kept apart for the suite body length).
+/// Issue #39: retries after a failed stopped-alert add, and the exit classification (kept apart for the suite body length).
 extension WatchdogRecoveryTests {
     /// Issue #39: a failed add closes the episode, so the next qualifying exit for the same recording gets a
     /// new deadline and alert; a delivered alert stays deduplicated.
     @Test func aFailedStoppedAlertAddIsRetriedOnTheNextExit() async {
-        let centre = FakeWatchdogCentre(), clock = VirtualClock(now), date = now, log = RecordingLog()
+        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now, log = RecordingLog()
         let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()
         let dog = PhoneWatchdog(
             centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-121) },
             restart: { restarts.restart($0) }, log: log, clock: { clock.now }, wait: { try await clock.wait($0) })
-        centre.failNextAdds(1)
+        // Both the add at the exit and the expiry's own are refused.
+        centre.failNextAdds(2)
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
         clock.advance(61)
         await settle("failed add retired") { log.names.contains("alert_retired") }
         await dog.notificationsSettled()
         #expect(centre.delivered.isEmpty)
         #expect(!store.isStoppedEpisodeOpen())
         dog.regionDidExit(exit)
-        await settle("second timer") { clock.installed == 2 }
+        await settleTimer(2, clock, dog)
         clock.advance(61)
-        await settle("alert") { centre.delivered.count == 1 }
+        await settle("alert") { centre.delivered.count == 1 && store.isStoppedEpisodeOpen() }
         await dog.notificationsSettled()
-        #expect(store.isStoppedEpisodeOpen())
         dog.regionDidExit(exit)
         await drainTasks()
         await dog.notificationsSettled()
@@ -317,16 +309,16 @@ extension WatchdogRecoveryTests {
 
     /// Issue #39: a failed add that returns after a newer recording's episode opened leaves that episode open.
     @Test func aLateFailedAddCannotCloseANewerRecordingsEpisode() async {
-        let centre = GatedWatchdogCentre(), clock = VirtualClock(now), date = now
+        let clock = VirtualClock(now), centre = GatedWatchdogCentre(clock: clock), date = now
         let store = InMemoryWatchdogEpisodeStore(), generation = Generation()
         let dog = PhoneWatchdog(
             centre: centre, episode: store, recentPoint: { date.addingTimeInterval(-121) },
             engineState: { WatchdogEngineState(phase: .awake, generation: generation.value) },
             restart: { _ in .reopening }, clock: { clock.now }, wait: { try await clock.wait($0) })
-        centre.base.failNextAdds(1)
-        centre.holdAfterAdd()
+        centre.base.failNextAdds(2)
         dog.regionDidExit(exit)
-        await settle("timer") { clock.installed == 1 }
+        await settleTimer(1, clock, dog)
+        centre.holdAfterAdd()
         clock.advance(61)
         await settle("failed add held") { centre.isHeld }
         centre.stopHolding()
@@ -340,5 +332,21 @@ extension WatchdogRecoveryTests {
         #expect(store.isStoppedEpisodeOpen())
         #expect(dog.episodeOwner == 1)
         #expect(centre.delivered.map(\.identifier) == [WatchdogIdentifiers.stoppedAlert])
+    }
+
+    @Test func exitClassificationUsesFreshnessAndAccuracy() {
+        let circle = ZoneCircle(centre: WatchdogFixtures.origin, radiusMetres: 200)
+        func fix(_ north: Double, accuracy: Double = 10, age: TimeInterval = 0) -> WatchdogFix {
+            WatchdogFix(coordinate: WatchdogFixtures.point(metresNorth: north).coordinate, horizontalAccuracy: accuracy,
+                        timestamp: now.addingTimeInterval(-age))
+        }
+        #expect(PhoneWatchdog.classify(fix(500), against: [circle], now: now) == .outside)
+        #expect(PhoneWatchdog.classify(fix(500, age: 121), against: [circle], now: now) == .unknown)
+        #expect(PhoneWatchdog.classify(fix(500, age: 120), against: [circle], now: now) == .outside)
+        #expect(PhoneWatchdog.classify(fix(205, accuracy: 10), against: [circle], now: now) == .unknown)
+        #expect(PhoneWatchdog.classify(fix(100, accuracy: 10), against: [circle], now: now) == .inside)
+        #expect(PhoneWatchdog.classify(fix(195, accuracy: 10), against: [circle], now: now) == .unknown)
+        #expect(PhoneWatchdog.classify(nil, against: [circle], now: now) == .unknown)
+        #expect(PhoneWatchdog.classify(fix(500, accuracy: -1), against: [circle], now: now) == .unknown)
     }
 }

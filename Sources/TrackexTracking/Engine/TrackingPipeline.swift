@@ -134,7 +134,7 @@ public struct TrackingPipeline: Sendable {
             fields["event"] = .string(kind.rawValue)
             var step = TrackingStep(diagnostics: [DiagnosticsEvent(time: sample.timestamp, kind: .wake, fields: fields)])
             let before = stay
-            step.points = visit(kind, sample, zones: zones)
+            step.points = visit(kind, sample, now: now, zones: zones)
             if kind == .left, let before, step.points.first?.event == .left {
                 step.diagnostics += Self.earlyClose(
                     before, fixTime: sample.timestamp, cause: "visit", distance: nil, speedKnown: nil)
@@ -178,11 +178,11 @@ public struct TrackingPipeline: Sendable {
         return step
     }
 
-    private mutating func visit(_ kind: PointEvent, _ sample: LocationSample, zones: ZoneSet) -> [Point] {
+    private mutating func visit(_ kind: PointEvent, _ sample: LocationSample, now: Date, zones: ZoneSet) -> [Point] {
         switch kind {
         case .arrived:
             // A late arrival, older than output already made, describes a stay the stream has moved on from.
-            guard stay == nil, lastOutput.map({ sample.timestamp >= $0 }) ?? true else { return [] }
+            guard stay == nil, VisitTimes.isPlausibleArrival(sample.timestamp, after: lastOutput, now: now) else { return [] }
             let gap = zones.distanceToEdge(Self.point(from: sample))  // A coarse one, or one a zone may hold, places nothing.
             guard Self.isUsable(sample), gap.map({ $0 > sample.horizontalAccuracy }) ?? true else { return [] }
             pendingArrival = nil

@@ -179,7 +179,7 @@ public protocol Watchdog: Sendable {
 }
 ```
 
-One notification per episode for `locationOff` and `locationDowngraded` (checked on each launch) and `notRunningWhileMoving` (a location trigger on leaving a circle around the last recorded position, moved by `didRecord`, radius from a setting with a named default). `handleTap` ends the episode and returns `.rearmTracking` or `.openLocationSettings`. It never alerts for the watch or during a still period.
+One notification per episode for `locationOff` and `locationDowngraded` (checked on each launch) and `notRunningWhileMoving` (a location trigger on leaving a circle around the last recorded position, moved by `didRecord` and by each exit, radius from a setting with a named default; the alert is scheduled at the exit for 60 seconds later and taken back when a point is stored, the engine sleeps in a zone or tracking stops). `handleTap` ends the episode and returns `.rearmTracking` or `.openLocationSettings`. It never alerts for the watch or during a still period.
 
 ## `GlowRendering`
 

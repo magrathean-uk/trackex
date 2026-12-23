@@ -18,8 +18,8 @@ import TrackexCore
     @Test func aForegroundActivationRevivesTheEngineOnTheSessionsItKept() async {
         let rig = await outage()
         #expect(!rig.engine.isRunning)
-        // The shell's check when the app comes to the front.
-        if !rig.engine.isRunning { rig.engine.start(launch: .user) }
+        // What the shell calls when the app comes to the front.
+        rig.engine.recover(.foreground)
         #expect(rig.engine.isRunning)
         await rig.engine.finished()
         #expect(rig.source.calls == [

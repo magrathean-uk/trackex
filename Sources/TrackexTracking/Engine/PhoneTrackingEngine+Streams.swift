@@ -225,8 +225,11 @@ extension PhoneTrackingEngine {
 
     /// The stream finished on its own (the live stream gave up after its bounded restarts): release the
     /// held point and become idle, so a foreground activation or the watchdog starts it again. The
-    /// sessions stay, and with them the significant-change and visit monitors.
+    /// sessions stay, and with them the significant-change and visit monitors. Ending the stream also ends
+    /// the filter's view of the raw track, so a zone passed before the next recording would leave no trace:
+    /// the next point carries the break instead, and no reader joins the two sides across the outage.
     func ended() {
+        breakOwed = true
         enqueueCommit([], endOfStream: true)
         phase = .idle
         onRunChange?(false)

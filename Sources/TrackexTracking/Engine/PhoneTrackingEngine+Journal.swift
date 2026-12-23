@@ -19,6 +19,10 @@ extension PhoneTrackingEngine {
             "pid": .int(Int(ProcessInfo.processInfo.processIdentifier))
         ]
         fields.merge(pause.regionFields()) { $1 }
+        if let refresh = backgroundRefresh() {
+            fields["background_refresh"] = .string(refresh.rawValue)
+            loggedRefresh = refresh
+        }
         pause.noteLaunch(reason)
         diagnostics.record(DiagnosticsEvent(time: now(), kind: .launch, fields: fields))
     }
@@ -31,6 +35,12 @@ extension PhoneTrackingEngine {
     /// would lose them to the same process exit.
     @discardableResult
     func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
+        var points = points
+        if breakOwed, !points.isEmpty {
+            // Cleared in the same write that saves the point carrying it.
+            points[0].breakBefore = true
+            breakOwed = false
+        }
         emittedCount += points.count
         journalIDs += 1
         let commit = Commit(points: points, endOfStream: endOfStream, generation: generation, id: journalIDs)
@@ -107,7 +117,9 @@ extension PhoneTrackingEngine {
             return false
         }
         scrubJournal()
-        let snapshot = EngineSnapshot(bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal)
+        let snapshot = EngineSnapshot(
+            bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal,
+            breakOwed: breakOwed ? true : nil)
         if snapshot == journalWrites.lastWritten, !journalWrites.dirty { return true }
         do {
             try state.save(snapshot)
@@ -163,6 +175,7 @@ extension PhoneTrackingEngine {
         }
         stateRecovered = true
         if storedBootTime == nil { storedBootTime = stored?.bootTime }
+        if pipelineUntouched, stored?.breakOwed == true { breakOwed = true }
         if pipelineUntouched, pipeline.stay == nil, let stay = stored?.stay { pipeline = TrackingPipeline(stay: stay) }
         let earlier = (stored?.pending ?? []).map { entry -> PendingCommit in
             journalIDs += 1

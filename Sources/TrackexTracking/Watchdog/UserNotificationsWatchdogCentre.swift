@@ -4,7 +4,8 @@ import UserNotifications
 
 /// The iOS `WatchdogNotificationCentre` over `UNUserNotificationCenter`.
 /// - `.immediate` has no trigger.
-/// - `userInfo["reason"]` holds `WatchdogReason.rawValue`, so the app's tap handler can call `handleTap`.
+/// - `userInfo["reason"]` holds `WatchdogReason.rawValue`, so the app's tap handler can call `handleTap`; without a
+///   reason it is absent and a tap only opens the app.
 /// - Scheduling an identifier that is pending replaces it (the request identifier is the key).
 public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
     /// The `userInfo` key holding the `WatchdogReason` raw value.
@@ -64,7 +65,7 @@ public struct UserNotificationsWatchdogCentre: WatchdogNotificationCentre {
         content.title = notification.title
         content.body = notification.body
         content.sound = .default
-        content.userInfo = [reasonKey: notification.reason.rawValue]
+        if let reason = notification.reason { content.userInfo = [reasonKey: reason.rawValue] }
         return UNNotificationRequest(identifier: notification.identifier, content: content, trigger: trigger(for: notification.trigger))
     }
 

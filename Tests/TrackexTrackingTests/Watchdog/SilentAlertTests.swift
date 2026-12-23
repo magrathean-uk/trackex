@@ -87,7 +87,10 @@ import TrackexCore
         let rig = make()
         let (dog, centre, log, clock) = (rig.dog, rig.centre, rig.log, rig.clock)
         dog.trackingActivityChanged(.moving)
+        await dog.notificationsSettled()
+        #expect(centre.standing == [WatchdogIdentifiers.silentAlert], "scheduled, so the quiet has something to take back")
         dog.trackingActivityChanged(.quiet(reason))
+        await settle("taken back") { centre.standing.isEmpty }
         // Fixes after the quiet (a late commit) do not arm it again.
         clock.now += 120
         dog.recordedPhoneFix(WatchdogFixtures.point(metresNorth: 0, at: 120))
@@ -100,6 +103,8 @@ import TrackexCore
         let rig = make()
         let (dog, centre, log) = (rig.dog, rig.centre, rig.log)
         dog.trackingActivityChanged(.moving)
+        await dog.notificationsSettled()
+        #expect(centre.standing == [WatchdogIdentifiers.silentAlert], "scheduled, so the stop has something to take back")
         await dog.trackingStopped().value
         #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })
         #expect(silentLines(log) == ["armed", "cancelled stop"])
@@ -200,10 +205,12 @@ import TrackexCore
         clock.now += 60
         dog.usableFixReceived()
         await settle("push held") { centre.isHeld }
+        // The first arm already removed the identifier once, so only a further removal is the stop's.
+        let removals = { centre.base.removedIdentifiers.filter { $0 == WatchdogIdentifiers.silentAlert }.count }
+        let removedBefore = removals()
         let stopped = dog.trackingStopped()
-        await settle("removed while the push is held") {
-            centre.base.removedIdentifiers.contains(WatchdogIdentifiers.silentAlert)
-        }
+        await settle("removed while the push is held") { removals() > removedBefore }
+        #expect(centre.isHeld)
         centre.release()
         await stopped.value
         #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })

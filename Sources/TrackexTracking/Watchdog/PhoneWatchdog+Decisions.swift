@@ -14,7 +14,6 @@ extension PhoneWatchdog {
             confirm(event, opened: outcome.initiatedReopen, now: now)
         case .inside:
             record("suppressed", ["classification": .string(evidence.rawValue)])
-            recenter(event.freshCoordinate(now: now) ?? lastPoint?.coordinate ?? event.circle.centre)
         case .unknown:
             guard recovery == nil, !episodeOpen(for: state.generation) else {
                 record("suppressed", [
@@ -35,7 +34,6 @@ extension PhoneWatchdog {
         let age = recordedAt.map { max(0, now.timeIntervalSince($0)) }
         if let age, age <= Self.freshSeconds {
             record("suppressed", ["seconds_since_last_point": .double(age)])
-            recenter(event.freshCoordinate(now: now) ?? lastPoint?.coordinate ?? event.circle.centre)
             return
         }
         let ageField = age.map(DiagnosticsValue.double) ?? .string("unknown")
@@ -95,6 +93,7 @@ extension PhoneWatchdog {
             }
         }
         recovery = current
+        armStoppedAlert()
     }
 
     func begin(_ event: WatchdogRegionExit, confirmed: Bool, now: Date, probe: Int? = nil) {
@@ -102,6 +101,7 @@ extension PhoneWatchdog {
         recovery = Recovery(
             token: token, confirmed: confirmed, startedAt: now, baseline: now, generation: engineState().generation,
             circle: event.circle, probe: probe)
+        if confirmed { armStoppedAlert() }
     }
 
     /// The stopped episode is open for the recording `generation`: opened for it in this process, or
@@ -128,12 +128,16 @@ extension PhoneWatchdog {
         current.confirmed = true
         recovery = current
         record("probe_ended", [:])
+        armStoppedAlert()
     }
 
-    /// Starts a grace timer and retires the previous one. iOS may suspend the app during the wait, which
-    /// would stop the alert posting; `holdTime` keeps a background task open until the wait is over and
-    /// any alert it decided has reached the notification centre (the app passes `BackgroundTimeGrant`).
+    /// Starts a grace timer and retires the previous one. `holdTime` keeps a background task open until the
+    /// wait is over and any alert it decided has reached the notification centre (the app passes
+    /// `BackgroundTimeGrant`). iOS ends that task after about 30 s, so the timer may run out only at the next
+    /// wake: the alert scheduled for the same moment (`armStoppedAlert`) does not depend on it.
     func installTimer() -> Int {
+        stoppedAlert.due = clock().addingTimeInterval(TimeInterval(Self.graceSeconds))
+        stoppedAlert.armedFor = nil
         timers += 1
         let token = timers
         timerTask?.cancel()
@@ -150,6 +154,7 @@ extension PhoneWatchdog {
     }
 
     func endRecovery() {
+        if recovery?.confirmed == true { withdrawStoppedAlert() }
         recovery = nil
         timerTask?.cancel()
         timerTask = nil
@@ -170,7 +175,10 @@ extension PhoneWatchdog {
         guard !Task.isCancelled, let current = recovery, current.token == token else { return nil }
         recovery = nil
         timerTask = nil
-        return decide(current)
+        let alert = decide(current)
+        // No alert and no new deadline: the one scheduled at the exit goes.
+        if current.confirmed, alert == nil, recovery == nil { withdrawStoppedAlert() }
+        return alert
     }
 
     /// Races the drain rounds against the settle deadline; cancelling the expiry cancels both. False when
@@ -219,6 +227,7 @@ extension PhoneWatchdog {
             next.confirmed = true
             next.token = installTimer()
             recovery = next
+            armStoppedAlert()
             return nil
         }
         if !current.confirmed {
@@ -240,24 +249,25 @@ extension PhoneWatchdog {
         return postAlert(for: current.generation)
     }
 
-    /// Opens the stopped episode for `generation` and queues its alert. The queued step re-validates the
-    /// episode token and the recording before and after the notification centre call.
+    /// Opens the stopped episode for `generation` and queues its alert, unless the one scheduled at the exit
+    /// stands. The queued step re-validates the episode token and the recording before and after the
+    /// notification centre call.
     func postAlert(for generation: Int) -> Task<Void, Never> {
-        setStoppedEpisode(true)
-        // A later episode is not the explicitly stopped recording's: the next launch keeps it.
-        episode.setStopPending(false)
-        episodeOwner = generation
-        episodeToken += 1
+        openStoppedEpisode(for: generation)
         let owner = episodeToken
-        record("alert", ["reason": .string(WatchdogReason.notRunningWhileMoving.rawValue)])
+        // The episode owns the alert from here: what closes it takes the alert back.
+        stoppedAlert.maybePending = false
+        let armed = stoppedAlert.generation
         let centre = centre
         return enqueueNotification { [weak self] in
             guard let self, self.ownsEpisode(owner) else { return }
-            guard self.isCurrentRecording(generation) else { return self.retireEpisode() }
-            let result = await centre.scheduleReporting(WatchdogNotification(
-                identifier: WatchdogIdentifiers.stoppedAlert, reason: .notRunningWhileMoving,
-                title: "Tracking has stopped", body: "You are on the move. Tap to resume.",
-                trigger: .immediate))
+            guard self.isCurrentRecording(generation) else {
+                self.retireEpisode()
+                await centre.remove(identifiers: [WatchdogIdentifiers.stoppedAlert])
+                return
+            }
+            if self.stoppedAlert.scheduled, self.stoppedAlert.generation == armed { return }
+            let result = await centre.scheduleReporting(Self.stoppedNotification(.immediate))
             self.recordNotification(result, reason: .notRunningWhileMoving)
             // An await boundary: a stop or a new recording during the call takes the delivered alert back.
             // A changed token means a later queued operation owns the alert now.

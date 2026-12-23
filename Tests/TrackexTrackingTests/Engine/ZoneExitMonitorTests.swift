@@ -90,7 +90,9 @@ import TrackexCore
         await monitor.settled()
         #expect(await backend.removed == ["sleep1-zone0"])
         #expect(await backend.live == ["sleep2-zone0"])
+        let handled = await monitor.eventsHandled
         await backend.send("sleep1-zone0", .unsatisfied)
+        await settle("the retired event handled") { await monitor.eventsHandled == handled + 1 }
         await drainTasks()
         #expect(!currentReturned.isSet)
         await backend.send("sleep2-zone0", .unsatisfied)
@@ -109,8 +111,10 @@ import TrackexCore
             returned.set()
         }
         await settle("registered") { await backend.added.count == 2 }
+        let handled = await monitor.eventsHandled
         await backend.send("sleep1-zone0", .unsatisfied)
         await backend.send("sleep1-zone1", .unknown)
+        await settle("both events handled") { await monitor.eventsHandled == handled + 2 }
         await drainTasks()
         #expect(!returned.isSet)
         await backend.send("sleep1-zone1", .unsatisfied)

@@ -14,6 +14,7 @@ import TrackexCore
         let chain = ChainRig(source, zones: [Zones.a], clockStart: Fix.time(seconds))
         chain.engine.start(launch: .user)
         await settle("sleep") { chain.engine.isZoneSleeping && source.isWaiting }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -26,6 +27,7 @@ import TrackexCore
         let chain = ChainRig(source, clockStart: Fix.time(600), holdTime: holdTime)
         chain.engine.start(launch: .user)
         await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -68,11 +70,11 @@ import TrackexCore
         chain.exit(north: nil)
         #expect(chain.watchdogEvents() == ["probe"])
         await settle("re-slept") { chain.engine.isZoneSleeping && chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(30)
         chain.exit(north: 1000)
         #expect(chain.watchdogEvents().suffix(2) == ["exit", "promoted"])
-        await settle("promoted timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
         await drainTasks()
         #expect(!chain.engine.isZoneSleeping, "the cached fix is older than evidence already seen")
 
@@ -92,7 +94,7 @@ import TrackexCore
         let chain = await sleepingChain(after: 300, next: [[], []])
         chain.exit(north: nil)
         await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("inconclusive") }
         await settle("asleep again") { chain.engine.isZoneSleeping && chain.source.isWaiting }
@@ -112,7 +114,7 @@ import TrackexCore
         let chain = await sleepingChain(after: 300, next: [[], [], []])
         chain.exit(north: nil)
         await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(30)
         chain.exit(north: north)
         #expect(chain.watchdogEvents().last == "suppressed")
@@ -127,7 +129,7 @@ import TrackexCore
     @Test func anOutsideExitAgainstTheProbedZoneStillPromotesTheProbe() async {
         let chain = await sleepingChain(after: 300, next: [[], [], []])
         chain.exit(north: nil)
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(30)
         chain.exit(north: 1000)
         #expect(chain.watchdogEvents().suffix(2) == ["exit", "promoted"])
@@ -144,14 +146,15 @@ import TrackexCore
         })
         chain.centre.holdSchedules()
         chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
-        chain.clock.advance(61)
+        await chain.timer(1)
         await settle("scheduling in flight") { chain.centre.isHeld }
+        chain.clock.advance(61)
+        await settle("episode opened") { chain.episode.isStoppedEpisodeOpen() }
         await drainTasks()
         #expect(!grantEnded.isSet, "the grant is still held while the centre call runs")
         chain.centre.release()
         await settle("grant ended") { grantEnded.isSet }
-        #expect(chain.alerts == 1)
+        #expect(chain.stoppedAdds == 1)
         chain.engine.stop()
     }
 
@@ -160,7 +163,7 @@ import TrackexCore
     @Test func anAlertQueuedBehindAnotherOperationIsRetiredByAStop() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         let centre = chain.centre
         centre.holdSchedules()
         chain.dog.enqueueNotification {
@@ -173,7 +176,7 @@ import TrackexCore
         chain.engine.stop()
         centre.release()
         await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 0, "the stopped recording's alert is not posted")
+        #expect(!centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "the stopped recording's alert does not stand")
         #expect(!chain.episode.isStoppedEpisodeOpen(), "and its episode is closed, so a later failure alerts again")
     }
 

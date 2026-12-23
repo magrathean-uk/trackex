@@ -72,6 +72,7 @@ import TrackexCore
         let rig = EngineRig(source, state: state)
         rig.engine.start(launch: .location)
         await rig.settle { rig.sink.points.count >= 1 }
+        #expect(rig.sink.points.map(\.timestamp) == [Fix.time(0)], "recorded although the state is still locked")
         rig.engine.stop()
         await rig.engine.finished()
         #expect(state.writesWhileLocked == 0, "nothing written over a journal not yet read")

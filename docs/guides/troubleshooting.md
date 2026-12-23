@@ -100,6 +100,7 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 | **Not started** | Tracking has not started on this iPhone. Open Trackex and look again |
 | **Starting**, **Waiting for a location** or **Location received** | Nothing to fix yet: no point has been saved since tracking started. Go outside or move a little |
 | **No location received** | Tracking restarted but no location arrived. Choose **Fix** again, or check Location in the iPhone's settings |
+| **Recording**, but trips are missing until you opened Trackex | Turn on iPhone Settings > General > Background App Refresh, for the iPhone and for Trackex. While it is off, iOS may not start Trackex again after closing it in the background |
 
 Trackex can tell you if recording stops: allow notifications (**Settings > Stop alerts**). It does not record at all in sample data mode.
 

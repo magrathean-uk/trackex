@@ -15,16 +15,6 @@ final class FakePauseRegionMonitor: PauseRegionMonitoring {
     }
 }
 
-/// Commits like the app's sink: every stored phone point goes to the watchdog.
-private struct WatchdogForwardingSink: PointSink {
-    let watchdog: PhoneWatchdog
-    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
-        if let last = points.last(where: { $0.source == .phone }) { await watchdog.didRecord(last) }
-        return PointSinkReceipt(stored: points.count)
-    }
-    func ackedSeq(installID: UUID) async throws -> Int { 0 }
-}
-
 /// n20: a paused, suspended or ended app is woken by a 150 m leave region around where it paused.
 @MainActor
 @Suite struct PauseRegionTests {
@@ -198,19 +188,24 @@ private struct WatchdogForwardingSink: PointSink {
         rig.engine.stop()
     }
 
+    /// The engine reports the fix each commit inserted, wired as the app wires it; the end of the stream releases the
+    /// last one.
     @Test func recordingWhileMovingStillRecentresTheWatchdogCircle() async {
         let monitor = FakePauseRegionMonitor(), circle = FakeWatchdogRegionMonitor()
         let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), regionMonitor: circle)
         let source = ScriptedLocationSource([Fix.event(at: 0, north: 0), Fix.event(at: 60, north: 100), Fix.event(at: 120, north: 400)])
         let engine = PhoneTrackingEngine(
-            source: source, sink: WatchdogForwardingSink(watchdog: dog), zones: ScriptedZones(),
+            source: source, sink: RecordingPointSink(), zones: ScriptedZones(),
             diagnostics: RecordingDiagnostics(), state: MemoryEngineState(), pauseRegion: monitor,
             bootTime: { Fix.bootTime }, now: { Fix.start })
+        engine.onRecorded = dog.receipts(recency: { _ in })
         engine.start(launch: .user)
         await engine.finished()
         #expect(circle.circles.map(\.centre) == [0, 100, 400].map { Fix.sample(at: 0, north: $0).coordinate })
         #expect(circle.circles.allSatisfy { $0.radiusMetres == WatchdogDefaults.leaveRadiusMetres })
         #expect(monitor.circles.isEmpty, "no pause region while moving")
+        // The receipts hold the watchdog weakly.
+        withExtendedLifetime(dog) {}
     }
 }
 

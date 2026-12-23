@@ -43,7 +43,7 @@ let package = Package(
         .testTarget(name: "TrackexDiagnosticsTests", dependencies: ["TrackexDiagnostics"]),
         .testTarget(name: "TrackexWatchSyncTests", dependencies: ["TrackexWatchSync", "TrackexStore", "TrackexDiagnostics"]),
         .testTarget(name: "TrackexStoreTests", dependencies: ["TrackexStore"]),
-        .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking"]),
+        .testTarget(name: "TrackexTrackingTests", dependencies: ["TrackexTracking", "TrackexStore"]),
         .testTarget(name: "TrackexHubClientTests", dependencies: ["TrackexHubClient"]),
         .testTarget(name: "TrackexHistoryTests", dependencies: ["TrackexHistory", "TrackexImport"]),
         // GPX tests read synthetic files relative to #filePath.

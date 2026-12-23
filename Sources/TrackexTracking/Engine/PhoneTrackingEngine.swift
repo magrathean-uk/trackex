@@ -55,7 +55,6 @@ import TrackexCore
 ///   (`pauseRegionDidExit(at:)`) starts an idle engine or, while paused, reopens the stream.
 @MainActor
 public final class PhoneTrackingEngine {
-    public typealias Output = @Sendable ([Point]) async -> Void
     /// Receives the newest real phone fix each commit inserted, and whether the recording that made it is
     /// still the current one.
     public typealias Recorded = @MainActor (_ fix: Point, _ current: Bool) -> Void
@@ -162,6 +161,9 @@ public final class PhoneTrackingEngine {
     let bootTime: @Sendable () -> TimeInterval
     let now: @Sendable () -> Date
     let zonesSettled: @Sendable () -> Bool
+    let backgroundRefresh: @MainActor () -> BackgroundRefresh?
+    /// The setting as last logged, so a foreground logs only a change.
+    var loggedRefresh: BackgroundRefresh?
     var pipeline: TrackingPipeline
     var sessions: (any LocationSessionHandle)?
     var pause: PauseRegionKeeper
@@ -199,6 +201,8 @@ public final class PhoneTrackingEngine {
     /// Every accepted commit the sink has not stored yet, as persisted; `unsent` starts from it on launch.
     var journal: [PendingCommit]
     var journalIDs: Int
+    /// The last stream ended on its own: the next point sent starts a new segment (`ended()`).
+    var breakOwed: Bool
     /// The previous process left commits in `journal`: the first start with settled zones replays them.
     var replayDue: Bool
     /// The stored boot time, written back with every save so a save never needs a read first.
@@ -235,11 +239,13 @@ public final class PhoneTrackingEngine {
         diagnostics: any DiagnosticsLog, state: any EngineStateStoring,
         pauseRegion: (any PauseRegionMonitoring)? = nil,
         zonesSettled: @escaping @Sendable () -> Bool = { true },
+        backgroundRefresh: @escaping @MainActor () -> BackgroundRefresh? = { BackgroundRefresh.current },
         bootTime: @escaping @Sendable () -> TimeInterval = { BootClock.currentBootTime() },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.source = source
         self.zonesSettled = zonesSettled
+        self.backgroundRefresh = backgroundRefresh
         pause = PauseRegionKeeper(monitor: pauseRegion)
         self.sink = sink
         zoneStore = zones
@@ -258,23 +264,12 @@ public final class PhoneTrackingEngine {
         pipeline = TrackingPipeline(stay: stored?.stay)
         storedBootTime = stored?.bootTime
         journal = stored?.pending ?? []
+        breakOwed = stored?.breakOwed ?? false
         journalIDs = journal.map(\.id).max() ?? 0
         // The previous process's commits belong to no recording of this one (generation -1).
         unsent = journal.map { Commit(points: $0.points, endOfStream: $0.endOfStream, generation: -1, id: $0.id) }
         replayDue = !journal.isEmpty
         observeJournalZones()
-    }
-
-    /// The pilot shell's initialiser until M03-T09 passes the store: `output` stands in for the
-    /// `PointSink` (it receives every non-empty commit), there are no zones, and the launch state lives
-    /// in `UserDefaults.standard` (the app itself passes `FileEngineStateStore`).
-    public convenience init(
-        source: any LocationSampleSource, diagnostics: any DiagnosticsLog,
-        now: @escaping @Sendable () -> Date = { Date() }, output: @escaping Output
-    ) {
-        self.init(
-            source: source, sink: OutputPointSink(output: output), zones: NoZones(), diagnostics: diagnostics,
-            state: UserDefaultsEngineStateStore(), now: now)
     }
 
     /// False when idle: never started, stopped, or the stream ended on its own.
@@ -385,6 +380,7 @@ public final class PhoneTrackingEngine {
     /// Logs a `wake` the engine cannot see itself, such as the app coming to the foreground.
     public func recordWake(_ trigger: WakeTrigger) {
         diagnostics.record(TrackingPipeline.wake(trigger, at: now()))
+        noteBackgroundRefresh()
     }
 
     /// Returns once the engine is idle (stopped or ended) and every commit has finished.

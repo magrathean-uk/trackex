@@ -15,6 +15,7 @@ import TrackexCore
         let chain = ChainRig(source, zones: [Zones.a], clockStart: Fix.time(seconds))
         chain.engine.start(launch: .user)
         await settle("sleep") { chain.engine.isZoneSleeping && source.isWaiting }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -25,6 +26,7 @@ import TrackexCore
         let chain = ChainRig(source, clockStart: Fix.time(600))
         chain.engine.start(launch: .user)
         await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
+        await chain.dog.notificationsSettled()
         return chain
     }
 
@@ -39,7 +41,7 @@ import TrackexCore
         let chain = await sleepingChain(after: 300, next: [[], [], []])
         chain.exit(north: nil)
         await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await settle("restore") { chain.rig.zoneTransitions().contains("restore") }
         chain.engine.recover(unheard: UnheardLocationEvent(
@@ -66,7 +68,7 @@ import TrackexCore
         await settle("zone-entry commit held") { chain.rig.sink.isHeld }
         chain.exit(north: nil)
         #expect(chain.watchdogEvents() == ["probe"])
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("inconclusive") }
 
@@ -97,7 +99,7 @@ import TrackexCore
         #expect(chain.watchdogEvents() == ["restart"])
         await settle("zone-entry commit held") { chain.rig.sink.isHeld }
         #expect(chain.engine.watchdogState.phase == .settling)
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await drainTasks()
 
@@ -126,7 +128,7 @@ import TrackexCore
         chain.rig.sink.hold { $0.contains { $0.timestamp == Fix.time(605) } }
         chain.exit(north: 500)
         await settle("zone-entry commit held") { chain.rig.sink.isHeld }
-        await settle("timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.clock.advance(61)
         await drainTasks()
         chain.rig.sink.release()
@@ -153,7 +155,7 @@ import TrackexCore
         #expect(chain.watchdogEvents() == ["probe"])
         chain.rig.sink.release()
         await settle("probe replacement") { source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
 
         chain.exit(north: 420)
         #expect(!chain.watchdogEvents().contains("promoted"), "inside b, where the probe now rests")
@@ -175,7 +177,7 @@ import TrackexCore
         let chain = await sleepingChain(after: 300, next: [[], []])
         chain.exit(north: nil)
         await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await settle("probe timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         chain.rig.zones.publish([Zones.resized(Zones.a, radius: 120)])
         await settle("edit applied") { chain.rig.snapshots == 2 }
         chain.rig.zones.publish([Zones.a])
@@ -201,7 +203,7 @@ import TrackexCore
     @Test func anOlderRecordingsQueuedAlertNeitherBlocksNorIsInheritedByTheNextRecording() async {
         let chain = await silentChain()
         chain.exit(north: 500)
-        await settle("A's timer") { chain.clock.installed == 1 }
+        await chain.timer(1)
         let centre = chain.centre
         centre.holdSchedules()
         chain.dog.enqueueNotification {
@@ -216,12 +218,12 @@ import TrackexCore
         chain.engine.start(launch: .user)
         chain.exit(north: 500)
         #expect(chain.watchdogEvents().last == "restart", "B's exit is not a retry under A's episode")
-        await settle("B's timer") { chain.clock.installed == 2 }
+        await chain.timer(2)
         centre.release()
         await chain.dog.notificationsSettled()
         #expect(chain.alerts == 0, "A's alert is retired with A")
         chain.clock.advance(61)
-        await settle("B's alert") { chain.alerts == 1 }
+        await chain.alerted("B's alert")
         chain.engine.stop()
     }
 
@@ -229,15 +231,17 @@ import TrackexCore
 
     @Test func aStopDuringAlertSchedulingTakesTheDeliveredAlertBack() async {
         let chain = await silentChain()
-        chain.exit(north: 500)
-        await settle("timer") { chain.clock.installed == 1 }
         chain.centre.holdSchedules()
-        chain.clock.advance(61)
+        chain.exit(north: 500)
+        await chain.timer(1)
         await settle("scheduling in flight") { chain.centre.isHeld }
+        chain.clock.advance(61)
+        await settle("episode opened") { chain.episode.isStoppedEpisodeOpen() }
         chain.engine.stop()
         chain.centre.release()
         await chain.dog.notificationsSettled()
-        #expect(chain.alerts == 0, "the stopped recording's alert is removed once the call returns")
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert),
+                "the stopped recording's alert is removed once the call returns")
         #expect(!chain.episode.isStoppedEpisodeOpen())
     }
 

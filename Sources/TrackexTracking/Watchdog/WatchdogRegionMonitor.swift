@@ -38,6 +38,8 @@ public struct WatchdogRegionExit: Sendable {
 public protocol WatchdogRegionMonitoring: Sendable {
     func start(onExit: @escaping @MainActor (WatchdogRegionExit) -> Void)
     func monitor(_ circle: ZoneCircle)
+    /// Asks for one fix, to centre the circle on when an exit came without one. Not called back when none arrives.
+    func requestFix(_ onFix: @escaping @MainActor (WatchdogFix) -> Void)
 }
 
 #if os(iOS)
@@ -53,10 +55,11 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
     private static let identifier = "trackex.watchdog.region"
     private static let pauseIdentifier = "trackex.pause.region"
     private let manager = CLLocationManager()
-    /// Receives a line for each region Core Location refuses to monitor.
+    /// Receives a line for each region Core Location refuses to monitor and each requested fix it cannot give.
     public var log: (any DiagnosticsLog)?
     private var onExit: (@MainActor (WatchdogRegionExit) -> Void)?
     private var onPauseExit: (@MainActor (Coordinate?) -> Void)?
+    private var onRequestedFix: (@MainActor (WatchdogFix) -> Void)?
 
     public override init() {
         super.init()
@@ -76,6 +79,35 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
         startMonitoring(circle, identifier: Self.identifier)
     }
 
+    public func requestFix(_ onFix: @escaping @MainActor (WatchdogFix) -> Void) {
+        onRequestedFix = onFix
+        // Fine enough for a circle of hundreds of metres, and quicker than the best accuracy.
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        manager.requestLocation()
+    }
+
+    public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let onFix = onRequestedFix, let fix = locations.last.flatMap(Self.fix) else { return }
+        onRequestedFix = nil
+        onFix(fix)
+    }
+
+    /// `requestLocation` requires this method. Without a fix the circle stays where it was.
+    public func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+        guard onRequestedFix != nil else { return }
+        onRequestedFix = nil
+        log?.record(DiagnosticsEvent(kind: .session, fields: [
+            "state": .string("region_fix_failed"), "code": .int((error as NSError).code)
+        ]))
+    }
+
+    private nonisolated static func fix(_ location: CLLocation) -> WatchdogFix? {
+        guard location.horizontalAccuracy >= 0 else { return nil }
+        return WatchdogFix(
+            coordinate: Coordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
+            horizontalAccuracy: location.horizontalAccuracy, timestamp: location.timestamp)
+    }
+
     public func monitorPause(_ circle: ZoneCircle) {
         startMonitoring(circle, identifier: Self.pauseIdentifier)
     }
@@ -89,6 +121,7 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
     public func stop() {
         onExit = nil
         onPauseExit = nil
+        onRequestedFix = nil
         for region in manager.monitoredRegions where [Self.identifier, Self.pauseIdentifier].contains(region.identifier) {
             manager.stopMonitoring(for: region)
         }
@@ -126,12 +159,7 @@ public final class CoreLocationWatchdogRegionMonitor: NSObject, WatchdogRegionMo
 
     public func locationManager(_ manager: CLLocationManager, didExitRegion region: CLRegion) {
         guard let region = region as? CLCircularRegion else { return }
-        let fix = manager.location.flatMap { location -> WatchdogFix? in
-            guard location.horizontalAccuracy >= 0 else { return nil }
-            return WatchdogFix(
-                coordinate: Coordinate(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude),
-                horizontalAccuracy: location.horizontalAccuracy, timestamp: location.timestamp)
-        }
+        let fix = manager.location.flatMap(Self.fix)
         switch region.identifier {
         case Self.pauseIdentifier:
             let fresh = fix.flatMap { abs($0.timestamp.timeIntervalSinceNow) <= 120 ? $0.coordinate : nil }
