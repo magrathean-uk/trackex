@@ -283,3 +283,51 @@ extension PhoneStore {
         }
     }
 }
+
+/// The uploads a managed delete has still to check before its own-operation list is sealed.
+extension PhoneStore {
+    /// The unchecked uploads in the order that settles most of them soonest: those the hub confirmed, last in the FIFO
+    /// first, then those whose outcome is not known here (`acked_ms` is set on a managed batch only by the hub's proof).
+    public func recoveryDeleteUncheckedInputs(_ id: Int64) async throws -> [String] {
+        try await writer.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT c.input_id FROM recovery_delete_own c
+                LEFT JOIN managed_input_attempt a ON a.operation_id = c.input_id
+                LEFT JOIN outbox_operation o ON o.id = a.batch_id
+                WHERE c.operation_id = ?
+                ORDER BY o.acked_ms IS NULL, COALESCE(o.order_key, o.id) DESC, o.id DESC, c.input_id
+                """, arguments: [id])
+        }
+    }
+
+    /// The hub's receipt puts upload `inputID` at or before the delete's authorised revision, so the delete need not
+    /// list it. Drops it, and every confirmed upload that must have landed before it, from the unchecked ones; returns
+    /// what was dropped. Kept in the store, so a retry does not ask for these receipts again.
+    ///
+    /// A confirmed batch landed before `inputID`'s batch when it is older (its id) and not behind it in the FIFO: only
+    /// the head of the FIFO is claimed (`markInFlight`) and a quarantined batch is never sent under its own id again, so
+    /// it was confirmed before the later one was claimed. Both are needed: "Send again" puts a new batch in an old place.
+    /// An upload not confirmed here may have landed at any time and is always checked by its own receipt.
+    public func settleRecoveryDeleteInputs(_ id: Int64, through inputID: String) async throws -> Set<String> {
+        try await writer.write { db in
+            let sealed = try Int.fetchOne(db, sql: "SELECT own_sealed FROM recovery_delete WHERE operation_id = ?",
+                                          arguments: [id])
+            guard sealed == 0 else { throw StoreError.operationNotAvailable(id) }
+            let earlier = try String.fetchAll(db, sql: """
+                SELECT c.input_id FROM recovery_delete_own c
+                JOIN managed_input_attempt a ON a.operation_id = c.input_id
+                JOIN outbox_operation o ON o.id = a.batch_id
+                JOIN managed_input_attempt proved ON proved.operation_id = ?
+                JOIN outbox_operation p ON p.id = proved.batch_id
+                WHERE c.operation_id = ? AND o.acked_ms IS NOT NULL AND p.acked_ms IS NOT NULL
+                  AND o.id < p.id AND COALESCE(o.order_key, o.id) <= COALESCE(p.order_key, p.id)
+                """, arguments: [inputID, id])
+            let settled = Set(earlier + [inputID])
+            for input in settled {
+                try db.execute(sql: "DELETE FROM recovery_delete_own WHERE operation_id = ? AND input_id = ?",
+                               arguments: [id, input])
+            }
+            return settled
+        }
+    }
+}
