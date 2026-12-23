@@ -3,28 +3,36 @@ import TrackexCore
 
 extension RouteTileStore {
     /// The hub's recovery state; nil when the read was interrupted (the map went away), which is no answer.
-    func verifiedRecoveryStatus(paired: Bool) async -> RouteTileRecovery? {
-        guard requiresRecoveryStatus else { return .legacy }
+    func verifiedRecoveryStatus(paired: Bool) async -> RecoveryCheck? {
+        guard requiresRecoveryStatus else { return RecoveryCheck(recovery: .legacy) }
         let previouslyManaged = await recoveryWasManaged()
-        guard paired else { return previouslyManaged ? .held(.cannotVerify) : .legacy }
+        guard paired else { return RecoveryCheck(recovery: previouslyManaged ? .held(.cannotVerify) : .legacy) }
 
         do {
-            switch try await historyStatus() {
+            // A hub known to manage its history has no saved map to show instead, so its answer is waited for.
+            let status = try await previouslyManaged ? historyStatus() : inTime(historyStatus)
+            switch status {
             case .legacy:
                 let isManaged = await managedHistoryKnown()
-                return previouslyManaged || isManaged ? .held(.cannotVerify) : .legacy
+                return RecoveryCheck(recovery: previouslyManaged || isManaged ? .held(.cannotVerify) : .legacy)
             case let .managed(position):
-                return .managed(identity: position.identity, generation: position.generation, revision: position.revision)
+                return RecoveryCheck(recovery: .managed(
+                    identity: position.identity, generation: position.generation, revision: position.revision))
             }
         } catch let error as HubError where error.holdsRecoveredHistory {
-            return .held(RouteTileRecoveryHold(error))
+            return RecoveryCheck(recovery: .held(RouteTileRecoveryHold(error)))
         } catch let error where Task.isCancelled || error is CancellationError {
             return nil
+        } catch is LateReply {
+            let isManaged = await managedHistoryKnown()
+            return RecoveryCheck(recovery: isManaged ? .held(.cannotVerify) : .legacy, contact: .slow)
         } catch let error as HubError {
             let stillManaged = previouslyManaged ? true : await managedHistoryKnown()
-            return stillManaged ? .held(.cannotVerify) : Self.unmanagedRecovery(after: error)
+            return RecoveryCheck(
+                recovery: stillManaged ? .held(.cannotVerify) : Self.unmanagedRecovery(after: error),
+                contact: error == .unreachable ? .unreachable : .answered)
         } catch {
-            return .held(.cannotVerify)
+            return RecoveryCheck(recovery: .held(.cannotVerify))
         }
     }
 

@@ -335,7 +335,7 @@ extension DayModel {
     }
 
     private func readFailed(_ error: any Error, refreshing: Bool, pendingTicket: DeletionTicket?) {
-        if let failure = error as? HubError, failure.holdsRecoveredHistory {
+        if let held = HistoryHeld(error) {
             recorded = []
             show([], under: ClipRules(circles: clipCircles, purgedAreas: purgedAreas, revision: rulesRevision))
             cacheCause = .recoveryHeld
@@ -343,7 +343,7 @@ extension DayModel {
             partial = false
             refreshFailed = false
             (previousDay, nextDay) = (nil, nil)
-            phase = .failed("Trackex could not verify the hub’s recovery.")
+            phase = .failed(held.detail)
         } else if let pendingTicket {
             showPending(pendingTicket)
         } else if !refreshing || phase != .ready {

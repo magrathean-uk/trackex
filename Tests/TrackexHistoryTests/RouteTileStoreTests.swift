@@ -28,6 +28,8 @@ actor TileHub: HubTileFetching {
     /// The summary's days and hub deletion sequence.
     var summaryDays = ["2025-06-01"]
     var summaryDeletions: Int64 = 0
+    /// Listed days the hub has not built yet.
+    var summaryCold = 0
     /// Tile requests alone fail as unreachable (the summary still answers).
     var tilesUnreachable = false
     /// Runs once inside the next summary request, which then fails as unreachable (a deletion made while it waited).
@@ -46,8 +48,9 @@ actor TileHub: HubTileFetching {
     func setWithoutTiles(_ value: Bool) { withoutTiles = value }
     func setFailingStatus(_ value: Int?) { failingStatus = value }
     func setTileFailure(_ value: HubError?) { tileFailure = value }
-    func setSummary(revision: String?, days: [String]? = nil, deletions: Int64? = nil) {
+    func setSummary(revision: String?, days: [String]? = nil, deletions: Int64? = nil, cold: Int = 0) {
         summaryRevision = revision
+        summaryCold = cold
         if let days { summaryDays = days }
         if let deletions { summaryDeletions = deletions }
     }
@@ -67,7 +70,8 @@ actor TileHub: HubTileFetching {
         guard let revision = summaryRevision else { throw HubError.rejected(status: 404, code: "not_found", message: "") }
         let tag = "\"\(revision)|\(summaryDeletions)\""
         if tag == ifNoneMatch { return .notModified }
-        return .fresh(Data(summaryBody(revision: revision, days: summaryDays, deletions: summaryDeletions).utf8), etag: tag)
+        let body = summaryBody(revision: revision, days: summaryDays, deletions: summaryDeletions, cold: summaryCold)
+        return .fresh(Data(body.utf8), etag: tag)
     }
 
     func tile(_ key: RouteTileKey, ifNoneMatch: String?) async throws -> HubResult<Data> {

@@ -1,3 +1,5 @@
+import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexHistory
@@ -16,6 +18,48 @@ import TrackexCore
         let relaunched = rig.relaunched()
         #expect(await relaunched.savedDays(from: day1, to: day10) == nil)
         await #expect(throws: held) { try await relaunched.days(from: day1, to: day10) }
+    }
+
+    /// The history of a managed hub stays withheld whatever failed, but only a recovery is called one.
+    @Test func aFailedManagedReadNamesWhatFailed() async throws {
+        let rig = try Rig()
+        let log = HeldLog()
+        let history = HistoryStore(
+            hub: rig.hub, store: rig.store, cacheDirectory: rig.directory.url, clock: rig.clock.function, diagnostics: log)
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
+        let causes: [(ScriptedHub.Failure, HistoryCacheCause?)] = [
+            (.unreachable, .unreachable), (.unauthorized, .unauthorized), (.pinMismatch, .pinMismatch), (.malformed, nil)
+        ]
+        for (failure, cause) in causes {
+            await rig.hub.setFailure(failure)
+            for _ in 0..<2 {
+                await #expect(throws: HistoryHeld(cause: cause)) { try await history.days(from: day1, to: day10) }
+            }
+        }
+        #expect(log.kinds == ["unreachable", "unauthorized", "pin_mismatch", "malformed_reply"], "once for each kind")
+
+        await rig.hub.setFailure(.recoveryHeld)
+        await #expect(throws: HubError.server(status: 503, code: "history_unavailable")) {
+            try await history.days(from: day1, to: day10)
+        }
+        // The phone's own store fails: not the hub's doing, and still no history.
+        await rig.hub.setFailure(nil)
+        try rig.store.close()
+        await #expect(throws: HistoryHeld(cause: nil)) { try await history.days(from: day1, to: day10) }
+    }
+
+    @Test func aManagedDayOutOfReachShowsThePhonesPointsWithTheRealCause() async throws {
+        let rig = try Rig()
+        let points = walk(on: day2, count: 3)
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        _ = try await rig.store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        await rig.hub.setFailure(.unauthorized)
+        let read = try await rig.history.day(day2)
+        #expect(read.value.points == points)
+        #expect(read.partial)
+        #expect(read.cacheCause == .unauthorized)
+        await #expect(throws: HistoryHeld(cause: .unauthorized)) { try await rig.history.day(day1) }
     }
 
     @Test func verifiedRecoveryReadsFreshPagesWithoutAnOldValidator() async throws {
@@ -95,5 +139,16 @@ import TrackexCore
         #expect(read.value.map(\.date) == [day2])
         #expect(read.origin == .hub)
         #expect(await rig.hub.requests.count == 2)
+    }
+}
+
+/// Keeps the error kinds of the events that say managed history was withheld.
+private final class HeldLog: DiagnosticsLog {
+    private let recorded = Mutex<[String]>([])
+    var kinds: [String] { recorded.withLock { $0 } }
+
+    func record(_ event: DiagnosticsEvent) {
+        guard event.fields["event"] == .string("history_held"), case let .string(kind)? = event.fields["error"] else { return }
+        recorded.withLock { $0.append(kind) }
     }
 }

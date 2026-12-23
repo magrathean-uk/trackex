@@ -82,6 +82,7 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 - **No recorded days yet.** Nothing is recorded or uploaded yet. Check **Settings** says **Recording**, and see [Nothing uploads](#nothing-uploads).
 - **Showing saved history**, **Showing saved days**, **Offline: showing cached history**. The phone is showing its saved copy because it cannot reach the hub. Fix the connection.
 - **Hub history is held during recovery.** The hub is restoring or checking its history, and will not serve it until that finishes ([maintenance.md](../hub/maintenance.md#managed-recovery)). Managed recovery is experimental in 1.0.
+- **History is held until ...** A hub with managed recovery could not be asked, so the phone shows nothing it cannot check. The sentence says what is missing: the connection to the hub, or the pairing.
 - **Map history could not be loaded.** Choose **Try Again**.
 - A **Pair** card: the phone is not paired.
 - Your own zones are cut out of the map, so a day spent only in zones draws nothing.

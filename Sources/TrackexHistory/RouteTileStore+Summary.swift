@@ -27,25 +27,24 @@ extension RouteTileStore {
     /// cache before anything is drawn (`noteHubSummary`): a hub deletion sequence other than the one the cache
     /// was filled under, or a day the cache was filled under and the summary no longer lists, drops the cache.
     /// A fresh summary is saved only after that check, so a summary on disk never outlives the tiles it
-    /// condemns. Unreachable, refused or failed: the saved summary, checked the same way (an offline launch
-    /// included), and the hub is left alone for `backoff` when it cannot be reached (not when the read was only
-    /// interrupted). A hub without the summary
-    /// (404 or 400) or a reply that does not decode: nil, and the saved one is removed.
+    /// condemns. Unreachable, refused, failed or, with a summary saved, not answered in time: the saved summary,
+    /// checked the same way (an offline launch included), and the hub is left alone for `backoff` when it cannot be
+    /// reached (not when the read was only interrupted). A hub without the summary (404 or 400) or a reply that does
+    /// not decode: nil, and the saved one is removed.
     func readSummary() async -> RouteTileSummary? {
         let stored = storedSummary()
         let recovery = state.withLock { $0.recovery }
         do {
             let summary: RouteTileSummary?
-            let validator = recovery.position == nil ? stored?.tag : nil
-            let reply: HubResult<Data>
-            if let position = recovery.position {
-                reply = try await HubRecoveryRead.$position.withValue(position) {
+            let validator = stored?.tag
+            let hub = self.hub
+            let request: @Sendable () async throws -> HubResult<Data> = {
+                guard let position = recovery.position else { return try await hub.tileSummary(ifNoneMatch: validator) }
+                return try await HubRecoveryRead.$position.withValue(position) {
                     try await hub.tileSummary(ifNoneMatch: nil)
                 }
-            } else {
-                reply = try await hub.tileSummary(ifNoneMatch: validator)
             }
-            switch reply {
+            switch try await stored == nil ? request() : inTime(request) {
             case .notModified:
                 // Read again after the wait: what was saved before it may have been replaced meanwhile.
                 summary = storedSummary()?.summary
@@ -68,21 +67,34 @@ extension RouteTileStore {
             return nil
         } catch HubError.unreachable, HubError.notPaired, HubError.unauthorized, HubError.pinMismatch {
             // An interrupted request says nothing about the hub: the tiles still on screen may go on asking it.
-            if !Task.isCancelled {
-                let until = clock().addingTimeInterval(backoff)
-                state.withLock { $0.quietUntil = until }
-            }
-            return await checkedStored()
+            if Task.isCancelled { return await checkedStored() }
+            return await savedSummaryWhileUnreachable()
         } catch {
             return await checkedStored()
         }
     }
 
     /// The saved summary (read again: a wait may have replaced it), after checking it against the tile cache.
-    private func checkedStored() async -> RouteTileSummary? {
+    func checkedStored() async -> RouteTileSummary? {
         guard let stored = storedSummary()?.summary else { return nil }
         await noteHubSummary(stored)
         return stored
+    }
+
+    /// The summary after the status read: a hub that could not be reached is not asked again, and one that is slow
+    /// only when no summary is saved, so the map never waits through a second deadline to show what it holds.
+    func readSummary(at position: HubRecoveryPosition?, after contact: HubContact) async -> RouteTileSummary? {
+        if contact == .unreachable { return await savedSummaryWhileUnreachable() }
+        if contact == .slow, let saved = await checkedStored() { return saved }
+        guard let position else { return await readSummary() }
+        return await HubRecoveryRead.$position.withValue(position) { await readSummary() }
+    }
+
+    /// The saved summary with the hub left alone for `backoff`, since it cannot be reached.
+    func savedSummaryWhileUnreachable() async -> RouteTileSummary? {
+        let until = clock().addingTimeInterval(backoff)
+        state.withLock { $0.quietUntil = until }
+        return await checkedStored()
     }
 
     /// Marks every tile for one revalidation when the summary's revision moved since the last one (or none is

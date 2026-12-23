@@ -46,7 +46,7 @@ The words describe typical speeds only. Speed alone cannot tell a fast cyclist f
 
 The Days tab lists every day you have recorded, newest first, in month groups. Each row has the date, a thumbnail of the route and three readings: distance, duration and top speed. Pull down to refresh.
 
-At the top a summary shows **This month**. Tap **This year and records** below it for **This year**, **Longest day**, **Fastest** and **Most days in a row**. While the hub has not confirmed the deletion of an area, the summary reads **Updating**.
+At the top a summary shows **This month**. Tap **This year and records** below it for **This year**, **Longest day**, **Fastest** and **Most days in a row**. While the hub has not confirmed the deletion of an area or the undo of an import, the summary reads **Updating**.
 
 If the hub cannot be reached, Days shows **Showing saved days** with the reason and when the copy was saved. Pairing problems add **Open Settings > Hub**.
 

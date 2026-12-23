@@ -13,17 +13,36 @@ struct TombstoneScrub: Sendable {
     let tombstones: [HistoryTombstone]
     /// Keys an import undo removed (DEC-060), by timestamp and source; only day detail carries keys.
     let undone: [UndoneID: HistoryUndoneKey]
+    /// The days import undos removed points from, for day totals and track lines, which carry no keys.
+    let undoneDays: [LocalDay: [HistoryUndoneDay]]
 
     struct UndoneID: Hashable {
         let milliseconds: Int64
         let source: PointSource
     }
 
-    init(tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = []) {
-        self.tombstones = tombstones
+    init(tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = [], undoneDays: [HistoryUndoneDay] = []) {
+        self.tombstones = Self.standing(tombstones)
+        self.undoneDays = Dictionary(grouping: undoneDays, by: \.day)
         self.undone = Dictionary(
             undone.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
     }
+
+    /// `tombstones` without those a later deletion of the same target replaces. That one covers all the older one
+    /// did, so a delete the hub refused stops hiding a day or an area once a repeated delete is confirmed.
+    static func standing(_ tombstones: [HistoryTombstone]) -> [HistoryTombstone] {
+        var latest: [DeletionTarget: HistoryTombstone] = [:]
+        for tombstone in tombstones where tombstone.sequence > (latest[tombstone.target]?.sequence ?? .min) {
+            latest[tombstone.target] = tombstone
+        }
+        return tombstones.filter { tombstone in
+            guard let last = latest[tombstone.target], last.sequence > tombstone.sequence else { return true }
+            return last.deletedAt < tombstone.deletedAt
+        }
+    }
+
+    /// The newest tombstone applied; 0 when there is none. `standing` always keeps it.
+    var sequence: Int64 { tombstones.map(\.sequence).max() ?? 0 }
 
     // MARK: Days list
 
@@ -38,11 +57,12 @@ struct TombstoneScrub: Sendable {
     func tracks(_ original: PageRecord<DayTrackRecord>) -> PageRecord<DayTrackRecord> {
         var page = original
         page.items = page.items.compactMap { track in
-            guard !hidesDay(track.date, requestedAt: page.requestedAt) else { return nil }
+            guard !hidesDay(track.date, requestedAt: page.requestedAt),
+                  let shown = withoutUndone(track, requestedAt: page.requestedAt) else { return nil }
             let circles = areaClips(for: track.date, requestedAt: page.requestedAt)
-            guard !circles.isEmpty else { return track }
-            var clipped = track
-            clipped.lines = track.lines.flatMap { line in
+            guard !circles.isEmpty else { return shown }
+            var clipped = shown
+            clipped.lines = shown.lines.flatMap { line in
                 line.value.clipped(outside: circles).map(TrackLineRecord.init)
             }
             return clipped.lines.isEmpty ? nil : clipped
@@ -74,6 +94,22 @@ struct TombstoneScrub: Sendable {
         }
     }
 
+    /// The import sources with points on `day` that an undo removed and that the reply can still hold.
+    func undoneSources(on day: LocalDay, requestedAt: Date) -> Set<PointSource> {
+        Set((undoneDays[day] ?? []).filter { $0.applies(toReplyRequestedAt: requestedAt) }.map(\.source))
+    }
+
+    /// `track` without the lines an undone import can have drawn; nil when none is left. Lines name their source and
+    /// no import, so every line of that source goes: a route another import of the day shares is back with the first
+    /// reply asked for after the hub confirmed the undo.
+    private func withoutUndone(_ track: DayTrackRecord, requestedAt: Date) -> DayTrackRecord? {
+        let gone = undoneSources(on: track.date, requestedAt: requestedAt)
+        guard !gone.isEmpty else { return track }
+        var track = track
+        track.lines.removeAll { gone.contains($0.source) }
+        return track.lines.isEmpty ? nil : track
+    }
+
     private func hidesDay(_ day: LocalDay, requestedAt: Date) -> Bool {
         tombstones.contains { $0.target == .day(day) && $0.applies(toReplyRequestedAt: requestedAt) }
     }
@@ -90,7 +126,18 @@ struct TombstoneScrub: Sendable {
     ///
     /// Kept points next to a cut are flagged (`cutBefore`, `cutAfter`), so the Day screen can tell an end made by
     /// the scrub from a real one (APP-01) and draw it flat (APP-06), even when both surviving ends lie on the same side.
+    ///
+    /// Points an import undo removed go the same way, and a page that loses one gives up its `ETag`: it is fetched
+    /// whole next time, so a point the hub kept for another import shows again once the undo is confirmed.
     func detail(_ pages: [PageRecord<Point>]) -> [PageRecord<Point>] {
+        let kept = cut(pages) { point, _ in tombstones.contains { $0.covers(point) } }
+        guard !undone.isEmpty else { return kept }
+        return zip(cut(kept, dropping: isUndone), kept).map { Self.untaggedIfChanged($0, from: $1) }
+    }
+
+    private func cut(
+        _ pages: [PageRecord<Point>], dropping isDropped: (_ point: Point, _ requestedAt: Date) -> Bool
+    ) -> [PageRecord<Point>] {
         var droppedBefore = Set<PointSource>()
         var previous: [PointSource: (page: Int, item: Int)] = [:]
         var result = pages
@@ -98,7 +145,7 @@ struct TombstoneScrub: Sendable {
             let page = pages[pageIndex]
             result[pageIndex].items = []
             for point in page.items {
-                if tombstones.contains(where: { $0.covers(point) }) || isUndone(point, requestedAt: page.requestedAt) {
+                if isDropped(point, page.requestedAt) {
                     droppedBefore.insert(point.source)
                     if let at = previous[point.source] { result[at.page].items[at.item].cutAfter = true }
                     continue

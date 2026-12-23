@@ -16,13 +16,15 @@ extension HistoryStore {
     /// A summary carries no points, so an area tombstone its reply does not reflect yet (pending, or
     /// confirmed after the request) cannot be taken out of its figures. Every day such a circle can touch
     /// (any day up to the tombstone's `deleted_at`) is marked `figuresPending` instead, with no detail read;
-    /// the figures return with the first reply requested after the hub confirmed the deletion.
+    /// the figures return with the first reply requested after the hub confirmed the deletion. So is a day an
+    /// import undo removed points from, for the same time.
     func summariesMarkedForAreas(_ entry: CacheEntry<DaySummaryRecord>) async throws -> [DaySummary] {
-        let scrub = TombstoneScrub(tombstones: try await store.historyTombstones())
+        let scrub = try await self.scrub(for: entry.key, readSince: entry.readSince)
         return entry.pages.flatMap { page in
             page.items.map { item in
                 var summary = item.value
                 summary.figuresPending = !scrub.areaClips(for: item.date, requestedAt: page.requestedAt).isEmpty
+                    || !scrub.undoneSources(on: item.date, requestedAt: page.requestedAt).isEmpty
                 return summary
             }
         }

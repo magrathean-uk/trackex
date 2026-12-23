@@ -66,7 +66,7 @@ struct DaysIndexReader {
             return Read(value: value, windows: false)
         } catch HubError.rejected(let status, _, _) where status == 400 {
             // An older hub: read its windows below.
-        } catch let error as HubError where error.holdsRecoveredHistory {
+        } catch where HistoryHeld(error) != nil {
             return Read(value: nil, windows: false, recoveryHeld: true)
         } catch {
             return Read(value: nil, windows: false)

@@ -290,7 +290,7 @@ struct AppServices {
             hub: hub, store: store,
             cacheDirectory: (try? historyCacheDirectory(in: root))
                 ?? backupExcludedDirectory(root.appendingPathComponent("history-cache", isDirectory: true)),
-            outbox: outbox)
+            outbox: outbox, diagnostics: log)
         let managedSink = store.pointSink(managedInputAcceptance: { await hub.inputAcceptance() })
         let sink = FlushingPointSink(base: managedSink, outbox: outbox), zones = store.zoneStore
         let tracking = WatchdogTrackingState(defaults: defaults), regionMonitor = CoreLocationWatchdogRegionMonitor()

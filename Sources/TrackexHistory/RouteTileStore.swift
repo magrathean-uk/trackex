@@ -146,6 +146,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let diskLimit: Int
     let partialRetry: TimeInterval
     let backoff: TimeInterval
+    /// How long the hub's status, and its summary when one is saved, are waited for (`inTime`).
+    let replyDeadline: Duration
     /// The least time between two revalidations of the tiles (0: every refresh whose summary moved).
     let revalidateInterval: TimeInterval
     let clock: @Sendable () -> Date
@@ -191,12 +193,13 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         isPaired: @escaping @Sendable () async -> Bool = { true },
         historyStatus: @escaping @Sendable () async throws -> HubHistoryStatus = { .legacy },
         managedHistoryKnown: @escaping @Sendable () async -> Bool = { false }, requiresRecoveryStatus: Bool = false,
-        revalidateInterval: TimeInterval = 0
+        revalidateInterval: TimeInterval = 0, replyDeadline: Duration = .seconds(8)
     ) {
         self.state = Mutex(State(
             recovery: requiresRecoveryStatus ? .unverified : .legacy,
             recoveryVerified: !requiresRecoveryStatus))
         self.revalidateInterval = revalidateInterval
+        self.replyDeadline = replyDeadline
         self.hub = hub
         self.directory = directory
         self.limits = limits
@@ -253,7 +256,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         let read = try? await pendingTracks()
         let pending = read?.tracks ?? []
         let paired = await isPaired()
-        guard let recovery = await verifiedRecoveryStatus(paired: paired) else { return .none }
+        guard let check = await verifiedRecoveryStatus(paired: paired) else { return .none }
+        let recovery = check.recovery
         installRecovery(recovery)
         if let reason = recovery.hold {
             return RouteTileRefresh(
@@ -262,7 +266,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         // A reload is when the hub is tried again.
         state.withLock { $0.quietUntil = nil }
-        var summary = paired ? await readSummary(at: recovery.position) : nil
+        var summary = paired ? await readSummary(at: recovery.position, after: check.contact) : nil
         let currentRecovery = state.withLock { $0.recovery }
         if let reason = currentRecovery.hold {
             return RouteTileRefresh(
@@ -277,7 +281,8 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             for key in state.failed.keys { state.failed[key]?.retryAt = now }
         }
         revalidateIfDue(revision: summary?.revision)
-        if paired { await probeTileRoute() }
+        // A saved summary proves that the hub has tiles, so a slow hub is not waited for once more.
+        if paired, check.contact != .slow || summary == nil { await probeTileRoute() }
         let afterProbe = state.withLock { $0.recovery }
         if let reason = afterProbe.hold {
             return RouteTileRefresh(
@@ -294,11 +299,6 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported,
             pending: settled.fingerprint == deletions.fingerprint ? pending : [], hasCache: hasCache,
             deletionSequence: read?.deletionSequence ?? 0, summary: summary, recovery: recovery)
-    }
-
-    private func readSummary(at position: HubRecoveryPosition?) async -> RouteTileSummary? {
-        guard let position else { return await readSummary() }
-        return await HubRecoveryRead.$position.withValue(position) { await readSummary() }
     }
 
     /// The deletions could not be read: a managed history is held; otherwise, or when the read was only
