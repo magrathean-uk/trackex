@@ -42,6 +42,23 @@ import TrackexCore
         #expect(cutoff > ahead.timestamp)
     }
 
+    /// The first delete was refused, so the fix it removed here is still on the hub when the owner deletes again.
+    @Test(arguments: [false, true])
+    func aRepeatedDeleteReachesAsFarAsTheOneTheHubRefused(byArea: Bool) async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let ahead = makePoint(90, source: .watch)
+        _ = try await store.pointSink.commit([ahead], origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
+        let target = byArea ? DeletionTarget.area(area) : .day(day1)
+        let refused = try await store.deleteLocally(target).id.rawValue
+        try await store.quarantine(refused, errorCode: "refused")
+        clock.set(clock.now.addingTimeInterval(30))
+        let repeated = try await store.deleteLocally(target).id.rawValue
+        #expect(repeated != refused)
+        #expect(try #require(try await store.resendCutoff(of: repeated)) > ahead.timestamp)
+    }
+
     @Test func aDayThatHasNotBegunAnywhereIsDeletedWhole() async throws {
         let clock = TestClock()
         let store = try PhoneStore.inMemory(clock: clock.function)

@@ -93,7 +93,7 @@ extension PhoneStore {
                 VALUES ('delete', 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
             arguments: [nowMs, day, circle?.centre.latitude, circle?.centre.longitude, circle?.radiusMetres, removed,
-                        hubCutoff(target, nowMs: nowMs, latestRemovedMs: latestMs)])
+                        try hubCutoff(target, nowMs: nowMs, latestRemovedMs: latestMs, db)])
         let operation = db.lastInsertedRowID
         try saveRecoveryDelete(operation, recovery: admission.0, hold: admission.1, db)
         if admission.0 != nil {
@@ -124,11 +124,23 @@ extension PhoneStore {
 
     /// The hub's `before_ms` for a new delete: up to now, or past the last point removed here should another device's
     /// clock have dated it later. The queue is part of the phone's backup, so a delete can be sent again long after it
-    /// ran; with the cutoff it leaves what was recorded since. Nil for a day that has not begun anywhere: whatever the
-    /// hub holds there is dated wrongly, and a cutoff would keep it.
-    private static func hubCutoff(_ target: DeletionTarget, nowMs: Int64, latestRemovedMs: Int64?) -> Int64? {
+    /// ran; with the cutoff it leaves what was recorded since. It never ends before that of an earlier delete of the
+    /// target the hub refused, whose points are gone here and still on the hub (`settleRefusedDeletes`). Nil for a day
+    /// that has not begun anywhere: whatever the hub holds there is dated wrongly, and a cutoff would keep it.
+    private static func hubCutoff(
+        _ target: DeletionTarget, nowMs: Int64, latestRemovedMs: Int64?, _ db: Database
+    ) throws -> Int64? {
         if case .day(let day) = target, day > PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs)) { return nil }
-        return max(nowMs, latestRemovedMs.map { $0 + 1 } ?? nowMs)
+        var key: [(any DatabaseValueConvertible)?] = [nil, nil, nil, nil]
+        switch target {
+        case .day(let day): key[0] = day.description
+        case .area(let circle): key[1...3] = [circle.centre.latitude, circle.centre.longitude, circle.radiusMetres]
+        }
+        let refusedMs = try Int64.fetchOne(db, sql: """
+            SELECT MAX(resend_before_ms) FROM outbox_operation WHERE state = 'quarantined' AND kind = 'delete'
+              AND delete_day IS ? AND delete_lat IS ? AND delete_lon IS ? AND delete_radius_m IS ?
+            """, arguments: StatementArguments(key))
+        return max(nowMs, latestRemovedMs.map { $0 + 1 } ?? nowMs, refusedMs ?? nowMs)
     }
 
     static func saveRecoveryDelete(
