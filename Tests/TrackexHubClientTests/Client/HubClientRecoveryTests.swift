@@ -1,3 +1,4 @@
+// swiftlint:disable file_length
 import Foundation
 import Synchronization
 import Testing
@@ -281,5 +282,168 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
             }
         }
         #expect(stub.requests.count == 5)
+    }
+}
+
+/// A synthetic managed hub that gives every accepted upload a revision of its own and keeps its receipt.
+private final class JournalHub: Sendable {
+    private struct State {
+        var head: UInt64 = 4
+        var inputs: [String: UInt64] = [:]
+        var refusesUploads = false
+        var failingReceipts: Set<String> = []
+    }
+
+    private let state = Mutex(State())
+
+    var position: HubRecoveryPosition {
+        HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: state.withLock { $0.head })
+    }
+
+    func refuseUploads(_ value: Bool) { state.withLock { $0.refusesUploads = value } }
+
+    /// The next request for this receipt fails with a 503.
+    func failReceiptOnce(_ operationID: String) { state.withLock { _ = $0.failingReceipts.insert(operationID) } }
+
+    func reply(to request: StubRequest) -> StubResponse {
+        let operation = request.header("Trackex-Operation-Id") ?? ""
+        let asked = request.path.hasPrefix("/v1/history/inputs/") ? String(request.path.split(separator: "/").last ?? "") : ""
+        return state.withLock { state -> StubResponse in
+            var status = 200
+            var body = "{}"
+            if request.path == "/v1/ingest/overland" {
+                if state.refusesUploads {
+                    (status, body) = (400, Self.error("invalid_body"))
+                } else {
+                    state.head += 1
+                    state.inputs[operation] = state.head
+                    body = #"{"result":"ok","received":1,"receipt_id":"\#(operation)","applied_revision":\#(state.head)}"#
+                }
+            } else if request.method == "DELETE" {
+                state.head += 1
+                body = #"{"deleted":0,"suppressed":0,"receipt_id":"\#(operation)","applied_revision":\#(state.head)}"#
+            } else if state.failingReceipts.remove(asked) != nil {
+                (status, body) = (503, Self.error("temporary"))
+            } else if let revision = state.inputs[asked] {
+                body = """
+                    {"recovery_id":"fixture-hub","operation_id":"\(asked)","generation":2,"revision":\(revision),
+                     "received":1,"added":1,"dropped_deleted":0,"breaks":0}
+                    """
+            } else if request.path != "/v1/history/status" {
+                (status, body) = (404, Self.error("not_found"))
+            }
+            return .json(status, body, headers: [
+                "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2",
+                "Trackex-History-Revision": String(state.head)
+            ])
+        }
+    }
+
+    private static func error(_ code: String) -> String { #"{"error":{"code":"\#(code)","message":"fixture"}}"# }
+}
+
+/// F-001: a managed delete asks only for the receipts that can decide its own-operation list.
+@Suite struct ManagedDeleteReceiptTests {
+    private struct Rig {
+        let hub: JournalHub
+        let store: PhoneStore
+        let outbox: StoreOutbox
+        let stub: TLSStub
+
+        init() async throws {
+            let hub = JournalHub()
+            let (client, stub) = try await paired { request in hub.reply(to: request) }
+            self.hub = hub
+            self.stub = stub
+            store = try PhoneStore.inMemory()
+            outbox = StoreOutbox(store: store, hub: client, deviceID: outboxDeviceID, sleep: RetryRecorder().sleep)
+        }
+
+        /// One synthetic point in a batch of its own, sent at once.
+        func upload(_ index: Int) async throws {
+            let position = hub.position
+            let sink = store.pointSink(managedInputPosition: { position })
+            _ = try await sink.commit(outboxTrack(from: Double(index) * 60, count: 1), origin: .phone, endOfStream: true)
+            await outbox.flush(trigger: .relaunch)
+        }
+
+        func deleteDay(authorisedAt position: HubRecoveryPosition) async throws -> Int64 {
+            let binding = HubRecoveryMutation(position: position, operationID: UUID().uuidString)
+            return try await store.deleteLocally(.day(outboxDay1), recovery: binding).id.rawValue
+        }
+
+        /// The operation ID of every upload request, in order.
+        var sent: [String] {
+            stub.requests.filter { $0.path == "/v1/ingest/overland" }.compactMap { $0.header("Trackex-Operation-Id") }
+        }
+
+        /// The operation ID of every receipt asked for, in order.
+        var asked: [String] {
+            stub.requests.filter { $0.path.hasPrefix("/v1/history/inputs/") }.map { String($0.path.split(separator: "/").last ?? "") }
+        }
+
+        var deleteBodies: [String] {
+            stub.requests.filter { $0.method == "DELETE" }.map { String(bytes: $0.body, encoding: .utf8) ?? "" }
+        }
+    }
+
+    @Test func receiptsStopAtTheNewestUploadWithinTheAuthorisedRevision() async throws {
+        let rig = try await Rig()
+        for index in 0..<5 { try await rig.upload(index) }
+        let authorised = rig.hub.position
+        try await rig.upload(5)
+        let sent = rig.sent
+        try #require(sent.count == 6)
+        let delete = try await rig.deleteDay(authorisedAt: authorised)
+        #expect(try await rig.store.recoveryDeleteUncheckedInputs(delete) == Array(sent.reversed()))
+
+        await rig.outbox.flush(trigger: .relaunch)
+
+        #expect(rig.asked == [sent[5], sent[4]])
+        #expect(rig.deleteBodies == [#"{"own_operations":["\#(sent[5])"]}"#])
+        #expect(try await rig.store.recoveryDeleteOwnOperations(delete) == [sent[5]])
+        #expect(try await rig.store.operation(delete)?.state == .acknowledged)
+    }
+
+    @Test func aRetryDoesNotAskAgainForReceiptsAlreadyProved() async throws {
+        let rig = try await Rig()
+        for index in 0..<3 { try await rig.upload(index) }
+        rig.hub.refuseUploads(true)
+        try await rig.upload(3)
+        let sent = rig.sent
+        try #require(sent.count == 4)
+        let delete = try await rig.deleteDay(authorisedAt: rig.hub.position)
+        rig.hub.failReceiptOnce(sent[3])
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(rig.asked == [sent[2], sent[3]])
+        #expect(rig.deleteBodies.isEmpty)
+        #expect(try await rig.store.recoveryDeleteOwnOperations(delete) == [sent[3]])
+
+        await rig.outbox.flush(trigger: .relaunch)
+        #expect(rig.asked == [sent[2], sent[3], sent[3]])
+        #expect(rig.deleteBodies == [#"{"own_operations":[]}"#])
+        #expect(try await rig.store.operation(delete)?.state == .acknowledged)
+    }
+
+    /// "Send again" gives a new batch the place of the refused one, ahead of a batch that landed before it, so its
+    /// place alone must not settle it.
+    @Test func aBatchSentAgainInAnEarlierPlaceIsStillListed() async throws {
+        let rig = try await Rig()
+        rig.hub.refuseUploads(true)
+        try await rig.upload(0)
+        rig.hub.refuseUploads(false)
+        try await rig.upload(1)
+        let authorised = rig.hub.position
+        #expect(try await rig.outbox.sendQuarantinedAgain() == 1)
+        let sent = rig.sent
+        try #require(sent.count == 3)
+        let delete = try await rig.deleteDay(authorisedAt: authorised)
+
+        await rig.outbox.flush(trigger: .relaunch)
+
+        #expect(rig.asked == [sent[1], sent[2], sent[0]])
+        #expect(rig.deleteBodies == [#"{"own_operations":["\#(sent[2])"]}"#])
+        #expect(try await rig.store.operation(delete)?.state == .acknowledged)
     }
 }
