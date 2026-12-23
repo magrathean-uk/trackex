@@ -27,9 +27,9 @@ The migration files 0001 to 0019 in the 1.0.2 and 1.1.0 sdists are byte-identica
 | App Store, UK storefront (public lookup of the app's id) | Version `2026.12.0`, first released 2026-12-10, current version released 2026-12-17, minimum iOS 26.4, bundle `com.magrathean.trackex` | The 1.0.2 build number and the source commit of the build that shipped on 10 December. The lookup lists only the current version, and App Store Connect receipts are not in this environment |
 | Private tag `2026.12.0` | Annotated tag `1cf02fdc` on commit `6adf0aac` (2026-12-16, "Set the Trackex apps to 2026.12.0 (build 6)") | The App Store receipt that ties build 6 to that commit |
 | Private tags `v1.0.0`, `v1.0.1` | `88e38223` → `aac79e15` (2026-11-29), `069afe3b` → `f59bf19d` (2026-12-02) | There is no `v1.0.2` tag. The commit that set 1.0.2 is `a9ed6575` (2026-12-03), and the hub source on PyPI matches `e8805e6d`, so no tag names the 1.0.2 source |
-| Main now | `MARKETING_VERSION = 2027.1.0`, build 7 (`b3b04304`) | Not released |
+| App Store, UK and US storefronts (public lookup on 22 December 2026) | Version `2027.1.0`, released 2026-12-19. `.plan/STATE-LOG.md` records it as build 8 from `b01b67bf`; build 7 (`b3b04304`) was withdrawn before release | The App Store receipt that ties build 8 to that commit |
 
-Apple's version string `2026.12.0` replaced `1.0.2` as the current App Store version. The apps and the hub no longer share a number: the hub keeps `MAJOR.MINOR.PATCH` ([Versioning](versioning.md)).
+Apple's version string `2026.12.0` replaced `1.0.2` as the current App Store version, and `2027.1.0` replaced it on 19 December 2026. The apps and the hub no longer share a number: the hub keeps `MAJOR.MINOR.PATCH` ([Versioning](versioning.md)).
 
 ## Gaps that bar promotion
 
