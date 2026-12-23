@@ -37,7 +37,7 @@ Run everything from the repository root. Every `scripts/` command in the table, 
 | --- | --- | --- |
 | Test one Swift target | `scripts/swift-test.sh <target>`, for example `TrackexWatchSyncTests`; add `--filter <pattern>` for one case. Targets are in `Package.swift` | Mac |
 | Test the whole package | `scripts/swift-test.sh` | Mac |
-| Build the apps, unsigned | `scripts/build-apps.sh` | Mac |
+| Build the apps, unsigned | `scripts/build-apps.sh`; `--release` for the Release build an archive needs | Mac |
 | Test the hub | `cargo test --locked --manifest-path hub/Cargo.toml` | Linux or Mac |
 | Lint the hub | `cargo clippy --locked --all-targets --manifest-path hub/Cargo.toml -- -D warnings` | Linux or Mac |
 | Format the hub | `cargo fmt --manifest-path hub/Cargo.toml` (add `--check` to test only) | Linux or Mac |
@@ -49,7 +49,7 @@ Run everything from the repository root. Every `scripts/` command in the table, 
 | The local gate | `scripts/gate.sh` | Mac |
 
 - `.clean-development.json` names the preferred host and the exact Rust version of each hub check. Hub tests read `fixtures/`, so send that folder along when they run on another machine.
-- The gate runs the hub's tests, Clippy and the static packaging checks with the toolchain on the Mac; `scripts/gate.sh` lists the steps. It does not run `AppTests`, `AppUITests`, the scripts that need a running hub, or the tests under `tools/` apart from the static ones in `tools/e2e/tests`.
+- The gate runs the hub's tests, Clippy and the static packaging checks with the toolchain on the Mac; `scripts/gate.sh` lists the steps. It also builds the hub and runs the phone's end-to-end tests against it, and the tests of the tools. It does not run `AppTests`, `AppUITests` or the Release build; its last line names everything it did not run.
 - GitHub runs its own code scanning and, while it is switched on, the hub publishing workflow (`publish-hub.yml`), which builds and tests the wheels it uploads. Nothing there replaces a local check.
 - The scripts that run Xcode restore `Package.resolved` when they end, because Xcode rewrites it and the licence check hashes it. If a build was killed, run `git diff Package.resolved` at the root before you commit.
 - Markdown and interface text use plain UK English and no em dash. `scripts/lint.sh` fails on an em dash in Markdown.

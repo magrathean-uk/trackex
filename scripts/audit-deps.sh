@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# cargo audit and cargo deny licences for the hub; every Package.resolved pin must be an exact version
+# cargo audit for the hub's lock file and the two of its fuzz builds, where a yanked crate fails as an advisory does;
+# cargo deny licences for the hub; every Package.resolved pin must be an exact version
 # and free of published advisories (OSV; TRACKEX_AUDIT_OFFLINE=1 skips that lookup with a warning).
 set -euo pipefail
 . "$(dirname "$0")/_common.sh"
 
 rc=0
-(cd hub && cargo audit) || rc=1
+# cargo audit only warns about a yanked crate unless told otherwise, so a withdrawn release would ship unnoticed.
+for lock in hub/Cargo.lock hub/fuzz/Cargo.lock hub/fuzz/afl/Cargo.lock; do
+  echo "$lock"
+  cargo audit --deny yanked --file "$lock" || { echo "FAIL: cargo audit for $lock" >&2; rc=1; }
+done
 (cd hub && cargo deny check licenses) || { echo "FAIL: hub licence policy (hub/deny.toml)" >&2; rc=1; }
 
 # Read the list first: a failing git inside a process substitution would pass as "no pins, no findings".

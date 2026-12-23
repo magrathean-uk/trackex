@@ -2,6 +2,7 @@
 # App Store readiness of the source tree (item 12F, batch B8). Static and light: no build, no network.
 #
 #   scripts/check-appstore-readiness.sh                      check the tree
+#   scripts/check-appstore-readiness.sh --listing            check only that the listing text is for this version
 #   scripts/check-appstore-readiness.sh --archive <path> [--candidate <full-sha> <build>] [--report <file>]
 #                                                            also check a built .xcarchive and write its privacy
 #                                                            report (every PrivacyInfo.xcprivacy it holds, as
@@ -18,6 +19,10 @@
 #     with its purpose string.
 #   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer.
 #   - docs/appstore: the privacy answer and the metadata field lengths and URLs (docs/legal/app-store-urls.md).
+#   - The listing: metadata.md holds a What's New text for MARKETING_VERSION. Its version is what says that the whole
+#     file was compared with App Store Connect, which only the owner can open. So an older or missing one is no fault of
+#     the tree: the plain check names it as a GAP and passes, --listing exits 77 (the gate lists that as not run), and
+#     --candidate, the check before a submission, fails on it.
 # Exit 1 on any failure, listing each.
 set -euo pipefail
 ROOT="${TRACKEX_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
@@ -31,6 +36,9 @@ import sys
 root = sys.argv[1]
 args = sys.argv[2:]
 archive = report = candidate = None
+listing_only = args == ["--listing"]
+if listing_only:
+    args = []
 while args:
     flag = args.pop(0)
     if flag == "--archive" and args:
@@ -40,7 +48,7 @@ while args:
     elif flag == "--report" and args:
         report = args.pop(0)
     else:
-        print(f"usage: check-appstore-readiness.sh [--archive <xcarchive> [--candidate <full-sha> <build>] [--report <file>]] (bad: {flag})", file=sys.stderr)
+        print(f"usage: check-appstore-readiness.sh [--listing | --archive <xcarchive> [--candidate <full-sha> <build>] [--report <file>]] (bad: {flag})", file=sys.stderr)
         sys.exit(2)
 
 if (report is not None or candidate is not None) and not archive:
@@ -328,20 +336,27 @@ if os.path.isfile(privacy) and "Data Not Linked to You" not in read(privacy):
 if not os.path.isfile(os.path.join(appstore, "review-notes.md")):
     fail("docs/appstore/review-notes.md: missing")
 
+gap = None
 LIMITS = {"Name": 30, "Subtitle": 30, "Promotional text": 170, "Description": 4000, "Keywords": 100,
           "Support URL": None, "Privacy Policy URL": None, "Marketing URL": None, "Copyright": None,
           "Primary category": None, "Secondary category": None, "Age rating": None}
+WHATS_NEW_LIMIT = 4000
 meta_path = os.path.join(appstore, "metadata.md")
 if not os.path.isfile(meta_path):
     fail("docs/appstore/metadata.md: missing")
 else:
     sections = {}
+    listing_version = None
     for chunk in re.split(r"(?m)^## ", read(meta_path))[1:]:
         head, _, body = chunk.partition("\n")
         body = re.sub(r"(?s)<!--.*?-->", "", body).strip()
         # A fenced block is the exact field value when present.
         fence = re.search(r"(?s)```(?:text)?\n(.*?)\n```", body)
         sections[head.strip()] = fence.group(1).strip() if fence else body
+        if head.strip() == "What's New":
+            # Only a fenced block is the text here, because the version line stands outside it.
+            sections["What's New"] = fence.group(1).strip() if fence else ""
+            listing_version = (re.search(r"(?m)^Version: (\d+\.\d+\.\d+)$", body) or [None, None])[1]
     for field, limit in LIMITS.items():
         value = sections.get(field)
         if not value:
@@ -350,6 +365,12 @@ else:
             fail(f"docs/appstore/metadata.md: {field} is {len(value)} characters, over {limit}")
     if sections.get("Name") and sections["Name"].split(":")[0].strip() != "Trackex":
         fail("docs/appstore/metadata.md: Name must start with Trackex")
+    whats_new = sections.get("What's New", "")
+    if len(whats_new) > WHATS_NEW_LIMIT:
+        fail(f"docs/appstore/metadata.md: What's New is {len(whats_new)} characters, over {WHATS_NEW_LIMIT}")
+    if mv and (not whats_new or listing_version != mv.group(1)):
+        gap = (f"docs/appstore/metadata.md: What's New is for {listing_version or 'no version'}, not {mv.group(1)}, so the "
+               "listing text is not confirmed against App Store Connect")
     keywords = sections.get("Keywords", "")
     if ", " in keywords:
         fail("docs/appstore/metadata.md: Keywords are comma-separated without spaces (spaces count against 100)")
@@ -363,6 +384,20 @@ else:
     for path in (answers_path, os.path.join(appstore, "review-notes.md"), meta_path):
         if os.path.isfile(path) and re.search(r"\b\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b", read(path)):
             fail(f"{rel(path)}: holds what looks like coordinates")
+
+if listing_only:
+    listing_failures = [m for m in failures if m.startswith("docs/appstore/metadata.md")]
+    for msg in listing_failures:
+        print(f"FAIL: {msg}", file=sys.stderr)
+    if gap:
+        print(f"GAP: {gap}", file=sys.stderr)
+    if not gap and not listing_failures:
+        print(f"App Store listing: text for {mv.group(1) if mv else '?'}")
+    sys.exit(1 if listing_failures else 77 if gap else 0)
+if gap and candidate:
+    fail(gap)
+elif gap:
+    print(f"GAP: {gap}", file=sys.stderr)
 
 # ---- optional: the built archive and its privacy report ----
 if archive:

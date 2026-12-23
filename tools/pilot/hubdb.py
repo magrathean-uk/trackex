@@ -1,12 +1,13 @@
 """Read-only access to the hub's SQLite database, shared by report.py and tools/e2e/day_check_db.py.
 
-Route (the one the lead uses by hand): ssh to the VPS and run sqlite3 in read-only mode, the SQL on stdin:
-    ssh -- vps "sudo -n sqlite3 -init /dev/null -readonly 'file:<path>?mode=ro' -separator <US> -newline <RS>"
+Route (the one the lead uses by hand): ssh to the hub's machine and run sqlite3 in read-only mode, the SQL on stdin:
+    ssh -- trackex-hub "sudo -n sqlite3 -init /dev/null -readonly 'file:<path>?mode=ro' -separator <US> -newline <RS>"
 It needs no credential and writes nothing. A local copy of the database can be read instead (TRACKEX_HUB_DB=<file>),
 opened with mode=ro and immutable=1 (no -wal or -shm file is created; the copy must be a checkpointed, closed
-database). Environment: TRACKEX_HUB_SSH_HOST (default vps), TRACKEX_HUB_DB_PATH (path on the VPS, no default), TRACKEX_HUB_SSH
-(the ssh command, default ssh). Rows come back with an explicit row terminator, so empty values survive. Errors are
-fixed messages: neither ssh nor sqlite output is ever echoed. Callers print counts and pass/fail only, never coordinates.
+database). Environment: TRACKEX_HUB_SSH_HOST (the ssh alias, default trackex-hub), TRACKEX_HUB_DB_PATH (path on
+that machine, no default), TRACKEX_HUB_SSH (the ssh command, default ssh). Rows come back with an explicit row
+terminator, so empty values survive. Errors are fixed messages: neither ssh nor sqlite output is ever echoed. Callers
+print counts and pass/fail only, never coordinates.
 """
 
 import os
@@ -20,7 +21,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # a tool run must not leave __pycache__ in the checkout
 
-DEFAULT_HOST = "vps"
+DEFAULT_HOST = "trackex-hub"
 FIELD = "\x1f"  # unit separator: no text column of the hub schema holds it (geojson has none)
 ROW = "\x1e"  # record separator: ends every row, so a row of empty values is still a row
 

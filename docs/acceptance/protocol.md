@@ -8,7 +8,7 @@ Each phase names the master-plan success criteria it shows (SC1 to SC13, listed 
 
 - Both devices run the release-candidate build. On the Diagnostics screen of each, confirm the build number and commit match the ones in `docs/acceptance/release-1.md`.
 - Location is set to Always, Motion and notifications are allowed, the complication is on the watch face, and both apps are logging diagnostics.
-- Keep notes on paper and logs in `~/dev/machine/records/trackex/acceptance/`, never in the repository. Coordinates never go into this repository.
+- Keep notes on paper and logs in a private folder, never in the repository. Coordinates never go into this repository.
 
 ## December candidate field receipt
 
@@ -33,13 +33,13 @@ Before a device candidate, rehearse migration 0022 using synthetic data and a sc
 
 The focused `WatchMigrationTests.migratedCopyReplaysAndRecoversToTheHub` case starts a hub on loopback, migrates two copies of a seeded 0021 database, uploads the retained legacy marker and queued batch, deletes a day, and checks two same-millisecond Watch identities and a later sequence across replay. It compares canonical local and hub keys in the test and checks aggregate counts. `MigrationTests.failedPointMigrationRollsBack` covers the separate aborted schema transaction. Device acceptance and a rehearsal against safe representative data remain release checks.
 
-With the candidate hub binary built at the path below, run the opt-in case through the shared Xcode gate and retain its test output as evidence:
+With the candidate hub binary built at the path below, run the opt-in case and retain its test output as evidence:
 
 ```sh
 TRACKEX_TEST_HUB_BINARY="$CLEAN_DEV_BUILDS/trackex/cargo/debug/trackex-hub" scripts/swift-test.sh TrackexE2ETests --filter migratedCopyReplaysAndRecoversToTheHub
 ```
 
-Confirm the named test ran and passed, with no skip; without `TRACKEX_TEST_HUB_BINARY` it is deliberately disabled. The portable store regression is `scripts/swift-test.sh TrackexStoreTests --filter equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed`. Run it on both the older baseline and candidate to establish the regression result.
+Confirm the named test ran and passed, with no skip; without `TRACKEX_TEST_HUB_BINARY` it is deliberately disabled. `scripts/gate.sh` builds the hub and sets the variable itself, so a full gate runs this case too. The portable store regression is `scripts/swift-test.sh TrackexStoreTests --filter equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed`. Run it on both the older baseline and candidate to establish the regression result.
 
 ## Phase 1: ordinary use with phone and watch
 
@@ -122,7 +122,7 @@ Enough: G decides.
 
 Condition: when G judges the earlier phases sufficient, export the logs of both devices through the share sheet on the Diagnostics screen.
 
-Keep the files in `~/dev/machine/records/trackex/acceptance/`, never in the repository. The export is the evidence for the acceptance report, together with G's own judgement. Battery has no bar: it is G's judgement in normal use (SC13).
+Keep the files in a private folder, never in the repository. The export is the evidence for the acceptance report, together with G's own judgement. Battery has no bar: it is G's judgement in normal use (SC13).
 
 ## Success criteria
 

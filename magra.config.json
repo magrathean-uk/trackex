@@ -11,24 +11,19 @@
   "brandMark": "default",
   "sections": [
     {
-      "id": "overview",
-      "label": "Overview",
-      "icon": "layout-grid"
+      "id": "map",
+      "label": "Map",
+      "icon": "map-pin"
     },
     {
-      "id": "records",
-      "label": "Records",
-      "icon": "receipt-text"
+      "id": "days",
+      "label": "Days",
+      "icon": "calendar"
     },
     {
-      "id": "people",
-      "label": "People",
-      "icon": "users"
-    },
-    {
-      "id": "reports",
-      "label": "Reports",
-      "icon": "chart-column"
+      "id": "settings",
+      "label": "Settings",
+      "icon": "settings"
     }
   ],
   "topics": {},

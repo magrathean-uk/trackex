@@ -34,11 +34,11 @@ The 6.3-inch set is the 6.9-inch framed picture scaled down (the two aspect rati
 
 ## Re-running
 
-The capture is heavy: run no other build beside it. It builds, creates its own simulators and deletes them at the end.
+The capture is heavy: run no other build beside it. It builds, creates its own simulators and deletes them at the end. `SHOTS` is a folder of your choice outside the repository.
 
 ```sh
-tools/appstore/export-screenshots.sh ~/dev/records/trackex/appstore/screenshots        # iphone, watch or all (default)
-tools/appstore/frame-screenshots.sh ~/dev/records/trackex/appstore/screenshots
+tools/appstore/export-screenshots.sh "$SHOTS"        # iphone, watch or all (default)
+tools/appstore/frame-screenshots.sh "$SHOTS"
 ```
 
 - `export-screenshots.sh` builds the app and UI tests under `$CLEAN_DEV_BUILDS/trackex`, creates an iPhone 17 Pro Max simulator, sets the 9:41 status bar, runs only `TrackexAppStoreScreenshotTests` (`AppUITests/AppStoreScreenshotTests.swift`) with `TRACKEX_APPSTORE_SHOTS=1` and exports its `appstore-*` attachments from the result bundle. For the Watch it builds the Watch app, creates an Apple Watch Ultra simulator and runs `tools/e2e/watch-shots.sh` on it; watchOS refuses the status bar override, so the watch shows the real time. The load gate and warm-up follow `tools/e2e/ui-test.sh`.
@@ -59,10 +59,7 @@ receipts.json                        originals: size, SHA-256, build, commit, si
 
 `asc-screens --check docs/appstore/screenshots/iphone-6.9` validates the iPhone set. asc-screens has no Watch kind, so the Watch picture is checked by size and by having no alpha channel. The 6.3-inch copies are not committed: App Store Connect scales the 6.9-inch set. These were captured with the review extras on (`TRACKEX_APPSTORE_EXTRA=1`, `TRACKEX_APPSTORE_DARK=1`), whose `appstore-review-*` pictures are design review material, not store scenes.
 
-Working copies, outside git:
-
-
-`~/dev/records/trackex/appstore/screenshots/`:
+Working copies, outside git, in `$SHOTS`:
 
 ```
 originals/iphone/appstore-0N-<scene>.png

@@ -47,7 +47,7 @@ day="$("$TRACKEX_E2E_BIN" seed-day --hub "$TRACKEX_HUB_BIN" --config "$work/hub.
 mkdir -p "$work/bin" "$work/op-wrong-pin"
 cat >"$work/bin/op-cached" <<'SH'
 #!/usr/bin/env bash
-case "$1" in op://Personal/trackex-hub-tool/*) ;; *) echo "item not found" >&2; exit 1 ;; esac
+case "$1" in op://test/hub-tool/*) ;; *) echo "item not found" >&2; exit 1 ;; esac
 cat "$OP_FAKE_DIR/${1##*/}"
 SH
 chmod +x "$work/bin/op-cached"
@@ -67,6 +67,7 @@ snapshot() {
   printf '%s' "$rows" | shasum -a 256
 }
 mkdir -p "$work/cwd"
+export TRACKEX_DAYCHECK_ITEM=op://test/hub-tool
 export TRACKEX_DAYCHECK_ROUTE=api  # these checks cover the API route; the database route has test_day_check_db.py
 before="$(snapshot)"
 
@@ -95,7 +96,9 @@ done
 check "day-check rejects a missing --zones" 2 "usage" "$day"
 check "day-check rejects a bad date" 2 "usage" 2026-6-1 --zones "$work/seed/zones-clear.json"
 check "day-check rejects an invalid zones file" 2 "zones file" "$day" --zones "$work/hub.toml"
-TRACKEX_DAYCHECK_ITEM=op://Personal/missing check "day-check fails when op-cached has no item" 1 \
+TRACKEX_DAYCHECK_ITEM="" check "day-check needs a 1Password item on the API route" 2 "set TRACKEX_DAYCHECK_ITEM" \
+  "$day" --zones "$work/seed/zones-clear.json"
+TRACKEX_DAYCHECK_ITEM=op://test/missing check "day-check fails when op-cached has no item" 1 \
   "op-cached could not read" "$day" --zones "$work/seed/zones-clear.json"
 OP_FAKE_DIR="$work/op-wrong-pin" check "day-check refuses a hub with another certificate" 1 "pinMismatch" \
   "$day" --zones "$work/seed/zones-clear.json"

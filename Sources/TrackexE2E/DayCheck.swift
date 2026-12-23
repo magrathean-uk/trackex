@@ -61,13 +61,15 @@ struct UsageError: Error, CustomStringConvertible {
 }
 
 /// A zones file: a JSON array of `{"lat","lon","radius_m"}` (the watch context's zone shape), or an
-/// object with such an array under `zones`.
+/// object with such an array under `zones`. An empty list is a usage error.
 func loadZones(_ file: URL) throws -> [ZoneCircle] {
     guard let data = try? Data(contentsOf: file) else { throw UsageError("cannot read the zones file") }
     let json = try? JSONSerialization.jsonObject(with: data)
     guard let list = (json as? [[String: Any]]) ?? ((json as? [String: Any])?["zones"] as? [[String: Any]]) else {
         throw UsageError("zones file must be a JSON array of {lat, lon, radius_m}")
     }
+    // With no zone every check below passes without looking at anything, which must not read as a clean day.
+    guard !list.isEmpty else { throw UsageError("the zones file holds no zone, so there is nothing to check") }
     return try list.map { entry in
         guard let lat = (entry["lat"] as? NSNumber)?.doubleValue, let lon = (entry["lon"] as? NSNumber)?.doubleValue,
               let radius = (entry["radius_m"] as? NSNumber)?.doubleValue, (-90...90).contains(lat),

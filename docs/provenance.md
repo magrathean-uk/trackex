@@ -7,9 +7,20 @@ Trackex is AGPL-3.0-only, copyright Magrathean UK Ltd. `NOTICE` is the machine-r
 | Donor | Licence | What came from it |
 |---|---|---|
 | teslatlas-service | AGPL-3.0-only (own code) | design system (`Sources/TrackexUI/DesignSystem/`), map view (`GlowMapView.swift`), hub client transport and Keychain (`Sources/TrackexHubClient/Client/`), the third-party legal generator |
+| tesatlas-compute | Apache-2.0 (own code) | tile rasterisation, adapted into `hub/src/geo/tiles.rs` |
 | Termex | AGPL-3.0-only (own code) | release script pattern (`tools/release/testflight.sh`) |
 
 Each copied file names its donor in a `Source:` header.
+
+## Vendored packages
+
+Whole packages kept as unedited copies. All are Magrathean's own code, so they carry no `Source:` header.
+
+| Package | Licence here | What it is |
+|---|---|---|
+| `Packages/magrathean-telemetry` | MIT | crash reports, on top of sentry-cocoa |
+| `Packages/magrathean-stats` | MIT | anonymous usage counts, used by magrathean-telemetry |
+| `magra/app/MagraUI`, `apple/` | AGPL-3.0-only, like the rest of Trackex | the magra design kit compiled into the app, and its starter, of which the app takes only `MagraConfig.swift` (`magra.lock` records the copies) |
 
 ## Removed on 25 November 2026
 
@@ -23,7 +34,7 @@ The PLAN-v1 donor list named more projects than were ever used. `git log -S` ove
 
 Dependencies are not donors. They are listed, with their licence texts, by `scripts/generate-third-party-legal.py`:
 
-- App: the SwiftPM pins in `Package.resolved` (GRDB.swift and CoreGPX, both MIT), into `Sources/TrackexUI/Resources/ThirdPartyNotices.md` and `ThirdPartySBOM.json`.
+- App: the SwiftPM pins in `Package.resolved` (GRDB.swift and CoreGPX, both MIT) and sentry-cocoa (MIT, with parts under other licences; see `NOTICE`), which only Xcode resolves, through magrathean-telemetry, into `Sources/TrackexUI/Resources/ThirdPartyNotices.md` and `ThirdPartySBOM.json`.
 - Hub: the normal dependency closure of `hub/Cargo.lock`, into `docs/legal/hub-third-party-notices.md` and `hub-third-party-sbom.json`.
 
 `scripts/gate.sh` runs the generator with `--check`, so a dependency change without regenerated files fails the gate.

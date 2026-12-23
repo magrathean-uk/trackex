@@ -2,20 +2,29 @@
 # Source: Termex (scripts/release_to_asc.sh): archive, export and IPA checks,
 # reworked for trackex with the asc CLI and op-cached credentials.
 #
+# Makes a store build and uploads it to App Store Connect; docs/appstore/README.md
+# has the steps before and after it. The file keeps its first name, although the
+# build goes to no TestFlight group: it waits in App Store Connect until it is
+# chosen for a version there.
+#
 # Usage:
 #   tools/release/testflight.sh upload [--build-number <n>]
 #   tools/release/testflight.sh setup
 #
 # upload: refuses a dirty tree, archives the iPhone app with its embedded Watch
 # app, stamps TRACKEX_COMMIT (HEAD) and a build number above every earlier build
-# of the app, uploads it under BUNDLE_ID, adds it to the internal TestFlight
-# group only and prints `build: <n> commit: <sha>`.
-# setup: makes sure the bundle IDs, the App Group, the HealthKit capability, the
-# app record and the internal group exist. App Group and app record creation
-# need an Apple Account web session; without one it prints the G step, exit 3.
+# of the app, uploads the dSYMs to the crash server (scripts/upload-dsyms.sh),
+# uploads the build under BUNDLE_ID and prints `build: <n> commit: <sha>`. It
+# submits nothing for review.
+# setup: makes sure the bundle IDs, the App Group, the HealthKit capability and
+# the app record exist. App Group and app record creation need an Apple Account
+# web session; without one it prints the G step, exit 3.
 #
 # Identity comes from Config/Release.env; App Store Connect credentials come
-# from op-cached only. Build output goes under $CLEAN_DEV_BUILDS/trackex/release.
+# from op-cached only, out of the 1Password item that ASC_OP_ITEM names in the
+# environment (its op:// reference, with the fields key_id, issuer_id and
+# credential). upload also needs SENTRY_AUTH_TOKEN or SENTRY_TOKEN_REF for the
+# dSYMs. Build output goes under $CLEAN_DEV_BUILDS/trackex/release.
 # Exit codes: 0 done, 1 failure, 2 usage, 3 a step needs G.
 set -euo pipefail
 
@@ -58,8 +67,8 @@ require_clean_tree() {
 # Credentials from 1Password through op-cached only; the values never reach
 # the terminal. A complete environment set makes asc skip stored profiles.
 load_credentials() {
-  local item
-  item="$(conf ASC_OP_ITEM)"
+  local item="${ASC_OP_ITEM:-}"
+  [ -n "$item" ] || fail "ASC_OP_ITEM is not set; name the op:// reference of the App Store Connect key's 1Password item"
   ASC_KEY_ID="$(op-cached "$item/key_id")" || fail "op-cached could not read key_id"
   ASC_ISSUER_ID="$(op-cached "$item/issuer_id")" || fail "op-cached could not read issuer_id"
   ASC_PRIVATE_KEY_PATH="$(op-cached --path "$item/credential")" \
@@ -108,27 +117,22 @@ cmd_upload() {
   fi
   [ -n "${CLEAN_DEV_BUILDS:-}" ] || fail "CLEAN_DEV_BUILDS is not set; build output goes under \$CLEAN_DEV_BUILDS/trackex"
 
+  # Said now, not after a full archive build.
+  if [ "${SKIP_DSYM_UPLOAD:-0}" != 1 ] && [ -z "${SENTRY_AUTH_TOKEN:-}${SENTRY_TOKEN_REF:-}" ]; then
+    fail "set SENTRY_AUTH_TOKEN or SENTRY_TOKEN_REF for the dSYM upload (scripts/upload-dsyms.sh)"
+  fi
+
   require_clean_tree
-  local commit bundle watch_bundle team group_name
+  local commit bundle watch_bundle team
   commit="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" || fail "no HEAD commit"
   bundle="$(conf BUNDLE_ID)"
   watch_bundle="$(conf WATCH_BUNDLE_ID)"
   team="$(conf TEAM_ID)"
-  group_name="$(conf TESTFLIGHT_GROUP)"
   load_credentials
 
   local app
   app="$(app_id "$bundle")" || fail "could not resolve the app record for $bundle"
   [ -n "$app" ] || fail "no App Store Connect app record for $bundle; run: $0 setup"
-
-  # The target group must exist once and be internal; nothing goes to an external group.
-  local groups group_id internal
-  groups="$(ascj testflight groups list --app "$app" --paginate)"
-  group_id="$(jq -r --arg n "$group_name" '[.data[] | select(.attributes.name == $n)]
-      | if length == 1 then .[0].id else empty end' <<<"$groups")"
-  [ -n "$group_id" ] || fail "TestFlight group '$group_name' not found exactly once for $bundle"
-  internal="$(jq -r --arg id "$group_id" '.data[] | select(.id == $id) | .attributes.isInternalGroup' <<<"$groups")"
-  [ "$internal" = true ] || fail "TestFlight group '$group_name' is external; builds go to the internal group only"
 
   # Every earlier build of the app, expired and failed ones included.
   local builds highest build
@@ -173,7 +177,9 @@ cmd_upload() {
 
   if [ "${SKIP_DSYM_UPLOAD:-0}" != 1 ]; then
     say "uploading dSYMs to the crash backend"
-    "$ROOT/scripts/upload-dsyms.sh" trackex "$archive" || fail "dSYM upload failed (SKIP_DSYM_UPLOAD=1 skips it)"
+    "$ROOT/scripts/upload-dsyms.sh" trackex "$archive" || fail "dSYM upload failed. The crash server refuses the DNS-only VPN profile: \
+connect the full one and run this again. To upload the build first, run it with SKIP_DSYM_UPLOAD=1; it then ends with the \
+command that sends the dSYMs of that archive later, without which the build's crash reports cannot be read"
   fi
 
   app_dir="$archive/Products/Applications/Trackex.app"
@@ -218,20 +224,11 @@ EOF
     || fail "the exported app is not signed by team $team"
 
   say "uploading $ipa"
-  local receipt build_id
-  receipt="$(ascj builds upload --app "$app" --ipa "$ipa" --build-number "$build" --wait)"
-  build_id="$(jq -r '[.. | objects | .buildId? // empty] | first // empty' <<<"$receipt" 2>/dev/null || true)"
-  if [ -z "$build_id" ]; then
-    build_id="$(ascj builds list --app "$app" --build-number "$build" --processing-state all \
-      | jq -r '.data[0].id // empty')"
+  ascj builds upload --app "$app" --ipa "$ipa" --build-number "$build" --wait >/dev/null
+  say "archive: $archive"
+  if [ "${SKIP_DSYM_UPLOAD:-0}" = 1 ]; then
+    say "the dSYMs were not uploaded; run: scripts/upload-dsyms.sh trackex '$archive'"
   fi
-  [ -n "$build_id" ] || fail "build $build was uploaded but App Store Connect does not list it yet; add it to '$group_name' once it appears"
-
-  say "adding build $build to the internal group '$group_name'"
-  ascj builds add-groups --build-id "$build_id" --group "$group_id" >/dev/null
-  local external
-  external="$(ascj testflight groups list --build-id "$build_id" --external | jq -r '.groups // .data // [] | length')"
-  [ "$external" = 0 ] || fail "build $build is in $external external group(s); remove it there"
 
   echo "build: $build commit: $commit"
 }
@@ -285,7 +282,7 @@ EOF
 
 cmd_setup() {
   [ $# -eq 0 ] || usage
-  local team bundle watch_bundle widget_bundle group name sku tf_group
+  local team bundle watch_bundle widget_bundle group name sku
   team="$(conf TEAM_ID)"
   bundle="$(conf BUNDLE_ID)"
   watch_bundle="$(conf WATCH_BUNDLE_ID)"
@@ -293,7 +290,6 @@ cmd_setup() {
   group="$(conf APP_GROUP)"
   name="$(conf APP_NAME)"
   sku="$(conf APP_SKU)"
-  tf_group="$(conf TESTFLIGHT_GROUP)"
   check_local_capabilities "$group"
   load_credentials
 
@@ -336,13 +332,6 @@ cmd_setup() {
     [ -n "$app" ] || g_step "the app record for $bundle was not created (the name '$name' may be taken); create it in App Store Connect."
   fi
 
-  local found
-  found="$(ascj testflight groups list --app "$app" --paginate \
-    | jq -r --arg n "$tf_group" '[.data[] | select(.attributes.name == $n)] | length')"
-  if [ "$found" = 0 ]; then
-    say "creating the internal TestFlight group '$tf_group'"
-    ascj testflight groups create --app "$app" --name "$tf_group" --internal >/dev/null
-  fi
   echo "setup: complete (app $app)"
 }
 

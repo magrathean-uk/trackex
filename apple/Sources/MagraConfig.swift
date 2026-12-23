@@ -20,10 +20,9 @@ enum MagraConfig {
 
     /// Top-level destinations, in order. Five at most on iPhone.
     static let sections: [SectionConfig] = [
-        SectionConfig(id: "overview", title: "Overview", icon: .layoutGrid, kind: .overview),
-        SectionConfig(id: "records", title: "Records", icon: .receiptText, kind: .placeholder),
-        SectionConfig(id: "people", title: "People", icon: .users, kind: .placeholder),
-        SectionConfig(id: "reports", title: "Reports", icon: .chartColumn, kind: .placeholder),
+        SectionConfig(id: "map", title: "Map", icon: .mapPin, kind: .placeholder),
+        SectionConfig(id: "days", title: "Days", icon: .calendar, kind: .placeholder),
+        SectionConfig(id: "settings", title: "Settings", icon: .settings, kind: .settings),
     ]
 
     /// Insight topics. The hue is decorative (label, icon, hero, chart marks); never an action or a status.

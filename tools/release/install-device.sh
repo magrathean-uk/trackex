@@ -21,8 +21,9 @@
 # (the iPhone app embeds it). A watch devicectl does not list, or lists as not
 # paired, stops the run before the build.
 #
-# Build counter: $TRACKEX_BUILDS_FILE, default ~/dev/machine/records/trackex/builds.txt
-# (outside the repository), one `<build> <commit> <UTC time>` line per build.
+# Build counter: $TRACKEX_BUILDS_FILE, required: a file outside the repository
+# with one `<build> <commit> <UTC time>` line per build. It has no default, so a
+# wrong place cannot start the numbers again from 1 unnoticed.
 # A build number is recorded once its build succeeds and is never reused.
 # Build output goes under $CLEAN_DEV_BUILDS/trackex/device.
 # Exit codes: 0 done, 1 failure, 2 usage, 3 a step needs G.
@@ -61,7 +62,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
 . "$here/../../scripts/package-resolved-guard.sh"
-builds_file="${TRACKEX_BUILDS_FILE:-$HOME/dev/machine/records/trackex/builds.txt}"
+builds_file="${TRACKEX_BUILDS_FILE:-}"
 
 # conf_value <KEY>: the value of KEY in Config/Release.env, empty when absent
 # (the file is never sourced).
@@ -499,6 +500,7 @@ main() {
     fail "build number must be a positive integer: $requested"
   fi
   [ -n "${CLEAN_DEV_BUILDS:-}" ] || fail "CLEAN_DEV_BUILDS is not set; build output goes under \$CLEAN_DEV_BUILDS/trackex"
+  [ -n "$builds_file" ] || fail "TRACKEX_BUILDS_FILE is not set; name the file, outside the repository, that lists every earlier build"
   acquire_install_lock
   if [ "$preflight_mode" = 1 ]; then
     local rc=0

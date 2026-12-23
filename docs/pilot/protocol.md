@@ -100,7 +100,7 @@ Enough: G decides.
 
 Condition: when G judges the earlier phases sufficient, open both apps and choose "Export logs" on the phone's Diagnostics screen. It requests the watch logs and waits for them before opening the share sheet; the received files are kept under `watch-logs`. If the logs do not arrive, keep both apps open and retry. "Export logs to phone" in watch Diagnostics also sends the watch logs.
 
-Keep the exported files in `~/dev/machine/records/trackex/pilot/`, never in the repository. Do not paste coordinates into any repository file.
+Keep the exported files in a private folder, never in the repository. Do not paste coordinates into any repository file.
 
 Answers: nothing by itself. It supplies the evidence from which the report answers Q1 to Q9, and G then chooses mechanism A or B on what G experienced.
 

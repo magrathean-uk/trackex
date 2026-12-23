@@ -17,9 +17,10 @@ precedence = "override"
 SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "Apache-2.0"
 
-# magrathean-telemetry, Magrathean's crash-report and usage package, vendored under MIT.
+# magrathean-telemetry and the magrathean-stats it is built on, Magrathean's crash-report and usage packages,
+# vendored under MIT.
 [[annotations]]
-path = ["Packages/magrathean-telemetry/**"]
+path = ["Packages/magrathean-telemetry/**", "Packages/magrathean-stats/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2026 MAGRATHEAN UK LTD"
 SPDX-License-Identifier = "MIT"

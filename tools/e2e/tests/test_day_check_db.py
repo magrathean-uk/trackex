@@ -176,6 +176,16 @@ class DayCheckDbTests(unittest.TestCase):
         code, out = self.run_tool(DAY, "--zones", self.db)
         self.assertEqual((code, "zones file" in out), (2, True))
 
+    def test_a_zones_file_without_a_zone_exits_2(self):
+        # The day is clean, so only the empty list can stop the run: it must not pass having compared nothing.
+        self.seed(levels=self.all_levels(self.line(500, 600)))
+        for text in ("[]", '{"zones": []}'):
+            with self.subTest(text=text):
+                Path(self.zones).write_text(text)
+                code, out = self.run_tool(DAY, "--zones", self.zones)
+                self.assertEqual(code, 2, out)
+                self.assertIn("holds no zone", out)
+
     def test_unreadable_database_exits_2(self):
         code, out = self.run_tool(DAY, "--zones", self.zones)  # no database created
         self.assertEqual(code, 2)
