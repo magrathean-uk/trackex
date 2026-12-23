@@ -31,6 +31,17 @@ enum PointRows {
         return db.changesCount == 1 ? db.lastInsertedRowID : nil
     }
 
+    /// The row of the same Watch fix, to the millisecond and the position, under another install. A Watch that goes on
+    /// as a new install sends every batch it still has again, also one the phone stored under the old one. Two Watches
+    /// never measure the same fix.
+    static func storedByAnotherInstall(_ p: Point, watchInstall: String, _ db: Database) throws -> Int64? {
+        let query = try db.cachedStatement(sql: """
+            SELECT id FROM point
+            WHERE t_ms = ? AND source = 'watch' AND watch_install IS NOT ? AND lat = ? AND lon = ? LIMIT 1
+            """)
+        return try Int64.fetchOne(query, arguments: [p.timestamp.storeMilliseconds, watchInstall, p.latitude, p.longitude])
+    }
+
     static func point(_ row: Row) -> Point {
         let event: String? = row["event"]
         let source: String = row["source"]

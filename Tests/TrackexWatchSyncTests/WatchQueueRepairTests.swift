@@ -221,3 +221,56 @@ import TrackexCore
         #expect(await h.watch.installID == renewed)
     }
 }
+
+/// What the phone stores when a Watch goes on as a new install.
+@Suite struct RenewedInstallTests {
+    /// The restored copy still holds a sealed batch that the phone has stored since.
+    @Test func aBatchSentAgainAfterARollbackIsStoredOnce() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(try await h.seal([watchPoint(0)]))
+        try await h.deliverLatestContext()
+        let waiting = try await h.seal([watchPoint(1)])
+        let olderMain = try #require(try h.watchStorage.load())
+        let olderBatch = try h.watchStorage.loadBatches()[waiting.seq]
+        for batch in [waiting, try await h.seal([watchPoint(2)])] { try await h.transfer(batch) }
+        try await h.deliverLatestContext()
+
+        h.watchStorage.setMain(olderMain)
+        h.watchStorage.setBatch(olderBatch, seq: waiting.seq)
+        try h.restartWatch()
+        try await h.deliverLatestContext()
+        #expect(await h.watch.installID != waiting.installID)
+        try await h.resendUnacknowledged()
+        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedPointCount == 0)
+        #expect(try await h.pending().map(\.timestamp) == (0..<3).map { watchPoint($0).timestamp })
+    }
+
+    /// The main value is damaged after the phone stored a batch and before the Watch learned of it.
+    @Test func aBatchSentAgainAfterADamagedMainValueIsStoredOnce() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(try await h.seal([watchPoint(0), watchPoint(1)]))
+        h.watchStorage.setMain(Data([1]))
+        try h.restartWatch()
+        try await h.resendUnacknowledged()
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedPointCount == 0)
+        #expect(try await h.pending().map(\.timestamp) == [watchPoint(0), watchPoint(1)].map(\.timestamp))
+    }
+
+    /// Every batch was acknowledged, so only the main value says that points were waiting: they are lost with it.
+    @Test func noLineIsDrawnOverThePointsLostWithTheMainValue() async throws {
+        let h = try await ReceiverHarness()
+        try await h.launchPhone()
+        try await h.transfer(try await h.seal([watchPoint(0)]))
+        try await h.deliverLatestContext()
+        try await h.watch.append([watchPoint(10)])
+        h.watchStorage.setMain(Data([1]))
+        try h.restartWatch()
+        try await h.transfer(try await h.seal([watchPoint(20)]))
+        #expect(try await h.pending().map(\.breakBefore) == [false, true])
+    }
+}

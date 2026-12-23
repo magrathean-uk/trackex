@@ -34,7 +34,8 @@ import TrackexCore
         let nearer = makePoint(20, metresNorth: 300, source: .watch)
         let later = makePoint(30, metresNorth: 320, source: .watch)
         _ = try await initial.pointSink.commit([first, hidden], origin: watchOrigin(1), endOfStream: true)
-        _ = try await initial.pointSink.commit([nearer], origin: watchOrigin(1, install: other), endOfStream: true)
+        let nearerOther = makePoint(20, metresNorth: 305, source: .watch)
+        _ = try await initial.pointSink.commit([nearerOther], origin: watchOrigin(1, install: other), endOfStream: true)
 
         let reopened = try db.open(clock: clock)
         _ = try await reopened.pointSink.commit([later], origin: watchOrigin(2), endOfStream: true)

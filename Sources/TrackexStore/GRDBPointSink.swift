@@ -204,7 +204,8 @@ public struct GRDBPointSink: PointSink {
         var markers: [(Int64, PointEvent)] = []
         var duplicateBreaks: [Int64] = []
         for p in kept {
-            if let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
+            let twin = try watchInstall.flatMap { try PointRows.storedByAnotherInstall(p, watchInstall: $0, db) }
+            if twin == nil, let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
                 ids.append(id)
                 days.append(p.day)
                 let position: HubRecoveryPosition?
@@ -221,7 +222,7 @@ public struct GRDBPointSink: PointSink {
                 }
             } else {
                 receipt.duplicates += 1
-                if let stored = try Self.breakCarrier(of: p, watchInstall: watchInstall, db) { duplicateBreaks.append(stored) }
+                if let stored = try Self.breakCarrier(of: p, watchInstall: watchInstall, twin: twin, db) { duplicateBreaks.append(stored) }
             }
         }
         receipt.stored += ids.count
@@ -275,9 +276,9 @@ public struct GRDBPointSink: PointSink {
     /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
     /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
     /// medium 1).
-    private static func breakCarrier(of p: Point, watchInstall: String?, _ db: Database) throws -> Int64? {
+    private static func breakCarrier(of p: Point, watchInstall: String?, twin: Int64?, _ db: Database) throws -> Int64? {
         guard p.breakBefore else { return nil }
-        return try Int64.fetchOne(
+        return try twin ?? Int64.fetchOne(
             db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",
             arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }

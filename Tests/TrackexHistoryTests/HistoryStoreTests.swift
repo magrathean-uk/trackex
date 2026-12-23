@@ -236,6 +236,8 @@ import TrackexStore
         point.source = .watch
         await rig.hub.setDay(day2, [.init(nil, [point], nil, "p-1")])
         for id in [a, b] {
+            // Each Watch measures its own position.
+            point.latitude += 0.00001
             _ = try await rig.store.pointSink.commit([point], origin: .watch(WatchBatchKey(installID: id, seq: 1)), endOfStream: true)
         }
         let points = try await rig.history.day(day2).value.points

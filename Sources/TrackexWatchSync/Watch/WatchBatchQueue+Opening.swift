@@ -32,8 +32,8 @@ extension WatchBatchQueue {
         // The first launch, or batches whose main value is gone and with it the install and the last sequence. The
         // batches keep their numbers under a new install, and the floor tells the phone where it starts.
         var fresh = Snapshot(installID: newInstallID(), lastSeq: batches.keys.max() ?? 0, pending: [], unacknowledged: [])
-        // The pending points went with the main value.
-        if fresh.lastSeq > 0 { fresh.owedBreak = true }
+        // The pending points went with the main value, also when no batch was waiting.
+        if fresh.lastSeq > 0 || !repairs.isEmpty { fresh.owedBreak = true }
         try persistence.save(try encodeMain(fresh))
         return try joined(fresh, batches, persistence, repairs)
     }

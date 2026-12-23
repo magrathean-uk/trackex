@@ -125,7 +125,7 @@ import TrackexCore
     private func replay(
         phone: Phone, hub: ScratchHub, deleted: Point, installs: [UUID]
     ) async throws -> [[String]] {
-        let fix = Track.point(day: 0, index: 0, step: 20, source: .watch)
+        var fix = Track.point(day: 0, index: 0, step: 20, source: .watch)
         let later = Track.point(day: 0, index: 1, step: 20, source: .watch)
         let collisionMs = Int64(fix.timestamp.timeIntervalSince1970 * 1000)
         await phone.outbox.flush(trigger: .relaunch)
@@ -137,6 +137,8 @@ import TrackexCore
         #expect(try sqlite(hub.database, "SELECT COUNT(*) FROM points WHERE day = '\(deleted.day)'") == [["0"]])
         for install in installs {
             let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            // Each Watch measures its own position.
+            fix.latitude += 0.00001
             let receipt = try await phone.store.pointSink.commit([fix], origin: origin, endOfStream: true)
             #expect(receipt.stored == 1 && receipt.ackedSeq == 1)
             let replay = try await phone.store.pointSink.commit([fix], origin: origin, endOfStream: true)

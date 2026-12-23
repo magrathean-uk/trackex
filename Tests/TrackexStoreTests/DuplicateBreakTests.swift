@@ -9,9 +9,9 @@ import TrackexCore
     @Test func duplicateBreakTargetsItsWatchInstall() async throws {
         let store = try PhoneStore.inMemory()
         let a = UUID(), b = UUID()
-        let point = makePoint(0, source: .watch)
+        let point = makePoint(0, source: .watch), otherWatch = makePoint(0, metresNorth: 5, source: .watch)
         func origin(_ id: UUID, _ seq: Int) -> PointOrigin { .watch(WatchBatchKey(installID: id, seq: seq)) }
-        _ = try await store.pointSink.commit([point], origin: origin(a, 1), endOfStream: true)
+        _ = try await store.pointSink.commit([otherWatch], origin: origin(a, 1), endOfStream: true)
         _ = try await store.pointSink.commit([point], origin: origin(b, 1), endOfStream: true)
         var duplicate = point
         duplicate.breakBefore = true
