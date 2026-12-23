@@ -4,7 +4,9 @@ extension HubSnapshot {
     /// Reads everything the menu shows, off the main thread. The status read only runs for a loaded service,
     /// and a failed or timed-out read is `.failed`, never an empty answer.
     static func gather(_ service: HubService, now: Date = Date()) -> HubSnapshot {
-        let loaded = service.isLoaded
+        let job = service.job()
+        let loaded = job != nil
+        let failing = job?.isFailing == true
         let configExists = service.configExists
         var statusRead = HubStatusRead.notAsked
         if loaded && configExists {
@@ -12,7 +14,19 @@ extension HubSnapshot {
         }
         return HubSnapshot(read: true, configExists: configExists, installed: service.isInstalled, loaded: loaded,
                            keepAwake: service.keepAwakeInstalled, foreignOwner: service.foreignOwner(),
-                           statusRead: statusRead, checkedAt: now)
+                           statusRead: statusRead, failing: failing,
+                           lastLogLine: failing ? service.lastLogLine() : nil, checkedAt: now)
+    }
+
+    /// Reads until a hub that was just started answers, or `HubStart` says that it will not.
+    static func afterStart(_ service: HubService) -> (snapshot: HubSnapshot, start: HubStart) {
+        let began = Date()
+        while true {
+            let snapshot = gather(service)
+            let start = HubStart.judge(snapshot, waited: Date().timeIntervalSince(began))
+            if start != .waiting { return (snapshot, start) }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
     }
 }
 
@@ -22,6 +36,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var snapshot = HubSnapshot()
     /// Main thread only: one status read at a time, and none that an action has since made stale.
     private var gate = HubRefreshGate()
+    /// Main thread only: what the hub action under way is called, for the menu; nil when there is none.
+    private var working: String?
     private var menuIsOpen = false
     private var shownPlan: HubMenuPlan?
     private var refreshTimer: Timer?
@@ -41,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
+        NSApp.mainMenu = Self.keyMenu()
 
         do {
             let service = HubService(env: try HubEnvironment.current())
@@ -56,11 +73,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let owner = service.foreignOwner()
                 var failure: Error?
                 if owner == nil && service.isInstalled && service.installedPlistIsStale {
+                    DispatchQueue.main.async { self.show(working: "Updating the hub service…") }
                     // The refresh stops a running hub first, so a failure can leave it stopped.
                     do { try service.setKeepAwake(service.keepAwakeInstalled) } catch { failure = error }
                 }
                 let first = HubSnapshot.gather(service)
                 DispatchQueue.main.async {
+                    self.working = nil
                     self.publish(first)
                     if let owner {
                         self.alert("The hub is managed elsewhere", owner)
@@ -92,7 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Builds the menu from the latest snapshot (`HubMenuPlan` decides what it says).
     private func rebuild(_ menu: NSMenu) {
-        let plan = HubMenuPlan.make(snapshot, refreshing: gate.isRefreshing)
+        let plan = menuPlan()
         shownPlan = plan
         menu.removeAllItems()
         for entry in plan.entries {
@@ -132,9 +151,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// A result landed: an open menu follows it at once, only when what it says changed.
     private func publish(_ next: HubSnapshot) {
         snapshot = next
-        guard menuIsOpen, let menu = statusItem?.menu,
-              HubMenuPlan.make(next, refreshing: gate.isRefreshing) != shownPlan else { return }
+        guard menuIsOpen, let menu = statusItem?.menu, menuPlan() != shownPlan else { return }
         rebuild(menu)
+    }
+
+    private func menuPlan() -> HubMenuPlan {
+        HubMenuPlan.make(snapshot, refreshing: gate.isRefreshing).whileWorking(working)
+    }
+
+    private func show(working title: String?) {
+        working = title
+        publish(snapshot)
     }
 
     private func disabled(_ title: String) -> NSMenuItem {
@@ -164,16 +191,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func publishRefreshState() { publish(snapshot) }
 
     /// Runs a hub action off the main thread, then reads again; an error becomes an alert.
-    private func perform(_ title: String, _ body: @escaping (HubService) throws -> Void,
+    /// The menu names the action `working` and offers no other meanwhile.
+    private func perform(_ title: String, working name: String, _ body: @escaping (HubService) throws -> Void,
                          then: (() -> Void)? = nil) {
         guard let service else { return }
         gate.supersede()
+        show(working: name)
         work.async {
             var failure: Error?
             do { try body(service) } catch { failure = error }
             let next = HubSnapshot.gather(service)
             DispatchQueue.main.async {
                 self.gate.supersede()
+                self.working = nil
                 self.publish(next)
                 if let failure {
                     self.alert(title, "\(failure)")
@@ -197,20 +227,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func setUp() {
-        perform("Setting up the hub failed", { try $0.start() }, then: { [weak self] in self?.pairPhone() })
+        perform("The hub did not start", working: "Setting up the hub…", { try $0.start() },
+                then: { [weak self] in self?.pairOnceReady() })
+    }
+
+    /// A pairing code needs the certificate and the database that the hub makes on its first start. The wait is
+    /// not on the work queue, so Quit does not have to sit it out.
+    private func pairOnceReady() {
+        guard let service else { return }
+        show(working: "Starting the hub…")
+        reads.async {
+            let (snapshot, start) = HubSnapshot.afterStart(service)
+            DispatchQueue.main.async {
+                self.working = nil
+                self.publish(snapshot)
+                if case .failed(let reason) = start {
+                    self.alert("The hub did not start", reason)
+                } else {
+                    self.pairPhone()
+                }
+            }
+        }
     }
 
     @objc private func toggleHub() {
         if snapshot.loaded {
-            perform("The hub did not stop", { try $0.stop() })
+            perform("The hub did not stop", working: "Stopping the hub…", { try $0.stop() })
         } else {
-            perform("The hub did not start", { try $0.start() })
+            perform("The hub did not start", working: "Starting the hub…", { try $0.start() })
         }
     }
 
     @objc private func toggleKeepAwake() {
         let next = !snapshot.keepAwake
-        perform("Changing keep-awake failed", { try $0.setKeepAwake(next) })
+        perform("Changing keep-awake failed", working: snapshot.loaded ? "Restarting the hub…" : "Changing keep-awake…",
+                { try $0.setKeepAwake(next) })
     }
 
     @objc private func explainOwner() {
@@ -248,7 +299,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                       "The hub stops and no longer starts at login. Your location history stays on this Mac; "
                         + "Start Hub sets the service up again.",
                       button: "Remove Service") else { return }
-        perform("Removing the hub service failed", { try $0.removeService() })
+        perform("Removing the hub service failed", working: "Removing the hub service…", { try $0.removeService() })
     }
 
     @objc private func deleteData() {
@@ -259,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         + "with a new hub. This cannot be undone.",
                       button: "Delete", destructive: true) else { return }
         pairWindow?.close()
-        perform("Deleting the hub data failed", { try $0.deleteData() })
+        perform("Deleting the hub data failed", working: "Deleting the hub and its data…", { try $0.deleteData() })
     }
 
     @objc private func about() {
@@ -269,8 +320,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    // MARK: Alerts
+    /// Waits for the action under way: a restart cut off between its stop and its start would leave the hub
+    /// stopped. The work queue runs in order, so the block added here comes after everything asked for before,
+    /// the cancelling of a code still in the pairing window included.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // An open alert holds the main queue, so the answer below would never come.
+        guard NSApp.modalWindow == nil else { return .terminateNow }
+        pairWindow?.close()
+        work.async {
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
+    }
 
+}
+
+// MARK: Alerts
+
+extension AppDelegate {
     private func alert(_ title: String, _ text: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()

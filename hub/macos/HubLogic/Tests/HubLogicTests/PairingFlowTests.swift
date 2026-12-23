@@ -125,6 +125,28 @@ import Testing
         #expect(r18 == .countdown(seconds: 59))
     }
 
+    @Test func onlyACodeThatCouldStillPairAPhoneNeedsCancelling() {
+        var flow = PairingFlow()
+        #expect(!flow.holdsCode)
+        let generation = flow.beginCode()
+        #expect(flow.holdsCode, "the hub may have made it before the window hears of it")
+        let shown = flow.codeCreated(generation: generation, expiresAt: now.addingTimeInterval(1))
+        #expect(shown && flow.holdsCode)
+        _ = flow.tick(now: now.addingTimeInterval(2))
+        #expect(!flow.holdsCode, "it has expired")
+        let failing = flow.beginCode()
+        let failed = flow.codeFailed(generation: failing, message: "No hub.")
+        #expect(failed && !flow.holdsCode)
+    }
+
+    @Test func theFingerprintIsWholeAndGroupedAsOnThePhone() {
+        let pin = "9f2c41d0" + String(repeating: "ab", count: 28)
+        let rows = PairingFlow.fingerprint(pin).split(separator: "\n")
+        #expect(rows.count == 2 && rows.allSatisfy { $0.split(separator: " ").count == 16 })
+        #expect(rows.first?.hasPrefix("9F 2C 41 D0 AB") == true)
+        #expect(rows.joined().filter { $0 != " " }.lowercased() == pin)
+    }
+
     @Test func theCountdownReadsAsMinutesAndSeconds() {
         #expect(PairingFlow.countdownText(seconds: 900) == "Single use. Expires in 15:00")
         #expect(PairingFlow.countdownText(seconds: 61) == "Single use. Expires in 1:01")

@@ -31,6 +31,15 @@ struct PairingFlow: Equatable {
         return false
     }
 
+    /// The hub may hold an unused code that this window asked for. New Code and closing the window cancel it
+    /// there, because it would otherwise pair any phone until it expires.
+    var holdsCode: Bool {
+        switch phase {
+        case .creating, .showing: true
+        case .idle, .expired, .failed: false
+        }
+    }
+
     /// A code is requested (the window opened, or New Code): everything started for an earlier one is stale.
     mutating func beginCode() -> Int {
         generation += 1
@@ -113,6 +122,18 @@ struct PairingFlow: Equatable {
 
     static let countRoseNote = "A device was added to the hub. If your phone says it is paired, choose Done."
     static let guidance = "Check the phone: when Trackex says it is paired, choose Done."
+
+    static let oldCodeNote = "The previous code could not be cancelled. It works until it expires."
+
+    /// The whole certificate fingerprint in the upper-case pairs that the phone shows before it pairs, so the
+    /// two can be compared: two rows of 16 bytes for a SHA-256.
+    static func fingerprint(_ pin: String) -> String {
+        let digits = Array(pin.uppercased())
+        let pairs = stride(from: 0, to: digits.count, by: 2).map { String(digits[$0..<min($0 + 2, digits.count)]) }
+        return stride(from: 0, to: pairs.count, by: 16)
+            .map { pairs[$0..<min($0 + 16, pairs.count)].joined(separator: " ") }
+            .joined(separator: "\n")
+    }
 
     /// The countdown line.
     static func countdownText(seconds: Int) -> String {

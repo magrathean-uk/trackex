@@ -2,8 +2,9 @@ import AppKit
 import CoreImage.CIFilterBuiltins
 
 /// "Pair a Phone": a single-use invitation drawn as a QR code (the exact JSON line the phone's
-/// scanner reads), its hub address and a countdown. The code lives only in this window; closing
-/// the window forgets it. The window never says which phone paired: the hub reports only a count of
+/// scanner reads), its hub address, the certificate fingerprint to compare with the phone and a
+/// countdown. The code lives only in this window: closing it or asking for a new one also cancels
+/// the code on the hub. The window never says which phone paired: the hub reports only a count of
 /// paired devices, so a rise is reported as a neutral note and the owner checks the phone
 /// (`PairingFlow` holds the rules and ties every result to the code on screen).
 final class PairWindowController: NSWindowController, NSWindowDelegate {
@@ -18,6 +19,8 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
     private let imageView = NSImageView()
     /// The host, wrapping and selectable so a long name stays whole and can be copied.
     private let addressLabel = NSTextField(wrappingLabelWithString: "")
+    /// The whole fingerprint, in the pairs the phone shows.
+    private let fingerprintLabel = NSTextField(wrappingLabelWithString: "")
     private let countdownLabel = NSTextField(wrappingLabelWithString: "")
     private let noteLabel = NSTextField(wrappingLabelWithString: "")
     private let newCodeButton = NSButton()
@@ -43,7 +46,8 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
 
     private func makeContent() -> NSView {
         let intro = NSTextField(wrappingLabelWithString:
-            "Scan with Trackex on your iPhone. The phone must be on the same network as this Mac.")
+            "Scan with Trackex on your iPhone. The phone must be on the same network as this Mac. "
+                + "Keep this window open until the phone is paired: closing it cancels the code.")
         imageView.imageScaling = .scaleNone
         imageView.setAccessibilityLabel("Pairing QR code")
         imageView.widthAnchor.constraint(equalToConstant: Self.qrSide).isActive = true
@@ -51,6 +55,11 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
         addressLabel.textColor = .secondaryLabelColor
         addressLabel.isSelectable = true
         addressLabel.alignment = .center
+        fingerprintLabel.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        fingerprintLabel.textColor = .secondaryLabelColor
+        fingerprintLabel.isSelectable = true
+        fingerprintLabel.alignment = .center
+        fingerprintLabel.isHidden = true
         countdownLabel.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         countdownLabel.alignment = .center
         countdownLabel.isSelectable = true
@@ -65,13 +74,13 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
         let done = NSButton(title: "Done", target: self, action: #selector(done))
         done.keyEquivalent = "\r"
         let buttons = NSStackView(views: [newCodeButton, done])
-        let stack = NSStackView(views: [intro, imageView, addressLabel, countdownLabel, noteLabel, buttons])
+        let stack = NSStackView(views: [intro, imageView, addressLabel, fingerprintLabel, countdownLabel, noteLabel, buttons])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 12
         stack.edgeInsets = NSEdgeInsets(top: Self.inset, left: Self.inset, bottom: Self.inset, right: Self.inset)
         // The wrapping labels take the content width; the height follows what they hold.
-        for label in [intro, addressLabel, countdownLabel, noteLabel] {
+        for label in [intro, addressLabel, fingerprintLabel, countdownLabel, noteLabel] {
             label.preferredMaxLayoutWidth = Self.contentWidth
             label.widthAnchor.constraint(equalToConstant: Self.contentWidth).isActive = true
         }
@@ -96,29 +105,33 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func newCode() {
+        let replacesCode = flow.holdsCode
         let generation = flow.beginCode()
         timer?.invalidate()
         timer = nil
         invitation = nil
         imageView.image = nil
         countdownLabel.stringValue = "Creating a code…"
-        addressLabel.stringValue = ""
+        showHub(nil)
         showNote(nil)
         let service = service
         queue.async {
+            // First, because the hub cancels every unused code, not one by name.
+            let oldCodeStays = replacesCode && !service.cancelInvitations()
             let result = Result { try service.invite() }
-            DispatchQueue.main.async { self.show(result, generation: generation) }
+            DispatchQueue.main.async { self.show(result, generation: generation, oldCodeStays: oldCodeStays) }
         }
     }
 
-    private func show(_ result: Result<HubInvitation, Error>, generation: Int) {
+    private func show(_ result: Result<HubInvitation, Error>, generation: Int, oldCodeStays: Bool) {
         guard window?.isVisible == true else { return }
         switch result {
         case .success(let invitation):
             guard flow.codeCreated(generation: generation, expiresAt: invitation.expiresAt) else { return }
             self.invitation = invitation
             imageView.image = Self.qrImage(invitation.line, side: Self.qrSide)
-            addressLabel.stringValue = invitation.hubURL
+            showHub(invitation)
+            if oldCodeStays { showNote(PairingFlow.oldCodeNote) }
             startTimer()
         case .failure(let error):
             guard flow.codeFailed(generation: generation, message: "\(error)") else { return }
@@ -126,6 +139,15 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
             showNote("Choose New Code to try again.")
         }
         fitWindow()
+    }
+
+    /// What the phone's review names: the hub's address and its certificate.
+    private func showHub(_ invitation: HubInvitation?) {
+        addressLabel.stringValue = invitation?.hubURL ?? ""
+        fingerprintLabel.stringValue = invitation.map {
+            "Certificate fingerprint, to compare with the phone:\n" + PairingFlow.fingerprint($0.tlsPin)
+        } ?? ""
+        fingerprintLabel.isHidden = invitation == nil
     }
 
     private func startTimer() {
@@ -182,10 +204,15 @@ final class PairWindowController: NSWindowController, NSWindowDelegate {
     override func cancelOperation(_ sender: Any?) { close() }
 
     func windowWillClose(_ notification: Notification) {
+        let holdsCode = flow.holdsCode
         flow.close()
         expire("")
-        addressLabel.stringValue = ""
+        showHub(nil)
         showNote(nil)
+        guard holdsCode else { return }
+        // Behind a code that is still being made, so that one is cancelled too.
+        let service = service
+        queue.async { service.cancelInvitations() }
     }
 
     static func qrImage(_ line: String, side: CGFloat) -> NSImage? {
