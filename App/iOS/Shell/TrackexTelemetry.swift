@@ -1,5 +1,6 @@
 import Foundation
 import MagratheanTelemetry
+import Observation
 import TrackexCore
 import TrackexUI
 import UIKit
@@ -79,27 +80,59 @@ enum TrackexTelemetry {
     }
 }
 
-/// The one-time note about the crash reports and usage counts for people who updated. Only first run's Privacy
-/// page names them, and an update never shows that page.
+/// The one-time note about the crash reports and usage counts for people who never saw first run's Privacy page,
+/// the only page that names them: after an update, a first run resumed past it, or sample data from Welcome.
 @MainActor
 enum TelemetryNotice {
-    /// Set once the note was answered, or once first run was seen to open at or before its Privacy page.
+    /// Set once the note was answered, or once first run ended by way of its Privacy page.
     static let settledKey = "trackex.telemetry.noticeSettled"
+    /// Set while first run was seen at or before its Privacy page: setup then passes that page, sample data does not.
+    static let privacyAheadKey = "trackex.telemetry.noticePrivacyAhead"
 
-    /// Call once the shell is built and on every return to the front: the note waits for a window in front with
-    /// nothing presented over it, and comes back until it is answered.
+    /// The router whose first run is followed, so each is followed once at a time.
+    private static weak var followed: ShellRouter?
+
+    /// Call once the shell is built and on every return to the front: the note waits for first run to end and for a
+    /// window in front with nothing presented over it, and comes back until it is answered.
     static func showIfDue(_ model: AppModel) {
         guard !model.router.defaults.bool(forKey: settledKey) else { return }
+        followFirstRun(model)
         Task {
             if model.router.onboardingFinished {
-                present(for: model)
+                firstRunEnded(model)
                 return
             }
             // First run can resume after the Privacy page (a pairing kept from before): then the note is still due.
             let facts = await model.onboardingFacts()
+            // Ended during the read: `followFirstRun` looks again, and the saved page is gone.
+            guard !model.router.onboardingFinished else { return }
             let firstRun = OnboardingFlowState(saved: model.router.savedOnboarding, facts: facts)
-            if firstRun.page.rawValue <= OnboardingPageID.privacy.rawValue { settle(model) }
+            if firstRun.page.rawValue <= OnboardingPageID.privacy.rawValue {
+                model.router.defaults.set(true, forKey: privacyAheadKey)
+            }
         }
+    }
+
+    /// Looks again as soon as first run ends, not only at the next return to the front.
+    private static func followFirstRun(_ model: AppModel) {
+        guard followed !== model.router else { return }
+        followed = model.router
+        withObservationTracking {
+            _ = model.router.onboardingFinished
+        } onChange: { [weak model] in
+            Task { @MainActor in
+                followed = nil
+                guard let model else { return }
+                showIfDue(model)
+            }
+        }
+    }
+
+    private static func firstRunEnded(_ model: AppModel) {
+        let defaults = model.router.defaults
+        // Sample data leaves first run from Welcome, and leaving it resumes setup after the Privacy page.
+        if model.services.demo.isOn { defaults.removeObject(forKey: privacyAheadKey) }
+        if defaults.bool(forKey: privacyAheadKey) { settle(model) } else { present(for: model) }
     }
 
     private static func settle(_ model: AppModel) {
@@ -107,6 +140,8 @@ enum TelemetryNotice {
     }
 
     private static func present(for model: AppModel) {
+        // Never over the App Store pictures (Debug builds only), which are taken in sample data.
+        guard !BuildInfo.hidesVersionRow else { return }
         let scene = UIApplication.shared.connectedScenes.first { $0.activationState == .foregroundActive } as? UIWindowScene
         guard let root = scene?.keyWindow?.rootViewController, root.presentedViewController == nil else { return }
         let alert = UIAlertController(
