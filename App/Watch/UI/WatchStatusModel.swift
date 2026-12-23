@@ -2,6 +2,8 @@ import Foundation
 import Observation
 import TrackexCore
 import TrackexWatchSync
+import UserNotifications
+import WatchKit
 import WidgetKit
 
 /// The screen's view of `WatchTracker`: it reads the tracker's state and counts, keeps the time of the last
@@ -35,9 +37,11 @@ final class WatchStatusModel {
         if Self.capturesTracking { return WatchStatus(state: .full) }
         #endif
         let access = tracker.locationAccess
-        return WatchStatus(
-            state: tracker.policy.state,
-            blocked: WatchStatus.Blocked(status: access.status, reducedAccuracy: access.reducedAccuracy))
+        let blocked = WatchStatus.Blocked(status: access.status, reducedAccuracy: access.reducedAccuracy)
+        // Without a location session the watch cannot take over, so it never reads Armed: the screen and the
+        // complication show the re-arm state. A blocked permission keeps its own status and fix.
+        let state: WatchState = blocked == nil && tracker.needsOpening ? .needsReArm : tracker.policy.state
+        return WatchStatus(state: state, blocked: blocked)
     }
 
     var phoneAbsent: Bool { tracker.policy.phoneAbsent }
@@ -60,6 +64,7 @@ final class WatchStatusModel {
                 status: WatchStatus(state: .full), absent: false, checking: false, lastHeard: Date(), far: false)
         }
         #endif
+        if status.state == .needsReArm, tracker.needsOpening { return "Open Trackex to resume tracking" }
         if status.control == .arm {
             if tracker.locationAccess.isDenied { return "Allow location in Settings before recording." }
             if tracker.locationAccess.status == "not_determined" {
@@ -119,6 +124,7 @@ final class WatchStatusModel {
     func observe() {
         withObservationTracking {
             _ = tracker.policy.state
+            _ = tracker.startedInForeground
             _ = tracker.unacknowledgedPoints
             _ = tracker.persistFailing
             _ = tracker.unacknowledgedSeqs
@@ -130,13 +136,22 @@ final class WatchStatusModel {
             _ = tracker.policy.isTakeoverPending
         } onChange: { [weak self] in
             Task { @MainActor in
-                self?.refresh()
+                self?.mirror()
                 self?.observe()
             }
         }
     }
 
+    /// Once per launch, after the tracker's start: mirrors the status and follows up a missing session at once. A
+    /// background wake for a phone update can end before the first tick, so the notice must not wait for it. Later
+    /// changes only mirror; the ticks follow up again.
     func refresh() {
+        mirror()
+        guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
+        tracker.followMissingSession()
+    }
+
+    private func mirror() {
         guard !tracker.erasing, tracker.eraseCheckpoint?.isPending != true else { return }
         adoptShiftedBoot()
         ComplicationMirror.write(status: status, waiting: waitingPoints)
@@ -167,6 +182,74 @@ final class WatchStatusModel {
         guard !tracker.erasing, ledger.confirm(deleted: deleted, at: now) else { return }
         lastHandover = ledger.last
         defaults.set(now, forKey: Self.handoverKey)
+    }
+}
+
+/// The location session that a background launch cannot start. When the app ended without a watch restart (an app
+/// update, a crash, low memory), the next background launch restores the armed state, but a session only starts in
+/// the foreground, so no fix would wake the app for a takeover until the owner opens it.
+extension WatchTracker {
+    /// The notice was posted and the app has not been opened since; kept across launches, so it is posted once.
+    private static let openNoticeKey = "trackex.openNoticePosted"
+
+    /// Armed or tracking, but this process has not been in the foreground to start the location session.
+    var needsOpening: Bool { isArmed && !startedInForeground }
+
+    /// The app is in the foreground: a session the background launch could not start begins and the notice goes.
+    func startForegroundSession() {
+        location.restartSession()
+        // A state file not read yet may still bring an armed state, whose session has not started.
+        startedInForeground = !stateLoadPending
+        if UserDefaults.standard.bool(forKey: Self.openNoticeKey) {
+            UserDefaults.standard.removeObject(forKey: Self.openNoticeKey)
+            // After a restart the same identifier belongs to the re-arm episode, which removes it itself.
+            if policy.state != .needsReArm { notifications.removeReArm() }
+        }
+        dispatch(.tick)
+    }
+
+    /// At launch and on every tick: in the background the owner is asked once to open the app. An armed state that was first
+    /// read while the app is open starts its session instead.
+    func followMissingSession() {
+        guard needsOpening else { return }
+        if appIsActive {
+            startForegroundSession()
+        } else if WKApplication.shared().applicationState == .background {
+            postOpenNotice()
+        }
+    }
+
+    /// Posts the one notice under the re-arm identifier, so it never stands beside a re-arm notification. It names no
+    /// episode: its tap only opens the app, which starts the session. A post that fails is tried at a later tick.
+    private func postOpenNotice() {
+        guard !postingReArm, !UserDefaults.standard.bool(forKey: Self.openNoticeKey) else { return }
+        postingReArm = true
+        reArmNotice = Task {
+            defer {
+                postingReArm = false
+                reArmNotice = nil
+            }
+            let access = await notifications.accessNow()
+            // The app may be opening by now (a launch posts too): its session starts when it becomes active.
+            guard !erasing, needsOpening, access.alertsEnabled,
+                  WKApplication.shared().applicationState == .background else { return }
+            let content = UNMutableNotificationContent()
+            content.title = "Tracking paused"
+            content.body = "Open Trackex to resume tracking."
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: PilotNotifications.reArmIdentifier, content: content, trigger: nil)
+            do {
+                try await UNUserNotificationCenter.current().add(request)
+            } catch {
+                record(.session, ["event": .string("open_notice_failed"), "error": .string("\(error)")])
+                return
+            }
+            // The app can be opened while the post is under way; nothing may stay on the watch then.
+            guard needsOpening else { return notifications.removeReArm() }
+            UserDefaults.standard.set(true, forKey: Self.openNoticeKey)
+            record(.session, ["event": .string("open_notice_posted")])
+        }
     }
 }
 

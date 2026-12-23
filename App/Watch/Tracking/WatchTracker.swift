@@ -79,6 +79,7 @@ final class WatchTracker {
     /// The watch notification permission; nil until first read.
     var notificationAccess: NotificationAccess?
     var started = false
+    var startedInForeground = false  // this process has been active, so its location session could start (`needsOpening`)
 
     init() {
         let info = Bundle.main.infoDictionary ?? [:]
@@ -193,9 +194,7 @@ final class WatchTracker {
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
         locationAccessChanged()
         refreshNotificationAccess()
-        // A session the background launch could not start begins now that the app is in the foreground.
-        location.restartSession()
-        dispatch(.tick)
+        startForegroundSession()
     }
 
     /// The persistent queue; while it is not open, every call tries to open it again. Only the first failure
@@ -266,7 +265,7 @@ final class WatchTracker {
     /// Every tick: a recent walk counts as movement again while dormant (Core Motion reports only changes, so
     /// a walk that began while the phone was present would otherwise never count; the policy bounds how long
     /// a report counts), then the heartbeat is evaluated, the fix summary written when due, points a failed
-    /// write left behind written again and the dead-man notification pushed forward.
+    /// write left behind written again, a missing session followed up and the dead-man notification pushed forward.
     func tick(at now: Date = Date()) {
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
         retryStateLoad()
@@ -275,6 +274,7 @@ final class WatchTracker {
         if fixSummary.isDue(at: now) { flushFixSummary(at: now) }
         retryUnpersisted()
         removeFalseDeadMan()
+        followMissingSession()
         refreshDeadMan(at: now)
     }
 
