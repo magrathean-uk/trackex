@@ -116,23 +116,35 @@ extension StoreOutbox {
         return receipt.removed
     }
 
+    /// The phone's uploads that landed after the delete's authorised revision. Confirmed uploads are asked for newest
+    /// first: the first one within that revision settles the ones before it, so the requests grow with the uploads since
+    /// that revision and the few never confirmed, not with all ever made. What a receipt settles is stored at once, so
+    /// a retry asks again only for the uploads after that revision (at most 64) and those the hub has no receipt of.
     private func deleteOwnOperations(
         _ operation: Int64, binding: HubRecoveryMutation, current: HubRecoveryPosition
     ) async throws -> [String] {
-        let candidates = try await store.recoveryDeleteOwnOperations(operation)
-        if try await store.recoveryDeleteOwnOperationsSealed(operation) { return candidates }
+        if try await store.recoveryDeleteOwnOperationsSealed(operation) {
+            return try await store.recoveryDeleteOwnOperations(operation)
+        }
+        var unchecked = try await store.recoveryDeleteUncheckedInputs(operation)
         var own: [String] = []
-        for candidate in candidates {
-            if let receipt = try await hub.inputReceipt(candidate, at: current) {
-                guard receipt.generation == binding.position.generation else {
-                    throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "input generation changed")
-                }
-                if receipt.revision > binding.position.revision { own.append(candidate) }
+        while !unchecked.isEmpty {
+            let candidate = unchecked.removeFirst()
+            guard let receipt = try await hub.inputReceipt(candidate, at: current) else { continue }
+            guard receipt.generation == binding.position.generation else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "input generation changed")
+            }
+            guard receipt.revision > binding.position.revision else {
+                let settled = try await store.settleRecoveryDeleteInputs(operation, through: candidate)
+                unchecked.removeAll { settled.contains($0) }
+                continue
+            }
+            own.append(candidate)
+            guard own.count <= 64 else {
+                throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "too many input operations")
             }
         }
-        guard own.count <= 64 else {
-            throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "too many input operations")
-        }
+        own.sort()
         guard case .managed(let latest) = try await hub.historyStatus(),
               latest.identity == binding.position.identity, latest.generation == binding.position.generation,
               latest.revision >= current.revision else {

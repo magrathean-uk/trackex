@@ -66,8 +66,8 @@ public final class PhoneTrackingEngine {
         let subscription: LocationSubscription
         let openedAt: Date
         var consumer: Task<Void, Never>?
-        /// The stream delivered at least one usable fix.
-        var deliveredUsable = false
+        /// When the stream last delivered a usable fix; nil until its first.
+        var lastUsableAt: Date?
         /// The unheard event that started this recording from idle (a fix or a visit, with its kind): its
         /// consumer handles it once, first, as it would any event of the stream.
         var recoveryEvent: LocationEvent?
@@ -181,8 +181,6 @@ public final class PhoneTrackingEngine {
     /// The current watchdog probe, until it ends.
     var probing: WatchdogProbe?
     var probes = 0
-    /// A foreground activation reopens a stream that has delivered no usable fix for this long.
-    static let silentStreamSeconds: TimeInterval = 60
 
     var zoneObserver: Task<Void, Never>?
     /// The current recording's latest zone list; nil until its first snapshot, and after observation ended.
@@ -226,6 +224,9 @@ public final class PhoneTrackingEngine {
     public var onActivity: (@MainActor (TrackingActivity) -> Void)?
     /// Told of every usable fix the stream receives, stored or not (for the silent-tracking alert).
     public var onUsableFix: (@MainActor () -> Void)?
+    /// Told when a stream opens (true: a first start or a reopened stream) and when one ends on its own (false),
+    /// which `onActivity` does not report. An explicit stop reaches `onActivity` instead.
+    public var onRunChange: (@MainActor (_ running: Bool) -> Void)?
     var reportedActivity: TrackingActivity?
     var probe: ((Probe) -> Void)?
 

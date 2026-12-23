@@ -31,10 +31,15 @@
       "cmd": "scripts/swift-test.sh",
       "reason": "SwiftPM targets import CoreLocation, MapKit, SwiftUI, WatchConnectivity"
     },
+    "hub-logic": {
+      "host": "mac",
+      "cmd": "swift test --jobs 3 --package-path hub/macos/HubLogic --scratch-path \"${CLEAN_DEV_BUILDS:?}/trackex/hub-logic\"",
+      "reason": "Mac hub menu and pairing logic, a Swift package of its own that swift-test does not reach"
+    },
     "build-apps": {
       "host": "mac",
       "cmd": "scripts/build-apps.sh",
-      "reason": "XcodeGen and xcodebuild iPhone plus Watch app, simulator"
+      "reason": "XcodeGen and xcodebuild iPhone plus Watch app, simulator; also compiles AppTests and AppUITests"
     },
     "lint-design": {
       "host": "linux",

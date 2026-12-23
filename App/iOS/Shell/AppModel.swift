@@ -3,6 +3,7 @@ import Observation
 import TrackexCore
 import TrackexDiagnostics
 import TrackexHubClient
+import TrackexImport
 import TrackexStore
 import TrackexTracking
 import UIKit
@@ -42,6 +43,8 @@ final class AppModel {
     /// What the engine has actually delivered since it started: fixes, saved points and a restart's progress.
     /// Settings shows its live state, so "Recording" needs a saved point (#286).
     var trackingEvidence = TrackingEvidence()
+    /// Counts the restarts being waited on, so an older wait cannot mark a newer restart stalled.
+    @ObservationIgnored var restartGeneration = 0
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
@@ -84,7 +87,7 @@ final class AppModel {
                              log: services.log)
         let log = services.log
         exitInBackground = ExitInBackground(
-            record: { [unowned self] in recordSession("exit_in_background", withFix: true) },
+            record: { [unowned self] in recordSession("exit_in_background") },
             terminate: {
                 log.flush()
                 kill(getpid(), SIGKILL)
@@ -99,6 +102,17 @@ final class AppModel {
             engineActivity?(activity)
             guard let self else { return }
             if !self.services.engine.isRunning { self.trackingEvidence.engineStopped(at: .now) }
+            self.refreshRuntimeStop()
+        }
+        // A stream that ends on its own, or a new one, reports no activity change: older evidence must not go on
+        // showing "Recording".
+        services.engine.onRunChange = { [weak self] running in
+            guard let self else { return }
+            if running {
+                self.trackingEvidence.engineStarted(at: .now)
+            } else {
+                self.trackingEvidence.engineStopped(at: .now)
+            }
             self.refreshRuntimeStop()
         }
         // Fixes and saved points are the evidence the tracking card's live state stands on.
@@ -119,6 +133,9 @@ final class AppModel {
     /// engine once Location was answered, checks the watchdog, flushes the outbox and, when due, refreshes
     /// the hub bearer.
     func launch(reason: LaunchReason) {
+        // Export files an ended process could not delete itself.
+        GPXTempFile.removeLeftovers()
+        try? FileManager.default.removeItem(at: Self.zonesExportFile)
         FeatureHost.launchAll(environment)
         if !router.recordingHeld, permissions.locationAnswer() != .notAsked { services.engine.start(launch: reason) }
         // A fresh install starts recording once its zones are settled (DEC-062).
@@ -240,8 +257,8 @@ final class AppModel {
         return router.isPaired
     }
 
-    /// "Send again": the held back point batches go back to the outbox once and are flushed; one the
-    /// hub refuses again is held back again. Held back deletions stay held.
+    /// "Send again": the held back point batches and import undos go back to the outbox once and are flushed; one
+    /// the hub refuses again is held back again. Held back day and area deletions stay held.
     /// One tap gives one visible result: in progress, then what happened (`SendAgainState`). A second tap while
     /// one runs is ignored. Requeueing is not the hub's acceptance; only the queue afterwards says that.
     func sendHeldBackAgain() async {
@@ -290,13 +307,9 @@ final class AppModel {
             phone: { try services.log.exportFile() }, watchDirectory: watchLogs)
     }
 
-    func recordSession(_ event: String, withFix: Bool, waited: String? = nil) {
+    func recordSession(_ event: String, waited: String? = nil) {
         var fields: [String: DiagnosticsValue] = ["event": .string(event)]
         if let waited { fields["waited"] = .string(waited) }
-        if withFix, let fix = lastFix {
-            fields["lat"] = .double(fix.latitude)
-            fields["lon"] = .double(fix.longitude)
-        }
         services.log.record(DiagnosticsEvent(kind: .session, fields: fields))
     }
 }

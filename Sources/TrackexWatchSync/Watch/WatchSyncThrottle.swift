@@ -8,6 +8,7 @@ import Foundation
 ///   always goes out.
 /// - Resend: a resend triggered by a phone context sends a batch at most once every `interval`, unless that
 ///   context's ack deleted a batch. Activation and newly sealed batches are sent at once (`noteSent`).
+/// - Flush: without a phone context, only batches not sent since launch go out (`unsent`).
 /// - Retry: a failed batch transfer schedules its own resend at the end of that batch's window
 ///   (`retryAfterFailure`), so no batch waits for a later context, activation or flush.
 ///
@@ -69,6 +70,13 @@ public struct WatchSyncThrottle: Sendable {
         }
     }
 
+    /// At a flush without a phone context: the batches not sent since launch, which are the newly sealed ones and any
+    /// WatchConnectivity did not take. One delivered but not acknowledged waits for the phone's next context, an
+    /// activation or a retry: until the phone app runs, another copy only queues behind the first.
+    public func unsent(_ batches: [WatchBatch]) -> [WatchBatch] {
+        batches.filter { lastSentAt[$0.seq] == nil }
+    }
+
     /// After a failed transfer of batch `seq`: the delay until its retry, the end of its window (at once when that has
     /// passed). Nil for a transfer that is not a batch, or while a retry is already pending; that retry resends
     /// the unacknowledged batches without an outstanding transfer whose window has ended (`resendable`), and
@@ -81,6 +89,14 @@ public struct WatchSyncThrottle: Sendable {
     }
 
     public mutating func retryRan() { retryPending = false }
+
+    /// After a retry that could send nothing, because the queue could not be saved or its zones kept changing: the
+    /// delay until the next one. Nil when a failure meanwhile scheduled a retry already.
+    public mutating func retryAfterInterruption() -> TimeInterval? {
+        guard !retryPending else { return nil }
+        retryPending = true
+        return interval
+    }
 
     /// Records the batches that went out; forgets those no longer unacknowledged.
     public mutating func noteSent(_ seqs: [Int], unacknowledged: [Int], now: Date) {

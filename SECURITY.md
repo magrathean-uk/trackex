@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| App 1.x and hub 1.0.x | yes |
-| Older builds | no |
+| The latest release of the app and the latest release of the hub | yes |
+| Older releases | no |
 
 Trackex is maintained by one person. Fixes go into the latest release; there are no backports.
 
@@ -75,7 +75,7 @@ The pin is only as good as the invitation: it arrives with the code, so someone 
 
 ### What the hub checks
 
-- Every request except pairing and the health checks needs a bearer token. Tokens are random, stored by the hub only as hashes, and each phone has its own. A token expires 30 days after its last use at the latest and never lives past 180 days from pairing; the app rotates it. `trackex-hub revoke <device-id>` ends one at once, and pairing a phone again revokes its previous token.
+- Every request except pairing and the health checks needs a bearer token. Tokens are random, stored by the hub only as hashes, and each phone has its own. A token expires 30 days after its last use at the latest and never lives past 180 days from pairing; the app rotates it. `trackex-hub revoke <device-id>` ends one at once, and pairing a phone again, or **Unpair** in the app, asks the hub to revoke the previous token. If the hub cannot be reached then, use `trackex-hub revoke`.
 - The hub refuses to bind a public address. In LAN mode (the default for a public install) it closes any connection from outside the private ranges (RFC 1918, 100.64.0.0/10, loopback, IPv6 unique-local and link-local) before the TLS handshake. That check sees only the immediate peer: it is a second line of defence, not the boundary. A proxy in front of the hub makes every request look local and removes it.
 
 ### What a stolen bearer token gives

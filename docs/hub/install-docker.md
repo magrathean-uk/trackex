@@ -14,7 +14,7 @@ IPv6 works too: use the host's unique local address in brackets, such as `[fd00:
 
 ## Install
 
-1. Download `trackex-hub-docker-<version>.tar.gz` and `SHA256SUMS` (and, to skip building, `trackex-hub-image_<version>_<arch>.tar.gz` for your machine's architecture), and check them: `sha256sum -c SHA256SUMS --ignore-missing`.
+1. Download `trackex-hub-docker-<version>.tar.gz`, `SHA256SUMS` and `SHA256SUMS.asc` (and, to skip building, `trackex-hub-image_<version>_<arch>.tar.gz` for your machine's architecture). Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the files: `sha256sum -c SHA256SUMS --ignore-missing`.
 2. Unpack the kit and go into it:
 
    ```sh
@@ -54,7 +54,7 @@ All of them go in `.env`.
 | `TRACKEX_ADVERTISE_HOST` | the publish address | the name or address phones connect to and the certificate names |
 | `TRACKEX_PORT` | `8443` | the port, the same inside and outside the container |
 
-`TRACKEX_ADVERTISE_HOST` and `TRACKEX_PORT` are written into the hub's config on the first start only. The config, database, certificate and key live in the `trackex-hub_trackex-hub` volume.
+`TRACKEX_ADVERTISE_HOST` and `TRACKEX_PORT` are written into the hub's config on the first start only. After that the container refuses to start with another `TRACKEX_PORT`, and another `TRACKEX_ADVERTISE_HOST` only gives a warning: change `bind` or `advertise_host` in the config instead. The config, database, certificate and key live in the `trackex-hub_trackex-hub` volume.
 
 ## Everyday commands
 

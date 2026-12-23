@@ -16,15 +16,16 @@ import TrackexCore
         return points.contains { set.contains($0) } || stay.map { set.contains($0) } == true
     }
 
-    @Test func aStayAVisitOpensInsideAZoneIsNotSaved() async throws {
+    @Test func aVisitInsideAZoneOpensNoStayAndSavesNothing() async throws {
         let state = MemoryEngineState()
         let rig = EngineRig(ScriptedLocationSource([
             Fix.event(at: 0, north: 0), .visit(.arrived, Fix.sample(at: 10, north: 1025))
         ], holdsOpen: true), zones: [home], state: state)
         rig.sink.failures.withLock { $0 = .max }
         rig.engine.start(launch: .user)
-        await rig.settle { rig.engine.stay != nil }
-        #expect(rig.engine.stay != nil, "the stay stays open in memory")
+        await rig.settle { rig.diagnostics.events(.wake).contains { $0.fields["trigger"] == .string("visit") } }
+        #expect(rig.diagnostics.events(.wake).contains { $0.fields["trigger"] == .string("visit") }, "the visit was handled")
+        #expect(rig.engine.stay == nil)
         #expect(!inside(try stored(state), [home]))
         rig.engine.stop()
     }

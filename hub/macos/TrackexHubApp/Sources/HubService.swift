@@ -46,12 +46,14 @@ final class HubService {
     /// private file mode for anything it creates. Keep-awake wraps the hub in `caffeinate -i`:
     /// caffeinate execs the hub in the job's own pid (launchd still signals and watches the hub
     /// itself) and holds an idle-sleep assertion from a child until the hub exits, so keep-awake
-    /// works without the menu-bar app open.
+    /// works without the menu-bar app open. The app's version is in the environment only so that
+    /// the plist of another version differs; the hub does not read it.
     func propertyList(keepAwake: Bool) -> [String: Any] {
         let hub = [env.hubBinary.path, "--config", env.configFile.path, "serve"]
         var plist: [String: Any] = [
             "Label": env.label,
             "ProgramArguments": keepAwake ? [Self.caffeinate, "-i"] + hub : hub,
+            "EnvironmentVariables": ["TRACKEX_HUB_APP_VERSION": env.appVersion],
             "RunAtLoad": true,
             "KeepAlive": ["SuccessfulExit": false],
             "ProcessType": "Standard",
@@ -124,7 +126,8 @@ final class HubService {
         if let owner = foreignOwner() { throw HubError(owner) }
     }
 
-    /// True when the installed plist no longer matches this app (moved or updated in place).
+    /// True when the installed plist no longer matches this app (moved, or updated in place:
+    /// the path stays the same then, and only the version tells).
     var installedPlistIsStale: Bool {
         guard let installed = installedPropertyList() else { return false }
         let desired = propertyList(keepAwake: keepAwakeInstalled)
@@ -169,6 +172,8 @@ final class HubService {
         if isLoaded {
             try start(keepAwake: keepAwake)
         } else if isInstalled {
+            // As in `start`: the plist must never name a program on the DMG or a translocated copy.
+            if let problem = env.locationProblem() { throw HubError(problem) }
             try writePropertyList(keepAwake: keepAwake)
         }
     }

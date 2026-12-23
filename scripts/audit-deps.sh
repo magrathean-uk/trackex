@@ -8,6 +8,10 @@ rc=0
 (cd hub && cargo audit) || rc=1
 (cd hub && cargo deny check licenses) || { echo "FAIL: hub licence policy (hub/deny.toml)" >&2; rc=1; }
 
+# Read the list first: a failing git inside a process substitution would pass as "no pins, no findings".
+resolved="$(git ls-files -co --exclude-standard -- 'Package.resolved' '*/Package.resolved')" \
+  || fail "git cannot list the Package.resolved files (is $ROOT a Git checkout?)"
+[ -n "$resolved" ] || fail "no Package.resolved found to check"
 while IFS= read -r f; do
   [ -f "$f" ] || continue
   if ! python3 -I - "$f" <<'PY'
@@ -23,7 +27,7 @@ if bad:
     sys.exit(1)
 PY
   then echo "FAIL: $f has a non-exact pin" >&2; rc=1; fi
-done < <(git ls-files -co --exclude-standard -- 'Package.resolved' '*/Package.resolved')
+done <<<"$resolved"
 
 # Package.swift must not declare a branch, revision or range dependency, however the call is split over lines.
 python3 -I scripts/audit-package-ranges.py Package.swift || {
@@ -32,7 +36,7 @@ python3 -I scripts/audit-package-ranges.py Package.swift || {
 # Advisory scan of the pinned Swift dependencies.
 while IFS= read -r f; do
   python3 -I scripts/audit-swift-advisories.py "$f" || { echo "FAIL: Swift advisory check for $f" >&2; rc=1; }
-done < <(git ls-files -co --exclude-standard -- 'Package.resolved' '*/Package.resolved')
+done <<<"$resolved"
 # The app target also links packages only Xcode resolves (sentry-cocoa, through Packages/magrathean-telemetry); the
 # root Package.resolved belongs to Package.swift alone and does not list them. Their pins are in the workspace state
 # scripts/build-apps.sh leaves behind, the same place scripts/generate-third-party-legal.py reads them from.

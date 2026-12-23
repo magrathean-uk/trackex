@@ -78,6 +78,12 @@ import TrackexUI
         #expect(days.days.isEmpty)
         #expect(days.thumbnails.isEmpty)
         #expect(DaysStateText.unavailable(offline: true, recoveryHeld: days.recoveryHeld).title == "History is held")
+        // The hold ends with the same history: the withdrawn thumbnails are read again.
+        history.recoveryHeld = false
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.days.count == 1)
+        #expect(days.thumbnails[d1] != nil)
     }
 
     /// Round 2, ruling 4: no fixed decade windows. A day in 2030 or 1989 is listed, from one read whose

@@ -47,15 +47,30 @@ extension RouteTileStore {
     }
 
     /// A partial tile's retry found no new answer (failed, or skipped while the hub is quiet): its next
-    /// retry waits longer, and never before the quiet time ends, so its area is not drawn again sooner.
+    /// retry waits longer, and never before the quiet time ends, so its area is not drawn again sooner. A key
+    /// with no tile in memory is remembered as failed and waits the same way; a final tile stays as it is.
     func postponePartial(_ key: RouteTileKey, epoch: Int) {
         let now = clock()
         state.withLock { state in
-            guard state.epoch == epoch, var entry = state.memory[key], entry.retryAt != nil else { return }
+            guard state.epoch == epoch else { return }
+            let quiet = state.quietUntil ?? now
+            guard var entry = state.memory[key] else {
+                let retries = state.failed[key].map { $0.retries + 1 } ?? 0
+                state.tick &+= 1
+                state.failed[key] = Failure(
+                    retryAt: max(quiet, now.addingTimeInterval(partialDelay(retries))), retries: retries,
+                    failedAt: state.tick)
+                // As many as the queue holds: a long pan with the hub away does not pile them up. The one just
+                // added stays, however early its retry: the map asks for its date next.
+                if state.failed.count > Self.queueLimit,
+                   let oldest = state.failed.min(by: { $0.value.failedAt < $1.value.failedAt })?.key {
+                    state.failed[oldest] = nil
+                }
+                return
+            }
+            guard entry.retryAt != nil else { return }
             entry.retries += 1
-            var next = now.addingTimeInterval(partialDelay(entry.retries))
-            if let quiet = state.quietUntil, quiet > next { next = quiet }
-            entry.retryAt = next
+            entry.retryAt = max(quiet, now.addingTimeInterval(partialDelay(entry.retries)))
             state.memory[key] = entry
         }
     }

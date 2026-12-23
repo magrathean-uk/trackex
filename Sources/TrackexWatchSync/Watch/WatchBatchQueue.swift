@@ -302,8 +302,14 @@ public actor WatchBatchQueue {
         return chosen
     }
 
-    /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints`, each
-    /// with the next sequence, persists them and returns them for sending.
+    /// The largest encoded body of a new batch: `transferUserInfo` refuses a dictionary that is too large (reported
+    /// as 65,536 bytes; the SDK gives no number), and a refused batch holds back every later one.
+    static let maxBodyBytes = 48 * 1024
+    /// Room for the body's members around its points: the install, the sequence and the names.
+    private static let bodyOverheadBytes = 128
+
+    /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints` and `maxBodyBytes`,
+    /// each with the next sequence, persists them and returns them for sending.
     @discardableResult
     public func seal() throws -> [WatchBatch] {
         guard !snapshot.pending.isEmpty else { return [] }
@@ -312,7 +318,7 @@ public actor WatchBatchQueue {
         var rest = next.pending[...]
         while !rest.isEmpty {
             next.lastSeq += 1
-            let chunk = rest.prefix(Contract.maxWatchBatchPoints)
+            let chunk = try rest.prefix(Self.batchLength(rest))
             sealed.append(Batch(seq: next.lastSeq, points: Array(chunk)))
             rest = rest.dropFirst(chunk.count)
         }
@@ -320,6 +326,20 @@ public actor WatchBatchQueue {
         next.unacknowledged += sealed
         try commit(next)
         return sealed.map(batch)
+    }
+
+    /// How many of the first `points` fit in one batch; at least one.
+    private static func batchLength(_ points: ArraySlice<Point>) throws -> Int {
+        let encoder = JSONEncoder()
+        var bytes = bodyOverheadBytes
+        var length = 0
+        for point in points.prefix(Contract.maxWatchBatchPoints) {
+            // One more for the comma between points.
+            bytes += try encoder.encode(point).count + 1
+            if length > 0, bytes > maxBodyBytes { break }
+            length += 1
+        }
+        return length
     }
 
     /// Unacknowledged batches whose transfer is not outstanding (`outstanding` holds the sequences

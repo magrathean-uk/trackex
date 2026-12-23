@@ -8,18 +8,26 @@ import Foundation
 enum GPXNamespace {
     static let uris: Set<String> = ["http://www.topografix.com/GPX/1/1", "http://www.topografix.com/GPX/1/0"]
 
+    /// Room for the rewrite of the largest file accepted; an ordinary one stays about its own size.
+    static let maximumBytes = GPXImporter.maximumFileBytes + 5_000_000
+    /// Real namespace names are short. The rewrite may repeat one on every element.
+    static let maximumURIBytes = 1_000
+
     /// The file with its GPX elements unprefixed, or nil when no GPX element needs rewriting or the file
-    /// is not well-formed.
-    static func unprefixed(_ data: Data) -> Data? {
+    /// is not well-formed. Throws `namespacesTooLarge` as soon as a rewrite that is needed passes `limit` bytes,
+    /// or on a namespace name over `maximumURIBytes`.
+    static func unprefixed(_ data: Data, limit: Int = maximumBytes) throws -> Data? {
         // Do not build a second XML document for files without namespace prefixes.
         // A zero byte may indicate UTF-16 or UTF-32, which need the XML parser.
         guard data.prefix(4).contains(0) || data.range(of: Data("xmlns:".utf8)) != nil else { return nil }
-        let writer = Writer()
+        let writer = Writer(limit: limit)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldReportNamespacePrefixes = true
         parser.delegate = writer
-        guard parser.parse(), writer.rewrites else { return nil }
+        let parsed = parser.parse()
+        guard !writer.tooLarge else { throw GPXImportError.namespacesTooLarge }
+        guard parsed, writer.rewrites else { return nil }
         return Data(writer.out.utf8)
     }
 
@@ -27,11 +35,35 @@ enum GPXNamespace {
         var out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         /// Whether any GPX element needed rewriting.
         var rewrites = false
+        private(set) var tooLarge = false
+        /// The output passed `limit` and was dropped. Refused only if an element needs rewriting, before or after.
+        private var overLimit = false
+        private let limit: Int
         private var started = false
         private var pending: [(prefix: String, uri: String)] = []
         private var defaultNamespaces: [String] = []
 
+        init(limit: Int) { self.limit = limit }
+
+        private func stop(_ parser: XMLParser) {
+            tooLarge = true
+            parser.abortParsing()
+        }
+
+        private func write(_ text: String, _ parser: XMLParser) {
+            guard !tooLarge, !overLimit else { return }
+            out += text
+            guard out.utf8.count > limit else { return }
+            overLimit = true
+            out = ""
+            if rewrites { stop(parser) }
+        }
+
         func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+            guard namespaceURI.utf8.count <= GPXNamespace.maximumURIBytes else {
+                stop(parser)
+                return
+            }
             pending.append((prefix, namespaceURI))
         }
 
@@ -50,7 +82,13 @@ enum GPXNamespace {
                     return
                 }
             }
-            if isGPX && qName != name { rewrites = true }
+            if isGPX && qName != name {
+                rewrites = true
+                guard !overLimit else {
+                    stop(parser)
+                    return
+                }
+            }
             let inherited = defaultNamespaces.last ?? ""
             let desired = outputName.contains(":") ? inherited : (namespaceURI ?? "")
             if desired != inherited { tag += " xmlns=\"\(GPXExporter.escape(desired))\"" }
@@ -62,20 +100,21 @@ enum GPXNamespace {
             for (key, value) in attributes.sorted(by: { $0.key < $1.key }) {
                 tag += " \(key)=\"\(GPXExporter.escape(value))\""
             }
-            out += tag + ">"
+            write(tag + ">", parser)
         }
 
         func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-            out += "</" + (GPXNamespace.uris.contains(namespaceURI ?? "") ? name : qualifiedName ?? name) + ">"
+            guard !tooLarge else { return }
+            write("</" + (GPXNamespace.uris.contains(namespaceURI ?? "") ? name : qualifiedName ?? name) + ">", parser)
             defaultNamespaces.removeLast()
         }
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
-            out += GPXExporter.escape(string)
+            write(GPXExporter.escape(string), parser)
         }
 
         func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
-            out += GPXExporter.escape(String(bytes: CDATABlock, encoding: .utf8) ?? "")
+            write(GPXExporter.escape(String(bytes: CDATABlock, encoding: .utf8) ?? ""), parser)
         }
     }
 }

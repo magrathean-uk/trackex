@@ -39,13 +39,15 @@ enum ConnectionFailure: Equatable, Sendable {
     case pairingRejected
     /// The hub answered but the history reply was refused, failed or unreadable.
     case historyUnreadable
+    /// The read failed on this iPhone, so nothing is known about the hub.
+    case notCompleted
 
     /// The check this failure belongs to.
     var check: ConnectionCheck {
         switch self {
         case .hubUnreachable, .localNetworkDenied, .pinMismatch: .reachable
         case .pairingRejected: .accepted
-        case .historyUnreadable: .readable
+        case .historyUnreadable, .notCompleted: .readable
         }
     }
 
@@ -56,7 +58,7 @@ enum ConnectionFailure: Equatable, Sendable {
         case .localNetworkDenied: "Local Network access denied"
         case .pinMismatch: "Fingerprint mismatch"
         case .pairingRejected: "Pairing expired or revoked"
-        case .historyUnreadable: "History read failed"
+        case .historyUnreadable, .notCompleted: "History read failed"
         }
     }
 
@@ -67,6 +69,7 @@ enum ConnectionFailure: Equatable, Sendable {
         case .pinMismatch: "Certificate changed"
         case .pairingRejected: "Pairing was rejected"
         case .historyUnreadable: "History unavailable"
+        case .notCompleted: "Test not completed"
         }
     }
 
@@ -75,7 +78,7 @@ enum ConnectionFailure: Equatable, Sendable {
         switch self {
         case .hubUnreachable, .localNetworkDenied: "wifi.slash"
         case .pinMismatch: "lock.fill"
-        case .pairingRejected, .historyUnreadable: "exclamationmark.triangle.fill"
+        case .pairingRejected, .historyUnreadable, .notCompleted: "exclamationmark.triangle.fill"
         }
     }
 
@@ -90,6 +93,7 @@ enum ConnectionFailure: Equatable, Sendable {
         case .pinMismatch: return "The fingerprint differs from the one you confirmed."
         case .pairingRejected: return "Create a new invitation on your hub."
         case .historyUnreadable: return "The hub responded but could not open your history."
+        case .notCompleted: return "This iPhone could not complete the test."
         }
     }
 
@@ -101,6 +105,8 @@ enum ConnectionCheckState: Equatable, Sendable {
     case pending
     case running
     case passed
+    /// An earlier check the failure says nothing about: no tick without evidence.
+    case notChecked
     case failed(ConnectionFailure)
 }
 
@@ -121,7 +127,8 @@ typealias LocalNetworkDenial = @Sendable () async -> Bool
 
 /// The connection test of first run (page 6) and of Settings > Hub > "Test connection". One authenticated
 /// `days()` read over the pinned session proves all three checks; the answer is shown in order, one check at a
-/// time, and stops at the first failure (later rows stay "Waiting"). No protocol change.
+/// time, and stops at the first failure (later rows stay "Waiting"); an earlier check the reply did not prove is "Not checked".
+/// A hub with managed recovery refuses a read bound to no position, so that read is made again at its position.
 ///
 /// - reachable with matching pin: the transport got a reply (no `unreachable`, no `pinMismatch`);
 /// - pairing accepted: the reply was not a 401 and a pairing exists;
@@ -194,7 +201,9 @@ final class ConnectionTest {
         generation += 1
         let mine = generation
         states = [.running, .pending, .pending]
+        var pairingKnown = false
         if case let .paired(credential) = await hub.pairingState() {
+            pairingKnown = true
             guard mine == generation else { return }
             hubHost = credential.hubURL.host()
             hubIsLocal = hubHost.map(Self.isLocalNetworkHost) ?? false
@@ -214,14 +223,15 @@ final class ConnectionTest {
             if denied { failure = .localNetworkDenied }
         }
         guard mine == generation else { return }
-        await reveal(failure, generation: mine)
+        let unproven = error.map { Self.unproven(by: $0, pairingKnown: pairingKnown) } ?? []
+        await reveal(failure, unproven: unproven, generation: mine)
     }
 
-    /// Shows the passed checks one at a time, then the failure on the first check that did not pass.
-    private func reveal(_ failure: ConnectionFailure?, generation mine: Int) async {
+    /// Shows the checks before the failure one at a time, passed or not checked, then the failure.
+    private func reveal(_ failure: ConnectionFailure?, unproven: [ConnectionCheck], generation mine: Int) async {
         let passedCount = failure?.check.rawValue ?? states.count
         for index in 0..<passedCount {
-            states[index] = .passed
+            states[index] = unproven.contains { $0.rawValue == index } ? .notChecked : .passed
             if index + 1 < states.count { states[index + 1] = .running }
             if index + 1 < states.count || failure != nil {
                 try? await sleep(pace)
@@ -241,7 +251,7 @@ final class ConnectionTest {
         for attempt in 1...max(1, retry.attempts) {
             do {
                 let day = today()
-                _ = try await hub.days(from: day, to: day, cursor: nil, ifNoneMatch: nil)
+                try await readDay(day)
                 return nil
             } catch {
                 last = error
@@ -250,6 +260,19 @@ final class ConnectionTest {
             }
         }
         return last
+    }
+
+    /// One days read; refused for want of a recovery position, it is made again at the hub's current one.
+    private func readDay(_ day: LocalDay) async throws {
+        let hub = hub
+        do {
+            _ = try await hub.days(from: day, to: day, cursor: nil, ifNoneMatch: nil)
+        } catch let refused as HubError where refused.holdsRecoveredHistory {
+            guard case let .managed(position) = try await hub.historyStatus() else { throw refused }
+            _ = try await HubRecoveryRead.$position.withValue(position) {
+                try await hub.days(from: day, to: day, cursor: nil, ifNoneMatch: nil)
+            }
+        }
     }
 
     // MARK: Pure mapping
@@ -263,14 +286,26 @@ final class ConnectionTest {
     }
 
     /// The failure a read error stands for. A 401 (or no pairing at all) is a lost pairing; any other refusal,
-    /// 5xx or unreadable reply is a failed history read, after the hub was reached and accepted the pairing.
+    /// 5xx or unreadable reply is a failed history read. An error that is not the hub client's says nothing about the hub.
     nonisolated static func classify(_ error: any Error) -> ConnectionFailure {
         switch error as? HubError {
+        case nil: .notCompleted
         case .pinMismatch?: .pinMismatch
         case .unreachable?: .hubUnreachable
         case .unauthorized?, .notPaired?: .pairingRejected
         case let .rejected(status, _, _)? where status == 401: .pairingRejected
         default: .historyUnreadable
+        }
+    }
+
+    /// The checks before the failure that `error` does not prove. A phone without a working pairing refuses the read
+    /// itself, before contacting the hub; a 5xx may come before the hub looked at the pairing.
+    nonisolated static func unproven(by error: any Error, pairingKnown: Bool) -> [ConnectionCheck] {
+        switch error as? HubError {
+        case nil: [.reachable, .accepted]
+        case .notPaired?: [.reachable]
+        case .server?: [.accepted]
+        default: classify(error) == .pairingRejected && !pairingKnown ? [.reachable] : []
         }
     }
 
@@ -346,6 +381,7 @@ extension ConnectionCheckState {
         case .pending: "Waiting"
         case .running: "Checking"
         case .passed: "Passed"
+        case .notChecked: "Not checked"
         case let .failed(failure): failure.detail
         }
     }

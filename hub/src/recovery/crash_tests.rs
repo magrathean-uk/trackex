@@ -208,14 +208,16 @@ pub(super) fn point_times(f: &Fixture) -> Vec<i64> {
 pub(super) fn commits(step: Step) -> bool {
     matches!(
         step,
-        Step::BeforeJournalCommit | Step::BeforeSettledAuthority
+        Step::BeforeDatabaseSync | Step::BeforeJournalCommit | Step::BeforeSettledAuthority
     )
 }
 
-pub(super) const STEPS: [Step; 5] = [
+pub(super) const STEPS: [Step; 7] = [
     Step::BeforeJournalPrepare,
+    Step::BeforeJournalReplica,
     Step::BeforeSqliteCommit,
     Step::SqliteCommit,
+    Step::BeforeDatabaseSync,
     Step::BeforeJournalCommit,
     Step::BeforeSettledAuthority,
 ];

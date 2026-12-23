@@ -343,6 +343,17 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
 }
 
 extension PresenceAnswerPolicyTests {
+    /// Motion that alternates between still and walking: with no wait and no answer in the way, only the interval
+    /// holds back the next ping.
+    @Test func pingsGoOutAtMostOnceAMinute() {
+        var policy = armedA()
+        #expect(policy.handle(.moving, at: at(190)) == [.sendPresencePing])
+        _ = policy.handle(.stoppedMoving, at: at(200))
+        #expect(policy.handle(.moving, at: at(220)) == [])
+        #expect(!policy.isTakeoverPending && policy.phoneAbsent)
+        #expect(policy.handle(.moving, at: at(250)) == [.sendPresencePing])
+    }
+
     /// A watch clock moved back after the ping makes its age negative; a step beyond the slack matches nothing.
     @Test func anAnswerAfterTheClockWasSetFarBackIsNotMatched() throws {
         let (policy, id) = try pinged(at: 190)

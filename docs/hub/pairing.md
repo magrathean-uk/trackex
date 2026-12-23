@@ -58,7 +58,7 @@ Both work while the hub runs. On a hub with recovery set up, `revoke` waits for 
 
 Recovery (managed history) is experimental in 1.0. On such a hub `revoke` first checks that the config names the authority the running hub uses and that its credential record can be written; if either fails it revokes nothing and exits with an error. A pairing whose record cannot be written fails, and the phone needs a new invitation. A rollback of the hub's volume can still bring back a phone's previous key after **Pair again** or a key rotation, so revoke a lost phone rather than relying on rotation. See [Managed recovery](maintenance.md#managed-recovery).
 
-Pairing again from the same phone revokes its previous pairing by itself. A lost or erased phone, or one that used **Pair again**, cannot: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
+Pairing again from the same phone revokes its previous pairing by itself. **Unpair** asks the hub to revoke the phone, and says so when the hub did not confirm it. A lost or erased phone, or one that was unpaired while the hub was out of reach, stays on the list: find its old entry with `trackex-hub devices` and remove it with `trackex-hub revoke <device-id>`.
 
 ## If pairing fails
 
@@ -67,4 +67,4 @@ The app's messages and their fixes are in [troubleshooting.md](../guides/trouble
 - **Expired or already used**: make a new invitation.
 - **Cannot reach the hub**: the phone must be on the same network as the hub or connected through your VPN, and Local Network access must be on (iPhone Settings > Privacy & Security > Local Network > Trackex).
 - **Too many attempts**: after repeated wrong codes from one address the hub makes that address wait before it tries again. A correct, unused invitation always works.
-- **The hub's address changed**: phones connect to the address they paired with. Give the hub a fixed address (a DHCP reservation) or a name, then pair again.
+- **The hub's address changed**: phones connect to the address they paired with. Give the hub a fixed address (a DHCP reservation) or a name. If the hub computer has a new address, put it in both `bind` (keep the port) and `advertise_host` in `config.toml`, restart the hub, then pair again ([configuration.md](configuration.md#where-the-file-is)).

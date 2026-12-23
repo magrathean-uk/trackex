@@ -56,6 +56,14 @@ fn refuses_public_bind_addresses() {
     }
 }
 
+/// F-214: a relative database would be another file in every directory a command starts in.
+#[test]
+fn refuses_a_relative_database() {
+    let err =
+        Config::from_toml("bind = \"10.8.0.1:8443\"\ndatabase = \"trackex.sqlite\"\n").unwrap_err();
+    assert!(matches!(err, ConfigError::RelativeDatabase(_)), "{err:?}");
+}
+
 #[test]
 fn load_reads_a_file_and_reports_a_missing_one() {
     let dir = std::env::temp_dir().join(format!("trackex-hub-config-{}", std::process::id()));

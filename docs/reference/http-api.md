@@ -55,7 +55,7 @@ Run these on the hub computer.
    It prints one JSON line. The fields that matter here are `hub_url` and `tls_pin`:
 
    ```text
-   {"version":"1.0.2", ... ,"hub_url":"https://192.0.2.10:8443","lan":true,"running":true, ... ,"tls_pin":"9f2c00000000000000000000000000000000000000000000000000000000f0d1", ...}
+   {"version":"1.2.0", ... ,"hub_url":"https://192.0.2.10:8443","lan":true,"running":true, ... ,"tls_pin":"9f2c00000000000000000000000000000000000000000000000000000000f0d1", ...}
    ```
 
 2. Ask the hub whether it is alive, using your `hub_url`. `-k` is needed because the certificate is self-signed:

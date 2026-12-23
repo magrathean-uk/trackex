@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 import TrackexStore
 
@@ -26,15 +27,24 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
         let ticket: DeletionTicket
         do {
             let admission = await outbox.deletionAdmission()
-            switch admission {
-            case .legacy, .provisional:
-                ticket = try await store.deleteLocally(target)
-            case .managed(let position):
-                let binding = HubRecoveryMutation(position: position, operationID: UUID().uuidString)
-                ticket = try await store.deleteLocally(target, recovery: binding)
-            case .held:
-                ticket = try await store.deleteLocally(target, holdForRecovery: true)
+            let store = store
+            let committed = CommittedTicket()
+            // An area full of points takes a while, and a suspension that ends the app would roll all of it back.
+            try await outbox.runWithBackgroundTime {
+                let ticket: DeletionTicket
+                switch admission {
+                case .legacy, .provisional:
+                    ticket = try await store.deleteLocally(target)
+                case .managed(let position):
+                    let binding = HubRecoveryMutation(position: position, operationID: UUID().uuidString)
+                    ticket = try await store.deleteLocally(target, recovery: binding)
+                case .held:
+                    ticket = try await store.deleteLocally(target, holdForRecovery: true)
+                }
+                committed.value.withLock { $0 = ticket }
             }
+            guard let stored = committed.value.withLock({ $0 }) else { throw CancellationError() }
+            ticket = stored
         } catch {
             outbox.recordDeletion("deletion_failed", target: target, error: error)
             throw error
@@ -99,6 +109,11 @@ public struct OutboxDeletionCoordinator: DeletionCoordinator {
         case .queued, .inFlight: return .pending(localDeleted: local)
         }
     }
+}
+
+/// Carries the ticket out of the background-time body, which returns nothing.
+private final class CommittedTicket: Sendable {
+    let value = Mutex<DeletionTicket?>(nil)
 }
 
 /// A `PointSink` that starts an outbox flush after every commit that stored points (the "flush on

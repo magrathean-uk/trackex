@@ -33,6 +33,21 @@ extension PhoneStore {
         }
     }
 
+    /// Authorises an import undo that was queued without a position, when it is first sent to a managed hub. Unlike a
+    /// day or area delete it can be authorised later than it was asked for: it names only its own run's keys, so it
+    /// never removes a newer point.
+    public func bindImportUndo(_ id: Int64, position: HubRecoveryPosition) async throws -> HubRecoveryMutation {
+        let binding = HubRecoveryMutation(position: position, operationID: UUID().uuidString)
+        try await writer.write { db in
+            guard try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM outbox_operation
+                               WHERE id = ? AND delete_import IS NOT NULL AND state = 'in_flight')
+                """, arguments: [id]) == true else { throw StoreError.operationNotAvailable(id) }
+            try Self.saveRecoveryDelete(id, recovery: binding, hold: false, db)
+        }
+        return binding
+    }
+
     /// The original authorised position persists with the deletion through retries and relaunches.
     public func recoveryDelete(_ id: Int64) async throws -> HubRecoveryMutation? {
         try await writer.read { db in

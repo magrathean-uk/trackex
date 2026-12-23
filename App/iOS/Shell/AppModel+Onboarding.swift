@@ -10,16 +10,21 @@ import TrackexUI
 extension ShellRouter {
     static let onboardingPageKey = "shell.onboardingPage"
     static let onboardingHubDeferredKey = "shell.onboardingHubDeferred"
+    /// Kept when onboarding finishes, so leaving sample data later does not ask again.
+    static let onboardingTrackingPassedKey = "shell.onboardingTrackingPassed"
 
     /// The onboarding page reached before the app last closed; nil on a first launch and after finishing.
     var savedOnboarding: OnboardingFlowState.Saved? {
         guard let page = OnboardingPageID(rawValue: defaults.integer(forKey: Self.onboardingPageKey)) else { return nil }
-        return OnboardingFlowState.Saved(page: page, hubDeferred: defaults.bool(forKey: Self.onboardingHubDeferredKey))
+        return OnboardingFlowState.Saved(
+            page: page, hubDeferred: defaults.bool(forKey: Self.onboardingHubDeferredKey),
+            trackingPassed: defaults.bool(forKey: Self.onboardingTrackingPassedKey))
     }
 
     func saveOnboarding(_ saved: OnboardingFlowState.Saved) {
         defaults.set(saved.page.rawValue, forKey: Self.onboardingPageKey)
         defaults.set(saved.hubDeferred, forKey: Self.onboardingHubDeferredKey)
+        defaults.set(saved.trackingPassed, forKey: Self.onboardingTrackingPassedKey)
     }
 
     func clearSavedOnboarding() {

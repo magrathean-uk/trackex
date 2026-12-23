@@ -95,7 +95,9 @@ struct WatchStatusView: View {
             // goes first so the smallest screen shows it before anything else.
             let handover = WatchCaption.handover(
                 waiting: model.waitingPoints, unsaved: model.unsavedPoints, last: model.lastHandover)
-            let lines = WatchCaption.lines(phone: model.phoneLine, handover: handover, unsaved: model.unsavedPoints)
+            let lines = WatchCaption.lines(
+                phone: model.phoneLine, handover: handover, unsaved: model.unsavedPoints, waiting: model.waitingPoints,
+                notificationsOff: model.notificationsOff)
             ForEach(Array(lines.enumerated()), id: \.offset) { Text($0.element).fixedSize(horizontal: false, vertical: true) }
         }
         .font(MagraType.caption.monospacedDigit())

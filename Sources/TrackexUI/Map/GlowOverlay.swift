@@ -31,6 +31,10 @@ public struct GlowOverlayContent: Sendable {
     private let sortedMinX: [Double]
     private let widest: Double
     public let clipCircles: [ZoneCircle]
+    /// The box around what is drawn: the lines cut at the clip circles, so a stretch hidden by a zone or a deleted
+    /// area does not pull the fit or the return control towards it (#296); null when nothing is drawn. Worked out
+    /// once with the content, off the main actor in `prepared`: with a zone it looks at every edge.
+    public let visibleBounds: MKMapRect
     /// Changes whenever the content does, so the map view swaps content only when needed.
     public let revision: Int
 
@@ -39,18 +43,28 @@ public struct GlowOverlayContent: Sendable {
         let built = Self.entries(of: days, cancelled: { false }) ?? []
         self.init(
             entries: built, order: Self.order(of: built, cancelled: { false }) ?? Array(built.indices),
+            visibleBounds: Self.visibleBounds(of: built, clipCircles: clipCircles, cancelled: { false }) ?? .null,
             clipCircles: clipCircles, revision: revision)
     }
 
-    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day and
-    /// every `cancellationStride` comparisons of the index sort.
+    /// The content built off the main actor (APP-10): nil as soon as `cancelled` says so, checked once per day,
+    /// every `cancellationStride` comparisons of the index sort and while the lines are cut at the clip circles.
     static func prepared(
         days: [DayTrack], clipCircles: [ZoneCircle], revision: Int, cancelled: () -> Bool
     ) -> GlowOverlayContent? {
         guard let built = entries(of: days, cancelled: cancelled), !cancelled(),
-              let order = order(of: built, cancelled: cancelled)
+              let order = order(of: built, cancelled: cancelled),
+              let visible = visibleBounds(of: built, clipCircles: clipCircles, cancelled: cancelled)
         else { return nil }
-        return GlowOverlayContent(entries: built, order: order, clipCircles: clipCircles, revision: revision)
+        return GlowOverlayContent(
+            entries: built, order: order, visibleBounds: visible, clipCircles: clipCircles, revision: revision)
+    }
+
+    private static func visibleBounds(
+        of built: [Entry], clipCircles: [ZoneCircle], cancelled: () -> Bool
+    ) -> MKMapRect? {
+        guard !clipCircles.isEmpty else { return built.reduce(MKMapRect.null) { $0.union($1.bounds) } }
+        return DayRouteFraming.visibleBounds(of: built.map(\.line), clipCircles: clipCircles, cancelled: cancelled)
     }
 
     private struct Cancelled: Error {}
@@ -77,13 +91,16 @@ public struct GlowOverlayContent: Sendable {
         return built
     }
 
-    private init(entries built: [Entry], order: [Int], clipCircles: [ZoneCircle], revision: Int) {
+    private init(
+        entries built: [Entry], order: [Int], visibleBounds: MKMapRect, clipCircles: [ZoneCircle], revision: Int
+    ) {
         entries = built
         indexByMinX = order
         sortedMinX = order.map { built[$0].bounds.minX }
         widest = built.map(\.bounds.width).max() ?? 0
         self.clipCircles = clipCircles
         self.revision = revision
+        self.visibleBounds = visibleBounds
     }
 
     public static let empty = GlowOverlayContent(days: [], clipCircles: [], revision: 0)
@@ -182,13 +199,6 @@ public struct GlowOverlayContent: Sendable {
     /// The union of every line's bounds, or `MKMapRect.null` without lines.
     public var bounds: MKMapRect {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
-    }
-
-    /// The box around what is drawn: the lines cut at the clip circles, so a stretch hidden by a zone or a deleted
-    /// area does not pull the fit or the return control towards it (#296); null when nothing is drawn.
-    public var visibleBounds: MKMapRect {
-        guard !clipCircles.isEmpty else { return bounds }
-        return DayRouteFraming.visibleBounds(of: entries.map(\.line), clipCircles: clipCircles)
     }
 
     /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit

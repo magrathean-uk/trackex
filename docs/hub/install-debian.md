@@ -6,7 +6,7 @@ You need Debian 12 or later, or Ubuntu 22.04 or later, with systemd, on amd64 (`
 
 ## Install
 
-1. Download `trackex-hub_<version>_<arch>.deb` and `SHA256SUMS`, and check the package: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK`.
+1. Download `trackex-hub_<version>_<arch>.deb`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the package: `sha256sum -c SHA256SUMS --ignore-missing` must print `OK`.
 2. Install it:
 
    ```sh

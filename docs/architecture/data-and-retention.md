@@ -24,9 +24,10 @@ Points inside a zone are dropped as they are recorded, so they are never stored.
 | --- | --- |
 | Points recorded while the iPhone was absent | Until the iPhone acknowledges the batch they were sent in |
 | Zones, received from the iPhone | Replaced each time the iPhone sends them |
+| A few saved positions the Watch uses to decide when to take over: where it was when it last heard from the iPhone, where it last measured movement from, and the last points of a trip. The first two are saved even while the Watch is only Armed. A position inside a zone is never saved | Replaced by the next heartbeat, movement or trip; erased with Reset Trackex |
 | Diagnostic log, which includes location details for the fixes the Watch kept | On the Watch; never uploaded automatically |
 
-The Watch never uploads to the hub.
+The Watch never uploads to the hub. What a lost Watch gives away is in the [security model](security-model.md#what-a-stolen-token-or-phone-gives).
 
 ### On the hub
 
@@ -43,7 +44,7 @@ All of it is in one SQLite database (default `/var/lib/trackex-hub/trackex.sqlit
 | Invitations: a hash of each code, its expiry and when it was used | Kept; a used or expired invitation cannot be used again |
 | A random secret used when rotating bearers | For the life of the database |
 | The TLS certificate and key (`trackex-hub-cert.pem`, `trackex-hub-key.pem`) | For the life of the hub; never replaced automatically |
-| Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted |
+| Pre-upgrade snapshots in `pre-upgrade/`, when `backup_before_upgrade = true` | The three newest are kept; older ones are deleted. Until an upgrade has succeeded, the newest one at each schema version stays as well |
 | Backups you make with `trackex-hub backup --out <dir>` (or `trackex-hub recovery snapshot` on a managed hub) | Wherever you put them, until you delete them |
 | With managed recovery only: the `authority`, `journal` and `deltas` directories named in `[recovery]` | Kept for the life of the history; see [Maintenance](../hub/maintenance.md#managed-recovery) |
 

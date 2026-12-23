@@ -529,7 +529,7 @@ pub fn install(
     refuse_other_install(layout, exe)?;
     write_config_if_missing(layout, options, sys)?;
     make_config_private(layout)?;
-    check_config_and_state(layout)?;
+    check_config_and_state(layout, sys)?;
     // Keep concurrent setup runs from clearing each other's pending update.
     let _setup_lock = cli::lock_file(&layout.config)?;
     refuse_other_install(layout, exe)?;
@@ -669,9 +669,24 @@ fn make_config_private(layout: &Layout) -> Result<(), CliError> {
 /// The checks `serve` makes before it opens anything, made here so a config or state directory the
 /// hub would refuse fails `setup` at once with the fix, instead of installing a service that
 /// restarts in a loop and a 90 s wait for a hub that never becomes ready.
-fn check_config_and_state(layout: &Layout) -> Result<(), CliError> {
+fn check_config_and_state(layout: &Layout, sys: &dyn System) -> Result<(), CliError> {
     let config = Config::load(&layout.config)
         .map_err(|e| CliError(format!("{}: {e}", layout.config.display())))?;
+    let bind = config.bind.ip();
+    if !bind.is_unspecified() && !sys.is_local_address(bind) {
+        let present = sys
+            .lan_address()
+            .map_or_else(|_| "not known".to_owned(), |ip| ip.to_string());
+        return Err(CliError(format!(
+            "the config has the hub listen on {bind}, which is not an address of this computer now \
+             (its present address is {present}), so setup changed nothing. In {} set `bind` to the \
+             present address with port {}, and `advertise_host` too if it is an address, then run \
+             setup again; phones that paired with the old address must pair again. A fixed address \
+             (a DHCP reservation in the router) stops this from happening again",
+            layout.config.display(),
+            config.bind.port()
+        )));
+    }
     cli::check_private_state(&config.database)
         .map_err(|e| CliError(format!("setup did not install the service: {}", e.0)))
 }
@@ -924,16 +939,50 @@ fn refuse_delete(why: &str) -> CliError {
     ))
 }
 
-/// The databases whose lock `--delete-data` takes: the per-user one, and the one the config
-/// names when it points elsewhere.
-fn databases(layout: &Layout) -> Vec<PathBuf> {
-    let mut list = vec![layout.database.clone()];
-    if let Ok(config) = Config::load(&layout.config)
-        && !list.contains(&config.database)
-    {
-        list.push(config.database);
+/// The databases whose lock `--delete-data` takes, each file once: the per-user one, the one the
+/// config names when it points elsewhere, and every other one beside the per-user one that has a
+/// lock, since a running hub keeps the database it started with when the config changes later. The
+/// key is read without [`Config::load`]: a hub started before the config stopped loading still
+/// holds the database it names.
+fn databases(layout: &Layout) -> Result<Vec<PathBuf>, CliError> {
+    let mut found = vec![layout.database.clone()];
+    found.extend(
+        std::fs::read_to_string(&layout.config)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .and_then(|table| table.get("database")?.as_str().map(PathBuf::from)),
+    );
+    let unread = |e: std::io::Error| {
+        refuse_delete(&format!(
+            "cannot list the databases in {} ({e})",
+            layout.data_dir.display()
+        ))
+    };
+    match std::fs::read_dir(&layout.data_dir) {
+        Ok(entries) => {
+            for entry in entries {
+                let path = entry.map_err(unread)?.path();
+                let locked = path.with_extension("");
+                // Setup's own lock on the config is no database's.
+                if path.extension().is_some_and(|e| e == "lock")
+                    && locked != layout.config
+                    && locked.is_file()
+                {
+                    found.push(locked);
+                }
+            }
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(unread(e)),
     }
-    list
+    let mut seen = Vec::new();
+    found.retain(|path| {
+        let file = cli::resolved_database(path).unwrap_or_else(|_| path.clone());
+        let new = !seen.contains(&file);
+        seen.push(file);
+        new
+    });
+    Ok(found)
 }
 
 /// Who holds `sidecar` open, best effort (`lsof`, then `ps` for the command lines).
@@ -977,7 +1026,7 @@ fn lock_data(
     targets: &[Target],
 ) -> Result<Vec<cli::DatabaseLock>, CliError> {
     let mut locks = Vec::new();
-    for database in databases(layout) {
+    for database in databases(layout)? {
         let Some(parent) = database.parent().filter(|p| p.is_dir()) else {
             continue;
         };
@@ -1021,7 +1070,8 @@ fn lock_data(
 /// Stops and removes the per-user service, then (with `delete_data`) deletes the data while
 /// holding the hub's own database lock. It refuses, removing nothing more, when the service
 /// belongs to another copy of the hub, when it cannot confirm the hub stopped, or when a hub
-/// still holds the data. With `delete_data` it first refuses, before touching the service, a
+/// still holds the data. With `delete_data` it first refuses, before touching the service, a config
+/// that keeps data elsewhere (see [`refuse_data_elsewhere`]) and a
 /// directory that is not the hub's own, that sits behind a redirect below home, or that is not
 /// at least two levels below home (see [`removal_targets`]).
 pub fn uninstall(
@@ -1049,7 +1099,9 @@ pub fn uninstall(
     }
     // Every removal target is checked, after symlinks, before the service or any data changes.
     let targets = if delete_data {
-        removal_targets(layout, &host.home)?
+        let targets = removal_targets(layout, &host.home)?;
+        refuse_data_elsewhere(layout, &targets)?;
+        targets
     } else {
         Vec::new()
     };
@@ -1092,6 +1144,80 @@ pub fn uninstall(
         system_unit_command,
         deleted_data: delete_data,
     })
+}
+
+/// Refuses `--delete-data` when it would leave history behind while the config that names it goes: a
+/// database outside `targets`, or one named by a relative path (an older hub accepted those), which
+/// could be a live database in `targets` that [`lock_data`] does not lock. A recovery-managed
+/// history is never deleted this way, wherever its roots are, as `remove-data` refuses it too. The
+/// keys are read without [`Config::load`], which refuses an old but genuine config.
+fn refuse_data_elsewhere(layout: &Layout, targets: &[Target]) -> Result<(), CliError> {
+    let text = match std::fs::read_to_string(&layout.config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(refuse_delete(&format!(
+                "cannot read {} to see where the hub keeps its data ({e})",
+                layout.config.display()
+            )));
+        }
+    };
+    // A config that is no TOML names nothing that can be checked or locked, and a hub started
+    // before it broke may still run.
+    let table = text.parse::<toml::Table>().map_err(|e| {
+        refuse_delete(&format!(
+            "cannot tell where the hub keeps its data until {} is corrected ({})",
+            layout.config.display(),
+            e.message()
+        ))
+    })?;
+    let mut reasons = Vec::new();
+    let mut left = Vec::new();
+    // Without the key the hub uses the default database, which only counts when it is there.
+    let database = table.get("database").and_then(|value| value.as_str());
+    let default = Path::new(config::DEFAULT_DATABASE);
+    if let Some(database) = database
+        .map(Path::new)
+        .or_else(|| (table.contains_key("bind") && default.exists()).then_some(default))
+    {
+        if database.is_relative() {
+            // An older hub resolved it in its own working directory, which is not known here, so
+            // no lock taken here would prove that hub stopped.
+            reasons.push(format!(
+                "the database {:?} is a relative path, so it cannot tell which file a running hub \
+                 uses",
+                database.display().to_string()
+            ));
+        } else {
+            let resolved =
+                cli::resolved_database(database).unwrap_or_else(|_| database.to_path_buf());
+            if !targets.iter().any(|t| resolved.starts_with(&t.path)) {
+                let path = resolved.display().to_string();
+                reasons.push(format!("the database {path} is outside what it deletes"));
+                left.push(path);
+            }
+        }
+    }
+    if cli::config_mentions_recovery(&text) {
+        let roots = table.get("recovery").and_then(|value| value.as_table());
+        let named = roots
+            .into_iter()
+            .flat_map(|roots| roots.values())
+            .filter_map(|root| root.as_str().map(str::to_owned));
+        reasons.push("it never deletes a recovery-managed history".to_owned());
+        left.extend(named);
+    }
+    if reasons.is_empty() {
+        return Ok(());
+    }
+    left.push(layout.data_dir.display().to_string());
+    Err(CliError(format!(
+        "--delete-data does not work with {}: {}. Nothing was stopped or deleted. Run trackex-hub \
+         setup --uninstall, which keeps the data, then delete it yourself: {}",
+        layout.config.display(),
+        reasons.join(", and "),
+        left.join(", ")
+    )))
 }
 
 /// Boots the LaunchAgent out and waits until launchd no longer has it; a probe launchd does not

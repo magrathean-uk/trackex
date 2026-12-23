@@ -22,7 +22,7 @@ import TrackexCore
 /// - `waitUntilOutside` watches each zone as a `CLMonitor.CircularGeographicCondition` and returns once
 ///   every one has reported unsatisfied for the exit dwell, or earlier when a significant-change, visit
 ///   or requested fix lies outside every zone by more than its accuracy and the exit margin
-///   (`ZoneExitHysteresis`). A tentative exit requests one fix; a fix inside a zone cancels it. Each wait
+///   (`ZoneExitHysteresis`). A tentative exit requests one fix; a fix clearly inside a zone cancels it. Each wait
 ///   owns its conditions (`ZoneExitMonitor`) and its own relay subscription for that fallback; the two
 ///   race (`ZoneExitRace`), and a condition beyond the monitoring budget leaves the fallback alone.
 /// - liveUpdates runs with `.default`: CLLocationUpdate has no accuracy or distance-filter setting, so
@@ -165,11 +165,10 @@ public struct CoreLocationSampleSource: LocationSampleSource {
     }
 
     /// The backstop: returns once a significant-change, visit or requested fix confirms the exit
-    /// (`ZoneExitHysteresis.confirmsExit`); a fix inside a zone cancels the monitor's tentative exit.
+    /// (`ZoneExitHysteresis.confirmsExit`); one clearly inside a zone cancels the monitor's tentative exit.
     private static func waitForFixOutside(
         _ zones: [ZoneCircle], relay: LocationRelay, exits: ZoneExitMonitor
     ) async throws {
-        let set = ZoneSet(circles: zones)
         let (stream, raw) = AsyncStream.makeStream(of: LocationEvent.self, bufferingPolicy: .bufferingNewest(16))
         let subscription = relay.subscribe(CountingContinuation(raw)).id
         defer { relay.unsubscribe(subscription) }
@@ -180,7 +179,7 @@ public struct CoreLocationSampleSource: LocationSampleSource {
             default: continue
             }
             if ZoneExitHysteresis.confirmsExit(sample, from: zones) { return }
-            if set.contains(TrackingPipeline.point(from: sample)) { await exits.noteFixInside() }
+            await exits.noteFallback(event, in: zones, now: Date())
         }
         throw CancellationError()
     }
@@ -340,6 +339,8 @@ actor CLMonitorBackend: ZoneMonitorBackend {
     private var reader: Task<Void, Never>?
 
     func open() async -> AsyncStream<ZoneConditionEvent> {
+        // One instance per name may exist: a monitor whose events ended goes before the next one is made.
+        await close()
         let monitor = await CLMonitor(MonitorNames.zoneExit)
         for id in await monitor.identifiers { await monitor.remove(id) }
         self.monitor = monitor

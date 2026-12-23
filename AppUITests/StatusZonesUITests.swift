@@ -24,7 +24,7 @@ extension TrackexAppUITests {
         XCTAssertLessThanOrEqual(upload.frame.height, 56, "the Upload details value fits on the row's one line")
 
         openSettingsRow(app, "settings.upload", title: "Upload details")
-        for row in ["Queue", "Last upload", "History", "Pending deletions"] {
+        for row in ["From Apple Watch", "On this iPhone", "Deletions waiting", "Last upload", "History"] {
             XCTAssertTrue(app.staticTexts[row].waitForExistence(timeout: 5), "Upload details keeps the \(row) row")
         }
         designShot(app, "design-settings-upload")

@@ -33,6 +33,7 @@ trap cleanup EXIT
 # Scratch hub on a free loopback port.
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 mkdir -p "$work/hub"
+chmod 700 "$work/hub"  # serve refuses a data directory open to other users, whatever the umask
 printf 'bind = "127.0.0.1:%s"\ndatabase = "%s"\n' "$port" "$work/hub/trackex.sqlite" >"$work/hub.toml"
 "$TRACKEX_HUB_BIN" --config "$work/hub.toml" serve >"$work/hub.log" 2>&1 &
 hub_pid=$!

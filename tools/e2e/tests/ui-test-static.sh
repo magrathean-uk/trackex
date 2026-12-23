@@ -514,15 +514,16 @@ expect "each PNG is named after its attachment" \
   '[ "$status" -eq 0 ] && [ "$(cat "$XSTUB/out/design-map.png")" = map ] && [ "$(cat "$XSTUB/out/design-day.png")" = day ] && said "ui-test: shot design-map.png" && said "ui-test: shot design-day.png"'
 expect "a name without Xcode's index and UUID is kept, made safe for a file name" \
   '[ "$(cat "$XSTUB/out/odd_name.png")" = odd ]'
-expect "non-PNG attachments are not copied" '[ "$(ls "$XSTUB/out" | wc -l | tr -d " ")" -eq 3 ] && ! ls "$XSTUB/out" | grep -qv "\.png$"'
+expect "a text attachment is copied as .txt and nothing else is" \
+  '[ "$(cat "$XSTUB/out/log.txt")" = log ] && [ "$(ls "$XSTUB/out" | wc -l | tr -d " ")" -eq 4 ]'
 xsetup '[]'
 XSTUB_MODE=fail xrun
 expect "a failed xcresulttool export fails export_shots and copies nothing" \
   '[ "$status" -ne 0 ] && said "the result bundle is unreadable" && [ -z "$(ls "$XSTUB/out")" ]'
 xsetup '[{"testIdentifier":"t","attachments":[{"exportedFileName":"c.txt","suggestedHumanReadableName":"log.txt","isAssociatedWithFailure":false}]}]'
 xrun
-expect "a run without a PNG attachment fails export_shots" \
-  '[ "$status" -ne 0 ] && said "the run holds no PNG attachment" && [ -z "$(ls "$XSTUB/out")" ]'
+expect "a run without a PNG attachment fails export_shots, with its text attachment copied" \
+  '[ "$status" -ne 0 ] && said "the run holds no PNG attachment" && [ "$(ls "$XSTUB/out")" = log.txt ]'
 
 if [ "$failures" -ne 0 ]; then echo "$failures check(s) failed" >&2; exit 1; fi
 echo "all ui-test static checks passed"

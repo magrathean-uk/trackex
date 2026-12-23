@@ -117,7 +117,7 @@ public enum SendAgainState: Equatable, Sendable {
         case queued(points: Int)
         /// The hub took everything after the retry.
         case accepted
-        /// The hub refused some of them again.
+        /// The hub refused some of them again; `points` is 0 when that was only an import undo.
         case refusedAgain(points: Int)
         /// Nothing moved (nothing held, or sending is paused).
         case nothingMoved
@@ -132,9 +132,12 @@ public enum SendAgainState: Equatable, Sendable {
         guard let moved else { return .failed }
         guard moved > 0 else { return .nothingMoved }
         guard let after else { return .queued(points: 0) }
-        if after.quarantinedPoints > 0 { return .refusedAgain(points: after.quarantinedPoints) }
-        if after.pendingPoints > 0 { return .queued(points: after.pendingPoints) }
-        return .accepted
+        // Points of a deleted area stay held without being sent, so they are no new refusal, whatever else is held.
+        // Every held import undo was sent again, so one held now was refused again and nothing reads as accepted.
+        let refused = max(0, after.quarantinedPoints - after.deletedAreaPoints)
+        if refused > 0 || after.quarantinedUndos > 0 { return .refusedAgain(points: refused) }
+        let waiting = max(0, after.pendingPoints - after.quarantinedPoints)
+        return waiting > 0 || after.queuedOperations > 0 ? .queued(points: waiting) : .accepted
     }
 
     public var message: String? {
@@ -142,9 +145,10 @@ public enum SendAgainState: Equatable, Sendable {
         switch result {
         case .queued: return "Queued again. The hub has not confirmed them yet."
         case .accepted: return "The hub confirmed them."
+        case .refusedAgain(points: 0): return "The hub did not accept an import undo. It stays on this iPhone."
         case let .refusedAgain(points):
             return "The hub refused \(UploadBreakdown.points(points)) again. They stay on this iPhone."
-        case .nothingMoved: return "Nothing was sent again. Held deletions are never sent again."
+        case .nothingMoved: return "Nothing was sent again. Held day and area deletions are never sent again."
         case .failed: return "Could not send again. Try again in a moment."
         }
     }

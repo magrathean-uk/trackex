@@ -2,7 +2,8 @@ import Foundation
 import TrackexCore
 
 extension RouteTileStore {
-    func verifiedRecoveryStatus(paired: Bool) async -> RouteTileRecovery {
+    /// The hub's recovery state; nil when the read was interrupted (the map went away), which is no answer.
+    func verifiedRecoveryStatus(paired: Bool) async -> RouteTileRecovery? {
         guard requiresRecoveryStatus else { return .legacy }
         let previouslyManaged = await recoveryWasManaged()
         guard paired else { return previouslyManaged ? .held(.cannotVerify) : .legacy }
@@ -17,24 +18,30 @@ extension RouteTileStore {
             }
         } catch let error as HubError where error.holdsRecoveredHistory {
             return .held(RouteTileRecoveryHold(error))
+        } catch let error where Task.isCancelled || error is CancellationError {
+            return nil
         } catch let error as HubError {
             let stillManaged = previouslyManaged ? true : await managedHistoryKnown()
-            guard !stillManaged else { return .held(.cannotVerify) }
-            switch error {
-            case .unreachable, .notPaired, .unauthorized, .pinMismatch, .server:
-                // A phone which has never seen managed history keeps the established legacy offline path.
-                return .legacy
-            default:
-                return .held(.cannotVerify)
-            }
+            return stillManaged ? .held(.cannotVerify) : Self.unmanagedRecovery(after: error)
         } catch {
             return .held(.cannotVerify)
         }
     }
 
+    private static func unmanagedRecovery(after error: HubError) -> RouteTileRecovery {
+        switch error {
+        case .unreachable, .notPaired, .unauthorized, .pinMismatch, .server:
+            // A phone which has never seen managed history keeps the established legacy offline path.
+            .legacy
+        default:
+            .held(.cannotVerify)
+        }
+    }
+
+    /// Whether the hub is known to manage its history: a verified position, or what the client recorded for this
+    /// pairing (a hold the hub reported included). A hold alone proves nothing: a failed check installs one too.
     func recoveryWasManaged() async -> Bool {
-        let current = state.withLock { $0.recovery }
-        if current.position != nil || current.hold != nil { return true }
+        if state.withLock({ $0.recovery.position != nil }) { return true }
         return await managedHistoryKnown()
     }
 
@@ -55,6 +62,7 @@ extension RouteTileStore {
 
             state.epoch += 1
             state.memory.removeAll()
+            state.failed.removeAll()
             state.bytes = 0
             state.diskBytes = 0
             state.clearingDisk += 1

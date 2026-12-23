@@ -396,7 +396,8 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
                 None => detect_lan_address()?.to_string(),
             };
             let bind = init_bind(&host, *port, is_local_address);
-            let database = database.clone().unwrap_or_else(default_database);
+            // The config must name one file whatever directory a later command starts in.
+            let database = std::path::absolute(database.clone().unwrap_or_else(default_database))?;
             return init(&invocation.config, bind, &host, &database);
         }
         Command::Setup(options) => {
@@ -498,12 +499,13 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
             "the config names recovery-managed history".to_owned(),
         ));
     }
-    let loaded = config_text
-        .as_deref()
-        .and_then(|text| Config::from_toml(text).ok());
+    let loaded = config_text.as_deref().map(Config::from_toml);
     let database = match loaded {
-        Some(config) => resolved_database(&config.database)?,
-        None => dir.join("trackex.sqlite"),
+        Some(Ok(config)) => resolved_database(&config.database)?,
+        Some(Err(e @ config::ConfigError::RelativeDatabase(_))) => {
+            return Err(refuse(e.to_string()));
+        }
+        _ => dir.join("trackex.sqlite"),
     };
     if database.parent() != Some(dir.as_path()) {
         return Err(refuse(format!(
@@ -552,7 +554,12 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn config_mentions_recovery(text: &str) -> bool {
+/// Whether the config `text` names a recovery-managed history, in any way TOML can write the key
+/// (`[recovery]`, `recovery.journal = ...`, `["recovery"]`), or by its look when it does not parse.
+pub(crate) fn config_mentions_recovery(text: &str) -> bool {
+    if let Ok(table) = text.parse::<toml::Table>() {
+        return table.contains_key("recovery");
+    }
     text.lines().any(|line| {
         let line = line.split('#').next().unwrap_or_default().trim();
         let table = line.trim_start_matches('[').trim_end_matches(']').trim();
@@ -572,7 +579,8 @@ struct RemovalPlan {
 
 /// The files to delete from the hub directory `dir`, or the first entry that is not the hub's:
 /// a regular file other than its config, the database with its SQLite sidecars and lock, the TLS
-/// key, certificate and their lock, setup's update marker and Finder's `.DS_Store`, or anything
+/// key, certificate and their lock, what setup writes there (its lock on the config, its update
+/// marker, the system unit of its sudo fallback) and Finder's `.DS_Store`, or anything
 /// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file and its
 /// journal). Symbolic links and other directories are never the hub's, so a hub running from a
 /// copy under `pre-upgrade/` keeps it; a `pre-upgrade` that is itself a link is only unlinked.
@@ -600,8 +608,9 @@ fn removal_plan(
         ".DS_Store".to_owned(),
     ]);
     own.extend(name(config_path));
-    // A config write setup left half done.
+    // A config write setup left half done, and the lock setup takes on the config.
     own.extend(name(config_path).map(|c| format!("{c}.new")));
+    own.extend(name(config_path).map(|c| format!("{c}.lock")));
     let mut plan = RemovalPlan {
         files: Vec::new(),
         snapshots: None,
@@ -622,7 +631,10 @@ fn removal_plan(
                 plan.files.push(path.join(snapshot));
             }
             plan.snapshots = Some(path);
-        } else if file_type.is_file() && own.contains(&entry) {
+        } else if file_type.is_file()
+            && (own.contains(&entry)
+                || (entry.starts_with("trackex-hub-") && entry.ends_with(".service")))
+        {
             plan.files.push(path);
         } else {
             return Ok(Err(entry));
@@ -652,7 +664,7 @@ fn entries(dir: &Path) -> Result<Vec<(String, std::fs::FileType)>, CliError> {
 /// or the staging name a crashed snapshot leaves (`.<snapshot name>.<pid>-<n>.partial`), or that
 /// staging file's rollback journal: `VACUUM INTO` journals its output, and a hub killed mid-write
 /// leaves both. Only a staging name's journal counts, never another file's.
-fn is_snapshot_file(name: &str) -> bool {
+pub(crate) fn is_snapshot_file(name: &str) -> bool {
     if let Some(staged) = name.strip_suffix("-journal") {
         return staged.ends_with(".partial") && is_snapshot_file(staged);
     }
@@ -955,7 +967,7 @@ fn is_root() -> bool {
 }
 
 /// `database` with symlinks resolved; a database not created yet resolves its directory.
-fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
+pub(crate) fn resolved_database(database: &Path) -> Result<PathBuf, CliError> {
     let failed =
         |e: std::io::Error| CliError(format!("cannot resolve {}: {e}", database.display()));
     match database.canonicalize() {
@@ -1027,14 +1039,15 @@ fn reserve_listener(bind: SocketAddr) -> Result<TcpListener, CliError> {
 }
 
 /// With `backup_before_upgrade`, snapshots an existing database that this build would migrate
-/// into `pre-upgrade/` beside it, before anything changes it. Runs under [`DatabaseLock`].
-fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
+/// into `pre-upgrade/` beside it, before anything changes it, and returns the snapshot for
+/// [`prune_after_upgrade`]. Runs under [`DatabaseLock`].
+fn backup_before_upgrade(config: &Config) -> Result<Option<PathBuf>, CliError> {
     if !config.backup_before_upgrade || !config.database.exists() {
-        return Ok(());
+        return Ok(None);
     }
     let version = migrations::version(&open_existing(&config.database)?)?;
     if version == 0 || version >= migrations::LATEST {
-        return Ok(());
+        return Ok(None);
     }
     let dir = match config.database.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.join("pre-upgrade"),
@@ -1049,10 +1062,26 @@ fn backup_before_upgrade(config: &Config) -> Result<(), CliError> {
         migrations::LATEST,
         path.display()
     );
-    for old in backup::prune(&dir, PRE_UPGRADE_KEPT)? {
+    prune_pre_upgrade(&path, false)?;
+    Ok(Some(path))
+}
+
+/// Removes older snapshots beside `snapshot`, the one this start took ([`backup::prune`]).
+fn prune_pre_upgrade(snapshot: &Path, finished: bool) -> Result<(), CliError> {
+    for old in backup::prune(state_dir(snapshot), PRE_UPGRADE_KEPT, snapshot, finished)? {
         eprintln!("trackex-hub: removed older snapshot {}", old.display());
     }
     Ok(())
+}
+
+/// Once the migrations have succeeded, brings `pre-upgrade/` down to [`PRE_UPGRADE_KEPT`]. The hub
+/// is upgraded by then, so a snapshot that cannot be removed is only logged.
+fn prune_after_upgrade(snapshot: Option<&Path>) {
+    if let Some(snapshot) = snapshot
+        && let Err(e) = prune_pre_upgrade(snapshot, true)
+    {
+        eprintln!("trackex-hub: could not remove older snapshots: {e}");
+    }
 }
 
 /// Changes a file's owner through its descriptor; injected so ownership can be tested unprivileged.
@@ -1498,7 +1527,8 @@ mod owner_tests {
     }
 }
 
-/// Pre-upgrade snapshots kept: a start that keeps failing its migration never fills the disk.
+/// Pre-upgrade snapshots kept. While an upgrade keeps failing, the newest at each schema version it
+/// has reached stays as well, so its retries neither fill the disk nor remove the way back.
 pub const PRE_UPGRADE_KEPT: usize = 3;
 
 fn migrate(config: &Config) -> Result<(), CliError> {
@@ -1511,8 +1541,9 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     } else {
         0
     };
-    backup_before_upgrade(config)?;
+    let snapshot = backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
+    prune_after_upgrade(snapshot.as_deref());
     crate::store::scrub_logged(store.conn());
     let after = migrations::version(store.conn())?;
     println!(
@@ -2250,8 +2281,9 @@ fn serve(config: &Config) -> Result<(), CliError> {
         );
     }
     if config.recovery.is_none() {
-        backup_before_upgrade(config)?;
+        let snapshot = backup_before_upgrade(config)?;
         drop(open_waiting_for_writer(&config.database, UPGRADE_WAIT)?);
+        prune_after_upgrade(snapshot.as_deref());
     }
     let recovery = config
         .recovery

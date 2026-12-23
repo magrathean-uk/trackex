@@ -11,7 +11,7 @@ If you use `[recovery]`, take a witnessed snapshot before upgrading and follow [
 | Hub | Upgrade |
 | --- | --- |
 | pipx | `pipx upgrade trackex-hub`, then `trackex-hub setup` (it restarts the hub on the new version) |
-| Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it, then choose **Stop Hub** and **Start Hub** so the new hub runs. |
+| Mac app | Download and check the new DMG, quit Trackex Hub, drag the new app over the old one in Applications and open it. It restarts a running hub on the new version. |
 | Debian | `sudo apt install ./trackex-hub_<new version>_<arch>.deb` (the service restarts; config and data stay). |
 | Docker | Unpack the new kit, copy your `.env` into it, then start the hub from the new kit. If you loaded the new image with `docker load`, use `docker compose up -d --no-build`. To build the image, use `docker compose up -d --build`. The `trackex-hub_trackex-hub` volume carries over. |
 
@@ -30,13 +30,13 @@ What each start does:
 
 | Start | What it does | What `status` shows |
 | --- | --- | --- |
-| Ordinary hub, `serve` (the service) | Takes the snapshot if asked for, applies each pending migration in its own transaction, then serves | `running: true` as soon as the hub holds its address, which can be before it has migrated. Wait for `schema_version` to equal `schema_latest`, or for the hub's `listening on` log line |
+| Ordinary hub, `serve` (the service) | Takes the snapshot if asked for, applies each pending migration in its own transaction, then serves | `state: migrating` and `running: false` until `schema_version` equals `schema_latest`, then `running: true`. Do not stop a hub that is migrating. Hubs before 1.2.0 say `running: true` from the start |
 | Ordinary hub, `trackex-hub migrate` | The same snapshot and migrations without serving. It needs the hub's address free, so stop the service first | `running: false` |
 | Managed hub (`[recovery]`) | Does not migrate when it starts. History stays held, with a message naming `trackex-hub migrate`, until the offline [managed migration](#managed-schema-upgrades) succeeds | `schema_version` is `null`: `status` reports only the listener and TLS |
 
 A hub that holds history is a managed hub that cannot prove it. An ordinary hub has no such state.
 
-If an ordinary upgrade stops partway (a power cut, or the service stopped during start), the database is at a schema between the old and the new one, because each migration commits on its own. Nothing is half-applied inside a step. Start the hub or run `trackex-hub migrate` again and it carries on. A migration that fails reports the error and leaves the database at the step before it. Each attempt that still has a migration to run takes another snapshot when `backup_before_upgrade = true`, and the hub keeps only the newest three, so after repeated attempts the first snapshot is gone and the newer ones are of a partly upgraded database. Copy the first snapshot out of `pre-upgrade/` before you retry, and keep your manual copy.
+If an ordinary upgrade stops partway (a power cut, or the service stopped during start), the database is at a schema between the old and the new one, because each migration commits on its own. Nothing is half-applied inside a step. Start the hub or run `trackex-hub migrate` again and it carries on. A migration that fails reports the error and leaves the database at the step before it. Each attempt that still has a migration to run takes another snapshot when `backup_before_upgrade = true`, and until the upgrade succeeds the hub keeps the newest snapshot at each schema version, so the one from before the upgrade stays. Once it has succeeded, only the newest three are kept. Keep your manual copy as well.
 
 A hub refuses to open a database at a newer schema than it supports, and changes nothing in the file:
 
@@ -85,9 +85,11 @@ For a nightly snapshot, add `15 3 * * * /usr/bin/trackex-hub backup --out /var/b
 
 ```sh
 docker compose exec hub trackex-hub backup --out /var/lib/trackex-hub/backups
-docker compose cp hub:/var/lib/trackex-hub/backups ./backups
+mkdir -p ./backups
+docker compose cp hub:/var/lib/trackex-hub/backups/. ./backups
 docker compose cp hub:/var/lib/trackex-hub/trackex-hub-cert.pem ./backups/
 docker compose cp hub:/var/lib/trackex-hub/trackex-hub-key.pem ./backups/
+docker compose cp hub:/var/lib/trackex-hub/config.toml ./backups/
 ```
 
 ### Restore
@@ -100,11 +102,18 @@ What it cannot repair. The phone notices only a mark that moved backwards or cha
 
 For an independently verified recovery copy, stop all hub processes before replacing files. For pipx, `trackex-hub setup --uninstall` keeps the data. If it reports an additional system service, follow its stop command and check that `systemctl is-active trackex-hub-<user>.service` reports `inactive` or a missing unit. In the Mac app choose **Stop Hub**. For Debian use `sudo systemctl stop trackex-hub` and verify it is inactive. In Docker use `docker compose stop hub`. Check for a hub launched separately in a terminal as well.
 
-Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+Use a separate verified database copy with no stale `-wal` or `-shm` from a different database beside it. Preserve the correct owner and private permissions on the database and the matching TLS files. Before you start the hub, [check the paired phones](#check-the-paired-phones). Restart with the verified copy only. For pipx, `trackex-hub setup` starts the service again.
+
+#### Check the paired phones
+
+A backup also holds the pairings as they were when it was taken, and an ordinary hub accepts them again:
+
+- **A phone you revoked after the backup is active again.** Its old key gives access to the whole history until it expires. With the copy in place and the hub still stopped, run `trackex-hub devices`, then `trackex-hub revoke <device-id>` for every phone you have revoked, lost or given away since. In Docker, where the hub is stopped, use `docker compose run --rm hub devices` and `docker compose run --rm hub revoke <device-id>`.
+- **A phone that you still use may have to pair again.** If it renewed its key or paired after the backup, the copy does not know its key and Trackex says **Pairing expired**. Make an invitation and use **Pair Again** ([pairing.md](pairing.md)).
 
 #### Managed recovery
 
-This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above are all it needs. The commands are listed in [cli.md](cli.md#recovery).
+This section is for hubs that use the optional `[recovery]` configuration ([configuration.md](configuration.md#recovery)). A normal home hub does not, and the backup and restore steps above, with the check of the paired phones, are all it needs. The commands are listed in [cli.md](cli.md#recovery).
 
 **Managed recovery is experimental in 1.0**. It holds history rather than serve a rolled-back copy, but it does not catch everything: a rollback can still revive a pairing, revocation or rotation made in the moment between its database commit and its credential record (for example a crash there), and anything older when `authority` is restored together with the database volume. Keep ordinary backups as well.
 
@@ -132,7 +141,7 @@ trackex-hub recovery activate <stage-directory>/<new-name>/staged.sqlite
 trackex-hub recovery status
 ```
 
-Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission.
+Activation reserves a new generation, invalidates old invitations and grants, and settles the independently verified copy. A stopped or interrupted activation can be checked with `trackex-hub recovery resume-activation`. The managed hub settles an interrupted history revision itself when it starts and before the next request: it finishes the revision when the database holds it, or aborts the unacknowledged prepare when the database still holds the exact previous revision, and the phone's retry then runs again. Offline, `trackex-hub recovery settle` finishes an interrupted history revision when its exact durable outcome and replay evidence survive, and `trackex-hub recovery abort-prepare` aborts one whose database still holds the exact previous revision and history. If either command reports a hold, keep the service's data paths closed and preserve the evidence. After a successful activation, start the managed hub and generate a new invitation for the recovery-aware phone. Keep unverified copies out of older hubs, which lack managed admission. When the restored hub works, delete the stage directory with any hidden `.replay-*` directory in it: each holds a full copy of the history. A working journal that is there but cannot be read, or holds no record, also stops staging and activation; make it readable for the user that runs the hub instead of removing it.
 
 #### Managed schema upgrades
 

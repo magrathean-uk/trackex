@@ -36,7 +36,7 @@ trackex-hub 1.2.0
 | 1.0.1 | 12 | Tagged; covered by the 1.0.2 notes |
 | 1.0.2 | 19 | Published |
 | 1.1.0 | 19 | Published to PyPI on 15 December 2026 |
-| 1.2.0 | 20 | Not yet published; this is the version in `hub/Cargo.toml` |
+| 1.2.0 | 20 | Published to PyPI on 19 December 2026; this is the version in `hub/Cargo.toml` |
 
 ## Which app and hub versions work together
 

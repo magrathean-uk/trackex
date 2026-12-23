@@ -49,6 +49,24 @@ import TrackexCore
         #expect(throttle.resendable([batch(4)], ackDeleted: false, now: start.addingTimeInterval(3)).map(\.seq) == [4])
     }
 
+    /// A walk with the phone app not running: every flush seals one batch, and each earlier one was delivered but not
+    /// acknowledged. A flush sends only the new batch; the phone's next context sends the others again.
+    @Test func aFlushSendsOnlyTheBatchesNotSentYet() {
+        var throttle = WatchSyncThrottle()
+        var transfers: [Int] = []
+        for seq in 1...5 {
+            let now = start.addingTimeInterval(Double(seq) * 500)
+            let sent = throttle.unsent((1...seq).map(batch)).map(\.seq)
+            transfers += sent
+            throttle.noteSent(sent, unacknowledged: Array(1...seq), now: now)
+        }
+        #expect(transfers == [1, 2, 3, 4, 5])
+        // Batch 6 was sealed but WatchConnectivity did not take it: it is still due.
+        #expect(throttle.unsent((1...6).map(batch)).map(\.seq) == [6])
+        let heard = start.addingTimeInterval(5 * 500 + 60)
+        #expect(throttle.resendable((1...5).map(batch), ackDeleted: false, now: heard).map(\.seq) == [1, 2, 3, 4, 5])
+    }
+
     /// Review major 4: a failed transfer schedules its own retry at the end of that batch's throttle window, so it
     /// never waits for a later context, activation or flush; one retry is pending at a time.
     @Test func aFailedTransferSchedulesOneRetryAfterItsThrottleWindow() {
@@ -78,6 +96,22 @@ import TrackexCore
         let four = WatchBatch(installID: id, seq: 4, points: []), five = WatchBatch(installID: id, seq: 5, points: [])
         #expect(throttle.resendable([four, five], ackDeleted: false, now: fires).map(\.seq) == [4])
         #expect(throttle.retryAfterFailure(seq: 5, now: fires) == 30, "batch 5 is retried when its window ends")
+    }
+
+    /// A retry whose zone check could not be saved sends nothing. A flush passes over the batch, because it went out
+    /// once, so the retry itself must run again; one is pending at a time.
+    @Test func aRetryThatCouldSendNothingRunsAgain() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4], unacknowledged: [4], now: start)
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10)) == 50)
+        throttle.retryRan()
+        #expect(throttle.unsent([batch(4)]).isEmpty)
+        #expect(throttle.retryAfterInterruption() == WatchSyncThrottle.interval)
+        #expect(throttle.retryAfterInterruption() == nil, "already pending")
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(70)) == nil, "already pending")
+        throttle.retryRan()
+        let fires = start.addingTimeInterval(120)
+        #expect(throttle.resendable([batch(4)], ackDeleted: false, now: fires).map(\.seq) == [4])
     }
 
     /// Issue 50: the phone shows Armed, the watch's Stopped context is refused by WatchConnectivity, and the next

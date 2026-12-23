@@ -10,10 +10,10 @@ import TrackexCore
         let persistence = FileWatchSyncPersistence(url: directory.appendingPathComponent("sync.json"))
         let first = try WatchBatchQueue(persistence: persistence)
         let installID = await first.installID
-        try await first.append((0..<1001).map { watchPoint($0) })
+        try await first.append((0..<501).map { watchPoint($0) })
         let sealed = try await first.seal()
         #expect(sealed.map(\.seq) == [1, 2, 3])
-        #expect(sealed.map(\.points.count) == [500, 500, 1])
+        #expect(sealed.map(\.points.count).reduce(0, +) == 501)
 
         let second = try WatchBatchQueue(persistence: persistence)
         #expect(await second.installID == installID)
@@ -24,6 +24,28 @@ import TrackexCore
         #expect(try await second.acknowledge(WatchAck(installID: UUID(), ackedSeq: 4)) == 0)
         #expect(try await second.acknowledge(WatchAck(installID: installID, ackedSeq: 3)) == 3)
         #expect(await second.unacknowledgedSeqs == [4])
+    }
+
+    /// Points with full-precision fixes encode to about 300 bytes each, so the contract's 500 would not fit in one
+    /// transfer: the batches are cut by size, in order and without a loss.
+    @Test func aSealKeepsEveryBodyWithinTheTransferLimit() async throws {
+        let points = (0..<500).map { index -> Point in
+            let step = Double(index)
+            return Point(
+                timestamp: Date(timeIntervalSince1970: 1_781_604_000.123 + step), utcOffsetMinutes: 60,
+                latitude: 50 + step / 98_765.4321, longitude: 10 + step / 87_654.321, altitude: 180 + step / 7.7,
+                horizontalAccuracy: 6 + step / 333.3, speed: 5 + step / 777.7, course: step / 1.7, source: .watch)
+        }
+        let queue = try WatchBatchQueue(persistence: MemoryPersistence())
+        try await queue.append(points)
+        let sealed = try await queue.seal()
+        #expect(sealed.count > 1)
+        #expect(sealed.map(\.seq) == Array(1...sealed.count))
+        #expect(sealed.flatMap(\.points) == points)
+        for batch in sealed { #expect(try WatchPayloadCodec.encode(batch).count <= WatchBatchQueue.maxBodyBytes) }
+        // Cut by size, not into needlessly small pieces.
+        #expect(sealed.dropLast().allSatisfy { $0.points.count > 100 })
+        #expect(await queue.pendingPointCount == 0)
     }
 
     /// The floor is derived: the lowest unacknowledged sequence minus 1, or `lastSeq` when none is left.

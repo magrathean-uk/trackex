@@ -10,7 +10,8 @@ If you only want to run a hub, you do not need to build anything: install it fro
 | --- | --- |
 | The hub only | Linux, macOS or Windows with WSL2; current stable Rust (`rustup`), a C compiler and CMake (for the TLS library) |
 | The iPhone and Watch apps | A Mac with Xcode 27.2, XcodeGen and SwiftLint |
-| The whole gate | Both of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks` and Python 3. `shellcheck` and the Docker CLI are used when present |
+| The Mac hub app | A Mac with Xcode 27.2 and both Rust targets: `rustup target add aarch64-apple-darwin x86_64-apple-darwin` |
+| The whole gate | The first two of the above, plus `cargo-audit`, `cargo-deny`, `gitleaks` and Python 3. `shellcheck` and the Docker CLI are used when present |
 
 The build, test and lint scripts in `scripts/` write their output under `$CLEAN_DEV_BUILDS/trackex` and refuse to run without that variable. Set it once per shell to any folder you like:
 
@@ -42,7 +43,7 @@ cd trackex
    ```
 
    ```text
-   trackex-hub 1.0.2
+   trackex-hub 1.2.0
    ```
 
 3. Run the hub's tests:
@@ -65,7 +66,7 @@ Run these on a Mac from the repository root.
    scripts/build-apps.sh
    ```
 
-   This runs `xcodegen generate` (the Xcode project is generated from `project.yml` and not committed), then `xcodebuild`. It prints nothing more on success and exits 0.
+   This runs `xcodegen generate` (the Xcode project is generated from `project.yml` and not committed), then `xcodebuild`. It also compiles the app's unit and UI tests, but does not run them. It prints nothing more on success and exits 0.
 
 2. Run the Swift package tests:
 
@@ -79,7 +80,23 @@ Run these on a Mac from the repository root.
    scripts/swift-test.sh TrackexCoreTests --filter Zone
    ```
 
-To run the app on your own iPhone you need your own Apple developer team and signing settings; the build scripts never sign.
+The build scripts never sign.
+
+### Run the app on your own iPhone
+
+The bundle identifiers and the App Group in the source belong to the publisher's team, so replace them with your own.
+
+1. Create `Config/Signing.local.xcconfig`, which git ignores and `Config/Signing.xcconfig` includes, with your team ID:
+
+   ```text
+   DEVELOPMENT_TEAM = <your team ID>
+   ```
+
+2. Replace `com.magrathean.trackex` with an identifier of your own in every `PRODUCT_BUNDLE_IDENTIFIER` in `project.yml`, and in `WKCompanionAppBundleIdentifier` and `CFBundleURLName` in `App/Watch/Info.plist`. Keep the endings: the Watch app is `<yours>.watchkitapp` and its widget `<yours>.watchkitapp.widget`.
+3. Replace the App Group `group.com.magrathean.trackex.watch` with one of your own in `App/Watch/TrackexWatch.entitlements`, `App/WatchWidget/TrackexWatchWidget.entitlements`, `App/Watch/UI/WatchStatusModel.swift` and `App/WatchWidget/ComplicationState.swift`. All four must be the same.
+4. Run `xcodegen generate`, open `Trackex.xcodeproj` in Xcode, choose your iPhone and run the **Trackex** scheme.
+
+Steps 2 and 3 change tracked files: leave them out of a pull request.
 
 ## Lint
 
@@ -101,7 +118,7 @@ The gate runs every check below, carries on past a failure, and exits non-zero i
 | Step | What it checks |
 | --- | --- |
 | `swift-test` | Swift package tests |
-| `build-apps` | iPhone and Watch apps build |
+| `build-apps` | iPhone and Watch apps build, and `AppTests` and `AppUITests` compile |
 | `lint` | SwiftLint, `cargo fmt`, no em dashes in markdown |
 | `lint-design` | Colours and fonts only in the design system |
 | `audit-deps` | `cargo audit`, hub licence policy (`cargo deny check licenses` with `hub/deny.toml`), exact Swift dependency pins, and an advisory lookup for the Swift pins |
@@ -111,12 +128,18 @@ The gate runs every check below, carries on past a failure, and exits non-zero i
 | `contract` | Every API fixture matches its schema |
 | `appstore` | App Store readiness: `Info.plist` keys, purpose strings, privacy manifests, version, entitlements |
 | `legal`, `legal-test` | Third-party licence files are up to date |
+| `e2e-ui-test-static`, `e2e-watch-shots-static`, `e2e-day-check-db` | The end-to-end scripts against stand-ins, and the day check against a fixture database (no simulator, no hub) |
+| `hub-test`, `hub-clippy` | The hub's tests, and Clippy without warnings |
+| `hub-logic` | The Mac hub app's menu and pairing logic |
+| `hub-service` | Hardening and paths of the systemd unit |
 | `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker` | Hub packaging scripts, in their static modes (no containers) |
 | `hub-macos-package` | Builds the Mac hub app and DMG, without starting the service |
 
+The gate does not run `AppTests` or `AppUITests`, which need a simulator (`tools/e2e/ui-test.sh`; set `TRACKEX_UI_APP_TESTS=1` to include `AppTests`), or the scripts that need a running hub, such as `tools/e2e/tests/run.sh`. The header of `scripts/gate.sh` has the full list. Say in your pull request if your change needs one of them.
+
 The advisory lookup needs the network. Without it, set `TRACKEX_AUDIT_OFFLINE=1`; the step then skips the lookup with a warning.
 
-The gate is heavy. While working on a change, run the targeted test first and the gate once at the end. A change is done when the gate exits zero. [CONTRIBUTING.md](../../CONTRIBUTING.md) has the rest of the rules for changes.
+The gate is heavy, and so are the app builds, the packaging and release scripts, the benchmarks and the screenshot capture. Run one of them at a time on a computer. While working on a change, run the targeted test first and the gate once at the end. A change is done when the gate exits zero. [CONTRIBUTING.md](../../CONTRIBUTING.md) has the rest of the rules for changes.
 
 ## If it does not work
 

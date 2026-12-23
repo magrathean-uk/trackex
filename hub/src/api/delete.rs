@@ -607,6 +607,7 @@ fn apply_tx(
         plan.days.insert(day);
     }
     for day in &plan.days {
+        geometry::clear_day(tx, day)?;
         rebuild_day(tx, day)?;
         tiles::retake_bounds(tx, day)?;
     }

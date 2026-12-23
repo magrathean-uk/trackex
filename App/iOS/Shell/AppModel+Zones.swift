@@ -19,10 +19,13 @@ extension AppModel {
         ZoneRestore.doneAddingZones()
     }
 
+    /// The exported zones file; deleted when the share sheet closes, or at the next launch.
+    static var zonesExportFile: URL { FileManager.default.temporaryDirectory.appendingPathComponent("zones.json") }
+
     /// Writes the zones file `tools/e2e/day-check.sh` reads and returns its URL for the share sheet.
     func exportZones() async throws -> URL {
         let zones = try await environment.zones.zones()
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("zones.json")
+        let url = Self.zonesExportFile
         try ZonesExport.data(zones.map(\.circle)).write(to: url, options: .atomic)
         return url
     }

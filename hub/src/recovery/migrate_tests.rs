@@ -518,3 +518,83 @@ async fn a_declared_digest_transform_is_witnessed_and_bound_by_the_chain() {
         Held::InvalidChain
     );
 }
+
+/// A restore migrates its staged copy without a receipt, so the chain's last witnessed
+/// upgrade can end below the schema the next upgrade starts from. That upgrade must still prove.
+#[test]
+fn an_upgrade_after_a_restore_that_crossed_a_schema_version_still_proves() {
+    let step = |sql| migrations::Step {
+        sql,
+        digest: DigestRule::Unchanged,
+    };
+    let f = fixture();
+    model_previous_schema(&f.database);
+    let mut conn = Connection::open(&f.database).unwrap();
+    let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn)
+        .unwrap()
+        .with_records(&f.recovery.deltas)
+        .unwrap();
+    // An earlier witnessed upgrade that ended at the previous schema (its SQL is already applied).
+    let mut earlier = migrations::steps();
+    earlier.truncate(PREVIOUS as usize - 1);
+    earlier.push(step(""));
+    conn.pragma_update(None, "user_version", PREVIOUS - 1)
+        .unwrap();
+    witness
+        .migrate_with(&mut conn, &earlier)
+        .unwrap()
+        .expect("the earlier upgrade is pending");
+
+    // Without a restore in between, an upgrade that does not start where the last one ended is
+    // refused before anything is published, and the history still proves.
+    let files = witness_files(&f);
+    conn.pragma_update(None, "user_version", PREVIOUS - 1)
+        .unwrap();
+    let error = witness.migrate_with(&mut conn, &earlier).unwrap_err();
+    assert!(error.0.contains("does not accept"), "{error}");
+    assert_eq!(witness_files(&f), files);
+    conn.pragma_update(None, "user_version", PREVIOUS).unwrap();
+    assert_eq!(witness.read(&mut conn).unwrap().revision, 1);
+    drop((witness, conn));
+
+    // The owner restores with this build instead of migrating.
+    let packages = f.dir.join("packages");
+    let stages = f.dir.join("stages");
+    private_dir(&packages);
+    private_dir(&stages);
+    let package = packages.join("base");
+    cli(&f, &["snapshot", packages.to_str().unwrap(), "base"]).unwrap();
+    cli(
+        &f,
+        &[
+            "stage",
+            package.to_str().unwrap(),
+            stages.to_str().unwrap(),
+            "restored",
+        ],
+    )
+    .unwrap();
+    let staged = stages.join("restored/staged.sqlite");
+    cli(&f, &["activate", staged.to_str().unwrap()]).unwrap();
+    assert_eq!(user_version(&f), migrations::LATEST);
+
+    // The next release adds a migration.
+    let mut conn = Connection::open(&f.database).unwrap();
+    let mut witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn)
+        .unwrap()
+        .with_records(&f.recovery.deltas)
+        .unwrap();
+    let mut next = migrations::steps();
+    next.push(step(""));
+    let head = witness.migrate_with(&mut conn, &next).unwrap().unwrap();
+    assert_eq!((head.generation, head.revision), (1, 3));
+    assert_eq!(
+        journal(&f).records.last().unwrap().migration_receipt,
+        Some(MigrationReceipt {
+            from: migrations::LATEST,
+            to: migrations::LATEST + 1,
+            transforms: vec![],
+        })
+    );
+    assert_eq!(witness.read(&mut conn).unwrap(), head);
+}

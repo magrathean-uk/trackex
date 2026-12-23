@@ -518,3 +518,123 @@ fn witnessed_replay_keeps_purged_runs_of_an_area_receipt() {
         }
     }
 }
+
+/// An enrolled history whose first revision is `points`, with a package taken after it. Returns
+/// the database, its witness, and the journal, output, deltas and package paths.
+fn packaged(
+    root: &Temp,
+    points: &[NewPoint],
+) -> (Connection, Witness, PathBuf, PathBuf, PathBuf, PathBuf) {
+    fs::create_dir(&root.0).unwrap();
+    let root_path = fs::canonicalize(&root.0).unwrap();
+    let (authority, journal_dir, out, deltas) = (
+        root_path.join("authority"),
+        root_path.join("journal"),
+        root_path.join("out"),
+        root_path.join("deltas"),
+    );
+    for dir in [&authority, &journal_dir, &out, &deltas] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate(&mut db).unwrap();
+    let mut witness = Witness::lock(&authority, &journal_dir, &db).unwrap();
+    witness.enrol_fresh(&mut db, true).unwrap();
+    witness
+        .accept_input(&mut db, &deltas, "input-1", points)
+        .unwrap();
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
+    (db, witness, journal_dir, out, deltas, package)
+}
+
+/// Ingest accepts any device ID of up to 128 characters, or none, so an area receipt can
+/// record a purged run under one that is not a token. It must replay.
+#[test]
+fn witnessed_replay_accepts_every_device_id_ingest_accepts() {
+    use hub::api::delete::Circle;
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-device-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    let overland = |device: &str, ts_ms: i64| NewPoint {
+        device_id: device.into(),
+        ts_ms,
+        source: Source::Overland,
+        import_run: None,
+        ..point(0)
+    };
+    let (mut db, mut witness, _, out, deltas, package) = packaged(
+        &root,
+        &[
+            overland("", 1_000),
+            overland("", 2_000),
+            overland("my_phone", 1_000),
+            overland("my_phone", 2_000),
+        ],
+    );
+    let circle = Circle {
+        lat: 1.,
+        lon: 2.,
+        radius_m: 100.,
+    };
+    let receipt = witness.delete_area(&mut db, "area-1", &circle).unwrap();
+    let mut devices: Vec<_> = receipt
+        .purged_runs
+        .iter()
+        .map(|run| run.device_id.as_str())
+        .collect();
+    devices.sort_unstable();
+    assert_eq!(devices, ["", "my_phone"]);
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good").unwrap();
+    let mut copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    recovery::admit(&mut copy, Some(&head), Some(&journal)).unwrap();
+}
+
+/// Replaying a deletion must not leave the deleted coordinates in the free space of the
+/// staged image, nor of the database it is activated as.
+#[test]
+fn a_restored_database_file_holds_no_deleted_coordinate() {
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-scrub-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    const LAT: f64 = 1.234_567_891;
+    let phone = |ts_ms: i64, lat: f64| NewPoint {
+        device_id: "phone".into(),
+        ts_ms,
+        lat,
+        source: Source::Phone,
+        import_run: None,
+        ..point(0)
+    };
+    // One day to delete, and one that stays.
+    let mut points: Vec<_> = (0..50).map(|i| phone(i * 60_000, LAT)).collect();
+    points.push(phone(86_400_001, 3.5));
+    let (mut db, mut witness, journal_dir, out, deltas, package) = packaged(&root, &points);
+    witness.delete_day(&mut db, "day-1", "1970-01-01").unwrap();
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    // SQLite stores a REAL as its eight big-endian bytes.
+    let holds = |path: PathBuf| {
+        fs::read(path)
+            .unwrap()
+            .windows(8)
+            .any(|bytes| bytes == LAT.to_be_bytes())
+    };
+    assert!(holds(package.join("snapshot.sqlite")), "the control");
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good")
+        .unwrap()
+        .join("staged.sqlite");
+    assert!(!holds(staged.clone()), "staged");
+
+    let ticket = witness.prepare_activation(&mut db, &staged).unwrap();
+    db = witness.publish_activation(db, ticket).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM points", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    drop(db);
+    assert!(!holds(journal_dir.join("db.sqlite")), "activated");
+}

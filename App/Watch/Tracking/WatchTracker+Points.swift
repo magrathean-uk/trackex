@@ -67,24 +67,19 @@ extension WatchTracker {
         return now.timeIntervalSince(heard) <= policy.staleAfter
     }
 
-    /// A: the distance signal while the phone is absent. The anchor is the watch's own position where the phone
-    /// was last heard (set by each fresh heartbeat, or by the first fix). A fix of 65 m or better more than
-    /// 150 m from it counts as moving, and the fix becomes the new anchor, so a watch that stays put stops
-    /// counting as moving.
+    /// A: the distance signal while the phone is absent (`WatchTrackingPolicy.distanceSignal`). Each fresh
+    /// heartbeat sets the anchor as well (`notePhoneHeard`).
     private func checkDistance(_ fix: WatchFix, at now: Date) {
-        guard let anchor = snapshot.motionAnchor else {
-            snapshot.motionAnchor = MotionAnchor(fix)
-            save()
-            return
+        let signal = policy.distanceSignal(
+            anchor: snapshot.motionAnchor?.coordinate, fix: fix.coordinate, accuracy: fix.horizontalAccuracy, at: now
+        ) { origin, current in
+            CLLocation(latitude: current.latitude, longitude: current.longitude)
+                .distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude))
         }
-        guard policy.isPhoneAbsent(at: now), fix.horizontalAccuracy >= 0,
-              fix.horizontalAccuracy <= WatchTrackingPolicy.usableAccuracy else { return }
-        let origin = CLLocation(latitude: anchor.latitude, longitude: anchor.longitude)
-        let current = CLLocation(latitude: fix.latitude, longitude: fix.longitude)
-        guard current.distance(from: origin) > WatchTrackingPolicy.distanceSignalMetres else { return }
-        snapshot.motionAnchor = MotionAnchor(fix)
+        guard let signal else { return }
+        snapshot.motionAnchor = MotionAnchor(latitude: signal.anchor.latitude, longitude: signal.anchor.longitude)
         save()
-        moving(signal: "distance")
+        if signal.moving { moving(signal: "distance") }
     }
 
     /// The watch's position now: the latest fix while a location session runs (a still watch gets no new fixes

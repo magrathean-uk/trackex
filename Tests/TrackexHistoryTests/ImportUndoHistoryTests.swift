@@ -47,6 +47,20 @@ import TrackexStore
         }
     }
 
+    @Test func undonePointsAreGoneFromAManagedReadBeforeTheHubConfirms() async throws {
+        let rig = try Rig()
+        let gpx = gpxWalk()
+        await rig.hub.setDay(day2, [.init(nil, walk(on: day2) + gpx, nil, "p-1")])
+        await rig.hub.setRecoveryPosition(HubRecoveryPosition(identity: "fixture", generation: 2, revision: 10))
+        #expect(try await rig.history.day(day2).value.points.contains { $0.source == .gpx })
+
+        _ = try await importAndUndo(rig, gpx)
+        let after = try await rig.history.day(day2)
+        #expect(after.origin == .hub)
+        #expect(after.value.points.allSatisfy { $0.source == .phone })
+        #expect(after.value.points.count == walk(on: day2).count)
+    }
+
     @Test func aReplyStillHoldingUndoneKeysIsScrubbedUntilTheHubConfirmsAndThenShowsWhatItKept() async throws {
         let rig = try Rig()
         let gpx = gpxWalk()

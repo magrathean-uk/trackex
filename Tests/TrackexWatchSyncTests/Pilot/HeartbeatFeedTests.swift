@@ -35,4 +35,23 @@ private func at(_ seconds: TimeInterval) -> Date { t0.addingTimeInterval(seconds
         #expect(!outcome.fed)
         #expect(current.lastHeartbeat == at(1000))
     }
+
+    /// The watch took over at 220 s. A context stamped after that but handed over when it is already stale must not
+    /// end the recording: the phone is as absent as before.
+    @Test func aStaleContextFromAfterTheTakeoverKeepsTracking() {
+        var current = policy(heardAt: 0)
+        _ = current.handle(.arm, at: at(0))
+        _ = current.handle(.moving, at: at(190))
+        _ = current.handle(.presenceTimeout, at: at(220))
+        #expect(current.state == .full)
+        let outcome = HeartbeatFeed.apply(heartbeatAt: at(230), to: &current, now: at(230 + 181))
+        #expect(outcome == HeartbeatFeed.Outcome(fed: false, actions: []))
+        #expect(current.state == .full && current.phoneAbsent)
+    }
+
+    @Test func aHeartbeatFromAPhoneClockAheadCountsAsNow() {
+        var current = policy(heardAt: 1000)
+        #expect(HeartbeatFeed.apply(heartbeatAt: at(5000), to: &current, now: at(1010)).fed)
+        #expect(current.lastHeartbeat == at(1010))
+    }
 }

@@ -6,7 +6,9 @@ import TrackexUI
 import VisionKit
 @testable import Trackex
 
-private let hubFresh = HistoryFreshness(origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
+/// The hub's complete answer: without a confirmed time the headline still says "Checking history".
+private let hubFresh = HistoryFreshness(
+    origin: .hub, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), lastConfirmedAt: Date(timeIntervalSince1970: 1_800_000_000))
 private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000))
 
 @Suite struct StatusHeadlineAgreementTests {
@@ -92,6 +94,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.lastUploadReading(OutboxStatus()) == "Never")
         #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
         #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
+        #expect(SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1, quarantinedUndos: 1)), "an import undo has no points")
         #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "Unavailable")
         #expect(SyncText.uploadSummary(OutboxStatus(quarantinedOperations: 1), history: hubFresh) == "Not sent")
         #expect(SyncText.uploadSummary(OutboxStatus(), history: savedCopy) == "Saved copy")

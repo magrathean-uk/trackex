@@ -59,13 +59,13 @@ case "$*" in *" init "*)
 esac
 EOF
 chmod +x "$stub"
-run_entry() { # <publish> [args...]; prints the exit code, the stub log goes to $tmp/log
+run_entry() { # <publish> [args...]; prints the exit code; the stub log is $tmp/log, stderr $tmp/err
   local publish="$1"; shift
   rm -f "$tmp/log"
   set +e
   env -i PATH="$PATH" STUB_LOG="$tmp/log" TRACKEX_HUB_BIN="$stub" TRACKEX_HUB_CONFIG="$tmp/config.toml" \
     ${publish:+TRACKEX_PUBLISH_ADDRESS="$publish"} ${ADVERTISE:+TRACKEX_ADVERTISE_HOST="$ADVERTISE"} \
-    ${PORT:+TRACKEX_PORT="$PORT"} sh "$entry" "$@" 2>/dev/null
+    ${PORT:+TRACKEX_PORT="$PORT"} sh "$entry" "$@" 2>"$tmp/err"
   echo $?
   set -e
 }
@@ -99,6 +99,16 @@ code="$(ADVERTISE=hub.lan PORT=9443 run_entry 192.168.1.20)"
 [ "$(tail -n 1 "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "no arguments did not mean serve"
 code="$(run_entry 192.168.1.20 serve)"
 [ "$(cat "$tmp/log")" = "--config $tmp/config.toml serve" ] || fail "init ran over an existing config"
+# F-242: the settings are written once. A later TRACKEX_PORT that differs is refused, since the
+# published port would reach nothing; another advertised host is only warned about.
+code="$(ADVERTISE=hub.lan PORT=9443 run_entry 192.168.1.20 serve)"
+[ "$code" = 0 ] && [ ! -s "$tmp/err" ] || fail "unchanged settings (exit $code): $(cat "$tmp/err")"
+code="$(ADVERTISE=hub.lan PORT=8443 run_entry 192.168.1.20 serve)"
+[ "$code" = 64 ] && [ ! -e "$tmp/log" ] && grep -q 8443 "$tmp/err" && grep -q 9443 "$tmp/err" \
+  || fail "changed TRACKEX_PORT (exit $code): $(cat "$tmp/err")"
+code="$(ADVERTISE=other.lan PORT=9443 run_entry 192.168.1.20 serve)"
+[ "$code" = 0 ] && grep -q 'warning: .*hub\.lan.*other\.lan' "$tmp/err" \
+  || fail "changed TRACKEX_ADVERTISE_HOST (exit $code): $(cat "$tmp/err")"
 code="$(PORT=84x3 run_entry 192.168.1.20 serve)"
 [ "$code" = 64 ] || fail "bad TRACKEX_PORT accepted"
 # HUB-01: a volume whose config binds loopback (an older image, or an interrupted first start
@@ -148,7 +158,20 @@ code="$(run_entry "" invite --qr)"
 [ "$code" = 0 ] && [ "$(cat "$tmp/log")" = "--config $tmp/config.toml invite --qr" ] || fail "invite not passed through"
 pass "entrypoint refuses public publish addresses (IPv4 and IPv6), inits once, passes commands through"
 
-# 3. compose.yaml: the publish address is required and is the only host address used.
+# 3. compose.yaml: the publish address is required and is the only host address used. What keeps the
+# hub off the internet is checked in the text too, so a computer without docker still notices.
+compose_file="$hub_dir/compose.yaml"
+grep -qxF -f - "$compose_file" <<'EOF' || fail "compose.yaml does not publish on TRACKEX_PUBLISH_ADDRESS only"
+      - ${TRACKEX_PUBLISH_ADDRESS:?set TRACKEX_PUBLISH_ADDRESS to this host's private LAN address}:${TRACKEX_PORT:-8443}:${TRACKEX_PORT:-8443}
+EOF
+ports="$(awk '/^    ports:/{p=1; next} /^    [a-z_]+:/{p=0} p && /^ *- /{n++} END{print n+0}' "$compose_file")"
+[ "$ports" = 1 ] || fail "compose.yaml publishes $ports ports"
+grep -qxF '    read_only: true' "$compose_file" || fail "compose.yaml: root file system writable"
+grep -qxF '      - no-new-privileges:true' "$compose_file" || fail "compose.yaml: no-new-privileges missing"
+[ "$(awk '/^    cap_drop:/{getline; print $2}' "$compose_file")" = ALL ] || fail "compose.yaml: capabilities not dropped"
+! grep -qE '^ *(network_mode|privileged|cap_add):' "$compose_file" || fail "compose.yaml: host network, privileged or added capabilities"
+pass "compose.yaml publishes one port on the given address and stays locked down"
+
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
   compose=(docker compose -f "$hub_dir/compose.yaml" --project-directory "$hub_dir")
   if env -u TRACKEX_PUBLISH_ADDRESS "${compose[@]}" config >/dev/null 2>"$tmp/err"; then
@@ -193,7 +216,7 @@ sys.exit(0 if [x.get("host_ip") for x in p] == ["fd00::20"] else 1)' "$tmp/compo
     || fail "compose does not publish on the IPv6 address [fd00::20] only"
   pass "compose publishes only on the private address it is given (IPv4 or IPv6)"
 else
-  echo "ok - compose checks skipped (no docker compose)"
+  echo "skip - compose config checks (no docker compose)"
 fi
 
 [ "$bad" -eq 0 ] || exit 1

@@ -8,11 +8,11 @@
 #   linux-x86_64   a static musl binary, tagged manylinux2014 and musllinux_1_1, so the one wheel
 #   linux-aarch64  installs on any glibc or musl distribution (and WSL2)
 # The Linux binaries are cross-compiled on the Mac with zig (maturin --zig), so no container or
-# Linux host is needed. maturin and zig come from PyPI through uvx at pinned versions; the Rust
+# Linux host is needed. maturin (pinned) and its zig extra come from PyPI through uvx; the Rust
 # targets come from rustup. The crate, hub/pyproject.toml, the PyPI readme and the licence files
 # are staged into a build directory first, so nothing is written into the repository.
 # Output: $CLEAN_DEV_BUILDS/trackex/hub-wheels/<version> unless --out is given (the old wheels of
-# the platforms being built are removed first). Heavy: run it in a host slot.
+# the platforms being built are removed first). Heavy: it compiles the hub for every platform.
 # Nothing is uploaded: publishing is the separate command in hub/README.md.
 set -euo pipefail
 

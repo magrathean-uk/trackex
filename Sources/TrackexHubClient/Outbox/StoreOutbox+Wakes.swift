@@ -37,10 +37,10 @@ extension StoreOutbox {
     }
 
     /// "Send again": moves every quarantined batch back to the queue once, as a new operation in its
-    /// old place, and flushes. Quarantined deletes stay held with their reason. The flush keeps an
-    /// active backoff (the scheduled retry sends then); otherwise a drain starts or the running one
-    /// reads the queue again. A batch the hub refuses again is split or quarantined again with its new
-    /// code. Returns how many batches moved.
+    /// old place, queues refused import undos again, and flushes. Quarantined day and area deletes stay held with
+    /// their reason. The flush keeps an active backoff (the scheduled retry sends then); otherwise a drain starts
+    /// or the running one reads the queue again. A batch the hub refuses again is split or quarantined again with
+    /// its new code. Returns how many batches and undos moved.
     @discardableResult
     public func sendQuarantinedAgain() async throws -> Int {
         guard !stopped, !paused() else { return 0 }

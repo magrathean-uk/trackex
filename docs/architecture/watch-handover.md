@@ -7,15 +7,15 @@ The iPhone records whenever it is with you. The Apple Watch records only when th
 | Label on the Watch | Meaning |
 | --- | --- |
 | Tracking off | Tracking has never been turned on on this Watch. The button is **Turn On Tracking**. |
-| Armed | Waiting. The Watch listens for the iPhone and for movement, and records nothing. |
+| Armed | Waiting. The Watch listens for the iPhone and for movement. It records no route, and keeps only the recent position it needs to decide when to take over. |
 | Tracking | The Watch has taken over and is recording. |
 | In a zone | Tracking, but inside one of your zones, so the GPS sleeps and nothing is recorded. |
 | Stopped | You tapped **Stop**. Nothing happens until you turn tracking on again. |
-| Re-arm | The Watch restarted while armed. Open Trackex on the Watch and tap **Re-arm**. |
+| Paused | The Watch restarted while armed and is not tracking. The complication says "Re-arm". Open Trackex on the Watch and tap **Re-arm**. The same state shows when the app ended in the background without a restart, because only the open app can start the location session again; then opening it is enough. |
 
 While the Watch is armed or tracking, the button is **Stop**.
 
-If a permission stops the Watch from recording, the label shows the problem instead of Armed or Tracking: "Location off" (allow location in Settings), "Location limited" (choose Always for background tracking) or "Precise off" (turn on Precise Location).
+If a permission stops the Watch from recording, the label shows the problem instead of Armed or Tracking: "Location off" (allow location in Settings), "Location not set" (answer the location question), "Location limited" (choose Always for background tracking) or "Precise off" (turn on Precise Location).
 
 ## The background session and the icon on the watch face
 
@@ -31,7 +31,7 @@ A missing heartbeat alone does not prove the iPhone is far away: iOS may simply 
 
 ## How the Watch takes over
 
-1. The iPhone counts as absent and the Watch notices movement: a motion report, or a GPS fix at least 150 m from the last one with an accuracy of 65 m or better.
+1. The iPhone counts as absent and the Watch notices movement: a motion report, or a GPS fix with an accuracy of 65 m or better, more than 150 m from where the Watch last heard from the iPhone. Each such fix becomes the place the next one is measured from.
 2. The Watch sends the iPhone a presence ping. If the iPhone is reachable, the ping wakes the iPhone app in the background; otherwise it is queued for the next time the app runs. At most one ping goes out per minute.
 3. The Watch waits 30 seconds for an answer. The answer carries the iPhone's last known position.
 4. The Watch compares that position with its own fix:
@@ -56,12 +56,12 @@ The Watch then goes back to Armed, except after **Stop**.
 
 - Inside a zone the Watch sleeps its GPS ("In a zone") and records nothing.
 - If the 30-second wait runs out while the Watch is inside a zone, it does not take over. An iPhone left asleep at home often answers late, and nothing would be recorded there anyway.
-- When the Watch then leaves the zone, it takes over at once, so the recording starts at the zone's edge rather than some way past it.
+- When the Watch then leaves the zone, it takes over at once, so the recording starts near the zone's edge. It counts as outside once a fix lies beyond the edge by more than 20 m plus the fix's own accuracy, so a coarse fix does not start a recording at home.
 - Where the Watch drops a fix because it was inside a zone, it tells the hub (through the iPhone) that there is a gap at that time, with no position. The hub then never draws a line across the zone.
 
 ## After the Watch restarts
 
-The background session does not resume by itself after the Watch restarts. The first time Trackex runs after a restart while it was armed, it shows "Re-arm" and sends one notification: "Trackex needs re-arming. The watch restarted. Tap to re-arm tracking." Open Trackex on the Watch once and tap **Re-arm**. Until you do, the Watch will not take over.
+The background session does not resume by itself after the Watch restarts. The first time Trackex runs after a restart while it was armed, it shows "Paused" with "Watch restarted. Not tracking." and sends one notification, titled "Watch restarted": "Tap to re-arm tracking." Open Trackex on the Watch once and tap **Re-arm**. Until you do, the Watch will not take over.
 
 ## How Watch points reach the hub
 

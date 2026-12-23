@@ -9,6 +9,8 @@ struct HubEnvironment {
 
     let label: String
     let bundleIdentifier: String?
+    /// The app's version and build, which the LaunchAgent carries so an update in place shows.
+    let appVersion: String
     let hubBinary: URL
     let dataDirectory: URL
     let launchAgentsDirectory: URL
@@ -36,9 +38,13 @@ struct HubEnvironment {
         guard isValidLabel(label) else { throw HubError("TRACKEX_HUB_LABEL is not a valid launchd label.") }
         let binary = bundle.bundleURL.standardizedFileURL
             .appendingPathComponent("Contents/MacOS/trackex-hub", isDirectory: false)
+        let version = ["CFBundleShortVersionString", "CFBundleVersion"]
+            .compactMap { bundle.object(forInfoDictionaryKey: $0) as? String }
+            .joined(separator: "-")
         return HubEnvironment(
             label: label,
             bundleIdentifier: bundle.bundleIdentifier,
+            appVersion: version,
             hubBinary: binary,
             dataDirectory: path("TRACKEX_HUB_DATA_DIR",
                                 library.appendingPathComponent("Application Support/Trackex Hub", isDirectory: true)),

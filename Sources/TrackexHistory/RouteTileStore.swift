@@ -17,7 +17,8 @@ import TrackexStore
 /// tile, a 200 replaces it on disk and in memory. A partial tile (the
 /// hub still warming a day: no `ETag`, `Cache-Control: no-store`) is drawn from memory only, never written
 /// to disk, and asked for again on the next view after `partialRetry`, doubled after each retry that is
-/// partial again or fails, up to `backoff` and never inside it (`retryDate` tells the map when). The
+/// partial again or fails, up to `backoff` and never inside it (`retryDate` tells the map when); a tile whose
+/// download failed with nothing to draw waits the same way, except that a refresh makes it due at once. The
 /// disk cache holds at most
 /// `diskLimit` bytes; past it the least recently used files (by modification date, touched on every disk
 /// read and 304) go first. No request is
@@ -71,6 +72,15 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var retries = 0
     }
 
+    /// A key whose last download failed with no tile in memory to draw: asked for again from `retryAt`, which
+    /// moves away with every further failure as a partial tile's does.
+    struct Failure {
+        var retryAt: Date
+        var retries = 0
+        /// When it last failed, in `State.tick`: past the limit the one that failed longest ago is forgotten.
+        var failedAt: UInt64 = 0
+    }
+
     struct State {
         var stopped = false
         var memory: [RouteTileKey: Entry] = [:]
@@ -81,6 +91,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         /// Bumped by every refresh; a tile is revalidated once per generation.
         var generation = 0
         var inFlight: Set<RouteTileKey> = []
+        /// Keys asked for again while their download ran (`finish`).
+        var askedAgain: Set<RouteTileKey> = []
+        var failed: [RouteTileKey: Failure] = [:]
         var quietUntil: Date?
         var fingerprint: String?
         /// Bytes of tile files on disk; nil until first counted.
@@ -236,17 +249,11 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     }
 
     public func refresh() async -> RouteTileRefresh {
-        guard let deletions = await readDeletions() else {
-            if await recoveryWasManaged() {
-                holdForRecovery(.cannotVerify)
-                return RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .held(.cannotVerify))
-            }
-            return .none
-        }
+        guard let deletions = await readDeletions() else { return await refreshWithoutDeletions() }
         let read = try? await pendingTracks()
         let pending = read?.tracks ?? []
         let paired = await isPaired()
-        let recovery = await verifiedRecoveryStatus(paired: paired)
+        guard let recovery = await verifiedRecoveryStatus(paired: paired) else { return .none }
         installRecovery(recovery)
         if let reason = recovery.hold {
             return RouteTileRefresh(
@@ -255,17 +262,19 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         // A reload is when the hub is tried again.
         state.withLock { $0.quietUntil = nil }
-        var summary: RouteTileSummary?
-        if paired, let position = recovery.position {
-            summary = await HubRecoveryRead.$position.withValue(position) { await readSummary() }
-        } else if paired {
-            summary = await readSummary()
-        }
+        var summary = paired ? await readSummary(at: recovery.position) : nil
         let currentRecovery = state.withLock { $0.recovery }
         if let reason = currentRecovery.hold {
             return RouteTileRefresh(
                 tilesAllowed: false, pending: pending, deletionSequence: read?.deletionSequence ?? 0,
                 recovery: .held(reason))
+        }
+        // Interrupted while it asked for the summary: no answer, like an interrupted status read.
+        guard !Task.isCancelled else { return .none }
+        // The tiles that failed are tried again too (their waits keep growing); an interrupted reload leaves them be.
+        let now = clock()
+        state.withLock { state in
+            for key in state.failed.keys { state.failed[key]?.retryAt = now }
         }
         revalidateIfDue(revision: summary?.revision)
         if paired { await probeTileRoute() }
@@ -277,10 +286,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
         // The permission is decided on the deletions as they are after every wait above: a day deleted while the
         // summary or the probe was asked for has dropped the cache and the summary, and holds tiles back.
-        guard let settled = await readDeletions() else {
-            holdForRecovery(.cannotVerify)
-            return RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .held(.cannotVerify))
-        }
+        guard let settled = await readDeletions() else { return await refreshWithoutDeletions() }
         if settled.fingerprint != deletions.fingerprint { summary = nil }
         let unsupported = state.withLock { $0.tilesUnsupported }
         let hasCache = state.withLock { !$0.memory.isEmpty } || (recovery.position == nil && countedDiskBytes() > 0)
@@ -288,6 +294,19 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
             tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported,
             pending: settled.fingerprint == deletions.fingerprint ? pending : [], hasCache: hasCache,
             deletionSequence: read?.deletionSequence ?? 0, summary: summary, recovery: recovery)
+    }
+
+    private func readSummary(at position: HubRecoveryPosition?) async -> RouteTileSummary? {
+        guard let position else { return await readSummary() }
+        return await HubRecoveryRead.$position.withValue(position) { await readSummary() }
+    }
+
+    /// The deletions could not be read: a managed history is held; otherwise, or when the read was only
+    /// interrupted, there is no answer.
+    private func refreshWithoutDeletions() async -> RouteTileRefresh {
+        guard !Task.isCancelled, await recoveryWasManaged() else { return .none }
+        holdForRecovery(.cannotVerify)
+        return RouteTileRefresh(tilesAllowed: false, pending: [], recovery: .held(.cannotVerify))
     }
 
     public func trimMemory() {
@@ -315,6 +334,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         state.withLock { state in
             state.epoch += 1
             state.memory.removeAll()
+            state.failed.removeAll()
             state.bytes = 0
             state.diskBytes = 0
             state.clearingDisk += 1

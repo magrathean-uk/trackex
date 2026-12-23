@@ -134,7 +134,8 @@ struct LocationAccess: Equatable, Sendable {
     /// Precise location is off, so fixes are too coarse to record.
     var reducedAccuracy: Bool
 
-    static let unknown = LocationAccess(status: "not_determined", reducedAccuracy: false)
+    /// Before the first read: nothing is claimed, so an armed watch is not shown as blocked while it launches.
+    static let unknown = LocationAccess(status: "unknown", reducedAccuracy: false)
 
     /// Location is refused: nothing can be recorded until it is allowed in Settings.
     var isDenied: Bool { status == "denied" || status == "restricted" }

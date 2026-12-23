@@ -104,7 +104,7 @@ final class TrackexAppUITests: XCTestCase {
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is on screen")
         designShot(app, "design-day-details")
         delete.tap()
-        let alert = app.alerts["Delete this day?"]
+        let alert = app.alerts["Delete \(latestDayTitle)?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         alert.buttons["Delete"].tap()
         XCTAssertTrue(pill.waitForNonExistence(timeout: 45), "the day view closes after the hub confirms")

@@ -209,6 +209,24 @@ extension PhoneStore {
             arguments: [nowMs + Int64(landingWindow * 1000)])
     }
 
+    /// No window is longer than `landingWindow`, so a later end was stored while the phone's clock was ahead. It is
+    /// lowered, or a delete and everything behind it would wait until that date.
+    static func capLandingWindows(nowMs: Int64, _ db: Database) throws {
+        let latest = nowMs + Int64(landingWindow * 1000)
+        try db.execute(
+            sql: "UPDATE outbox_operation SET landing_until_ms = ? WHERE landing_until_ms > ?", arguments: [latest, latest])
+    }
+
+    /// Before emptied batches are removed: a refused one that had an earlier request with no reply is retired instead,
+    /// so its `landing_until_ms` still holds a delete behind it.
+    static func retireEmptiedLandings(_ db: Database) throws {
+        try db.execute(sql: """
+            UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL
+            WHERE kind = 'batch' AND state = 'quarantined' AND landing_until_ms IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE pending_upload.batch_id = outbox_operation.id)
+            """)
+    }
+
     /// A background task the outbox cancelled after an in-process rescue confirmed its batch: its own request may
     /// still land (`openLandingWindow`).
     public func cancelledHandoff(_ id: Int64) async throws {

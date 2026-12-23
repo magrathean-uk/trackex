@@ -67,7 +67,7 @@ The hub's certificate names this host the first time the certificate is made. Ch
 | Type | file path |
 | Default | `/var/lib/trackex-hub/trackex.sqlite` |
 
-The SQLite database, created and updated by `serve` and `migrate`. The certificate and key are kept in the same folder as `trackex-hub-cert.pem` and `trackex-hub-key.pem`. Snapshots taken before an upgrade go in `pre-upgrade/` beside it. The folder must be private to the user that runs the hub; the hub checks this and refuses a folder others can open.
+The SQLite database, created and updated by `serve` and `migrate`. Give an absolute path: a relative one would name another file in every folder a command is started from, so the hub refuses it. The certificate and key are kept in the same folder as `trackex-hub-cert.pem` and `trackex-hub-key.pem`. Snapshots taken before an upgrade go in `pre-upgrade/` beside it. The folder must be private to the user that runs the hub; the hub checks this and refuses a folder others can open.
 
 ### backup_before_upgrade
 
@@ -97,7 +97,7 @@ deltas = "/srv/trackex/deltas"
 | `journal` | the working journal and the active database |
 | `deltas` | accepted input deltas, copied write-once |
 
-What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate` and `recovery` commands run.
+What each root is for, what to back up, and the commands that go with it are in [maintenance.md](maintenance.md#managed-recovery). With `[recovery]` set, only `serve`, `invite`, `migrate`, `status`, `devices`, `revoke` and the `recovery` commands run.
 
 ## What is not configurable
 

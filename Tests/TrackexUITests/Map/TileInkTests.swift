@@ -115,6 +115,34 @@ import TrackexCore
         #expect(framed.maxX == open.maxX)
     }
 
+    /// F-047: the box is kept between the tiles that arrive, and worked out again when a covering tile or a zone changes.
+    @Test func theVisibleBoxIsKeptUntilACoveringTileOrAZoneChanges() throws {
+        let keys = RouteTileGeometry.coveringKeys(in: box, zoom: 10)
+        let source = StubTiles(.none, tiles: keys.map { tile($0) })
+        let driver = MapOverlayDriver(
+            model: MapModel(history: MapStubHistory(levels: [:]), zones: nil, tiles: source), renderer: GlowRenderCore())
+        let zone = ZoneCircle(centre: Coordinate(latitude: 51, longitude: 0), radiusMetres: 500)
+        func bounds(_ circles: [ZoneCircle]) -> MKMapRect? { driver.visibleTileBounds(in: box, clipCircles: circles, tiles: source) }
+        let whole = try #require(bounds([zone]))
+        // A marked answer shows whether the next one was kept or worked out again.
+        let mark = MKMapRect(x: 1, y: 2, width: 3, height: 4)
+        driver.tileBounds?.visible = mark
+        let kept = try #require(bounds([zone]))
+        #expect(MKMapRectEqualToRect(kept, mark))
+        let unzoned = try #require(bounds([]))
+        #expect(!MKMapRectEqualToRect(unzoned, mark), "the zones changed")
+
+        let east = try #require(keys.max { $0.x < $1.x })
+        for key in keys where key.x == east.x {
+            source.tiles.withLock { $0[key] = RouteTile(key: key, segments: Data()) }
+        }
+        let shrunk = try #require(bounds([zone]))
+        #expect(shrunk.maxX < whole.maxX, "a covering tile changed")
+        source.tiles.withLock { $0[east] = nil }
+        #expect(bounds([zone]) == nil)
+        #expect(driver.tileBounds == nil)
+    }
+
     @Test func aZoneAwayFromTheBoxChangesNothingAndMissingTilesGiveNoAnswer() throws {
         let keys = RouteTileGeometry.coveringKeys(in: box, zoom: 10)
         let tiles = cache(keys)

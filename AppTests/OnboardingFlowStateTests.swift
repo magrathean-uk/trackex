@@ -12,7 +12,25 @@ import Testing
     }
 
     private func flow(at page: OnboardingPageID, facts: OnboardingFacts) -> OnboardingFlowState {
-        OnboardingFlowState(saved: OnboardingFlowState.Saved(page: page, hubDeferred: false), facts: facts)
+        OnboardingFlowState(
+            saved: OnboardingFlowState.Saved(
+                page: page, hubDeferred: false, trackingPassed: page.rawValue > OnboardingPageID.tracking.rawValue),
+            facts: facts)
+    }
+
+    /// A pairing kept in the Keychain over a reinstall, or leaving sample data, must not skip Privacy and Location.
+    @Test func resumeNeverSkipsPrivacyAndTrackingWhileLocationIsUnanswered() {
+        let reinstalled = OnboardingFacts(locationAnswered: false, paired: true)
+        #expect(OnboardingFlowState(saved: nil, facts: reinstalled).page == .privacy)
+        #expect(OnboardingFlowState(
+            saved: OnboardingFlowState.Saved(page: .hubSetup, hubDeferred: false), facts: fresh).page == .privacy)
+        // "Continue Anyway" on Tracking counts as passed: a relaunch goes on where it was.
+        var state = OnboardingFlowState(saved: nil, facts: reinstalled)
+        state.advance()
+        #expect(state.page == .tracking && !state.saved.trackingPassed)
+        state.advance()
+        #expect(state.page == .hubSetup && state.saved.trackingPassed)
+        #expect(OnboardingFlowState(saved: state.saved, facts: fresh).page == .hubSetup)
     }
 
     @Test func aFirstLaunchStartsOnWelcomeWithOneOfEightSegments() {
@@ -126,7 +144,7 @@ import Testing
             #expect(state.offersSetUpLater)
             state.setUpLater()
             #expect(state.page == .loading && state.hubDeferred && !state.canGoBack)
-            #expect(state.saved == .init(page: .loading, hubDeferred: true))
+            #expect(state.saved == .init(page: .loading, hubDeferred: true, trackingPassed: true))
         }
         var privacy = flow(at: .privacy, facts: fresh)
         #expect(!privacy.offersSetUpLater)
@@ -303,9 +321,13 @@ private extension OnboardingFacts {
         router.saveOnboarding(OnboardingFlowState.Saved(page: .connect, hubDeferred: false))
         let relaunched = ShellRouter(hub: ScriptedHub(state: .unpaired), defaults: defaults)
         #expect(relaunched.savedOnboarding == OnboardingFlowState.Saved(page: .connect, hubDeferred: false))
-        relaunched.saveOnboarding(OnboardingFlowState.Saved(page: .loading, hubDeferred: true))
+        relaunched.saveOnboarding(OnboardingFlowState.Saved(page: .loading, hubDeferred: true, trackingPassed: true))
         #expect(relaunched.savedOnboarding?.hubDeferred == true)
         relaunched.finishOnboarding()
         #expect(relaunched.savedOnboarding == nil && relaunched.onboardingFinished)
+        // Reopened after sample data: Tracking was passed once and is not asked again.
+        relaunched.reopenOnboarding(at: .hubSetup)
+        #expect(relaunched.savedOnboarding
+            == OnboardingFlowState.Saved(page: .hubSetup, hubDeferred: false, trackingPassed: true))
     }
 }

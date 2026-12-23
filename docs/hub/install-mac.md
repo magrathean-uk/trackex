@@ -6,7 +6,7 @@ You need macOS 13 or later on Apple silicon or Intel, and a Mac that stays on wh
 
 ## Install
 
-1. Download `Trackex-Hub-<version>.dmg` and `SHA256SUMS`, and check the DMG: `shasum -a 256 -c SHA256SUMS --ignore-missing` must print `OK`.
+1. Download `Trackex-Hub-<version>.dmg`, `SHA256SUMS` and `SHA256SUMS.asc`. Check who made the release first: verify the signature `SHA256SUMS.asc` as in [Verifying a release](../releases/verification.md#verifying-a-release). Then check the DMG: `shasum -a 256 -c SHA256SUMS --ignore-missing` must print `OK`.
 2. Open the DMG and drag **Trackex Hub** to **Applications**. The app will not set up from the DMG itself; open the copy in Applications.
 3. Open Trackex Hub. Its icon appears in the menu bar and it offers to set up the hub. Choose **Set Up Hub**.
 4. macOS asks whether `trackex-hub` may accept incoming network connections. Choose **Allow**, or your phone cannot reach it.

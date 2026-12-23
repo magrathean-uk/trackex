@@ -543,7 +543,8 @@ pub(crate) struct ChainTip {
     last: Record,
     last_hash: String,
     operation_ids: std::collections::HashSet<String>,
-    /// The schema version the last witnessed migration left, when one is in the chain.
+    /// The schema version the last witnessed migration left, when one is in the chain and no
+    /// restore activation follows it.
     schema: Option<u32>,
 }
 
@@ -748,6 +749,11 @@ impl ChainTip {
                 (&commit.state, &commit.migration_receipt)
             {
                 self.schema = Some(receipt.to);
+            }
+            if commit.generation != self.last.generation {
+                // A restore migrates its staged copy to the schema of the hub that made it, and an
+                // activation carries no receipt that could say so.
+                self.schema = None;
             }
             self.last = commit.clone();
             self.last_hash = record_hash(commit);

@@ -54,6 +54,18 @@ import TrackexCore
             == GPXImporter.parse(original, utcOffsetMinutes: { _ in 0 }))
     }
 
+    /// The rewrite may repeat a namespace name on every element, so a small file could grow without bound.
+    @Test func aRewriteThatGrowsPastItsLimitIsRefused() throws {
+        let file = try prefixed("two-segments-1.1.gpx", namespace: "http://www.topografix.com/GPX/1/1")
+        #expect(try GPXNamespace.unprefixed(file) != nil)
+        #expect(throws: GPXImportError.namespacesTooLarge) { try GPXNamespace.unprefixed(file, limit: 300) }
+
+        let long = "urn:" + String(repeating: "a", count: GPXNamespace.maximumURIBytes)
+        let text = try #require(String(bytes: gpxFixture("two-segments-1.1.gpx"), encoding: .utf8))
+            .replacingOccurrences(of: "<gpx ", with: "<gpx xmlns:long=\"\(long)\" ")
+        #expect(throws: GPXImportError.namespacesTooLarge) { try GPXImporter.parse(Data(text.utf8)) }
+    }
+
     /// Fixes either side of local midnight at UTC+1, imported on a phone at UTC-5.
     private func nearMidnight() -> [Point] {
         // 2026-03-14 22:50 UTC is 23:50 at UTC+1; the last fixes fall after local midnight.

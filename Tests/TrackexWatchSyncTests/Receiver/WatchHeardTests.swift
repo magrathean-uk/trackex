@@ -40,6 +40,20 @@ import TrackexCore
         #expect(store.load()?.heardAt == morning.addingTimeInterval(600))
     }
 
+    /// What the watch really sends carries its send stamp: a new batch counts as heard at its newest point, and a
+    /// ping at its own time.
+    @Test func aNewBatchAndAPingAsTheWatchSendsThemCountAsHeard() throws {
+        let store = try trackingStore()
+        let points = watchTrack(5_000..<5_005)
+        let batch = WatchBatch(installID: UUID(), seq: 4, points: points)
+        store.noteInbound(WatchErase.stamped(WatchPayloadCodec.envelope(try WatchPayloadCodec.encode(batch))), now: morning)
+        #expect(store.load()?.heardAt == points.last?.timestamp)
+
+        let ping = PresencePing(sentAt: morning.addingTimeInterval(-120))
+        store.noteInbound(WatchErase.stamped(ping.userInfo), now: morning)
+        #expect(store.load()?.heardAt == ping.sentAt)
+    }
+
     /// A Tracking context queued 13 hours ago (the watch powered off since) arrives the next morning: it has no
     /// send time, so it updates the state but is not saved as fresh word from the watch.
     @Test func aContextOfUnknownAgeIsNotSavedAsFresh() throws {

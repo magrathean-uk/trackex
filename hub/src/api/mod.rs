@@ -599,7 +599,8 @@ fn request_line(
 }
 
 /// Middleware: writes one stderr line per `/v1/` request, whatever the outcome, including the
-/// 401s answered before a route runs.
+/// 401s answered before a route runs. It is the outermost layer of both routers, so a managed hub's
+/// refusals in [`recovery_gate::admit_request`] have a line too.
 async fn log_request(request: Request, next: Next) -> Response {
     let path = request.uri().path();
     if !(path == "/v1" || path.starts_with("/v1/")) {
@@ -685,7 +686,7 @@ async fn not_found() -> ApiError {
 
 /// The `/v1/` routes, with bearer authentication on all but `POST /v1/pair`.
 pub fn router(state: ApiState) -> Router {
-    router_with_recovery_status(state, false)
+    router_with_recovery_status(state, false).layer(middleware::from_fn(log_request))
 }
 
 fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -> Router {
@@ -737,7 +738,6 @@ fn router_with_recovery_status(state: ApiState, include_recovery_status: bool) -
             state.clone(),
             auth::require_bearer,
         ))
-        .layer(middleware::from_fn(log_request))
         .with_state(state)
 }
 
@@ -845,6 +845,7 @@ pub fn managed_router(mut state: ApiState, gate: recovery_gate::RecoveryGate) ->
             gate,
             recovery_gate::admit_request,
         ))
+        .layer(middleware::from_fn(log_request))
 }
 
 #[cfg(test)]

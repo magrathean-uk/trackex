@@ -92,10 +92,13 @@ struct MapRoot: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { model.trimForBackground() }
             guard phase == .active else { return }
+            model.restoreTrimmedTiles()
             Task { await model.reloadIfStale() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             model.trimForBackground()
+            // On screen: only the tiles in view come back.
+            if scenePhase == .active { model.restoreTrimmedTiles() }
         }
         .onReceive(NotificationCenter.default.publisher(for: HistoryChanges.didChange)) { _ in
             // Days pulled to refresh or a day was deleted from another tab: read the geometry again.

@@ -9,7 +9,7 @@
 //! ps every 50 ms). The first level 3 read is cold: it builds the cached geometry of every day.
 //! Every reply page is dumped under the output directory, for the phone-side benchmark to decode.
 //!
-//! Run (in a host slot, from the repository root):
+//! Run (from the repository root, on an idle machine):
 //!   TRACKEX_BENCH_SIZES=100000,500000,1000000 CARGO_TARGET_DIR=$CLEAN_DEV_BUILDS/trackex/cargo \
 //!     cargo run --release -j 3 --manifest-path hub/Cargo.toml --features bench --example v11_bench
 //!

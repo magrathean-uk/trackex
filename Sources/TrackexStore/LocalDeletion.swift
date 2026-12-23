@@ -54,11 +54,17 @@ extension PhoneStore {
             circle = nil
             try db.execute(sql: "DELETE FROM point WHERE day = ?", arguments: [day])
             removed = db.changesCount
-            // A day already deleted here, waiting for the hub or acknowledged by it, gets no second hub
-            // delete and tombstone: nothing new was removed, so the earlier ticket stands and reports the
-            // day as deleted (R1-ALERTS rounds 3 and 4). A quarantined one may be deleted again.
+            // The day's positions a Watch transfer left outside `point` go too.
+            let deleted = Tombstone(target: target, deletedMs: nowMs)
+            try FilterStateRows.dropCovered(by: deleted, db)
+            try HeldBatchRows.dropCovered(by: deleted, db)
+            // A day already deleted here and still waiting for the hub gets no second hub delete and tombstone
+            // (R1-ALERTS round 3): the earlier ticket stands and its tombstone covers the day up to now. An
+            // acknowledged one is sent again, since the hub may hold the day once more (another phone's upload, a
+            // restored copy). A quarantined one may be deleted again.
             if removed == 0, !admission.1,
                let earlier = try earlierDayDelete(localDay, recovery: admission.0?.position, db) {
+                try extendTombstone(of: earlier, to: nowMs, db)
                 return DeletionTicket(id: DeletionID(rawValue: earlier), target: target, localDeleted: 0)
             }
         case .area(let area):
@@ -68,6 +74,7 @@ extension PhoneStore {
         }
         try store.step(.matchingPointsDeleted)
 
+        try retireEmptiedLandings(db)
         try db.execute(sql: """
             DELETE FROM outbox_operation
             WHERE kind = 'batch' AND state IN ('queued', 'quarantined')
@@ -129,7 +136,17 @@ extension PhoneStore {
         }
     }
 
-    /// The newest delete of `day` still waiting for the hub or acknowledged by it, if any.
+    /// Moves the cutoff of a repeated day delete forward, so points recorded since the first one and still on the
+    /// Watch are dropped when they arrive.
+    private static func extendTombstone(of operation: Int64, to nowMs: Int64, _ db: Database) throws {
+        try db.execute(sql: "UPDATE tombstone SET deleted_ms = ? WHERE operation_id = ? AND deleted_ms < ?",
+                       arguments: [nowMs, operation, nowMs])
+        // The trigger on `tombstone` sees inserts only.
+        if db.changesCount > 0 { try db.execute(sql: "UPDATE rules_revision SET value = value + 1") }
+    }
+
+    /// The newest delete of `day` still waiting for the hub, if any. One sent again after a restore is not reused:
+    /// it carries the first deletion's cutoff, so the hub would keep what was recorded since.
     private static func earlierDayDelete(_ day: LocalDay, recovery: HubRecoveryPosition?, _ db: Database) throws -> Int64? {
         if let recovery {
             guard let generation = Int64(exactly: recovery.generation),
@@ -145,7 +162,7 @@ extension PhoneStore {
         }
         return try Int64.fetchOne(db, sql: """
             SELECT id FROM outbox_operation
-            WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight', 'acknowledged')
+            WHERE kind = 'delete' AND delete_day = ? AND state IN ('queued', 'in_flight') AND resend_before_ms IS NULL
             ORDER BY id DESC LIMIT 1
             """, arguments: [day.description])
     }
@@ -162,8 +179,11 @@ extension PhoneStore {
         for id in plan.breaks + plan.gapBreaks {
             try markBreak(id, db)
         }
-        for id in ids {
-            try db.execute(sql: "DELETE FROM point WHERE id = ?", arguments: [id])
+        // Many points per statement, since recording waits for this transaction.
+        for start in stride(from: 0, to: ids.count, by: 256) {
+            let chunk = ids[start..<min(start + 256, ids.count)]
+            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+            try db.execute(sql: "DELETE FROM point WHERE id IN (\(placeholders))", arguments: StatementArguments(chunk))
         }
         return (ids.count, Dictionary(uniqueKeysWithValues: plan.held.map { ($0, plan.removedGapHolds.contains($0)) }))
     }
@@ -265,9 +285,8 @@ extension PhoneStore {
         return hypot(p.x + t * dx, p.y + t * dy) < circle.radiusMetres
     }
 
-    /// Point ids inside the circle (negative gap, as `ZoneSet`), with a bounding-box prefilter.
-    private static func pointIDs(inside circle: ZoneCircle, _ db: Database) throws -> [Int64] {
-        let set = ZoneSet(circles: [circle])
+    /// The circle's bounding box, as the arguments of `lat BETWEEN ? AND ? AND (? OR lon BETWEEN ? AND ?)`.
+    static func boundingBox(of circle: ZoneCircle) -> StatementArguments {
         let latSpan = circle.radiusMetres / Contract.earthRadiusMetres * 180 / .pi * 1.01
         let cosLat = cos(circle.centre.latitude * .pi / 180)
         let lonSpan = cosLat > 0 ? latSpan / cosLat : 360
@@ -275,11 +294,65 @@ extension PhoneStore {
         let east = circle.centre.longitude + lonSpan
         // A box that reaches over the antimeridian continues on its far side (`ZoneGeometry`): keep the latitude band.
         let wraps = west < -180 || east > 180
+        return [circle.centre.latitude - latSpan, circle.centre.latitude + latSpan, wraps, west, east]
+    }
+
+    /// Point ids inside the circle (negative gap, as `ZoneSet`), with a bounding-box prefilter.
+    private static func pointIDs(inside circle: ZoneCircle, _ db: Database) throws -> [Int64] {
+        let set = ZoneSet(circles: [circle])
         let rows = try Row.fetchAll(
             db, sql: "SELECT id, lat, lon FROM point WHERE lat BETWEEN ? AND ? AND (? OR lon BETWEEN ? AND ?)",
-            arguments: [circle.centre.latitude - latSpan, circle.centre.latitude + latSpan, wraps, west, east])
+            arguments: boundingBox(of: circle))
         return rows.compactMap { row in
             set.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) ? row["id"] : nil
+        }
+    }
+}
+
+/// The uploads a managed delete has still to check before its own-operation list is sealed.
+extension PhoneStore {
+    /// The unchecked uploads in the order that settles most of them soonest: those the hub confirmed, last in the FIFO
+    /// first, then those whose outcome is not known here (`acked_ms` is set on a managed batch only by the hub's proof).
+    public func recoveryDeleteUncheckedInputs(_ id: Int64) async throws -> [String] {
+        try await writer.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT c.input_id FROM recovery_delete_own c
+                LEFT JOIN managed_input_attempt a ON a.operation_id = c.input_id
+                LEFT JOIN outbox_operation o ON o.id = a.batch_id
+                WHERE c.operation_id = ?
+                ORDER BY o.acked_ms IS NULL, COALESCE(o.order_key, o.id) DESC, o.id DESC, c.input_id
+                """, arguments: [id])
+        }
+    }
+
+    /// The hub's receipt puts upload `inputID` at or before the delete's authorised revision, so the delete need not
+    /// list it. Drops it, and every confirmed upload that must have landed before it, from the unchecked ones; returns
+    /// what was dropped. Kept in the store, so a retry does not ask for these receipts again.
+    ///
+    /// A confirmed batch landed before `inputID`'s batch when it is older (its id) and not behind it in the FIFO: only
+    /// the head of the FIFO is claimed (`markInFlight`) and a quarantined batch is never sent under its own id again, so
+    /// it was confirmed before the later one was claimed. Both are needed: "Send again" puts a new batch in an old place.
+    /// An upload not confirmed here may have landed at any time and is always checked by its own receipt.
+    public func settleRecoveryDeleteInputs(_ id: Int64, through inputID: String) async throws -> Set<String> {
+        try await writer.write { db in
+            let sealed = try Int.fetchOne(db, sql: "SELECT own_sealed FROM recovery_delete WHERE operation_id = ?",
+                                          arguments: [id])
+            guard sealed == 0 else { throw StoreError.operationNotAvailable(id) }
+            let earlier = try String.fetchAll(db, sql: """
+                SELECT c.input_id FROM recovery_delete_own c
+                JOIN managed_input_attempt a ON a.operation_id = c.input_id
+                JOIN outbox_operation o ON o.id = a.batch_id
+                JOIN managed_input_attempt proved ON proved.operation_id = ?
+                JOIN outbox_operation p ON p.id = proved.batch_id
+                WHERE c.operation_id = ? AND o.acked_ms IS NOT NULL AND p.acked_ms IS NOT NULL
+                  AND o.id < p.id AND COALESCE(o.order_key, o.id) <= COALESCE(p.order_key, p.id)
+                """, arguments: [inputID, id])
+            let settled = Set(earlier + [inputID])
+            for input in settled {
+                try db.execute(sql: "DELETE FROM recovery_delete_own WHERE operation_id = ? AND input_id = ?",
+                               arguments: [id, input])
+            }
+            return settled
         }
     }
 }

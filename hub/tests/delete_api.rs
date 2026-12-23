@@ -439,8 +439,21 @@ async fn delete_day_removes_only_that_local_day() {
     let d15_before = detail(&hub, "2026-06-15").await;
     assert_eq!(d15_before.len(), 5);
     let lines13 = tracks(&hub, "2026-06-13", 0).await;
+    // Listing the days stores their summaries; the deleted day's must go with its points (F-091).
+    hub.get("/v1/days?from=2026-06-01&to=2026-06-30").await;
+    let summaries = || -> i64 {
+        hub.db()
+            .query_row(
+                "SELECT count(*) FROM day_summary WHERE day = '2026-06-14'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(summaries(), 1);
 
     assert_eq!(delete_day(&hub, "2026-06-14").await, 16);
+    assert_eq!(summaries(), 0);
 
     assert!(detail(&hub, "2026-06-14").await.is_empty());
     assert!(tracks(&hub, "2026-06-14", 0).await.features.is_empty());

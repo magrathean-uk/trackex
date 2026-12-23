@@ -148,7 +148,8 @@ public protocol RouteTileProviding: AnyObject, Sendable {
     /// The days a hub tracks reply lists: when a day the cache was filled under is missing (deleted, maybe
     /// by another paired client), every tile in memory and on disk is dropped before this returns.
     func noteHubDays(_ days: Set<LocalDay>) async
-    /// The earliest time a partial tile among `keys` is asked for again; nil when none is partial.
+    /// The earliest time a partial or failed tile among `keys` is asked for again; nil when all are complete. With
+    /// no keys: when a held-back summary revision is applied and every tile is asked for again; nil when none is.
     func retryDate(for keys: [RouteTileKey]) -> Date?
     /// Empties the memory cache (memory warning, background).
     func trimMemory()

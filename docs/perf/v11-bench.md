@@ -1,6 +1,6 @@
 # v1.1 map-at-scale benchmark (V11-BENCH)
 
-Measurement only; no product behaviour changed. Synthetic data throughout (local metres around an open-ocean origin; no real coordinates, and none in this file). Machine: Apple M3 Pro, macOS 27.2, release builds, run through host slots on a shared, loaded Mac, so absolute times are indicative (fastest of 3 hub reads, fastest of 2 phone runs).
+Measurement only; no product behaviour changed. Synthetic data throughout (local metres around an open-ocean origin; no real coordinates, and none in this file). Machine: Apple M3 Pro, macOS 27.2, release builds, run on a shared, loaded Mac, so absolute times are indicative (fastest of 3 hub reads, fastest of 2 phone runs).
 
 ## What was measured
 
@@ -130,7 +130,7 @@ After fix round 3 (one box per day and 1/8-degree cell instead of one per day, r
 
 ## Reproduce
 
-In a host slot, from the repository root with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.
+From the repository root, with no other build running and with `CLEAN_DEV_BUILDS` set: `scripts/bench-v11-hub.sh 100000,500000,1000000` (add `TRACKEX_BENCH_VARIETY=wide` for the wide history; `5000000` for 5M), then `scripts/bench-v11-phone.sh 100000,500000,1000000` (`100000-wide,...` for the wide dumps). Raw results and reply dumps (synthetic coordinates, never commit) are under `$CLEAN_DEV_BUILDS/trackex/bench/v11`.
 
 ## 20M synthetic run (B3, 25 Nov 2026)
 

@@ -15,8 +15,13 @@ extension StoreOutbox {
             case .held, .provisional:
                 throw HubError.server(status: 503, code: "history_unavailable")
             case .managed:
-                try await store.quarantine(operation, errorCode: "history_recovery_changed")
-                return
+                // Asked for while the hub could not be reached: authorised now, at the hub's current position.
+                guard case .managed(let current) = try await hub.historyStatus() else {
+                    throw HubError.server(status: 503, code: "history_unavailable")
+                }
+                let bound = try await store.bindImportUndo(operation, position: current)
+                guard let result = try await managedImportUndo(operation, binding: bound) else { return }
+                reply = result
             }
         }
         noteReach(nil)

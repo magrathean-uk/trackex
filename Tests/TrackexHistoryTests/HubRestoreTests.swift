@@ -81,6 +81,41 @@ import TrackexStore
         #expect(try await rig.store.pendingDeletes().isEmpty, "the mark is back at the confirmed count: nothing more to send")
     }
 
+    /// F-222: day 1 is deleted and recorded on again; the hub is restored and the re-sent deletion removes nothing
+    /// there, so the body and its tag never change. The day hidden meanwhile comes back all the same.
+    @Test func aDayHiddenAfterARestoreComesBackAlthoughTheHubsTagIsUnchanged() async throws {
+        let rig = try Rig()
+        await rig.hub.setStoreMark(before)
+        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "d-same")])
+        await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day1), straightTrack(day2)], nil, "t-same")])
+        func shown() async throws -> [[LocalDay]] {
+            [try await rig.history.days(from: day1, to: day10).value.map(\.date),
+             try await rig.history.tracks(period: .all, level: 3).value.days.map(\.date)]
+        }
+        _ = try await shown()
+        rig.clock.set(noon(deletionDay))
+        let ticket = try await rig.store.deleteLocally(.day(day1))
+        rig.clock.advance(60)
+        try await rig.store.markInFlight(ticket.id.rawValue)
+        try await rig.store.acknowledgeDelete(ticket.id.rawValue, hubDeleted: 5)
+        rig.clock.advance(60)
+        await rig.hub.setStoreMark(confirmed)
+        #expect(try await shown() == [[day1, day2], [day1, day2]], "recorded on again after the deletion")
+
+        rig.clock.advance(60)
+        await rig.hub.setStoreMark(before)
+        #expect(try await shown() == [[day2], [day2]], "hidden until the restored hub confirms again")
+
+        rig.clock.advance(60)
+        for operation in try await rig.store.pendingDeletes() {
+            try await rig.store.markInFlight(operation.id)
+            try await rig.store.acknowledgeDelete(operation.id, hubDeleted: 0)
+        }
+        rig.clock.advance(60)
+        await rig.hub.setStoreMark(confirmed)
+        #expect(try await shown() == [[day1, day2], [day1, day2]])
+    }
+
     @Test func aRestoreAsksTheOutboxToFlushOnceAndAnOrdinaryReadDoesNot() async throws {
         let outbox = FlushCounter()
         let rig = try Rig(outbox: outbox)

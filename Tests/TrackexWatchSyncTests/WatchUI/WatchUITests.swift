@@ -18,7 +18,19 @@ import TrackexWatchSync
         #expect(WatchStatus.Blocked(status: "restricted", reducedAccuracy: true) == .locationOff)
         #expect(WatchStatus.Blocked(status: "always", reducedAccuracy: true) == .preciseOff)
         #expect(WatchStatus.Blocked(status: "always", reducedAccuracy: false) == nil)
-        #expect(WatchStatus.Blocked(status: "not_determined", reducedAccuracy: false) == nil)
+        // Before the first read nothing is claimed.
+        #expect(WatchStatus.Blocked(status: "unknown", reducedAccuracy: false) == nil)
+    }
+
+    /// Without a decision about location the watch records nothing, so it is not shown as Armed.
+    @Test func anUndecidedPermissionBlocksAnArmedWatch() {
+        let undecided = WatchStatus.Blocked(status: "not_determined", reducedAccuracy: false)
+        #expect(undecided == .undecided && undecided?.mirrored == "location-undecided")
+        let armed = status(.dormant, blocked: undecided)
+        #expect(armed.label == "Location not set" && armed.tone == .error)
+        #expect(WatchCaption.firstLine(status: armed, absent: false, checking: false, lastHeard: now, now: now)
+                == "Allow location to record")
+        #expect(status(.idle, blocked: undecided).label == "Tracking off")
     }
 
     @Test func alwaysRefusedWarnsWhileArmedOrTrackingAndClearsOnceGranted() {
@@ -299,14 +311,20 @@ import TrackexWatchSync
         #expect(!NotificationAccess.warns(state: .stopped, access: off))
     }
 
-    @Test func notificationsOffReplacesPhoneLineButNotTheLocationFix() {
-        let armed = status(.dormant)
-        let line = WatchCaption.firstLine(
-            status: armed, absent: false, checking: false, lastHeard: now, notificationsOff: true, now: now)
-        #expect(line == "Notifications off")
-        let blocked = status(.full, blocked: .locationOff)
-        let fix = WatchCaption.firstLine(
-            status: blocked, absent: false, checking: false, lastHeard: now, notificationsOff: true, now: now)
-        #expect(fix == WatchStatus.Blocked.locationOff.fix)
+    /// The warning has a line of its own: the phone line stays, and only the receipt of the last handover gives way.
+    @Test func notificationsOffKeepsThePhoneLineAndAnyWaitingPoints() {
+        func lines(_ handover: String?, waiting: Int = 0, unsaved: Bool = false) -> [String] {
+            WatchCaption.lines(
+                phone: "Phone with you", handover: handover, unsaved: unsaved, waiting: waiting, notificationsOff: true)
+        }
+        #expect(lines(nil) == ["Phone with you", "Allow notifications in Settings"])
+        #expect(lines("All handed over · 10:42") == ["Phone with you", "Allow notifications in Settings"])
+        #expect(lines("3 waiting · last 10:42", waiting: 3) == ["Phone with you", "3 waiting · last 10:42"])
+        #expect(lines("Recent points not saved yet", unsaved: true) == ["Recent points not saved yet", "Phone with you"])
+    }
+
+    @Test func aRestartedWatchSaysSoBeforeThePhoneLine() {
+        let line = WatchCaption.firstLine(status: status(.needsReArm), absent: false, checking: false, lastHeard: now, now: now)
+        #expect(line == "Watch restarted. Not tracking.")
     }
 }

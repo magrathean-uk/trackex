@@ -202,12 +202,13 @@ pub(crate) fn chain_to_head(
     let dir = records_dir(deltas, false)?
         .ok_or_else(|| format!("replay record {} is missing", head.committed_hash))?;
     // Without a local journal the store must reach genesis. One that does not parse holds: it
-    // may record history the authority lacks, and discarding it would be a silent truncation.
+    // may record history the authority lacks, and discarding it would be a silent truncation. One
+    // with no records has lost even its genesis, so it holds too and never counts as missing.
     let prefix: Vec<Record> = match local {
         None => Vec::new(),
         Some(bytes) => serde_json::from_slice::<Journal>(bytes)
             .ok()
-            .filter(|journal| journal.version == 1)
+            .filter(|journal| journal.version == 1 && !journal.records.is_empty())
             .map(|journal| journal.records)
             .ok_or("the local replay journal is malformed; recovery is held")?,
     };
@@ -303,16 +304,17 @@ fn renew_stamp(dir: &Path) -> Result<()> {
 }
 
 /// [`check_store`] for a serving cache: reads only the names not yet in `covered` (each must hash
-/// to its name) and holds on one of the head's identity that `chain` (the verified chain's record
-/// hashes) lacks. Names that pass are added to `covered`.
+/// to its name) and gives the reason to hold on one of the head's identity that `chain` (the
+/// verified chain's record hashes) lacks. Names that pass are added to `covered`. An error means
+/// the store could not be read in full, which may pass, so the caller must not remember it.
 pub(crate) fn check_new_records(
     deltas: &Path,
     head: &TrustedHead,
     chain: &HashSet<String>,
     covered: &mut HashSet<String>,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let Some(dir) = records_dir(deltas, false)? else {
-        return Ok(());
+        return Ok(None);
     };
     for entry in fs::read_dir(&dir).map_err(err)? {
         let name = entry.map_err(err)?.file_name();
@@ -324,14 +326,14 @@ pub(crate) fn check_new_records(
         }
         let record = read_record(&dir, name)?;
         if record.identity == head.identity && !chain.contains(name) {
-            return Err(format!(
+            return Ok(Some(format!(
                 "replay record at revision {} is beyond or beside the authority head at revision {}",
                 record.revision, head.revision
-            ));
+            )));
         }
         covered.insert(name.to_owned());
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Hold when the store holds a malformed or tampered record (every replica is read and must hash
@@ -401,6 +403,36 @@ mod tests {
         ));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         dir
+    }
+
+    /// Only a missing journal is rebuilt from the store alone. One that is present but holds no
+    /// records is malformed, and may have held history the authority and the store both lack.
+    #[test]
+    fn a_present_journal_without_records_holds_instead_of_counting_as_missing() {
+        let deltas = deltas();
+        let genesis = record(0);
+        publish(&deltas, &[&genesis]).unwrap();
+        let hash = record_hash(&genesis);
+        let head = TrustedHead {
+            identity: genesis.identity.clone(),
+            generation: 0,
+            revision: 0,
+            committed_hash: hash.clone(),
+            journal_tip: hash,
+        };
+
+        // The control: the store alone proves this head when the journal is missing.
+        let (rebuilt, _) = chain_to_head(Some(&deltas), None, &head).unwrap();
+        assert_eq!(rebuilt.records.len(), 1);
+
+        let empty = serde_json::to_vec(&Journal {
+            version: 1,
+            records: Vec::new(),
+        })
+        .unwrap();
+        let error = chain_to_head(Some(&deltas), Some(&empty), &head).unwrap_err();
+        assert!(error.contains("malformed"), "{error}");
+        fs::remove_dir_all(&deltas).unwrap();
     }
 
     /// A renewal that failed after the record landed must not leave the old stamp in place when

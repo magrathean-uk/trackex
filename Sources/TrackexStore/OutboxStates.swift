@@ -27,6 +27,7 @@ extension PhoneStore {
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
+            try Self.capLandingWindows(nowMs: nowMs, db)
             guard let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing else { return nil }
             return Date(storeMilliseconds: landing)
         }
@@ -68,6 +69,7 @@ extension PhoneStore {
         let nowMs = clock().storeMilliseconds
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
+            try Self.capLandingWindows(nowMs: nowMs, db)
             if let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing {
                 try db.execute(
                     sql: """
@@ -86,7 +88,32 @@ extension PhoneStore {
                     """,
                 arguments: [hubDeleted, hubKept, nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            try Self.settleRefusedDeletes(coveredBy: id, db)
             return nil
+        }
+    }
+
+    /// An earlier delete of the same target that the hub refused is done once a later one is acknowledged: its
+    /// tombstone follows the acknowledged operation and the refused one is retired (acknowledged with no time), so
+    /// neither counts as unconfirmed or held any more. An area delete that still holds points keeps its state, since
+    /// its holds would take effect if it stopped being refused. A delete sent again after a restore covers only what
+    /// lies before its cutoff.
+    private static func settleRefusedDeletes(coveredBy id: Int64, _ db: Database) throws {
+        let refused = try Row.fetchAll(db, sql: """
+            SELECT t.id AS tombstone_id, q.id AS operation_id
+            FROM outbox_operation d JOIN tombstone n ON n.operation_id = d.id
+            JOIN tombstone t ON t.id < n.id AND t.kind = n.kind AND t.day IS n.day
+                AND t.lat IS n.lat AND t.lon IS n.lon AND t.radius_m IS n.radius_m
+            JOIN outbox_operation q ON q.id = t.operation_id AND q.state = 'quarantined'
+            WHERE d.id = ? AND (d.resend_before_ms IS NULL OR t.deleted_ms <= d.resend_before_ms)
+            """, arguments: [id])
+        for row in refused {
+            try db.execute(sql: "UPDATE tombstone SET operation_id = ? WHERE id = ?",
+                           arguments: [id, row["tombstone_id"] as Int64])
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL
+                WHERE id = ? AND NOT EXISTS (SELECT 1 FROM area_delete_hold WHERE operation_id = outbox_operation.id)
+                """, arguments: [row["operation_id"] as Int64])
         }
     }
 
@@ -185,18 +212,19 @@ extension PhoneStore {
     /// "Send again": every quarantined batch is replaced by a new queued batch with the same points in
     /// its place in the FIFO, with no error code and a fresh split budget; the quarantined one is retired
     /// (acknowledged with no points and no upload time). A new id means a background completion still
-    /// being settled for the old one is never taken for the new send. Quarantined deletes stay held with
-    /// their reason: the hub request has no time cutoff, so a late replay could delete newer points.
+    /// being settled for the old one is never taken for the new send. Quarantined day and area deletes stay held
+    /// with their reason: the hub request has no time cutoff, so a late replay could delete newer points. A refused
+    /// import undo names only its own run's keys, so it is queued again.
     /// Points a later area delete holds back (`AreaDeleteHolds`) stay in the quarantined batch with the
     /// reason `deletedAreaCode` once the hub may have run that delete (it is no longer queued or held).
-    /// Returns how many batches moved.
+    /// Returns how many batches and import undos moved.
     public func requeueQuarantined() async throws -> Int {
         try await writer.write { db in
+            var moved = try Self.requeueImportUndos(.quarantined, db)
             let held = try Row.fetchAll(db, sql: """
                 SELECT id, COALESCE(order_key, id) AS place, created_ms FROM outbox_operation
                 WHERE state = 'quarantined' AND kind = 'batch' ORDER BY COALESCE(order_key, id), id
                 """)
-            var moved = 0
             for row in held {
                 let old: Int64 = row["id"]
                 let counts = try Row.fetchOne(db, sql: """
@@ -225,7 +253,7 @@ extension PhoneStore {
     }
 
     /// The quarantine reason of points held back by a later area delete.
-    public static let deletedAreaCode = "deleted_area"
+    public static let deletedAreaCode = OutboxStatus.deletedAreaCode
 
     /// A `pending_upload` row held back by an area delete the hub may have run.
     private static let heldBackByDelete = heldByDelete(
@@ -248,11 +276,15 @@ extension PhoneStore {
                     (SELECT COUNT(*) FROM outbox_operation WHERE state = 'quarantined') AS quarantined,
                     (SELECT COUNT(*) FROM pending_upload p JOIN outbox_operation o ON o.id = p.batch_id
                         WHERE o.state = 'quarantined') AS quarantined_points,
+                    (SELECT COUNT(*) FROM pending_upload p JOIN outbox_operation o ON o.id = p.batch_id
+                        WHERE o.state = 'quarantined' AND o.error_code = ?) AS deleted_area_points,
+                    (SELECT COUNT(*) FROM outbox_operation
+                        WHERE state = 'quarantined' AND delete_import IS NOT NULL) AS quarantined_undos,
                     (SELECT COUNT(*) FROM outbox_operation
                         WHERE kind = 'delete' AND state IN ('queued', 'in_flight')) AS pending_deletions,
                     (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'batch') AS last_ack_ms,
                     (SELECT MAX(acked_ms) FROM outbox_operation WHERE kind = 'delete') AS last_delete_ack_ms
-                """)
+                """, arguments: [Self.deletedAreaCode])
             guard let row else { return OutboxStatus() }
             let reasons = try String.fetchAll(db, sql: """
                 SELECT error_code FROM outbox_operation WHERE state = 'quarantined' AND error_code IS NOT NULL
@@ -265,7 +297,8 @@ extension PhoneStore {
                 pendingPoints: row["pending_points"], queuedOperations: row["queued"],
                 quarantinedOperations: row["quarantined"], quarantinedPoints: row["quarantined_points"],
                 pendingDeletions: row["pending_deletions"], lastUploadAt: lastAckMs.map(Date.init(storeMilliseconds:)),
-                lastDeletionAcknowledgedAt: lastDeleteAckMs.map(Date.init(storeMilliseconds:)), quarantineReasons: reasons)
+                lastDeletionAcknowledgedAt: lastDeleteAckMs.map(Date.init(storeMilliseconds:)), quarantineReasons: reasons,
+                deletedAreaPoints: row["deleted_area_points"], quarantinedUndos: row["quarantined_undos"])
         }
     }
 }

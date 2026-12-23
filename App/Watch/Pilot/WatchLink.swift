@@ -34,10 +34,10 @@ final class WatchLink: NSObject, WCSessionDelegate {
         if session.activationState == .notActivated { session.activate() }
     }
 
-    /// Sequences of the batches WatchConnectivity still has queued.
+    /// Sequences of the batches WatchConnectivity still has queued, whether or not one is transferring now.
     func outstandingSeqs() -> Set<Int> {
         guard let session else { return [] }
-        return Set(session.outstandingUserInfoTransfers.filter(\.isTransferring).compactMap { Self.seq(of: $0.userInfo) })
+        return Set(session.outstandingUserInfoTransfers.compactMap { Self.seq(of: $0.userInfo) })
     }
 
     /// Queues each batch; returns the sequences handed to WatchConnectivity.
@@ -122,9 +122,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     func resumeTrafficAfterErase() { erasing = false }
 
     private func stamp(_ info: [String: Any]) -> [String: Any] {
-        var info = info
-        info[WatchErase.sentAtKey] = Date()
-        return info
+        WatchErase.stamped(info)
     }
 
     func erase(_ request: WatchErase) async -> WatchErase.Receipt? {

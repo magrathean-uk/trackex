@@ -119,6 +119,7 @@ import TrackexWatchSync
         let blocked = face("dormant", blocked: "location-off")
         #expect(blocked.text == WatchStatus(state: .dormant, blocked: .locationOff).label)
         #expect(blocked.cornerText == "Location off" && face("full", blocked: "while-using").cornerText == "Limited")
+        #expect(face("dormant", blocked: "location-undecided").cornerText == "Not set")
         #expect(blocked.glyph == "location.slash" && blocked.hint == "Allow location in Settings")
         // A blocked cause stored under a state that promises nothing is not shown.
         #expect(face("stopped", blocked: "location-off").text == "Stopped")

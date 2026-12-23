@@ -53,6 +53,28 @@ private final class Run {
 }
 
 @Suite struct FixAdmissionTests {
+    /// A coarse fix outside the zone says little about where the watch is: it leaves the zone only when it lies
+    /// outside by more than the margin and its own accuracy.
+    @Test func aCoarseFixDoesNotEndTheZoneRest() {
+        let zones = ZoneSet(circles: [zone])
+        var rest = ZoneSleepTracker()
+        func update(gap: Double, accuracy: Double) -> ZoneSleepTracker.Transition? {
+            let point = fix(0, north: zone.radiusMetres + gap)
+            return rest.update(coordinate: point.coordinate, accuracy: accuracy, zones: zones)
+        }
+        #expect(update(gap: -100, accuracy: 10) == .enter(zone))
+        #expect(update(gap: 150, accuracy: 300) == nil)
+        #expect(update(gap: 25, accuracy: 10) == nil)
+        #expect(rest.current == zone)
+        #expect(update(gap: 35, accuracy: 10) == .exit(zone))
+        // The accuracy the resting watch asks for still ends the rest well within 300 m of the zone's edge.
+        #expect(update(gap: -100, accuracy: 10) == .enter(zone))
+        #expect(update(gap: 125, accuracy: 100) == .exit(zone))
+        // Far away, even a coarse fix is clear.
+        #expect(update(gap: -100, accuracy: 10) == .enter(zone))
+        #expect(update(gap: 350, accuracy: 300) == .exit(zone))
+    }
+
     /// Review of round 2: ping at 0 s, the wait runs out inside the zone at 30 s, a 10 m-accuracy exit fix (taken
     /// under the dormant demand) at 60 s, the next callback back inside at 82 s, then a heartbeat. The outing keeps
     /// the exit fix, and after the wearer leaves again, the fixes outside.

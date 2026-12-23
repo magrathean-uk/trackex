@@ -18,7 +18,7 @@ trackex-hub status
 
 | You see | Meaning | Go to |
 | --- | --- | --- |
-| `"running":true` and `"devices_active":1` | The hub is up and a phone is paired | [Nothing uploads](#nothing-uploads) |
+| `"running":true` and `"devices_active":1` | The hub is up and holds a pairing. The number includes pairings that have expired, so run `trackex-hub devices`: your phone must say `active` | `active`: [Nothing uploads](#nothing-uploads). `expired`: [Pairing expired](#pairing-expired-or-the-certificate-changed) |
 | `"running":false` and `"state":"migrating"` | The hub is applying a database upgrade: wait, do not stop it, and read status again | This page, after a minute |
 | `"running":false` and `"state":"stopped"` | Nothing answers on the hub's port | [The hub will not start](#the-hub-will-not-start) |
 | `"devices_active":0` | No phone is paired | [Pairing fails](#pairing-fails) |
@@ -41,7 +41,7 @@ Trackex tells you why. Match the message:
 | **The camera is restricted** or **The camera could not start** | Use **Paste Invitation**, or **Choose Photo** with a screenshot of the QR code |
 | **A newer pairing replaced this one.** | You paired twice. Use the newest |
 | **Couldn't save the pairing.** | Try again. If you restart Trackex, make a new invitation |
-| **The hub answered unexpectedly.** | Try again; check `trackex-hub --version` is 1.2.0 or later and matches the app ([versioning](../releases/versioning.md)) |
+| **The hub answered unexpectedly.** | Try again, and update the hub and the app if either is out of date ([versioning](../releases/versioning.md)) |
 
 The terminal says the QR code is too narrow: widen the window, or run `trackex-hub invite` without `--qr` and paste the line.
 
@@ -49,10 +49,10 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 
 1. On the hub computer, run `trackex-hub status`. It must say `"running":true`. If not, see [The hub will not start](#the-hub-will-not-start).
 2. The phone must be on the same network as the hub. Guest Wi-Fi networks often block devices from each other.
-3. The hub's address must be the one the phone paired with. Phones connect to the address in their pairing. If the computer got a new address, give it a fixed one (a DHCP reservation on your router), then pair again.
+3. The hub's address must be the one the phone paired with. Phones connect to the address in their pairing. If the computer got a new address, give it a fixed one (a DHCP reservation on your router), [change the hub's config](#hub-questions) to it, then pair again.
 4. A firewall on the hub computer must allow the port (8443 unless you changed it) from your LAN. On Debian with `ufw`: `sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp`. On a Mac, choose **Allow** when it asks about incoming connections. Check System Settings > Network > Firewall > Options.
 5. iPhone Settings > Privacy & Security > Local Network > Trackex must be on.
-6. Away from home the hub is reachable only through a VPN ([away-from-home.md](../hub/away-from-home.md)). Trackex says **Cannot reach your hub. Check your VPN.** when points have been waiting for ten minutes. Nothing is lost: the points stay on the phone.
+6. Away from home the hub is reachable only through a VPN ([away-from-home.md](../hub/away-from-home.md)). When points have been waiting for ten minutes, Trackex says **Cannot reach your hub.** and what to check: that the hub is on and the iPhone is on the same network, or your connection and your VPN. Nothing is lost: the points stay on the phone.
 7. On a Mac running the hub, it must not sleep. Turn on **Keep Mac Awake While Hub Runs** in the Trackex Hub menu.
 
 **Settings > Hub > Test Connection** runs three checks and says which fails: **Hub reachable**, **Pairing accepted**, **History readable**.
@@ -64,14 +64,14 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 | **Pairing expired**, **Expired or removed on the hub** | The phone's key expired (30 days without use, or 180 days after pairing), or you revoked it with `trackex-hub revoke` | Make an invitation and use **Pair Again** (Settings > Hub, or the Map's **Pair Again** card) |
 | **Hub certificate changed**, **The hub's certificate changed** | The hub has a new certificate, for example after you deleted its data folder without a backup | Pair again. Your history on the hub is untouched; if you restored a backup, restore the `*.pem` files with it and this does not happen ([maintenance.md](../hub/maintenance.md#back-up)) |
 
-Pair Again, and **Unpair** on the same page, remove the pairing from the phone only. Your history on the hub stays.
+**Pair Again** keeps the old pairing until a new one replaces it. **Unpair**, on the same page, asks the hub to revoke the phone's access and removes the pairing from the phone. If the hub does not answer, the page says so: remove the phone on the hub with `trackex-hub revoke`. Your history on the hub stays.
 
 ## Nothing uploads
 
-1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **Queue** counts what is on the phone and **Last upload** says when the hub last took some.
+1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **From Apple Watch** counts what the Watch has not handed over yet, **On this iPhone** counts what waits for the hub, and **Last upload** says when the hub last took some.
 2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the hub's reason. **Send Again** tries once more. If it keeps failing, check that the hub and the app are the same release.
-4. If **Pending deletions** is above zero, they are waiting for the hub and are applied in order.
+3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. A refused deletion of a day or an area counts under **Operations** and is never sent again, so with only those there the button is off: see [A deletion the hub refused](#a-deletion-the-hub-refused).
+4. If **Deletions waiting** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 
 ## The Map or Days is empty
@@ -92,7 +92,10 @@ Pair Again, and **Unpair** on the same page, remove the pairing from the phone o
 | **Stopped: Precise location is off** | Choose **Fix**, then turn Precise Location on |
 | **Stopped: Location is not set up** | You skipped the permission at first run. Choose **Fix** |
 | **Stopped: Recording is paused** | Choose **Fix**. It re-arms tracking |
-| **Recording on hold** | Trackex is waiting for zones from iCloud Keychain ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
+| **Recording on hold** | Nothing is recorded yet. Trackex is waiting for zones from iCloud Keychain or for your choice in the **Restoring zones** card ([zones-and-privacy.md](zones-and-privacy.md#after-a-reinstall)) |
+| **Not started** | Tracking has not started on this iPhone. Open Trackex and look again |
+| **Starting**, **Waiting for a location** or **Location received** | Nothing to fix yet: no point has been saved since tracking started. Go outside or move a little |
+| **No location received** | Tracking restarted but no location arrived. Choose **Fix** again, or check Location in the iPhone's settings |
 
 Trackex can tell you if recording stops: allow notifications (**Settings > Stop alerts**). It does not record at all in sample data mode.
 
@@ -102,10 +105,12 @@ Background recording uses battery: continued use of GPS running in the backgroun
 
 | Symptom | Fix |
 | --- | --- |
-| The Watch screen says **Paused** | The Watch restarted. Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
+| The Watch screen says **Paused**, with **Watch restarted. Not tracking.** | Open Trackex on the Watch and choose **Re-arm** ([apple-watch.md](apple-watch.md#after-the-watch-restarts)) |
+| A Watch notification says **Tracking paused** | The app ended in the background, for example after an update. Open Trackex on the Watch; it carries on by itself |
 | **Tracking off** | Choose **Turn On Tracking** |
 | **Allow location in Settings**, **Choose Always for background tracking**, **Turn on Precise Location** | Fix the location setting on the Watch |
-| **Notifications off** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
+| **Allow location to record** | The location question was not answered. Choose **Stop**, then **Turn On Tracking** to see it again |
+| **Allow notifications in Settings** | Allow notifications for Trackex on the Watch, so the re-arm reminder can reach you |
 | iPhone: **Not heard from the watch for N hours. It may not be tracking.** | Open Trackex on the Watch. A Watch that is armed and still is quiet on purpose |
 | iPhone: **Sent, not yet saved** is above zero | The Watch sent points the phone has not saved. Open the iPhone app |
 | The Trackex icon at the top of the watch face | The system shows it while the armed Watch holds its location session. **Stop** ends it |
@@ -127,9 +132,21 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | **Zones or deleted days changed since the preview** | Preview again to check the new counts |
 | **Imports are off while sample data is shown** | Leave sample data first |
 | A GPX file imports nothing | It may be a duplicate (importing twice adds nothing), inside your zones, or in an area you deleted |
-| **No GPX file could be made for this day** | Nothing could be exported for it (for example, every point is inside a zone). Try another day |
+| **Nothing to export** | Every point of the day is inside your zones or in areas you deleted. Try another day |
+| **No GPX file could be made** | Something went wrong while making the file. Nothing was shared. Try again |
 | A GPX file is refused as too big, or left out of a set | A file can be up to 25 MB and the files you preview together up to 50 MB. Split the file, or choose fewer files at a time |
-| A deleted day is still on the hub | **Pending deletions** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If the hub refused, the day says so |
+| A deleted day is still on the hub | **Deletions waiting** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If the hub refused, see [A deletion the hub refused](#a-deletion-the-hub-refused) |
+
+### A deletion the hub refused
+
+If the hub refuses to delete a day, the day says so and **Upload details** counts it under **Not sent**, as an operation. Trackex does not send that deletion again. The day stays hidden on the phone, but it is still on the hub.
+
+To delete it after all:
+
+1. Update the hub and the app, so that the same request is not refused again.
+2. Open **Settings > Upload details** and wait until nothing is waiting. The next step erases points the hub has not taken.
+3. Use [Reset Trackex](import-and-export.md#reset-trackex), set up your zones again and pair again. The day comes back from the hub.
+4. Open the day, check that it is the right one and delete it again.
 
 ## The hub will not start
 
@@ -148,7 +165,7 @@ Common causes:
 | --- | --- |
 | `invalid config`, `refusing bind address`, `advertise_host is required` | A rule in the config. Fix the line it names ([configuration.md](../hub/configuration.md)) |
 | `... is in use by another trackex-hub process` | Another hub holds the database. Stop it, or look for a leftover one started in a terminal |
-| Address already in use (port 8443) | Another program holds the port. Quit it, or choose another port with `trackex-hub setup --port <n>` |
+| Address already in use (port 8443) | Another program holds the port. Quit it, or change the port in `bind` in `config.toml` ([configuration.md](../hub/configuration.md#where-the-file-is)), run `trackex-hub setup` (pipx) or restart the hub, and pair the phones again. In Docker change `TRACKEX_PORT` in `.env` to the same port as well (before the hub's first start `.env` alone is enough), then run `docker compose up -d hub`: `docker compose restart` does not apply `.env`. `setup --port` is ignored once a config exists |
 | `refusing to start: ... is open to other users` | The data folder or database is readable by others. Run the `chmod` command it prints |
 | `... is not available yet ... retrying every 2 s` | The address in `bind` does not exist yet (a VPN that has not come up). The hub keeps trying |
 | A schema message that names `trackex-hub migrate` | A managed hub needs `trackex-hub migrate` after an upgrade ([maintenance.md](../hub/maintenance.md#managed-schema-upgrades)) |
@@ -161,7 +178,7 @@ Then run `trackex-hub setup` again (pipx): it checks the service and starts it i
 
 ## Hub questions
 
-- **I changed the hub's address.** Phones keep the address they paired with. Give the computer a fixed address, or set `advertise_host` and pair again.
+- **I changed the hub's address.** Phones keep the address they paired with. Give the computer a fixed address. When it has a new one, change `bind` (keep the port) and `advertise_host` in `config.toml` together, because the hub refuses an address it does not listen on, then restart the hub and pair again. If `bind` is `0.0.0.0` or `[::]`, only `advertise_host` changes; in Docker also change `TRACKEX_PUBLISH_ADDRESS` in `.env`.
 - **A slow connection keeps failing to upload.** The hub gives each request 15 seconds to deliver its whole body, then answers 408 `request_timeout`. The app retries, in smaller batches if need be. A very weak link (a congested VPN) is the usual cause.
 - **I upgraded the hub and the phone says the pairing is fine but history is slow.** The first start after an upgrade may migrate the database. Give it a minute. Before a schema change the hub saves a copy in `pre-upgrade/` ([maintenance.md](../hub/maintenance.md#upgrade)).
 - **I want a phone off the hub.** `trackex-hub devices`, then `trackex-hub revoke <device-id>`.

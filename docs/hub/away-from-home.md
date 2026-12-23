@@ -2,11 +2,11 @@
 
 The hub answers only private addresses, so your phone reaches it from outside your home through a VPN that puts the phone on your home network. Trackex has no relay of its own. The two good ways are Tailscale (easiest) and WireGuard (no third party).
 
-Without a VPN nothing is lost: the phone keeps its points and uploads them the next time it is home. Trackex says **Cannot reach your hub. Check your VPN.** when points have waited ten minutes.
+Without a VPN nothing is lost: the phone keeps its points and uploads them the next time it is home. When points have waited ten minutes, Trackex says **Cannot reach your hub. Check your connection. If your hub needs a VPN, check that it is on.** For a hub address on your home network it says to check that the hub is on and that the iPhone is on the same network.
 
 ## Never put a proxy in front of the hub
 
-Never put a proxy, tunnel or sharing service in front of the hub: no reverse proxy (nginx, Caddy, Traefik), no port forwarding on your router, no Cloudflare Tunnel, ngrok, Tailscale Funnel or Tailscale Serve. Every request would then reach the hub from the proxy's own private or loopback address, which switches off the hub's only check of who is calling and can put your whole location history on the internet. A forwarded router port serves nothing (the hub closes every non-private connection), but it invites attempts; leave it closed.
+Never put a proxy, tunnel or sharing service in front of the hub: no reverse proxy (nginx, Caddy, Traefik), no port forwarding on your router, no Cloudflare Tunnel, ngrok, Tailscale Funnel or Tailscale Serve. Every request would then reach the hub from the proxy's own private or loopback address, which switches off the hub's only check of who is calling and can put your whole location history on the internet. Do not count on the hub to refuse a forwarded port. It closes a connection only when it sees a public source address. In Docker, or behind a router that rewrites source addresses, a connection from the internet can look private, and the port then exposes the hub to strangers: they can reach its health checks and pairing, though history still needs a paired phone's key.
 
 ## Tailscale
 

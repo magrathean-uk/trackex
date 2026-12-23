@@ -93,6 +93,15 @@ fn store_migrates_an_empty_database_in_wal_mode() {
         .pragma_query_value(None, "synchronous", |row| row.get(0))
         .unwrap();
     assert_eq!(synchronous, 2);
+    // On macOS that needs the drive's cache flushed too.
+    for conn in [conn, &hub::store::open_for_scrub(&db.0).unwrap()] {
+        for pragma in ["fullfsync", "checkpoint_fullfsync"] {
+            let on: i64 = conn
+                .pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap();
+            assert_eq!(on, 1, "{pragma}");
+        }
+    }
     for table in [
         "points",
         "deleted_keys",
@@ -107,6 +116,21 @@ fn store_migrates_an_empty_database_in_wal_mode() {
     ] {
         assert!(!columns(conn, table).is_empty(), "missing table {table}");
     }
+}
+
+/// F-199: SQLite would follow the link and create its target with the umask's mode.
+#[cfg(unix)]
+#[test]
+fn store_refuses_a_link_to_a_missing_database() {
+    let db = TempDb::new("dangling-link");
+    let target = db.0.with_file_name("target.sqlite");
+    let _ = std::fs::remove_file(&target);
+    std::os::unix::fs::symlink(&target, &db.0).unwrap();
+    let error = Store::open(&db.0)
+        .err()
+        .expect("a dangling link was opened");
+    assert!(error.to_string().contains("symbolic link"), "{error}");
+    assert!(!target.exists());
 }
 
 #[test]

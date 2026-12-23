@@ -31,6 +31,7 @@ import TrackexWatchSync
 
     @Test func aBlockedCauseReplacesTheWordGlyphAndHintOnlyWhileArmed() {
         let causes = [("location-off", "Location off", "Allow location in Settings"),
+                      ("location-undecided", "Location not set", "Allow location to record"),
                       ("while-using", "Location limited", "Choose Always"),
                       ("precise-off", "Precise off", "Turn on Precise Location")]
         for (cause, text, hint) in causes {

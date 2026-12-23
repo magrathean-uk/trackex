@@ -45,7 +45,7 @@ Which prefix to type depends on how you installed the hub:
 | [`recovery`](#recovery) | Offline recovery of a managed history |
 | `--version`, `--help` | Print the version, print the usage text |
 
-An unknown command or flag prints the usage text and exits with status 1. Errors go to standard error, and a failed command exits with status 1.
+An unknown command or flag prints the usage text and exits with status 2. A command that fails exits with status 1. Errors go to standard error.
 
 ## setup
 
@@ -57,8 +57,8 @@ Sets the hub up for your user in one step: writes a config if there is none, ins
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--port <n>` | `8443` | The port, 1 to 65535. Only used when the config is first written, and when you pass it again after editing the port |
-| `--advertise-host <host>` | this computer's private address | The host name or address phones connect to. No scheme, port or path |
+| `--port <n>` | `8443` | The port, 1 to 65535. Used only when the config is first written; once a config exists the flag is ignored with a note. To change the port later, edit it in `bind` and run `trackex-hub setup` |
+| `--advertise-host <host>` | this computer's private address | The host name or address phones connect to. No scheme, port or path. Ignored like `--port` once a config exists |
 
 Example, on a computer with the LAN address `192.168.1.20`:
 
@@ -173,7 +173,7 @@ Prints the hub's state as one line of JSON. It takes no lock and changes nothing
 | `schema_version`, `schema_latest` | The database's version and the newest this hub knows. `null` for `schema_version` before the first start |
 | `tls_pin` | The certificate fingerprint phones pin. `null` before the first start |
 | `certificate_names_host` | Whether the certificate names the advertised host |
-| `devices_active` | Paired devices that are not revoked |
+| `devices_active` | Paired devices that are not revoked. The count includes pairings that have expired; `trackex-hub devices` shows which |
 
 `"state":"migrating"` clears once `schema_version` reaches `schema_latest`; read status again before treating an upgrade as done. `"state":"stopped"` means nothing answers on the port: start the hub ([troubleshooting.md](../guides/troubleshooting.md#the-phone-cannot-reach-the-hub)).
 
@@ -192,7 +192,7 @@ device_id	name	paired	expires	status
 3f2b8c1e-5d4a-4e7b-9a60-1c2d3e4f5a6b	Example iPhone	2026-01-01T09:00:00Z	2026-01-31T09:00:00Z	active
 ```
 
-`expires` moves forward each time the phone uses the hub (30 days after last use, never past 180 days after pairing). A phone that keeps syncing renews itself. A revoked device shows `revoked <time>`.
+`expires` moves forward each time the phone uses the hub (30 days after last use, never past 180 days after pairing). A phone that keeps syncing renews itself. A device whose key has run out shows `expired` and must pair again. A revoked device shows `revoked <time>`.
 
 On a managed hub (a `[recovery]` section in the config), `trackex-hub devices` only reads: beside a serving hub it takes no lock, and with the hub stopped it takes the database lock.
 
@@ -221,7 +221,7 @@ trackex-hub migrate
 Applies pending database changes. Normally you never run it: `serve` does it at start. It needs the configured address free, so it refuses while a hub runs, and it takes a snapshot first when `backup_before_upgrade` is on.
 
 ```text
-applied 1 migration(s); schema version 19
+applied 1 migration(s); schema version 20
 ```
 
 A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its history first and records the upgrade as one witnessed revision ([maintenance.md](maintenance.md#managed-schema-upgrades)).
@@ -242,7 +242,7 @@ trackex-hub backup --out ~/Backups/trackex
 /home/you/Backups/trackex/trackex-20260101T030000Z.sqlite
 ```
 
-The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`.
+The file name carries the UTC time. Keep the certificate and key beside your snapshots ([maintenance.md](maintenance.md#back-up)). A hub with `[recovery]` set refuses `backup`; use `recovery snapshot`. A backup that is killed can leave a hidden partial file in the folder; the next backup into it removes the file.
 
 ## remove-data
 
