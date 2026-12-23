@@ -55,7 +55,8 @@ extension TrackexAppUITests {
         designShot(app, "design-sample-map")
 
         selectTab(app, "tab.days", "Days")
-        XCTAssertFalse(app.descendants(matching: .any)["days.empty"].waitForExistence(timeout: 5), "sample days are listed")
+        let days = app.buttons.matching(identifier: "days.row")
+        XCTAssertTrue(days.firstMatch.waitForExistence(timeout: 20), "sample days are listed")
         designShot(app, "design-sample-days")
 
         selectTab(app, "tab.settings", "Settings")

@@ -45,35 +45,36 @@ The copies are never edited here. The gate compares each file with the hash `mag
 
 ## Colour tokens
 
-Names are the Swift `Color` static names in `ColorPalette.swift` and the colour set names in `Colors.xcassets` (UpperCamelCase). Native surfaces, text, separators and status roles resolve by appearance. The route, its speed bands and the filled amber primary keep their registered colours.
+Names are the Swift `Color` static names in `ColorPalette.swift` and the colour set names in `Colors.xcassets` (UpperCamelCase). A name that starts with `MagraColor` is a role of the magra kit (light / dark): the iPhone screens draw their ground, cards and states in those, and they have no colour set here. The mockups keep the surface and status values they were drawn with. Native surfaces, text, separators and status roles resolve by appearance. The route, its speed bands and the filled amber primary keep their registered colours.
 
 ### Surfaces and text
 
 | token | colour set | hex | use |
 |---|---|---|---|
-| `surfaceBase` | `SurfaceBase` | `#08090B` | app background, list background, watch background |
-| `surfaceRaised` | `SurfaceRaised` | `#131518` | cards, list rows, panels, sheets |
-| `surfaceControl` | `SurfaceControl` | `#1C1F23` | secondary buttons, chips, slider track, the Stop button |
+| `MagraColor.ground` | none, system grouped background | `#F2F2F7` / `#000000` | app background, list background |
+| `MagraColor.card` | none, system secondary grouped background | `#FFFFFF` / `#1C1C1E` | cards, list rows, panels, sheets |
+| `surfaceRaised` | `SurfaceRaised` | `#131518` | the veil over the base map |
 | `mapBackdrop` | `MapBackdrop` | `#0B0D10` | behind the map before tiles load, day view placeholder |
 | `textPrimary` | `TextPrimary` | `#F2F3F5` | titles, values |
 | `textSecondary` | `TextSecondary` | `#A1A5AD` | labels, captions (7.3:1 on `surfaceRaised`) |
-| `textTertiary` | `TextTertiary` | `#868B93` | hints, disabled, axis labels; never for essential text (5.8:1 on `surfaceBase`, 5.3:1 on `surfaceRaised`, 4.8:1 on `surfaceControl`) |
+| `textTertiary` | `TextTertiary` | `#868B93` | hints, disabled, axis labels; never for essential text (5.3:1 on `surfaceRaised`) |
 | `hairline` | `Hairline` | `#FFFFFF` at 8 % | separators, floating-surface border |
 
-Floating surfaces over a map (Day notices, the speed key, Show My Routes, the Map notices and Pair card, the Zones panel and Add Zone Here) are the system's regular Liquid Glass (`trackexFloatingSurface`, `trackexFloatingAction()`), in the dark environment because the cartography is always dark. The system adapts the glass to Reduce Transparency and Increase Contrast; the UI tests' `-trackexUITestReduceTransparency` draws `surfaceRaised` instead.
+Floating surfaces over a map (Day notices, the speed key, Show My Routes, the Map notices and Pair card, the Zones panel and Add Zone Here) are the system's regular Liquid Glass (`trackexFloatingSurface`, `trackexFloatingAction()`), in the dark environment because the cartography is always dark. The system adapts the glass to Reduce Transparency and Increase Contrast; the UI tests' `-trackexUITestReduceTransparency` draws `MagraColor.card` instead.
 
 ### Accent, route and status
 
 | token | colour set | hex | use |
 |---|---|---|---|
-| `trackexAccent` | `TrackexAccent` | `#FFA845` | the accent: primary buttons, selected chips, active toggles, zone rings, watch tracking glyph (9.9:1 on `surfaceBase`) |
+| `trackexAccent` | `TrackexAccent` | `#FFA845` | the accent: primary buttons, selected chips, active toggles, zone rings, watch tracking glyph (9.5:1 on `surfaceRaised`) |
 | `onFill` | `OnFill` | `#17100A` | text and glyphs on the filled amber action |
-| `trackexActionInk` | `TrackexActionInk` | `#804400` / `#FFC681` (light / dark) | plain action labels on neutral surfaces |
-| `onErrorFill` | `OnErrorFill` | `#FFFFFF` / `#17100A` (light / dark) | text and glyphs on a filled error action |
 | `routeGlow` | `RouteGlow` | `#FF9E33` | unknown-speed route colour, drawn by `GlowRenderCore` like every band: core in normal blending, halo in its own layer under the halo ceiling ("Route blending and width") |
-| `statusPending` | `StatusPending` | `#F4C452` | something waits: unsent points, pending deletion, cached map, notifications off |
-| `statusError` | `StatusError` | `#FF6159` | tracking stopped, held-back points, re-arm needed, reported errors |
-| `statusOK` | `StatusOK` | `#5FD49B` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
+| `MagraColor.warning` | none, kit role | `#8C5200` / `#FFB847` | something waits: unsent points, pending deletion, cached map, notifications off |
+| `MagraColor.danger` | none, kit role | `#B81C17` / `#FF736B` | tracking stopped, held-back points, re-arm needed, reported errors, destructive actions |
+| `MagraColor.success` | none, kit role | `#038008` / `#5BD88A` | confirmed healthy tracking and sync in Settings, confirmed zone purge and Health background import on |
+| `MagraColor.info` | none, kit role | `#1F6F86` / `#7CC7DC` | tracking that is starting, waiting for a position or asleep in a zone |
+
+The four states and `MagraColor.text2` keep at least 4.5:1 on `MagraColor.ground` and `MagraColor.card` in both appearances (`DesignSystemTests`).
 
 Zone rings on the Zones screen: stroke `trackexAccent`, fill `trackexAccent` at `TrackexOpacity.light` (selected or draft: `MagraOpacity.medium` fill and the thicker stroke).
 
@@ -112,7 +113,7 @@ The [colour study](mockups/speed-study.html) shows the crossing at one visit, at
 
 ### Retired tokens
 
-The Teslatlas names go: `drivingBlue`, `chargingGreen`, `dcChargeRed`, `chartChargingGreen`, `chartDCChargeRed`, `idleGray`, `cautionAmber`, `errorRed`, `successGreen`. Mapping for the sweep: `cautionAmber` to `statusPending`, `errorRed` to `statusError`, `successGreen` to `statusOK`, `idleGray` to `textTertiary`, `drivingBlue` and `trackexAccent` to the new `trackexAccent`. `TrackexSeriesRole` keeps only `.motion` (`trackexAccent`) and `.idle` (`textTertiary`); the energy and rate roles are Tesla-only. `BackgroundGradient` becomes a flat `surfaceBase`. `Color.surfaceBase`, `cardFill`, `secondaryFill` and `systemBackground` map to `surfaceBase`, `surfaceRaised`, `surfaceControl` and `surfaceBase`.
+The Teslatlas names go: `drivingBlue`, `chargingGreen`, `dcChargeRed`, `chartChargingGreen`, `chartDCChargeRed`, `idleGray`, `cautionAmber`, `errorRed`, `successGreen`. Mapping for the sweep: `cautionAmber` to `statusPending`, `errorRed` to `statusError`, `successGreen` to `statusOK`, `idleGray` to `textTertiary`, `drivingBlue` and `trackexAccent` to the new `trackexAccent`. `TrackexSeriesRole` keeps only `.motion` (`trackexAccent`) and `.idle` (`textTertiary`); the energy and rate roles are Tesla-only. `BackgroundGradient` becomes a flat `surfaceBase`. `Color.surfaceBase`, `cardFill`, `secondaryFill` and `systemBackground` map to `surfaceBase`, `surfaceRaised`, `surfaceControl` and `surfaceBase`. The kit's roles have since replaced most of these: `surfaceBase` is `MagraColor.ground`, `statusPending`, `statusError` and `statusOK` are `MagraColor.warning`, `danger` and `success`, and `surfaceControl`, `trackexActionInk` and `onErrorFill` went with the hand-drawn controls that used them.
 
 ## Type tokens
 
@@ -124,20 +125,16 @@ SF Pro (the system font) only, always a text style so Dynamic Type works. Every 
 | `section` | title2 bold | unchanged |
 | `sheetTitle` | title bold | unchanged |
 | `cardTitle` | headline semibold | unchanged |
-| `heroMetric` | title semibold, tabular | was rounded bold |
 | `metricValue` | title2 semibold, tabular | was rounded |
 | `metricSecondaryValue` | title3 semibold, tabular | was rounded |
 | `label` | subheadline medium | unchanged |
 | `bodyText` | body medium | unchanged |
-| `rowTitle` | body | unchanged |
 | `caption` | caption medium, tabular | adds tabular |
 | `footnote` | caption medium | authored help and footer |
 | `code` | caption monospaced | unchanged |
 | `mapPill` | subheadline semibold, tabular | date on Day and title on Zones |
 | `stripLabel` | caption semibold, tabular | authored map legend and time strip |
 | `axisLabel` | caption2 semibold, tabular | numerical chart ticks |
-| `bannerTitle` | subheadline semibold | compact state titles |
-| `bannerBody` | caption | state explanations |
 | `watchGlyph` | title2 semibold | new: watch state glyph |
 
 The Watch state word, caption and control use magra type through the watchOS mirror (`MagraType.section`, `caption` with tabular digits, `bodyEmphasized`). Complication text uses `MagraType.cardTitle` (rectangular title), `MagraType.footnote` and the system defaults for inline and corner slots.
@@ -153,7 +150,7 @@ Default sizes below are points at the system Large text size. New tokens go in t
 | `TrackexOpacity.mapVeil` | 0.50 | Composite the existing neutral `surfaceRaised` (#131518) at 50% over base cartography. |
 | `TrackexLayout.zonePeekRows` | 3 | Maximum number of full rows in the resting list before it scrolls. |
 
-Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 pt either side), `floatingButton` and `minimumTapTarget` (44 pt), `MagraRadius.card` (10 pt continuous) and `MagraSpace` (4/8/12/16/20 pt). Floating map surfaces are Liquid Glass with no border of their own. Single-line bars have capsule ends, multiline surfaces have the 10 pt card corner. Neighbouring targets occupy distinct layout cells of at least 44 × 44 pt. Allocate the cells before drawing the background. The unused 4 pt above and below a 36 pt bar belong to those cells. All interactive rows, chips, slider, close controls and watch control obey the same minimum. Figures are read-only and can sit closer together.
+Use existing `mapChromeTop` (3 pt below the top safe area), `mapEdgeInset` (12 pt either side), `minimumTapTarget` (44 pt), `MagraRadius.card` (10 pt continuous) and `MagraSpace` (4/8/12/16/20 pt). Floating map surfaces are Liquid Glass with no border of their own. Single-line bars have capsule ends, multiline surfaces have the 10 pt card corner. Neighbouring targets occupy distinct layout cells of at least 44 × 44 pt. Allocate the cells before drawing the background. The unused 4 pt above and below a 36 pt bar belong to those cells. All interactive rows, chips, slider, close controls and watch control obey the same minimum. Figures are read-only and can sit closer together.
 
 ### Base cartography
 
@@ -165,9 +162,9 @@ Reference the magra-v1 Apple app leg and design kit at Magrathean source `98c3d5
 
 | Magra app role or value | Trackex definition | Platform use |
 |---|---|---|
-| Ground, card, well and label | `surfaceBase`, `surfaceRaised`, `surfaceControl`, `textPrimary`, `textSecondary` | The asset catalogue holds the default light and explicit dark variants. `TabView`, system sheets and alerts use Apple rendering. |
-| Product accent, on-accent, danger | `trackexAccent`, `onFill`, `trackexActionInk`, `statusError`, `onErrorFill` | Amber primary action, readable plain action and a separate filled danger pairing. The map and speed key keep the established geographic palette. |
-| Captions and helper text at 12 pt | `TrackexType.caption`, `footnote`, `stripLabel`, `bannerBody`, `MagraType.caption` on the Watch | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
+| Ground, card and label | `MagraColor.ground`, `card`, `text`, `text2` | The kit's own roles on the iPhone, its dark values in the Watch colour sets on the Watch. `TabView`, system sheets and alerts use Apple rendering. |
+| Product accent, on-accent, danger | `trackexAccent`, `onFill`, the accent pair in `magra.config.json`, `MagraColor.danger` | Amber primary action, readable plain action and a danger ink. The map and speed key keep the established geographic palette. |
+| Captions and helper text at 12 pt | `TrackexType.caption`, `footnote`, `stripLabel`, `MagraType.caption` on the Watch | Scalable system caption styles. Chart axis ticks use `axisLabel`. Watch complications, Apple tab labels and system controls use their platform type styles. |
 | 4 pt grid, 10 pt corner, 44 pt target, 48 pt action | `TrackexSpace`, `MagraRadius.card`, `MagraLayout.minimumTapTarget` and `MagraLayout.buttonHeight` | Welcome and Watch use the shared app corner. System map offsets, chart strokes and the Map legend's 16 pt floating shape have their own roles. |
 | Acknowledge, swap, value and reduced motion | `TrackexMotionDuration`, `TrackexMotion` | Keep the native interaction curves for existing actions and the 120 ms fade for Reduce Motion. |
 
@@ -213,7 +210,7 @@ At Large the collapsed capsule is about 174 pt wide. “Route speed”, the loca
 
 ### Days
 
-One vertically scrolling inset list (`days.list`) on `surfaceBase`, title “Days” in the system large-title style. Use 16 pt side insets and 16 pt between groups. Read top to bottom, including the summary in the scroll. Opening a date pushes the existing Day on the current stack. There is no destructive gesture on a list row.
+One vertically scrolling inset list (`days.list`) on `MagraColor.ground`, title “Days” in the system large-title style. Use 16 pt side insets and 16 pt between groups. Read top to bottom, including the summary in the scroll. Opening a date pushes the existing Day on the current stack. There is no destructive gesture on a list row. A calendar button in the bar (`days.jump`, “Go to Date”, also in the Settings choosers) opens the system date picker over the range of recorded days and scrolls to the nearest one, the newer of two as near, and speaks its date.
 
 **Summary** (`days.summary`). Two grouped-list sections. The first has “This month” and “This year”, each a `calendar` label with the total distance (`bodyEmphasized`, tabular) and the recorded-day count (`caption`) trailing. “Records” lists “Longest day” (greatest day distance), “Fastest” (highest known day top speed) and “Most days in a row” (longest series of consecutive recorded local dates), each with its own glyph, the short date as the label's subtitle and the value trailing. Show value and short date for the first two, count with “day” or “days” for the streak. In a tie show the most recent matching date. The summary is read-only. The system list stacks value under label where they do not fit.
 
@@ -221,7 +218,7 @@ Use the complete, paged, tombstone-filtered `HistoryReading.days(from:to:)` snap
 
 **Day rows.** Heading “November 2026” (`cardTitle`, heading trait), then dates newest first. `days.row` on each whole navigation link, stable list identity by ISO civil day. Tests select a row by identifier and its full date label. At Large use 12 pt row insets, 8 pt vertical padding, a 52 pt thumbnail with card corners, 12 pt gap, date in `cardTitle` (“Tuesday 24 November”), then distance, duration and “Max” speed in `caption`, and a trailing system disclosure. Read as one button, e.g. “Tuesday 24 November 2026, distance 18.4 kilometres, duration 47 minutes, maximum speed 38 kilometres per hour”. Thumbnail and chevron are decorative. Wrap metrics only between readings. At AX sizes put the date above one labelled reading per line, omit the decorative thumbnail if it crowds the date. The row expands without clipping.
 
-For each thumbnail, look up this day’s existing simplified day track by date. Use the same current zone and applicable tombstone clipping as Map, preserve segment breaks, fit visible fragments with 8 pt inset and keep their speed colours. Draw on `mapBackdrop` without tiles, place labels, markers or rings. On a privacy change discard stale thumbnails before redisplay. If a clip source or geometry is unavailable, leave the tile blank. Do not fetch a full Day per row or connect separate fragments to fill a tile. Rows and summaries remain usable while geometry loads.
+For each thumbnail, look up this day’s existing simplified day track by date. Use the same current zone and applicable tombstone clipping as Map, preserve segment breaks, fit visible fragments with 8 pt inset and keep their speed colours. Draw on `mapBackdrop` without tiles, place labels, markers or rings. On a privacy change discard stale thumbnails before redisplay. If a clip source or geometry is unavailable, leave the tile blank; the slashed pin is only for a day that was read and has no line to draw. Do not fetch a full Day per row or connect separate fragments to fill a tile. Rows and summaries remain usable while geometry loads.
 
 | Data condition | Presentation and action |
 |---|---|
@@ -229,9 +226,10 @@ For each thumbnail, look up this day’s existing simplified day track by date. 
 | Successful, current empty response | `days.empty`: calendar symbol, “No days yet”, “Recorded days will appear here.” If points are known to be waiting, use “Your first points are waiting to upload.” Hide summary and month headings. |
 | Saved days | `days.saved`: compact glyph and cause above summary, “Showing saved days” and last fetched time. Rows, figures and records reflect that snapshot. An empty saved snapshot says “No saved days”. |
 | No connection | Use “Offline” only when disconnection is known. An ambiguous transport failure uses “Hub unreachable”. With no saved response use `days.unavailable`, “Offline”, “No saved days on this iPhone.” Retain `days.retry`, “Try again”. |
-| Hub unreachable | With cache, show “Hub unreachable” on the saved-days notice. Without cache show “Hub unreachable”, “Days could not be loaded.” Use `days.retry`. A slow first reply uses “Hub catching up”. Retain pairing-specific causes and link to Settings > Hub when pairing is required. |
+| Hub unreachable | With cache, show “Hub unreachable” on the saved-days notice. Without cache show “Hub unreachable”, “Days could not be loaded.” Use `days.retry`. A slow first reply, or a hub that keeps moving on during the read, uses “Hub catching up”. Retain pairing-specific causes and link to Settings > Hub when pairing is required. A failure that is neither the connection nor the pairing says “Days unavailable”, or “Could not be refreshed” on the saved-days notice. |
+| History withheld | `days.unavailable`, “History is held” and one sentence with the reason: the hub's recovery, no connection, or a pairing to renew, which links to Settings > Hub. No saved rows. |
 
-Refresh when foregrounded, on history changes and on retry. Never substitute an empty success for an error. At AX5 title, status, timestamp, explanation and retry form a single scrolling column. Speak a change once when the result arrives.
+Refresh when foregrounded, on history changes and on retry, and after uploads at most once a minute. A refresh reads again only the routes of the days that changed. Never substitute an empty success for an error. At AX5 title, status, timestamp, explanation and retry form a single scrolling column. Speak a change once when the result arrives.
 
 ### Day view
 
@@ -253,9 +251,9 @@ Each row is a `Label` (an SF Symbol in the accent, or a status tint for a glyph 
 
 | Evidence | Symbol, copy and action |
 |---|---|
-| Phone tracking normally | `location.fill` in `statusOK`, “Recording”, “Location tracking is on.” A normal stationary pause is healthy and need not raise an alert. |
+| Phone tracking normally | `location.fill` in `MagraColor.success`, “Recording”, “Location tracking is on.” A normal stationary pause is healthy and need not raise an alert. |
 | Confirmed zone sleep | `moon.fill` in `trackexAccent`, “Sleeping in a zone”, “Recording resumes when you leave.” No name or position. |
-| Known permission or confirmed runtime stop | `location.slash.fill` in `statusError`, “Stopped”, then the exact cause in primary/secondary text. “Fix” (`settings.fix`) is a plain accent text button, no fill. See Stop alert. |
+| Known permission or confirmed runtime stop | `location.slash.fill` in `MagraColor.danger`, “Stopped”, then the exact cause in primary/secondary text. “Fix” (`settings.fix`) is a plain accent text button, no fill. See Stop alert. |
 | Waiting for restored zones | `circle.dashed`, “Restoring zones”. Surface the existing restore choices under Tracking > Zones with direct access from the card. A permission stop can still lead the card. |
 | Initial or unresolved engine state | Neutral `clock`, “Checking tracking”. Unknown permission, outbox state, stale watch contact, an empty map or missing fixes alone cannot establish a stop or successful recording. |
 
@@ -308,10 +306,10 @@ Full-height muted map behind a compact back/title bar ("Zones", or "Zone" during
 
 Opened from Settings > Data. A native inset-grouped list: Apple Health, then Files, each with its explanation as the section footer and its actions as list buttons; previews, progress, reports and recent imports as further sections.
 
-- **Apple Health**: status row with glyph: `statusOK` dot "Background import on"; not allowed: explanation and "Allow Health and Import". "Import Health Routes Now" once allowed. No filled primary on this screen (N8): every action is the secondary button style. Footnote "New workout routes are added automatically in the background."
+- **Apple Health**: status row with glyph: `MagraColor.success` dot "Background import on"; not allowed: explanation and "Allow Health and Import". "Import Health Routes Now" once allowed. No filled primary on this screen (N8): every action is the secondary button style. Footnote "New workout routes are added automatically in the background."
 - **Files**: the same card shape as Health: one line of explanation, then "Choose GPX Files" in the secondary style.
-- **Running**: a determinate `trackexAccent` progress bar on `surfaceControl`; a Health import shows "120 of 640 workouts, 48,200 points" in `caption` tabular, a GPX file its points read and kept.
-- **Results**: one section per import with the report rows as now, values tabular. Errors: `exclamationmark.triangle` in `statusError`.
+- **Running**: a determinate `trackexAccent` progress bar on the system's track; a Health import shows "120 of 640 workouts, 48,200 points" in `caption` tabular, a GPX file its points read and kept.
+- **Results**: one section per import with the report rows as now, values tabular. Errors: `exclamationmark.triangle` in `MagraColor.danger`.
 
 ### First run
 

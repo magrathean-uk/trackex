@@ -108,7 +108,13 @@ extension TrackexAppUITests {
         case 7:
             // A fresh install waits for its zones (DEC-062): "Start without zones", then "Skip for Now" on Health,
             // so no Health import in the UI test. Each is the page's secondary action.
-            XCTAssertFalse(app.buttons["zones.restoring.none"].exists, "start without zones is offered once")
+            // The two ways to go on without zones have the same effect, so the page offers one. Counted before the
+            // page is read, so a page that moves on in between is not counted against it.
+            let without = NSPredicate(format: "label == %@ OR label == %@", "Start without zones", "No zones to restore")
+            let offered = app.buttons.matching(without).count
+            if primary.exists, primary.label == "Choose places" {
+                XCTAssertEqual(offered, 1, "start without zones is offered once")
+            }
             if secondary.exists { secondary.tap() }
         default:
             if primary.exists, primary.isEnabled { primary.tap() }

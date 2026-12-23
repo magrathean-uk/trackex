@@ -94,7 +94,7 @@ import TrackexUI
         #expect(days.days.suffix(2).map(\.date) == [d2, d3], "a second refresh is not held either")
         history.release()
         await days.thumbnailsSettled()
-        #expect(history.trackPeriods.allSatisfy { $0 == .year(2026) })
+        #expect(Set(history.trackPeriods) == [.day(d2), .day(d3)], "only the new days of a year already held")
         #expect(days.tracks[d2] != nil && days.tracks[d3] != nil)
     }
 

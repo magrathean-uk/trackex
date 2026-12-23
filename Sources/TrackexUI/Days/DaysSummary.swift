@@ -68,14 +68,19 @@ public struct DaysSummary: Equatable, Sendable {
 
     /// The civil date after `day`, across month, year and daylight-saving boundaries.
     public static func next(_ day: LocalDay) -> LocalDay? {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
-        guard let date = calendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day)),
-              let following = calendar.date(byAdding: .day, value: 1, to: date) else { return nil }
-        let parts = calendar.dateComponents([.year, .month, .day], from: following)
+        guard let date = civilCalendar.date(from: DateComponents(year: day.year, month: day.month, day: day.day)),
+              let following = civilCalendar.date(byAdding: .day, value: 1, to: date) else { return nil }
+        let parts = civilCalendar.dateComponents([.year, .month, .day], from: following)
         guard let year = parts.year, let month = parts.month, let dayOfMonth = parts.day else { return nil }
         return LocalDay(year: year, month: month, day: dayOfMonth)
     }
+
+    /// Civil dates have no daylight saving, so they are counted in UTC. Made once: `next` runs for every recorded day.
+    static let civilCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        return calendar
+    }()
 
     private static func period(_ component: Calendar.Component, containing day: LocalDay, calendar: Calendar) -> Range<LocalDay>? {
         var gregorian = Calendar(identifier: .gregorian)

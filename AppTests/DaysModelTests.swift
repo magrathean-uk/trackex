@@ -61,6 +61,15 @@ import TrackexUI
         #expect(days.phase == .ready)
         #expect(days.days.map(\.date) == [d1, d2])
         #expect(days.thumbnails.isEmpty)
+        let unknown = days.days.map(\.date).filter { days.thumbnailUnavailable(summary($0)) }
+        #expect(unknown == [d1, d2], "a route that could not be read is not a day without one")
+        // Read after all: only the day the hub has no line for is a day without one.
+        history.tracksFail = false
+        history.tracks = [track(d1)]
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.thumbnails[d1] != nil)
+        #expect(!days.thumbnailUnavailable(summary(d2)))
     }
 
     @Test func aRecoveryHoldWithdrawsDisplayedRowsAndThumbnails() async {
@@ -77,7 +86,7 @@ import TrackexUI
         #expect(days.recoveryHeld)
         #expect(days.days.isEmpty)
         #expect(days.thumbnails.isEmpty)
-        #expect(DaysStateText.unavailable(offline: true, recoveryHeld: days.recoveryHeld).title == "History is held")
+        #expect(DaysStateText.unavailable(offline: true, cause: days.cacheCause, held: days.held).title == "History is held")
         // The hold ends with the same history: the withdrawn thumbnails are read again.
         history.recoveryHeld = false
         await days.load()
@@ -198,6 +207,7 @@ import TrackexUI
         await days.thumbnailsSettled()
         #expect(days.clipCircles == nil)
         #expect(days.thumbnails.isEmpty)
+        #expect(days.thumbnailUnavailable(summary(d1)), "unknown, not a day without a route")
         #expect(days.days.map(\.date) == [d1], "the row stays, without a thumbnail")
         history.circlesFail = false
         await days.load()

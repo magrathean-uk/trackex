@@ -19,6 +19,12 @@ struct DaysContent<Destination: Hashable>: View {
     @State private var announceNext = false
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list.modifier(DaysJump(days: days.phase == .ready ? days.days : [], proxy: proxy))
+        }
+    }
+
+    private var list: some View {
         List {
             if days.phase == .ready { ready }
         }
@@ -32,8 +38,7 @@ struct DaysContent<Destination: Hashable>: View {
         .onChange(of: days.revision) {
             guard announceNext else { return }
             announceNext = false
-            let message = DaysStateText.unavailable(offline: days.offline, recoveryHeld: days.recoveryHeld)
-            let text = days.phase == .failed ? message.title : "Days updated"
+            let text = days.phase == .failed ? unavailable.title : "Days updated"
             AccessibilityNotification.Announcement(text).post()
         }
         .accessibilityIdentifier("days.list")
@@ -45,10 +50,10 @@ struct DaysContent<Destination: Hashable>: View {
         case .loading:
             DaysMessage(identifier: "days.loading", symbol: nil, title: "Loading days", detail: nil, retry: nil)
         case .failed:
-            let message = DaysStateText.unavailable(offline: days.offline, recoveryHeld: days.recoveryHeld)
+            let message = unavailable
             DaysMessage(
                 identifier: "days.unavailable", symbol: message.symbol, title: message.title,
-                detail: message.detail, retry: { retry() })
+                detail: message.detail, retry: { retry() }, openHub: message.needsPairing ? openHub : nil)
         case .ready:
             if days.days.isEmpty, !days.isSaved {
                 DaysMessage(
@@ -57,6 +62,10 @@ struct DaysContent<Destination: Hashable>: View {
                     retry: nil)
             }
         }
+    }
+
+    private var unavailable: DaysStateText.Message {
+        DaysStateText.unavailable(offline: days.offline, cause: days.cacheCause, held: days.held)
     }
 
     private func retry() {
@@ -69,7 +78,7 @@ struct DaysContent<Destination: Hashable>: View {
         if days.isSaved {
             Section {
                 DaysSavedNotice(
-                    cause: days.cacheCause ?? .unreachable, offline: days.offline, fetchedAt: days.fetchedAt,
+                    cause: days.cacheCause, offline: days.offline, fetchedAt: days.fetchedAt,
                     empty: days.days.isEmpty, openHub: openHub)
             }
         }
@@ -82,7 +91,9 @@ struct DaysContent<Destination: Hashable>: View {
                             if textRows {
                                 ChooseDayRow(day: day)
                             } else {
-                                DayRow(day: day, thumbnail: days.thumbnailContent[day.date], geometryPending: days.geometryPending)
+                                DayRow(
+                                    day: day, thumbnail: days.thumbnailContent[day.date],
+                                    geometryPending: days.geometryPending, geometryUnavailable: days.thumbnailUnavailable(day))
                             }
                         }
                         .accessibilityIdentifier("days.row")
@@ -117,12 +128,14 @@ struct DayRow: View {
     let thumbnail: DayThumbnailContent?
     /// True while routes are still being read or prepared, which is what a missing `thumbnail` then means (#302).
     let geometryPending: Bool
+    /// True when a missing `thumbnail` means that the route or the zones could not be read.
+    let geometryUnavailable: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: MagraSpace.m) {
             if !dynamicTypeSize.isAccessibilitySize {
-                DayThumbnail(content: thumbnail, geometryPending: geometryPending)
+                DayThumbnail(content: thumbnail, geometryPending: geometryPending, geometryUnavailable: geometryUnavailable)
             }
             VStack(alignment: .leading, spacing: MagraSpace.stack) {
                 Text(DaysText.rowDate(day.date))
@@ -260,6 +273,7 @@ struct DaysMessage: View {
     let title: String
     let detail: String?
     let retry: (() -> Void)?
+    var openHub: (() -> Void)?
 
     var body: some View {
         Group {
@@ -272,6 +286,7 @@ struct DaysMessage: View {
                     if let retry {
                         Button("Try Again", action: retry).trackexSecondaryAction()
                     }
+                    if let openHub { DaysOpenHubButton(action: openHub) }
                 }
             } else {
                 ProgressView(title)
@@ -282,9 +297,20 @@ struct DaysMessage: View {
     }
 }
 
+/// Offered where only pairing again brings the hub's days back.
+struct DaysOpenHubButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button("Open Settings > Hub", action: action)
+            .trackexSecondaryAction()
+            .accessibilityIdentifier("days.openHub")
+    }
+}
+
 /// Above the summary while the rows come from the saved copy: the cause and when it was last fetched.
 struct DaysSavedNotice: View {
-    let cause: HistoryCacheCause
+    let cause: HistoryCacheCause?
     let offline: Bool
     let fetchedAt: Date?
     let empty: Bool
@@ -307,11 +333,7 @@ struct DaysSavedNotice: View {
                     .foregroundStyle(MagraColor.warning)
             }
             .accessibilityElement(children: .combine)
-            if DaysStateText.needsPairing(cause), let openHub {
-                Button("Open Settings > Hub", action: openHub)
-                    .trackexSecondaryAction()
-                    .accessibilityIdentifier("days.openHub")
-            }
+            if DaysStateText.needsPairing(cause), let openHub { DaysOpenHubButton(action: openHub) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("days.saved")

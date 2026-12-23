@@ -16,16 +16,8 @@ public enum TrackexMotion {
 
     // The curve constants. These are the only bare `Animation` values in
     // the app; feature code routes through the policy methods below.
-    //
-    // Note `valueCurve` is `.snappy`, which is a SPRING — measured on iOS 27 it
-    // resolves to FluidSpringAnimation(response:, dampingFraction: 0.85), i.e.
-    // Apple's designed bounce of 0.15. That is intentional. The system's rule is
-    // "no perceptible overshoot", NOT "no springs" — a blanket anti-spring rule
-    // would be contradicted by this very line, and by Apple's own guidance that
-    // springs are the right default for UI motion.
     public static let acknowledgeCurve = Animation.easeOut(duration: MagraDuration.acknowledge)
     public static let swapCurve = Animation.easeOut(duration: MagraDuration.swap)
-    public static let valueCurve = Animation.snappy(duration: MagraDuration.value)
     /// A page slide: Apple's `.smooth` spring (no overshoot) at the VALUE rung, close to the system push.
     public static let pageCurve = Animation.smooth(duration: MagraDuration.value)
 
@@ -61,10 +53,5 @@ public enum TrackexMotion {
     /// cross-fade.
     public static func pageSlide(reduceMotion: Bool) -> Animation? {
         animation(pageCurve, reduceMotion: reduceMotion)
-    }
-
-    /// Numeric/text value changes use the same Reduce Motion fade contract.
-    public static func valueChange(reduceMotion: Bool) -> Animation? {
-        animation(valueCurve, reduceMotion: reduceMotion)
     }
 }
