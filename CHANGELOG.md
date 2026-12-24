@@ -89,6 +89,7 @@ Hub (`trackex-hub`)
 ### Documentation
 
 - Restore steps for each kind of install, what a backup of the iPhone holds, and which version each install gives you.
+- The privacy notice names the iPhone's backups, Apple Maps, the zone names in the iCloud Keychain copy, the switch that is read before an upload, and what a crash report and the usage counts hold.
 
 ## [2027.1.0] - 2026-12-19
 
