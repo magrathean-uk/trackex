@@ -333,6 +333,8 @@ Follow Tesatlas’s route, header, progress and pinned action bar structure. Use
 
 Save the current page and reconcile it with live permissions, pairing, zones and readiness on resume. Support Back on pages 2 through 7. Going back to Connect after successful pairing shows “Already paired” and Continue. Never consume an invitation twice. Persist sample mode with a fictional history along real San Jose streets and trails (walks, a run, bike rides, town drives and a highway trip) across all five bands. Sample tracking, uploads, Health access and zone backup stay off. “Connect your own hub” in Settings discards the sample context and returns to page 4.
 
+A phone that finished first run before it could be told gets one system alert over the tabs, once: “Crash reports and usage counts”, with “Read the Privacy Notice” and “OK”. Either button settles it. It never shows over sample data, and finishing first run settles it too, because the Privacy page says the same.
+
 [Walk through first run](mockups/onboarding.html) or inspect the [deferred setup](mockups/tabs.html#unpaired) and [sample map](mockups/tabs.html#sample).
 
 ### Watch app

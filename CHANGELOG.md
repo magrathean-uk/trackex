@@ -21,6 +21,7 @@ iPhone and Apple Watch apps
 - **Start a New History** when the history file on the iPhone is damaged. If the history cannot be opened in the background, a notification says so.
 - One notification after a day without an upload, one before a pairing reaches its 180 days, and one when the hub no longer accepts the iPhone. The Settings badge also shows for uploads that have waited a day.
 - Settings says when Background App Refresh is off.
+- One notice, once, for people who update: from 2027.1.0 the iPhone app sends anonymous crash reports and usage counts, which the App Store notes of that version did not say. It links to the privacy notice.
 - A larger zone also asks what to do with the points already inside it, and a question left open returns on the next visit to **Zones**.
 - Days: **Go to Date** moves to the nearest recorded day.
 - Day: a dot on the map shows the place under your finger on the speed chart.
@@ -56,6 +57,7 @@ Hub (`trackex-hub`)
 - With `backup_before_upgrade = true`, the snapshots from before an upgrade are kept until the upgrade has succeeded.
 - A log that is a plain file, as on a Mac, has the UTC time on each line and starts afresh above 10 MB, with one previous file kept.
 - `remove-data` refuses when the config names a database in another folder, also when the hub cannot use that config.
+- One cryptography library, AWS-LC, instead of two: the certificate is now made with it too, and `ring` is gone. Existing certificates and pairings stay as they are.
 - An unknown command or flag exits with status 2, a failed command with status 1.
 - Points dated before year 1 are refused.
 - Mac app: **New Code** and closing the window cancel the code that was shown.
@@ -89,6 +91,7 @@ Hub (`trackex-hub`)
 ### Documentation
 
 - Restore steps for each kind of install, what a backup of the iPhone holds, and which version each install gives you.
+- The privacy notice names the iPhone's backups, Apple Maps, the zone names in the iCloud Keychain copy, the switch that is read before an upload, and what a crash report and the usage counts hold.
 
 ## [2027.1.0] - 2026-12-19
 

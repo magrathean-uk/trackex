@@ -15,8 +15,8 @@ stays AGPL-3.0-only.
 
 Source code
 The complete corresponding source of the app and the hub is published in the
-public repository https://github.com/magrathean-uk/trackex; each release names
-the commit it was built from.
+public repository https://github.com/magrathean-uk/trackex;
+docs/releases/versioning.md says where to find the source of each release.
 
 Code from other projects
 Code copied into this repository keeps a "Source: <donor>" header naming one
@@ -63,6 +63,7 @@ facebook/fishhook (BSD 3-Clause), and portions under the Apple Public Source Lic
 texts are in Sources/TrackexUI/Resources/ThirdPartyNotices.md, shown in the app under Settings > Licences. Source
 code for the Apple Public Source License portions is available at https://github.com/getsentry/sentry-cocoa.
 
-magrathean-telemetry (Packages/magrathean-telemetry), Magrathean's crash-report and anonymous usage-statistics
-package, is vendored in this repository under the MIT License, Copyright (c) 2026 MAGRATHEAN UK LTD; its licence
-text is Packages/magrathean-telemetry/LICENSE.
+magrathean-telemetry (Packages/magrathean-telemetry) and magrathean-stats (Packages/magrathean-stats), Magrathean's
+crash-report and anonymous usage-statistics packages, are vendored in this repository under the MIT License,
+Copyright (c) 2026 MAGRATHEAN UK LTD; their licence texts are the LICENSE files in those folders. The magra design
+kit (magra/app/MagraUI and apple/) is Magrathean's own code and is AGPL-3.0-only here.

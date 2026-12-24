@@ -6,6 +6,7 @@ import TrackexUI
 /// navigation"). A lost pairing never returns to onboarding: Settings > Hub offers Pair.
 struct RootView: View {
     let model: AppModel
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         switch model.router.route {
@@ -15,6 +16,11 @@ struct RootView: View {
             NavigationStack { OnboardingView(model: model, onTrySample: { await model.trySampleData() }) }
         case .main:
             MainTabs(model: model)
+                .reportsNotice(
+                    isPresented: ReportsNotice.isShown(
+                        due: model.router.reportsNoticeDue, sampleData: model.services.demo.isOn),
+                    openNotice: { openURL(TrackexLegal.privacyURL) },
+                    settle: { model.router.settleReportsNotice() })
         }
     }
 }

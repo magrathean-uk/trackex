@@ -20,11 +20,15 @@ final class ShellRouter {
     /// Set once the app has opened on the Map tab after first run. Build 13 finished first run without it, so an
     /// upgrade from it opens on Map once, whatever tab build 13 last showed.
     static let mapLandingKey = "shell.mapLandingDone"
+    /// Set once this phone was told about the crash reports and usage counts, by `ReportsNotice` or by first run.
+    static let reportsNoticeKey = "shell.reportsNoticeSettled"
 
     @ObservationIgnored private let readConnection: @Sendable () async -> HubConnectionState
     @ObservationIgnored nonisolated(unsafe) let defaults: UserDefaults
     private(set) var connection: HubConnectionState?
     private(set) var onboardingFinished: Bool
+    /// True for a phone that finished first run before the app could tell it about the reports and counts.
+    private(set) var reportsNoticeDue: Bool
     @ObservationIgnored private let log: (any DiagnosticsLog)?
     /// Told every finished read of the pairing, a changed one or not.
     @ObservationIgnored var onConnection: (@MainActor (HubConnectionState) -> Void)?
@@ -45,7 +49,9 @@ final class ShellRouter {
             }
         }
         self.defaults = defaults
-        onboardingFinished = defaults.bool(forKey: Self.finishedKey)
+        let finished = defaults.bool(forKey: Self.finishedKey)
+        onboardingFinished = finished
+        reportsNoticeDue = finished && !defaults.bool(forKey: Self.reportsNoticeKey)
         if onboardingFinished, !defaults.bool(forKey: Self.mapLandingKey) { landOnMap() }
     }
 
@@ -53,6 +59,11 @@ final class ShellRouter {
     private func landOnMap() {
         defaults.set(AppTab.map.rawValue, forKey: AppTab.storageKey)
         defaults.set(true, forKey: Self.mapLandingKey)
+    }
+
+    func settleReportsNotice() {
+        defaults.set(true, forKey: Self.reportsNoticeKey)
+        reportsNoticeDue = false
     }
 
     var route: ShellRoute {
@@ -112,6 +123,7 @@ final class ShellRouter {
         defaults.set(true, forKey: Self.finishedKey)
         defaults.removeObject(forKey: Self.resetRecordingHoldKey)
         clearSavedOnboarding()
+        settleReportsNotice()
         landOnMap()
         onboardingFinished = true
     }
