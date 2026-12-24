@@ -29,8 +29,8 @@ enum TrackexTelemetry {
 
     private static let app = "trackex"
 
-    /// The usage counts, not handed to `Telemetry`: its start records the day as opened, and iOS starts Trackex in
-    /// the background on days nobody opens it.
+    /// The usage counts, not handed to `Telemetry`: Reset Trackex has to end a batch being sent (`stopSending`), and
+    /// the counts follow the switch read by the scene, which a launch often does not read (`launchSwitchURL`).
     private static let usage = UsageReporter(
         configuration: .init(app: app, appName: "Trackex", websiteID: websiteID))
     @MainActor private static var sending: Task<Void, Never>?
@@ -54,8 +54,8 @@ enum TrackexTelemetry {
         cached ? Bundle.main.bundleURL.appendingPathComponent("remote-switch-cached-answer") : RemoteSwitch.defaultURL
     }
 
-    /// Call when the app comes to the foreground: counts the day's `active`, reads the remote switch and sends a due
-    /// batch.
+    /// Call each time the app comes to the foreground, the first time after launch included: counts the day's `active`,
+    /// reads the remote switch and sends a due batch. Nothing else counts the app as opened.
     @MainActor
     static func sceneBecameActive() {
         usage.recordFirstLaunch()
@@ -70,11 +70,13 @@ enum TrackexTelemetry {
         }
     }
 
-    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase.
+    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase, and waits for the last
+    /// count to be written, so it does not bring the erased folder back.
     @MainActor
     static func stopSending() async {
         sending?.cancel()
         await sending?.value
+        await usage.finishWriting()
     }
 
     // MARK: Usage events (catalogue: stats-collector/catalogue.yaml)
@@ -85,19 +87,28 @@ enum TrackexTelemetry {
     @MainActor
     static func recordSetup(hubPaired: Bool, demo: Bool, history: any HistoryReading) {
         guard !demo else { return }
-        var data: [String: UsageValue] = ["gpx_import": .bool(UserDefaults.standard.bool(forKey: gpxImportKey))]
+        let gpxImport = UserDefaults.standard.bool(forKey: gpxImportKey)
+        var watchPaired: Bool?
         if WCSession.isSupported(), WCSession.default.activationState == .activated {
-            data["watch"] = .bool(WCSession.default.isPaired)
+            watchPaired = WCSession.default.isPaired
         }
-        if !hubPaired { data["hub"] = "none" }
-        Task { @MainActor in
+        Task { @MainActor [watchPaired] in
             // The saved day index only: no hub request is made for this.
             let (start, end) = DaysModel.wholeIndex
-            if let saved = await history.savedDays(from: start, to: end) {
-                data["days"] = .string(daysBucket(saved.value.filter { $0.pointCount > 0 }.count))
-            }
-            usage.daily("setup", data)
+            let days = await history.savedDays(from: start, to: end)?.value.filter { $0.pointCount > 0 }.count
+            usage.daily("setup", setupData(
+                gpxImport: gpxImport, watchPaired: watchPaired, hubPaired: hubPaired, days: days))
         }
+    }
+
+    /// The values of the `setup` event; what is not known is left out. Each text is one short token without a space
+    /// or a dot: the package drops any other without a word.
+    static func setupData(gpxImport: Bool, watchPaired: Bool?, hubPaired: Bool, days: Int?) -> [String: UsageValue] {
+        var data: [String: UsageValue] = ["gpx_import": .bool(gpxImport)]
+        if let watchPaired { data["watch"] = .bool(watchPaired) }
+        if !hubPaired { data["hub"] = "none" }
+        if let days { data["days"] = .string(daysBucket(days)) }
+        return data
     }
 
     static func daysBucket(_ count: Int) -> String {

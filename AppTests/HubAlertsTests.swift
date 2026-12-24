@@ -1,4 +1,5 @@
 import Foundation
+import MagratheanStats
 import Synchronization
 import Testing
 import TrackexCore
@@ -172,5 +173,38 @@ private struct UnreadHistory: HistoryReading {
         let quiet = TrackexTelemetry.launchSwitchURL(cached: true)
         #expect(quiet.isFileURL && !FileManager.default.fileExists(atPath: quiet.path))
         #expect(TrackexTelemetry.launchSwitchURL(cached: false).scheme == "https")
+    }
+
+    /// The usage package drops a value it does not accept without a word, so every value goes through the package here.
+    @Test(arguments: [(nil, nil), (0, "0"), (1, "1-7"), (8, "8-30"), (31, "31-365"), (366, ">365")] as [(Int?, String?)])
+    func everyValueOfTheSetupReachesTheServer(days: Int?, bucket: String?) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("usage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bodies = Mutex<[Data]>([])
+        let usage = UsageReporter(
+            configuration: .init(
+                app: "trackex", appName: "Trackex", websiteID: "test", appVersion: "1.0", directory: directory),
+            send: { request in
+                bodies.withLock { $0.append(request.httpBody ?? Data()) }
+                let url = try #require(request.url)
+                let answer = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)
+                return (Data(), try #require(answer))
+            },
+            pause: { _ in })
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        usage.daily("setup", TrackexTelemetry.setupData(
+            gpxImport: true, watchPaired: false, hubPaired: false, days: days), now: day)
+        await usage.sendDue(now: day.addingTimeInterval(2 * 86_400), allowed: true)
+
+        let body = try #require(bodies.withLock { $0 }.first)
+        let document = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let payload = try #require(document["payload"] as? [String: Any])
+        let data = try #require(payload["data"] as? [String: Any])
+        #expect(payload["name"] as? String == "setup")
+        #expect(data["gpx_import"] as? Bool == true)
+        #expect(data["watch"] as? Bool == false)
+        #expect(data["hub"] as? String == "none")
+        #expect(data["days"] as? String == bucket)
+        #expect(data.count == (days == nil ? 3 : 4))
     }
 }
