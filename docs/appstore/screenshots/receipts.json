@@ -126,19 +126,19 @@
       "scene": "appstore-watch-01-status",
       "width": 422,
       "height": 514,
-      "bytes": 24336,
-      "sha256": "026893c080ec3af97d9a0fe8d96a934af257139fd7dad560487de38a404a5d88",
-      "exported_at": "2026-12-16T21:56:14Z",
-      "build": "1.1.0 (5), Debug, branch design-ios27",
-      "commit": "c933d7b8",
+      "bytes": 23812,
+      "sha256": "c3024c5c26c44b195296a51c0b01dacfbf04fbdbe714959963f29901a52003e4",
+      "exported_at": "2026-12-24T10:44:51Z",
+      "build": "2027.1.0 (8), Debug",
+      "commit": "53f0ce8f",
       "simulator": {
         "device": "Apple Watch Ultra 4 (49mm)",
         "runtime": "watchOS-27-2"
       },
-      "source": "simulator capture of the sample data reached through Try with sample data",
+      "source": "simulator capture of the Watch app in the debug-only tracking state (-trackex-design-watch-tracking), shown as Tracking with Phone left behind",
       "committed_as": "watch/appstore-watch-01-status.png",
       "committed_note": "alpha channel removed (magick -alpha off); pixels otherwise unchanged",
-      "committed_sha256": "5adbe541c2ab0ebb814ffa1be36589049bb658ce4e5e62e695d9ff41ebabbb56"
+      "committed_sha256": "a7600032eb235538b41569d43cb7c2a880bee3da8b2fb2720954fbb96092db31"
     }
   ]
 }
