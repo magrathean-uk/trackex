@@ -21,6 +21,7 @@ iPhone and Apple Watch apps
 - **Start a New History** when the history file on the iPhone is damaged. If the history cannot be opened in the background, a notification says so.
 - One notification after a day without an upload, one before a pairing reaches its 180 days, and one when the hub no longer accepts the iPhone. The Settings badge also shows for uploads that have waited a day.
 - Settings says when Background App Refresh is off.
+- One notice, once, for people who update: from 2027.1.0 the iPhone app sends anonymous crash reports and usage counts, which the App Store notes of that version did not say. It links to the privacy notice.
 - A larger zone also asks what to do with the points already inside it, and a question left open returns on the next visit to **Zones**.
 - Days: **Go to Date** moves to the nearest recorded day.
 - Day: a dot on the map shows the place under your finger on the speed chart.
