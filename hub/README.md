@@ -72,7 +72,7 @@ It needs macOS, a running docker daemon (colima) and a committed tree (`--allow-
 
 A push to `main` that increases the stable `hub/Cargo.toml` version triggers [Publish Trackex Hub](../.github/workflows/publish-hub.yml). Update the corresponding crate entry in `Cargo.lock` together with the manifest. The app has its own version ([Versioning](../docs/releases/versioning.md)). Regenerate third-party notices when dependencies change.
 
-One job runs the hub's tests on Linux; the macOS job builds and checks the three wheels and source distribution. Both must pass before the separate Linux job publishes that artifact, using a token restricted to `trackex-hub` in the main-only `pypi` environment. Only the publish step receives the token. If the parent token is revoked, replace the restricted environment secret before the next release. The local release scripts still only prepare files.
+One job runs the hub's tests on Linux; the macOS job builds and checks the three wheels and source distribution. Both must pass before the separate Linux job publishes that artifact from the main-only `pypi` environment. PyPI knows that job as the trusted publisher of `trackex-hub`, so no token is stored, and each file is uploaded with an attestation that names this workflow and the exact bytes it uploaded. The local release scripts still only prepare files.
 
 Once PyPI lists the new version, finish the [steps of a release](../docs/releases/versioning.md#steps-of-a-release): mark it as published in [Versioning](../docs/releases/versioning.md), its release notes and [CHANGELOG.md](../CHANGELOG.md), and add its row and hashes to [Channel evidence](../docs/releases/channel-evidence.md).
 
