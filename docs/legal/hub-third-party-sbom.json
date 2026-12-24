@@ -3389,6 +3389,40 @@
       "version": "1.20.1"
     },
     {
+      "bom-ref": "pkg:cargo/untrusted@0.7.1",
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/briansmith/untrusted"
+        }
+      ],
+      "licenses": [
+        {
+          "license": {
+            "name": "ISC"
+          }
+        }
+      ],
+      "name": "untrusted",
+      "properties": [
+        {
+          "name": "trackex:source",
+          "value": "crates.io"
+        },
+        {
+          "name": "trackex:licence-files",
+          "value": "LICENSE.txt"
+        },
+        {
+          "name": "trackex:licence-sha256",
+          "value": "7abd9b6960dcf7d4d0a48606a5b71bfe37d472db68d70637f3a58a56785f1621"
+        }
+      ],
+      "purl": "pkg:cargo/untrusted@0.7.1",
+      "type": "library",
+      "version": "0.7.1"
+    },
+    {
       "bom-ref": "pkg:cargo/untrusted@0.9.0",
       "externalReferences": [
         {
@@ -3609,6 +3643,7 @@
     {
       "dependsOn": [
         "pkg:cargo/aws-lc-sys@0.48.0",
+        "pkg:cargo/untrusted@0.7.1",
         "pkg:cargo/zeroize@1.9.2"
       ],
       "ref": "pkg:cargo/aws-lc-rs@1.20.0"
@@ -4027,8 +4062,8 @@
     },
     {
       "dependsOn": [
+        "pkg:cargo/aws-lc-rs@1.20.0",
         "pkg:cargo/pem@4.0.1",
-        "pkg:cargo/ring@0.17.14",
         "pkg:cargo/rustls-pki-types@1.16.0",
         "pkg:cargo/time@0.3.55",
         "pkg:cargo/x509-parser@0.18.1",
@@ -4067,7 +4102,6 @@
         "pkg:cargo/aws-lc-rs@1.20.0",
         "pkg:cargo/log@0.4.35",
         "pkg:cargo/once_cell@1.21.4",
-        "pkg:cargo/ring@0.17.14",
         "pkg:cargo/rustls-pki-types@1.16.0",
         "pkg:cargo/rustls-webpki@0.103.17",
         "pkg:cargo/subtle@2.6.1",
@@ -4271,6 +4305,10 @@
     },
     {
       "dependsOn": [],
+      "ref": "pkg:cargo/untrusted@0.7.1"
+    },
+    {
+      "dependsOn": [],
       "ref": "pkg:cargo/untrusted@0.9.0"
     },
     {
@@ -4280,12 +4318,12 @@
     {
       "dependsOn": [
         "pkg:cargo/asn1-rs@0.7.2",
+        "pkg:cargo/aws-lc-rs@1.20.0",
         "pkg:cargo/data-encoding@2.11.1",
         "pkg:cargo/der-parser@10.0.0",
         "pkg:cargo/lazy_static@1.5.1",
         "pkg:cargo/nom@7.1.3",
         "pkg:cargo/oid-registry@0.8.1",
-        "pkg:cargo/ring@0.17.14",
         "pkg:cargo/rusticata-macros@4.1.0",
         "pkg:cargo/thiserror@2.0.21",
         "pkg:cargo/time@0.3.55"
@@ -4327,7 +4365,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "c839d1e072e008fa743824debca02ff753d0ac26796e0249253c7e693ce2da7f"
+        "value": "187bac668b5bc6afa6d158c0b26bbd1f575c690e9ac5ce1cd9fed947b3c68f93"
       },
       {
         "name": "trackex:generator",

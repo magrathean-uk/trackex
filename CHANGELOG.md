@@ -57,6 +57,7 @@ Hub (`trackex-hub`)
 - With `backup_before_upgrade = true`, the snapshots from before an upgrade are kept until the upgrade has succeeded.
 - A log that is a plain file, as on a Mac, has the UTC time on each line and starts afresh above 10 MB, with one previous file kept.
 - `remove-data` refuses when the config names a database in another folder, also when the hub cannot use that config.
+- One cryptography library, AWS-LC, instead of two: the certificate is now made with it too, and `ring` is gone. Existing certificates and pairings stay as they are.
 - An unknown command or flag exits with status 2, a failed command with status 1.
 - Points dated before year 1 are refused.
 - Mac app: **New Code** and closing the window cancel the code that was shown.
