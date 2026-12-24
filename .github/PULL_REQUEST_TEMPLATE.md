@@ -6,7 +6,7 @@
 
 - [ ] A test that fails without this change and passes with it (not needed for documentation)
 - [ ] `scripts/lint.sh` and the targeted tests pass; `scripts/gate.sh` for anything that touches app, hub or contract
-- [ ] No hosted CI added, no new dependency without an exact pin and `scripts/audit-deps.sh`
+- [ ] No hosted CI added beyond the code scanning, no new dependency without an exact pin and `scripts/audit-deps.sh`
 - [ ] UK English, no em dashes, colours and fonts only from the design system
 
 Commands run, and anything skipped:

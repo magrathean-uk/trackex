@@ -1,0 +1,90 @@
+# GitHub's own setup of the code scanning runs Swift on a machine with Xcode 26, whose Swift 6.3 cannot open packages for
+# Swift 6.4, so it saw almost none of the app. This file runs the same scan with Xcode 27.2.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '41 5 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, python, rust]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+
+  swift:
+    name: Analyze (swift)
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate the Xcode project
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate --quiet
+      - name: Fetch the packages
+        run: >
+          xcodebuild -resolvePackageDependencies -project Trackex.xcodeproj -scheme Trackex
+          -derivedDataPath "$RUNNER_TEMP/build" -skipPackagePluginValidation
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: swift
+          build-mode: manual
+      # The scanner starts every program in its Intel form, and macOS 27 has none of sandbox-exec, so Xcode has to do without it.
+      - name: Build the app
+        run: >
+          xcodebuild build -project Trackex.xcodeproj -scheme Trackex
+          -configuration Debug -destination 'generic/platform=iOS Simulator'
+          -derivedDataPath "$RUNNER_TEMP/build" -skipPackagePluginValidation
+          ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+          -IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1
+          ENABLE_USER_SCRIPT_SANDBOXING=NO OTHER_SWIFT_FLAGS='$(inherited) -disable-sandbox'
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:swift
+          upload: never
+      - name: Count what was scanned
+        run: |
+          seen=$(jq '[.runs[].invocations[].toolExecutionNotifications[]? | select(.descriptor.id == "swift/diagnostics/successfully-extracted-files") | .locations[]?.physicalLocation.artifactLocation.uri | select(endswith(".swift"))] | unique | length' "$RUNNER_WORKSPACE/results/swift.sarif")
+          echo "$seen of $(git ls-files '*.swift' | wc -l) Swift files"
+          test "$seen" -ge 100
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ../results/swift.sarif
+          category: /language:swift
