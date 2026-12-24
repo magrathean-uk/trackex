@@ -61,11 +61,11 @@ Away from home, the phone reaches the hub through a VPN into your home network: 
 
 <p align="center">
   <img src="docs/assets/screenshot-map.png" width="200" alt="The Map tab: two weeks of sample trips around San Jose, coloured by speed">
-  <img src="docs/assets/screenshot-days.png" width="200" alt="The Days tab: monthly and yearly totals, records and a list of days">
-  <img src="docs/assets/screenshot-watch.png" width="200" alt="The Apple Watch app showing Tracking with a Stop button">
+  <img src="docs/assets/screenshot-days.png" width="200" alt="The Days tab: the total for the month, a row for the year and records, and a list of days">
+  <img src="docs/assets/screenshot-watch.png" width="200" alt="The Apple Watch app showing Tracking, Phone left behind, with a Stop button">
 </p>
 
-The screenshots use sample data: fictional trips in San Jose. They were taken in version 1.0.2, and some screens look different now.
+The screenshots use sample data: fictional trips in San Jose. They were taken in a simulator from version 2027.1.0, and the Watch state is staged.
 
 ## Security
 

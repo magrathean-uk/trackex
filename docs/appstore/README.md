@@ -30,7 +30,7 @@ Screenshots: `screenshots.md` lists the scenes, sizes and how to capture and fra
 `tools/release/testflight.sh` archives the apps, uploads the archive's dSYMs to the crash server and sends the build to App Store Connect. The name is older than its use: the build goes to no TestFlight group and nothing is submitted for review. It needs a Mac with Xcode, XcodeGen, `jq`, the `asc` command line tool and `op-cached`, and is the maintainer's to run.
 
 1. Raise the version in `Config/Version.xcconfig`, then run `scripts/gate.sh` and `scripts/build-apps.sh --release`. The gate builds only Debug.
-2. Copy the live listing into `metadata.md` and write What's New for the version.
+2. Copy the live listing into `metadata.md` and write What's New for the version. The listing in that file is not the live one: in December 2026 the store showed the name "Trackex: Location History", the subtitle "Private self-hosted travel map", another promotional text and a longer description, while the file holds "Trackex" and "Self-hosted location history". Copy the live name, subtitle, promotional text, description, keywords and What's New, keeping the newer texts that the top of `metadata.md` names. The live description links to a Terms of Use page at `/solutions/trackex/app/terms/`: confirm that the page exists and what the Licence agreement field holds, then record both in `metadata.md` and `docs/legal/app-store-urls.md`. The readiness check names the missing What's New as a gap, and the check of a candidate archive refuses to pass without it.
 3. Name the credentials, which have no defaults, and connect the full VPN profile. The crash server refuses the DNS-only one.
 
    ```sh
@@ -40,6 +40,8 @@ Screenshots: `screenshots.md` lists the scenes, sizes and how to capture and fra
 
 4. From a clean checkout of the commit to release, run `tools/release/testflight.sh upload`. It ends with the path of the archive, the build number and the commit.
 5. Check the archive as below. Then choose the build for the version in App Store Connect. Submitting it is the owner's decision.
+
+   Before submitting, take the store pictures again from the release commit and upload them, as [screenshots.md](screenshots.md) describes: `tools/appstore/export-screenshots.sh "$SHOTS"`, then `tools/appstore/frame-screenshots.sh "$SHOTS"`. The committed iPhone pictures in `docs/appstore/screenshots/` show screens that changed before release; replace them, and take the pictures in `docs/assets`, which the README uses, again if their screens changed. The scripts write to `$SHOTS`. Bring the committed `receipts.json` and `manifest.json` up to date from the ones there, or the readiness check keeps reporting the old capture commit and the old hashes. Do not copy the two files as they are: keep paths relative to `docs/appstore/screenshots/`, leave out the 6.3-inch pictures, which are not committed, and keep the fields of the Watch entry that say how that picture was prepared.
 6. Once the version is on the App Store, tag the commit from step 4 and record the release ([Steps of a release](../releases/versioning.md#steps-of-a-release)).
 
 If the dSYM upload cannot work now, `SKIP_DSYM_UPLOAD=1` lets the build go first. Send the dSYMs afterwards, or the crash reports of that build cannot be read:
