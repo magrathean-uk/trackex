@@ -4,7 +4,7 @@ The screenshots are native simulator captures of the sample data a customer reac
 
 **To be taken again.** The iPhone pictures are from 18 December 2026 and show build 7, which was withdrawn. In build 8, the one that was released, Days folds the year and the records into **This year and records**, and Settings names the hub section of the sample data **Leave Sample Data**, so `appstore-03-days` and `appstore-06-settings` show screens that a customer does not find. They were captured again on 24 December 2026 but not framed, because Apple Frames was not installed, so the committed set is unchanged. The Watch picture was taken again that day. `scripts/check-appstore-readiness.sh` compares the commit each picture was taken from with later changes to the screens and prints a `GAP:` line.
 
-The three pictures in `docs/assets` that the README shows are from the same run: the originals scaled to 414 pixels wide, without a frame or caption.
+The README shows three pictures from `docs/assets`, without a frame or caption. The Map and Days pictures are originals of that run, scaled to 414 pixels wide. The Watch picture does not come from the iPhone export: it was captured on its own with the debug tracking flags, as the honesty notes below explain.
 
 ## Scenes
 
