@@ -1,6 +1,6 @@
 # Build from source
 
-This page shows how to build the hub and the apps from the source, run the tests, and run the local gate that every change must pass. Trackex has no hosted CI: the gate runs on your own computer.
+This page shows how to build the hub and the apps from the source, run the tests, and run the local gate that every change must pass. GitHub runs only the code scanning; the gate runs on your own computer.
 
 If you only want to run a hub, you do not need to build anything: install it from PyPI or a package ([the hub guides](../hub/README.md)).
 
