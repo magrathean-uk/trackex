@@ -163,9 +163,11 @@ private enum Sample {
 
     @Test func aValueOverItsLimitIsRefused() throws {
         func file(bytes: Int) -> String {
-            Sample.gpx(Sample.point(Sample.time + "<ele>\(String(repeating: "0", count: bytes - 1))5</ele>"))
+            let head = "2026-05-01T08:00:00."
+            let fraction = String(repeating: "0", count: bytes - head.utf8.count - 1)
+            return Sample.gpx(Sample.point("<time>\(head)\(fraction)Z</time>"))
         }
-        #expect(try Sample.only(file(bytes: 100_000)).altitude == 5)
+        #expect(try Sample.only(file(bytes: 100_000)).timestamp.timeIntervalSince1970 == Sample.base)
         Self.expect(.notGPX, Data(file(bytes: 100_001).utf8))
     }
 
