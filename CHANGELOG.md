@@ -53,6 +53,7 @@ iPhone and Apple Watch apps
 - GPX files are read by Trackex's own reader, in one pass, instead of the CoreGPX package. A file with a document type declaration (`<!DOCTYPE`), with elements more than 100 deep or with a single value above 100,000 bytes is refused.
 
 Hub (`trackex-hub`)
+- Building the hub from source needs Rust 1.101. It was 1.89. The wheels on PyPI need no Rust; where none fits your computer, pip builds the hub from source and needs it.
 - Installing from PyPI needs Python 3.11 or later. It was 3.9, and both 3.9 and 3.10 no longer get security fixes. With an older Python, pip keeps to hub 1.2.0 or earlier.
 - `status` asks the hub itself, and tells a hub that is not ready, one that does not answer and another program on the port apart.
 - An upload may take up to two minutes as long as data keeps arriving, for slow connections. It was 15 seconds in all.
