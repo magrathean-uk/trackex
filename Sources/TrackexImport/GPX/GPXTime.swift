@@ -1,7 +1,7 @@
 import Foundation
 
 /// A strict ISO 8601 date-time reader for GPX `<time>` text, keeping the UTC offset and fractional seconds.
-/// `lenient` (in `GPXTrackReader.swift`) reads what this refuses.
+/// `lenient` reads what `parse` refuses.
 enum GPXTime {
     /// The largest UTC offset the XML Schema `dateTime` type allows, in seconds.
     private static let maximumOffset = 14 * 3600
@@ -83,12 +83,50 @@ enum GPXTime {
     }
 
     /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's `days_from_civil`).
-    static func days(fromCivil y: Int, _ m: Int, _ d: Int) -> Int {
+    private static func days(fromCivil y: Int, _ m: Int, _ d: Int) -> Int {
         let y = m <= 2 ? y - 1 : y
         let era = (y >= 0 ? y : y - 399) / 400
         let yoe = y - era * 400
         let doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
         return era * 146_097 + doe - 719_468
+    }
+}
+
+extension GPXTime {
+    /// The reading for text that `parseChecked` refuses: `year-month-dayThour:minute:second`, taken as UTC, whatever
+    /// follows the seconds. Each number may have leading whitespace and has at most nine digits; a field past its
+    /// range rolls over into the next, as on a calendar. Anything else, a negative number included, is nil.
+    static func lenient(_ text: String) -> Date? {
+        var rest = Substring(text).utf8
+        var fields: [Int] = []
+        for separator in ["", "-", "-", "T", ":", ":"] {
+            if let expected = separator.utf8.first {
+                guard rest.popFirst() == expected else { return nil }
+            }
+            guard let value = wholeNumber(&rest) else { return nil }
+            fields.append(value)
+        }
+        // Months count from year zero, so month 0 and month 13 land in the neighbouring years.
+        let months = fields[0] * 12 + fields[1] - 1
+        let year = (months >= 0 ? months : months - 11) / 12
+        let day = days(fromCivil: year, months - year * 12 + 1, 1) + fields[2] - 1
+        let seconds = day * 86_400 + fields[3] * 3600 + fields[4] * 60 + fields[5]
+        return Date(timeIntervalSince1970: Double(seconds))
+    }
+
+    /// Leading whitespace, an optional `+`, then one to nine digits, consumed from `rest`.
+    private static func wholeNumber(_ rest: inout Substring.UTF8View) -> Int? {
+        while let c = rest.first, c == 32 || (9...13).contains(c) { rest.removeFirst() }
+        if rest.first == UInt8(ascii: "+") { rest.removeFirst() }
+        var value = 0
+        var count = 0
+        while let c = rest.first, (48...57).contains(c) {
+            count += 1
+            guard count <= 9 else { return nil }
+            value = value * 10 + Int(c - 48)
+            rest.removeFirst()
+        }
+        return count > 0 ? value : nil
     }
 }

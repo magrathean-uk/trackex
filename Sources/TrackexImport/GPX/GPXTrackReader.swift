@@ -24,45 +24,8 @@ enum GPXTrackReader {
     }
 }
 
-extension GPXTime {
-    /// The reading for text that `parseChecked` refuses: `year-month-dayThour:minute:second`, taken as UTC, whatever
-    /// follows the seconds. Each number may have leading whitespace and has at most nine digits; a field past its
-    /// range rolls over into the next, as on a calendar. Anything else, a negative number included, is nil.
-    static func lenient(_ text: String) -> Date? {
-        var rest = Substring(text).utf8
-        var fields: [Int] = []
-        for separator in ["", "-", "-", "T", ":", ":"] {
-            if let expected = separator.utf8.first {
-                guard rest.popFirst() == expected else { return nil }
-            }
-            guard let value = wholeNumber(&rest) else { return nil }
-            fields.append(value)
-        }
-        // Months count from year zero, so month 0 and month 13 land in the neighbouring years.
-        let months = fields[0] * 12 + fields[1] - 1
-        let year = (months >= 0 ? months : months - 11) / 12
-        let day = days(fromCivil: year, months - year * 12 + 1, 1) + fields[2] - 1
-        let seconds = day * 86_400 + fields[3] * 3600 + fields[4] * 60 + fields[5]
-        return Date(timeIntervalSince1970: Double(seconds))
-    }
-
-    /// Leading whitespace, an optional `+`, then one to nine digits, consumed from `rest`.
-    private static func wholeNumber(_ rest: inout Substring.UTF8View) -> Int? {
-        while let c = rest.first, c == 32 || (9...13).contains(c) { rest.removeFirst() }
-        if rest.first == UInt8(ascii: "+") { rest.removeFirst() }
-        var value = 0
-        var count = 0
-        while let c = rest.first, (48...57).contains(c) {
-            count += 1
-            guard count <= 9 else { return nil }
-            value = value * 10 + Int(c - 48)
-            rest.removeFirst()
-        }
-        return count > 0 ? value : nil
-    }
-}
-
-/// Looks for `<!DOCTYPE` before the root element, in UTF-8 and other 8-bit encodings, UTF-16 and UTF-32.
+/// Looks for `<!DOCTYPE` before the root element, in UTF-8 and other encodings that write it as ASCII, UTF-16 and
+/// UTF-32. In any other encoding only the entity declarations inside it are refused, by the parser's callbacks.
 /// It reads code units in place and passes over processing instructions and comments, so the word inside one of
 /// those is not a declaration; nothing after the first other markup is looked at.
 private enum GPXPrologue {
@@ -174,7 +137,8 @@ private struct OpenPoint {
     var extensionSpeed: (order: Int, value: Double)?
     var extensionCourse: (order: Int, value: Double)?
 
-    func fix(fromExtensions: Bool) -> GPXFix {
+    /// The point as a fix. A version read both ways prefers a direct speed or course to one in `extensions`.
+    func fix() -> GPXFix {
         var date: Date?
         var inRange: Bool?
         if let text = time, !text.isEmpty {
@@ -189,8 +153,8 @@ private struct OpenPoint {
         }
         return GPXFix(
             latitude: latitude, longitude: longitude, elevation: elevation, time: date, timeInRange: inRange,
-            speed: fromExtensions ? extensionSpeed?.value : speed,
-            course: fromExtensions ? extensionCourse?.value : course, utcOffsetMinutes: utcOffsetMinutes)
+            speed: speed ?? extensionSpeed?.value, course: course ?? extensionCourse?.value,
+            utcOffsetMinutes: utcOffsetMinutes)
     }
 }
 
@@ -212,8 +176,10 @@ private final class GPXStreamDelegate: NSObject, XMLParserDelegate {
     private var segments: [[GPXFix]] = []
     private var fixes: [GPXFix] = []
     private var point = OpenPoint()
-    /// GPX 1.1 keeps speed and course in `extensions`; any other file has them as children of the point.
-    private var usesExtensions = false
+    /// GPX 1.0 has speed and course as children of the point and 1.1 keeps them in `extensions`. A file of another
+    /// version, or of none, is read both ways.
+    private var readsDirect = true
+    private var readsExtensions = true
     private var candidates = 0
 
     private func fail(_ error: GPXImportError, _ parser: XMLParser) {
@@ -240,7 +206,8 @@ private final class GPXStreamDelegate: NSObject, XMLParserDelegate {
                 role = .ignored
             }
         } else {
-            usesExtensions = attributes["version"] == "1.1"
+            readsDirect = attributes["version"] != "1.1"
+            readsExtensions = attributes["version"] != "1.0"
         }
         if role.collects { texts.append("") }
         open.append(role)
@@ -292,8 +259,8 @@ private final class GPXStreamDelegate: NSObject, XMLParserDelegate {
             point.time = nil
             return .time
         case "ele": return .elevation
-        case "speed": return usesExtensions ? .ignored : .speed
-        case "course": return usesExtensions ? .ignored : .course
+        case "speed": return readsDirect ? .speed : .ignored
+        case "course": return readsDirect ? .course : .ignored
         case "extensions":
             point.extensionSpeed = nil
             point.extensionCourse = nil
@@ -307,7 +274,7 @@ private final class GPXStreamDelegate: NSObject, XMLParserDelegate {
         if case .extensions = parent, point.isGPX, name == "offset", namespaceURI == GPXExporter.extensionNamespace {
             return .offset
         }
-        guard usesExtensions else { return .ignored }
+        guard readsExtensions else { return .ignored }
         let written = qualifiedName.flatMap { $0.isEmpty ? nil : $0 } ?? name
         if written == "speed" || written.hasSuffix(":speed") {
             candidates += 1
@@ -325,7 +292,7 @@ private final class GPXStreamDelegate: NSObject, XMLParserDelegate {
         switch role {
         case .track: tracks.append(segments)
         case .segment: segments.append(fixes)
-        case .point: fixes.append(point.fix(fromExtensions: usesExtensions))
+        case .point: fixes.append(point.fix())
         case .ignored, .root, .extensions, .inner: break
         case .time, .elevation, .speed, .course, .offset, .extensionSpeed, .extensionCourse:
             take(texts.removeLast(), as: role)

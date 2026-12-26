@@ -64,6 +64,13 @@ private enum Sample {
         #expect(point.speed == 3 && point.course == 30)
     }
 
+    @Test(arguments: [nil, "1.2"])
+    func anUnknownVersionFallsBackToSpeedAndCourseInExtensions(version: String?) throws {
+        let inner = Sample.time + "<speed>x</speed><extensions><v:speed xmlns:v=\"urn:v\">3</v:speed><course>30</course></extensions>"
+        let point = try Sample.only(Sample.gpx(Sample.point(inner), version: version))
+        #expect(point.speed == 3 && point.course == 30)
+    }
+
     @Test func aUTF16Version10FileKeepsSpeedAndCourse() throws {
         let inner = Sample.time + "<speed>3</speed><course>30</course>"
         let text = Sample.gpx(

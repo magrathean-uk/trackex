@@ -50,7 +50,7 @@ iPhone and Apple Watch apps
 - A zone's radius is shown in the units of your region.
 - After uploads, Days reads the hub's days at most once a minute.
 - Crash reporter sentry-cocoa 9.38.0.
-- GPX files are read by Trackex's own reader, in one pass, instead of the CoreGPX package. A file with a document type declaration (`<!DOCTYPE`) is refused.
+- GPX files are read by Trackex's own reader, in one pass, instead of the CoreGPX package. A file with a document type declaration (`<!DOCTYPE`), with elements more than 100 deep or with a single value above 100,000 bytes is refused.
 
 Hub (`trackex-hub`)
 - Installing from PyPI needs Python 3.11 or later. It was 3.9, and both 3.9 and 3.10 no longer get security fixes. With an older Python, pip keeps to hub 1.2.0 or earlier.
