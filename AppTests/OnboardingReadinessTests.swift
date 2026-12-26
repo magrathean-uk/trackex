@@ -72,8 +72,6 @@ private final class ManualClock {
     }
 }
 
-private struct ReadFailure: Error {}
-
 @MainActor
 private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock) -> OnboardingReadinessRunner {
     OnboardingReadinessRunner(
