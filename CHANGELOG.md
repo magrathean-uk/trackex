@@ -52,7 +52,7 @@ iPhone and Apple Watch apps
 - Crash reporter sentry-cocoa 9.38.0.
 
 Hub (`trackex-hub`)
-- Building the hub from source needs Rust 1.101. It was 1.89. The packages on PyPI are already built and need no Rust.
+- Building the hub from source needs Rust 1.101. It was 1.89. The ready-built packages on PyPI need no Rust.
 - Installing from PyPI needs Python 3.11 or later. It was 3.9, and both 3.9 and 3.10 no longer get security fixes. With an older Python, pip keeps to hub 1.2.0 or earlier.
 - `status` asks the hub itself, and tells a hub that is not ready, one that does not answer and another program on the port apart.
 - An upload may take up to two minutes as long as data keeps arriving, for slow connections. It was 15 seconds in all.
