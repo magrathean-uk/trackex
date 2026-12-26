@@ -79,7 +79,7 @@
       "version": "7.12.1"
     },
     {
-      "bom-ref": "pkg:swift/github.com/getsentry/sentry-cocoa@9.37.1",
+      "bom-ref": "pkg:swift/github.com/getsentry/sentry-cocoa@9.38.0",
       "externalReferences": [
         {
           "type": "vcs",
@@ -101,7 +101,7 @@
       "properties": [
         {
           "name": "trackex:source",
-          "value": "SwiftPM pin sentry-cocoa, revision a7327a15685df1013bca6ed516bdb9ee44dcb186"
+          "value": "SwiftPM pin sentry-cocoa, revision 1864341857f35cf8fafa38fb9426bfa021323c8c"
         },
         {
           "name": "trackex:licence-files",
@@ -112,9 +112,9 @@
           "value": "1784335a04bbe8014b9bf0f6a373f7b3804855792545702199dbdd6e2c5b6ad1; 60bd32509bfbe04220c37ab69f2a4064d57c35da2653c97a51a3064132ab660c"
         }
       ],
-      "purl": "pkg:swift/github.com/getsentry/sentry-cocoa@9.37.1",
+      "purl": "pkg:swift/github.com/getsentry/sentry-cocoa@9.38.0",
       "type": "library",
-      "version": "9.37.1"
+      "version": "9.38.0"
     }
   ],
   "metadata": {

@@ -20,10 +20,10 @@ set -euo pipefail
 say() { echo "build-wheels: $*"; }
 die() { echo "build-wheels: $*" >&2; exit 1; }
 
-maturin_spec="maturin[zig]==1.16.0"
+maturin_spec="maturin[zig]==1.17.1"
 # maturin names no exact zig, and zig links the Linux binaries. Nothing uploaded to PyPI after this moment is
 # considered, so every build of a version gets the same zig. Move it on purpose, together with the maturin pin.
-tools_before="2026-12-19T00:00:00Z"
+tools_before="2026-12-26T00:00:00Z"
 out=""
 sdist=1
 platforms=()

@@ -1,6 +1,6 @@
 # Magra SwiftUI starter
 
-One multiplatform SwiftUI app on the `MagraUI` kit: iPhone and iPad (iOS 17+) and Mac (macOS 14+), Swift 6 language mode, no dependencies beyond SwiftUI and Swift Charts. Use it when an agent is told "use magra" for an Apple app.
+One multiplatform SwiftUI app on the `MagraUI` kit: iPhone and iPad (iOS 17+) and Mac (macOS 14+), Swift 6 language mode, Swift 6.4 or later (Xcode 27), no dependencies beyond SwiftUI and Swift Charts. Use it when an agent is told "use magra" for an Apple app.
 
 ## Start a product
 

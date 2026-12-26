@@ -1,5 +1,5 @@
 # GitHub's own setup of the code scanning runs Swift on a machine with Xcode 26, whose Swift 6.3 cannot open packages for
-# Swift 6.4, so it saw almost none of the app. This file runs the same scan with Xcode 27.2.
+# Swift 6.4, so it saw almost none of the app. This file runs the same scan with Xcode 27.3.
 name: CodeQL
 
 on:
@@ -49,7 +49,7 @@ jobs:
       contents: read
       security-events: write
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

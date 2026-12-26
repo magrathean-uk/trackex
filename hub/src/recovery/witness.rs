@@ -2118,7 +2118,7 @@ impl Witness {
         self.check_db(conn)?;
         let auth = self.read_authority()?;
         if let Some(pending) = &auth.pending {
-            if !pending.receipt.as_ref().is_some_and(&matches_request) {
+            if !pending.receipt.as_ref().is_some_and(matches_request) {
                 return Err(err("different pending operation"));
             }
             self.resume(conn)?;
@@ -2369,7 +2369,7 @@ impl Witness {
         let matches = |r: &super::DeletionReceipt| request.matches(operation_id, r);
         self.check_db(conn)?;
         if let Some(pending) = self.read_authority()?.pending {
-            if !pending.deletion_receipt.as_ref().is_some_and(&matches) {
+            if !pending.deletion_receipt.as_ref().is_some_and(matches) {
                 return Err(err("different pending operation"));
             }
             self.resume(conn)?;
