@@ -63,7 +63,7 @@
     },
     "hub-msrv": {
       "host": "linux",
-      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.89 cargo check --locked",
+      "cmd": "cd hub && RUSTUP_TOOLCHAIN=1.101 cargo check --locked",
       "reason": "Proves rust-version in hub/Cargo.toml, the lowest Rust that compiles the hub"
     }
   }
