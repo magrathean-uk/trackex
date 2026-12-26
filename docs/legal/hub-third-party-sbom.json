@@ -911,7 +911,7 @@
       "version": "0.2.0"
     },
     {
-      "bom-ref": "pkg:cargo/fs-err@3.3.2",
+      "bom-ref": "pkg:cargo/fs-err@3.3.3",
       "externalReferences": [
         {
           "type": "vcs",
@@ -935,12 +935,12 @@
         },
         {
           "name": "trackex:licence-sha256",
-          "value": "7cfd738c53d61c79f07e348f622bf7707c9084237054d37fbe07788a75f5881c; 36516aefdc84c5d5a1e7485425913a22dbda69eb1930c5e84d6ae4972b5194b9"
+          "value": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
-      "purl": "pkg:cargo/fs-err@3.3.2",
+      "purl": "pkg:cargo/fs-err@3.3.3",
       "type": "library",
-      "version": "3.3.2"
+      "version": "3.3.3"
     },
     {
       "bom-ref": "pkg:cargo/futures-channel@0.3.34",
@@ -2863,7 +2863,7 @@
       "version": "1.0.3"
     },
     {
-      "bom-ref": "pkg:cargo/thiserror@2.0.21",
+      "bom-ref": "pkg:cargo/thiserror@2.0.24",
       "externalReferences": [
         {
           "type": "vcs",
@@ -2890,9 +2890,9 @@
           "value": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a; 23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ],
-      "purl": "pkg:cargo/thiserror@2.0.21",
+      "purl": "pkg:cargo/thiserror@2.0.24",
       "type": "library",
-      "version": "2.0.21"
+      "version": "2.0.24"
     },
     {
       "bom-ref": "pkg:cargo/time@0.3.55",
@@ -3631,7 +3631,7 @@
         "pkg:cargo/nom@7.1.3",
         "pkg:cargo/num-traits@0.2.19",
         "pkg:cargo/rusticata-macros@4.1.0",
-        "pkg:cargo/thiserror@2.0.21",
+        "pkg:cargo/thiserror@2.0.24",
         "pkg:cargo/time@0.3.55"
       ],
       "ref": "pkg:cargo/asn1-rs@0.7.2"
@@ -3699,7 +3699,7 @@
         "pkg:cargo/arc-swap@1.9.5",
         "pkg:cargo/bytes@1.12.2",
         "pkg:cargo/either@1.19.0",
-        "pkg:cargo/fs-err@3.3.2",
+        "pkg:cargo/fs-err@3.3.3",
         "pkg:cargo/http-body@1.1.0",
         "pkg:cargo/http@1.6.0",
         "pkg:cargo/hyper-util@0.1.22",
@@ -3818,7 +3818,7 @@
       "dependsOn": [
         "pkg:cargo/tokio@1.55.0"
       ],
-      "ref": "pkg:cargo/fs-err@3.3.2"
+      "ref": "pkg:cargo/fs-err@3.3.3"
     },
     {
       "dependsOn": [
@@ -4195,7 +4195,7 @@
     },
     {
       "dependsOn": [],
-      "ref": "pkg:cargo/thiserror@2.0.21"
+      "ref": "pkg:cargo/thiserror@2.0.24"
     },
     {
       "dependsOn": [
@@ -4325,7 +4325,7 @@
         "pkg:cargo/nom@7.1.3",
         "pkg:cargo/oid-registry@0.8.1",
         "pkg:cargo/rusticata-macros@4.1.0",
-        "pkg:cargo/thiserror@2.0.21",
+        "pkg:cargo/thiserror@2.0.24",
         "pkg:cargo/time@0.3.55"
       ],
       "ref": "pkg:cargo/x509-parser@0.18.1"
@@ -4365,7 +4365,7 @@
       },
       {
         "name": "trackex:cargo-lock-sha256",
-        "value": "187bac668b5bc6afa6d158c0b26bbd1f575c690e9ac5ce1cd9fed947b3c68f93"
+        "value": "4dbccf2f670731ac80ae318e48a41475b0949a68979476a39719e27a149cae3f"
       },
       {
         "name": "trackex:generator",

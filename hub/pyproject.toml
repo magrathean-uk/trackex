@@ -4,7 +4,7 @@
 # the PyPI readme and the licence files into a build directory: the readme and licence files
 # named below exist only there, so maturin is never run in hub/ itself.
 [build-system]
-requires = ["maturin==1.16.0"]
+requires = ["maturin==1.17.1"]
 build-backend = "maturin"
 
 [project]
@@ -14,7 +14,7 @@ description = "Self-hosted hub for Trackex location history: the phone uploads, 
 readme = "PYPI-README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md"]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 authors = [{ name = "Magrathean UK Ltd" }]
 keywords = ["location", "self-hosted", "gps", "history", "sqlite"]
 classifiers = [

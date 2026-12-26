@@ -1,6 +1,6 @@
 {
   "source": "magrathean design/magra",
-  "commit": "38b8ff8547dfc1c26608787fbb603435e677a9b0",
+  "commit": "c069fc117f70811079a24bd3661c4e52703dbe99",
   "dirty": false,
   "surface": "apple",
   "files": [
@@ -13,8 +13,8 @@
     {
       "from": "starters/swiftui/README.md",
       "to": "apple/README.md",
-      "sha256": "96f90a513f5f61098397e52f3ec56951bd2de0c93f0dc34bc49b5c73136d46c2",
-      "installed_sha256": "96f90a513f5f61098397e52f3ec56951bd2de0c93f0dc34bc49b5c73136d46c2"
+      "sha256": "4eb8cd7df884d6987264b3de7763c9b21ae393d3da0bb02f3eee939d9ea084d2",
+      "installed_sha256": "4eb8cd7df884d6987264b3de7763c9b21ae393d3da0bb02f3eee939d9ea084d2"
     },
     {
       "from": "starters/swiftui/Sources/FixturesScreen.swift",
@@ -74,8 +74,8 @@
     {
       "from": "app/MagraUI/Package.swift",
       "to": "magra/app/MagraUI/Package.swift",
-      "sha256": "0e093da3a382b63d1d09ce839ab84eb57473a5527ed3a3435d617911cec4808c",
-      "installed_sha256": "0e093da3a382b63d1d09ce839ab84eb57473a5527ed3a3435d617911cec4808c"
+      "sha256": "12bccb703a90f7fc4fc68262334f6b56db71ba91f3d0a1491002ef0d9d3f7ac0",
+      "installed_sha256": "12bccb703a90f7fc4fc68262334f6b56db71ba91f3d0a1491002ef0d9d3f7ac0"
     },
     {
       "from": "app/MagraUI/Sources/MagraSnapshots/main.swift",
