@@ -296,9 +296,9 @@ private actor RevealGate {
     }
 }
 
-/// The GPX namespace rewrite's size limit applies only to a file that needs the rewrite.
-@Suite struct GPXRewriteLimitTests {
-    /// 8 MB of `<` in CDATA (32 MB once escaped, over the 30 MB limit), then one track under `prefix`.
+/// Text the GPX reader does not need never stops a file from being read, whether its tracks are prefixed or not.
+@Suite struct GPXLongTextTests {
+    /// 8 MB of `<` in CDATA, then one track under `prefix`.
     private func file(trackPrefix prefix: String) -> Data {
         let block = "<![CDATA[" + String(repeating: "<", count: 1_000_000) + "]]>"
         return Data("""
@@ -314,15 +314,13 @@ private actor RevealGate {
         """.utf8)
     }
 
-    @Test func anUnprefixedFileIsReadHoweverLongItsUnusedRewrite() throws {
+    @Test func anUnprefixedTrackAfterLongTextIsRead() throws {
         let tracks = try GPXImporter.parse(file(trackPrefix: ""), utcOffsetMinutes: { _ in 0 })
         #expect(tracks.map(\.count) == [2])
     }
 
-    /// The prefixed track comes after the limit was passed: refused, never read as a file without that track.
-    @Test func aPrefixedTrackPastTheLimitIsStillRefused() {
-        #expect(throws: GPXImportError.namespacesTooLarge) {
-            try GPXImporter.parse(file(trackPrefix: "g:"), utcOffsetMinutes: { _ in 0 })
-        }
+    @Test func aPrefixedTrackAfterLongTextIsRead() throws {
+        let tracks = try GPXImporter.parse(file(trackPrefix: "g:"), utcOffsetMinutes: { _ in 0 })
+        #expect(tracks.map(\.count) == [2])
     }
 }

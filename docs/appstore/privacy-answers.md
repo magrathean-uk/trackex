@@ -21,7 +21,7 @@ Apple defines collecting as transmitting data off the device in a way that lets 
 | Camera frames | Used live to read the pairing QR code; no image is kept | No |
 | Diagnostic logs | Kept on your devices. The Watch log can include location details. Test installs let the owner share logs. | No. Sharing is optional and initiated by the owner. |
 
-There are no accounts, advertising or tracking SDKs. There is no in-app switch for the crash reports and usage counts; only Magrathean's server switch can stop them. The packages that make network requests are sentry-cocoa and the vendored Magrathean telemetry and stats packages, all sending to Magrathean's own servers. The other two linked packages (GRDB, CoreGPX) make none.
+There are no accounts, advertising or tracking SDKs. There is no in-app switch for the crash reports and usage counts; only Magrathean's server switch can stop them. The packages that make network requests are sentry-cocoa and the vendored Magrathean telemetry and stats packages, all sending to Magrathean's own servers. The other linked package (GRDB) makes none.
 
 ## Where the same statement is made
 

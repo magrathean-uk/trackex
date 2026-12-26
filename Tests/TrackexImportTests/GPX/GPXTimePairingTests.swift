@@ -77,7 +77,7 @@ import TrackexStore
     }
 
     @Test func aVendorPointDirectlyInASegmentKeepsItsOwnTimeAndLeavesTheOthersCorrected() throws {
-        // CoreGPX reads this element as a point (it matches on the plain name), so it stays in the list.
+        // An unprefixed element outside the GPX namespace goes by its plain name, so this one is a point too.
         let body = Self.pt(1, "2026-05-01T10:00:00+02:00") + Self.vendorPoint + Self.pt(2, "2026-05-01T10:00:02+02:00")
         #expect(try Self.offsets(Self.gpx(version: "1.1", body: body)) == [0, 1, 2])
     }

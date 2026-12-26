@@ -1,7 +1,7 @@
 import Foundation
 
-/// A strict ISO 8601 date-time reader for GPX `<time>` text. CoreGPX reads only the first six numbers
-/// and calls the result UTC, so a UTC offset and fractional seconds are lost.
+/// A strict ISO 8601 date-time reader for GPX `<time>` text, keeping the UTC offset and fractional seconds.
+/// `lenient` (in `GPXTrackReader.swift`) reads what this refuses.
 enum GPXTime {
     /// The largest UTC offset the XML Schema `dateTime` type allows, in seconds.
     private static let maximumOffset = 14 * 3600
@@ -83,7 +83,7 @@ enum GPXTime {
     }
 
     /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's `days_from_civil`).
-    private static func days(fromCivil y: Int, _ m: Int, _ d: Int) -> Int {
+    static func days(fromCivil y: Int, _ m: Int, _ d: Int) -> Int {
         let y = m <= 2 ? y - 1 : y
         let era = (y >= 0 ? y : y - 399) / 400
         let yoe = y - era * 400

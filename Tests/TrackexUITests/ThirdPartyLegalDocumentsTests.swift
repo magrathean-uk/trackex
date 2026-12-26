@@ -23,7 +23,7 @@ import Testing
             Issue.record("bundled inventory unavailable")
             return
         }
-        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift", "sentry-cocoa"])
+        #expect(components.map(\.name) == ["GRDB.swift", "sentry-cocoa"])
         let grdb = try #require(components.first { $0.name == "GRDB.swift" })
         #expect(grdb.version == "7.12.1")
         #expect(grdb.licenceName == "MIT")
@@ -134,7 +134,7 @@ import Testing
             return try JSONDecoder().decode(ThirdPartySoftwareComponent.self, from: Data(json.utf8))
         }
         #expect(try component("https://github.com/groue/GRDB.swift").repositoryName == "groue/GRDB.swift")
-        #expect(try component("https://github.com/vincentneo/CoreGPX.git/").repositoryName == "vincentneo/CoreGPX")
+        #expect(try component("https://github.com/groue/GRDB.swift.git/").repositoryName == "groue/GRDB.swift")
         #expect(try component("https://example.org").repositoryName == "example.org")
         #expect(try component(nil).repositoryName == nil)
     }
@@ -166,7 +166,7 @@ import Testing
             Issue.record("bundled inventory unavailable")
             return
         }
-        #expect(components.map(\.name) == ["CoreGPX", "GRDB.swift", "sentry-cocoa"])
+        #expect(components.map(\.name) == ["GRDB.swift", "sentry-cocoa"])
     }
 
     /// The About rows open the pages App Store Connect lists, and the licence the Licences list names matches NOTICE.

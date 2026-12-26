@@ -2,15 +2,6 @@
   "originHash" : "b413a74c0896686d6c2414b8d5366d4244debe95c37515db64a3c6fce9bb6bf7",
   "pins" : [
     {
-      "identity" : "coregpx",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/vincentneo/CoreGPX",
-      "state" : {
-        "revision" : "58d9a7f7a374ec5be9913c0fe76c8fd6739749a6",
-        "version" : "0.9.4"
-      }
-    },
-    {
       "identity" : "grdb.swift",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/groue/GRDB.swift",

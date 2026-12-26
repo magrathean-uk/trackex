@@ -50,6 +50,7 @@ iPhone and Apple Watch apps
 - A zone's radius is shown in the units of your region.
 - After uploads, Days reads the hub's days at most once a minute.
 - Crash reporter sentry-cocoa 9.38.0.
+- GPX files are read by Trackex's own reader, in one pass, instead of the CoreGPX package. A file with a document type declaration (`<!DOCTYPE`) is refused.
 
 Hub (`trackex-hub`)
 - Installing from PyPI needs Python 3.11 or later. It was 3.9, and both 3.9 and 3.10 no longer get security fixes. With an older Python, pip keeps to hub 1.2.0 or earlier.
@@ -81,6 +82,7 @@ iPhone and Apple Watch apps
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
 - Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
 - The Import screen says when the last automatic Health import failed or is held back, and why.
+- GPX files with an unusual or missing version or namespace keep the time zone and fractions of their times, and their speed and course. One point with an unreadable time is left out and counted; next to another program's time it stopped the whole file.
 - Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
 
 Hub (`trackex-hub`)

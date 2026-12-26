@@ -65,7 +65,6 @@ HUB_TARGETS = (
 # SwiftPM packages declare no licence, so each pin needs an entry here. The text is
 # still read from the package itself and must carry the family's marker.
 APP_LICENCES = {
-    "coregpx": "MIT",
     "grdb.swift": "MIT",
     "sentry-cocoa": "MIT",
 }

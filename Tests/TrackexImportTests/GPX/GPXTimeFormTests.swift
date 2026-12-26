@@ -49,8 +49,8 @@ import TrackexStore
     }
 
     @Test(arguments: ["1.1", "1.0"])
-    func anUnparseableTimeKeepsCoreGPXsBehaviour(version: String) throws {
-        // CoreGPX gives a date outside 1990 to 2100 for these, so the point is skipped and counted, as before.
+    func anUnparseableTimeIsReadLenientlyOrSkipped(version: String) throws {
+        // Six numbers in the usual places are read as UTC; without them the point is skipped and counted.
         let ns = "http://www.topografix.com/GPX/1/\(version == "1.1" ? "1" : "0")"
         let times = ["2026-05-01T08:00:00Z", "garbage", "2026-05-01T08:00:20Z+", "x"]
         let body = times.enumerated().map {

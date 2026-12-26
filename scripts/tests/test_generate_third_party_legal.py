@@ -77,8 +77,8 @@ class AppInventoryTests(unittest.TestCase):
             legal.app_components(self.root, [self.spm])
 
     def test_text_that_does_not_match_the_recorded_licence_fails(self):
-        rev = make_checkout(self.spm, "CoreGPX", {"LICENSE": "All rights reserved.\n"})
-        write_resolved(self.root, [pin("coregpx", "CoreGPX", rev)])
+        rev = make_checkout(self.spm, "GRDB.swift", {"LICENSE": "All rights reserved.\n"})
+        write_resolved(self.root, [pin("grdb.swift", "GRDB.swift", rev)])
         with self.assertRaisesRegex(legal.LegalGenerationError, "do not read as MIT"):
             legal.app_components(self.root, [self.spm])
 

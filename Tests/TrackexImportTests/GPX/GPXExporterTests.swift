@@ -29,8 +29,7 @@ import TrackexCore
         #expect(back.count == points.count)
         for (a, b) in zip(points, back) {
             #expect(a.latitude == b.latitude && a.longitude == b.longitude)
-            // CoreGPX reads times to the whole second; the file itself carries the fraction (checked below).
-            #expect(abs(a.timestamp.timeIntervalSince(b.timestamp)) < 1)
+            #expect(abs(a.timestamp.timeIntervalSince(b.timestamp)) < 0.0005, "to the millisecond the file carries")
             #expect(a.altitude == b.altitude)
             #expect(a.speed == b.speed)
             #expect(a.breakBefore == b.breakBefore)
