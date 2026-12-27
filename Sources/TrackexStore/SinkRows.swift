@@ -251,7 +251,7 @@ enum FilterStateRows {
     /// A row that cannot be read is replaced.
     static func save(_ state: ZoneFilterState, stream: String, _ db: Database) throws {
         let existing = try data(stream, db).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
-        try put(
+        try save(
             state, stream: stream,
             admissions: Admissions(
                 previousRaw: sameFixKey(state.previousRaw, existing?.previousRaw) ? existing?.previousRawPosition : nil,
@@ -259,16 +259,11 @@ enum FilterStateRows {
             marks: [existing?.watermark], db)
     }
 
-    /// Saves the state a delivery leaves. `watermark` is the one of the checkpoint the delivery started from: a
-    /// break owed meanwhile rewrites the row but never moves it.
+    /// Saves a state with its fixes' admission positions; a delivery calls this itself. `marks` are the raw fix times
+    /// a watch stream's watermark must not fall below: the row's own, as read at the start of the delivery, since a
+    /// break owed meanwhile rewrites the row but never moves it. A fresh state (after `finish`) removes the row,
+    /// unless a watch stream has a watermark to keep.
     static func save(
-        _ state: ZoneFilterState, stream: String, admissions: Admissions, watermark: Int64?, latestRawMs: Int64?, _ db: Database
-    ) throws {
-        try put(state, stream: stream, admissions: admissions, marks: [latestRawMs, watermark], db)
-    }
-
-    /// A fresh state (after `finish`) removes the row, unless a watch stream has a watermark to keep.
-    private static func put(
         _ state: ZoneFilterState, stream: String, admissions: Admissions, marks: [Int64?], _ db: Database
     ) throws {
         let mark: Int64? = stream.hasPrefix("watch:")

@@ -261,7 +261,7 @@ public struct GRDBPointSink: PointSink {
         }
         try FilterStateRows.save(
             state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition),
-            watermark: checkpoint.watermark, latestRawMs: latestRawMs, db)
+            marks: [checkpoint.watermark, latestRawMs], db)
         try store.step(.filterStateWritten)
     }
 
