@@ -34,7 +34,7 @@ The PLAN-v1 donor list named more projects than were ever used. `git log -S` ove
 
 Dependencies are not donors. They are listed, with their licence texts, by `scripts/generate-third-party-legal.py`:
 
-- App: the SwiftPM pins in `Package.resolved` (GRDB.swift and CoreGPX, both MIT) and sentry-cocoa (MIT, with parts under other licences; see `NOTICE`), which only Xcode resolves, through magrathean-telemetry, into `Sources/TrackexUI/Resources/ThirdPartyNotices.md` and `ThirdPartySBOM.json`.
+- App: the SwiftPM pins in `Package.resolved` (GRDB.swift, MIT) and sentry-cocoa (MIT, with parts under other licences; see `NOTICE`), which only Xcode resolves, through magrathean-telemetry, into `Sources/TrackexUI/Resources/ThirdPartyNotices.md` and `ThirdPartySBOM.json`.
 - Hub: the normal dependency closure of `hub/Cargo.lock`, into `docs/legal/hub-third-party-notices.md` and `hub-third-party-sbom.json`.
 
 `scripts/gate.sh` runs the generator with `--check`, so a dependency change without regenerated files fails the gate.

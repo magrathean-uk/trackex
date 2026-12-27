@@ -26,14 +26,6 @@ import Testing
         }
     }
 
-    @Test func theExpandedKeyNeverCrowdsTheReturnControlOffAFixedRow() {
-        // 375 points, 12 each side: the nominal 292 leaves 59 before any gap.
-        #expect(MapFitLayout.keyWidth(nominal: 292, available: 375, sharesRow: false) == 292)
-        #expect(MapFitLayout.keyWidth(nominal: 292, available: 320, sharesRow: false) == 292)
-        #expect(MapFitLayout.keyWidth(nominal: 292, available: 320, sharesRow: true) == 240, "room left beside the control")
-        #expect(MapFitLayout.keyWidth(nominal: 292, available: 250, sharesRow: false) == 226, "never wider than the screen")
-    }
-
     // MARK: Arrangement of the measured controls (#298)
 
     @Test func theCollapsedKeyAndTheReturnControlShareARowOn375Points() {

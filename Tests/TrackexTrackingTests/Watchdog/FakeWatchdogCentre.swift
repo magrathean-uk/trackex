@@ -174,19 +174,3 @@ final class FakeWatchdogRegionMonitor: WatchdogRegionMonitoring {
         phone.map { WatchdogGeometry.distance(circle.centre, $0) < circle.radiusMetres } ?? false
     }
 }
-
-actor WatchdogDelay {
-    private let stream: AsyncStream<Void>
-    private let continuation: AsyncStream<Void>.Continuation
-    private(set) var durations: [Duration] = []
-
-    init() { (stream, continuation) = AsyncStream.makeStream(of: Void.self) }
-
-    func wait(_ duration: Duration) async throws {
-        durations.append(duration)
-        for await _ in stream { break }
-        try Task.checkCancellation()
-    }
-
-    func expire() { continuation.yield(()) }
-}

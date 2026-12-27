@@ -51,7 +51,7 @@ extension TrackexAppUITests {
         app.buttons["licences.components"].tap()
         let grdb = app.buttons["licences.component.GRDB.swift"]
         XCTAssertTrue(grdb.waitForExistence(timeout: 10), "the inventory lists GRDB.swift")
-        XCTAssertTrue(app.buttons["licences.component.CoreGPX"].exists, "the inventory lists CoreGPX")
+        XCTAssertTrue(app.buttons["licences.component.sentry-cocoa"].exists, "the inventory lists sentry-cocoa")
         designShot(app, "design-licences-components")
 
         grdb.tap()

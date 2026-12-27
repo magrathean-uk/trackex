@@ -55,17 +55,6 @@ public enum MapFitLayout {
         }
         return result
     }
-
-    /// The width the expanded speed key can take: its nominal width, or what a row leaves after the side margins
-    /// and the return control's minimum when both share the bottom edge, so the two never overlap on a narrow
-    /// phone (375 points leave 59 after a 292-point key and two 12-point margins).
-    public static func keyWidth(
-        nominal: Double, available: Double, sideMargin: Double = 12, sharesRow: Bool, siblingMinimum: Double = 44
-    ) -> Double {
-        let room = available - 2 * sideMargin
-        guard sharesRow else { return min(nominal, max(room, 0)) }
-        return min(nominal, max(room - siblingMinimum - sideMargin, 0))
-    }
 }
 
 /// A rectangle in points, apart from CoreGraphics so the arrangement can be tested on the host.

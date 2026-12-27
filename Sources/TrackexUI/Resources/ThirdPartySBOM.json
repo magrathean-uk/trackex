@@ -3,44 +3,6 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "pkg:swift/github.com/vincentneo/CoreGPX@0.9.4",
-      "externalReferences": [
-        {
-          "type": "vcs",
-          "url": "https://github.com/vincentneo/CoreGPX"
-        }
-      ],
-      "licenses": [
-        {
-          "license": {
-            "name": "MIT",
-            "text": {
-              "content": "MIT License\n\nCopyright (c) 2018 Vincent Neo\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.",
-              "contentType": "text/plain"
-            }
-          }
-        }
-      ],
-      "name": "CoreGPX",
-      "properties": [
-        {
-          "name": "trackex:source",
-          "value": "SwiftPM pin coregpx, revision 58d9a7f7a374ec5be9913c0fe76c8fd6739749a6"
-        },
-        {
-          "name": "trackex:licence-files",
-          "value": "LICENSE"
-        },
-        {
-          "name": "trackex:licence-sha256",
-          "value": "52a55f6eaf3627c8f893e7214e126f5fc43fe1bf95d93c409d1031a895452d6c"
-        }
-      ],
-      "purl": "pkg:swift/github.com/vincentneo/CoreGPX@0.9.4",
-      "type": "library",
-      "version": "0.9.4"
-    },
-    {
       "bom-ref": "pkg:swift/github.com/groue/GRDB.swift@7.12.1",
       "externalReferences": [
         {
@@ -136,7 +98,7 @@
       },
       {
         "name": "trackex:package-resolved-sha256",
-        "value": "46d05da20661219d1d7fa00905f45e4a953634c2770a1000903bf6b394bb2226"
+        "value": "d39957bdf2bffafbbfe48568ed1197b35dc05e8931e5829ff1865e8010dc087a"
       },
       {
         "name": "trackex:generator",

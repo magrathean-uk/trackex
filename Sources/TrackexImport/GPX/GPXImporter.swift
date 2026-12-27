@@ -1,4 +1,3 @@
-import CoreGPX
 import Foundation
 import TrackexCore
 import TrackexStore
@@ -12,7 +11,8 @@ public enum GPXImportError: Error, Equatable, LocalizedError, Sendable {
     case tooLarge(megabytes: Int)
     /// The files previewed together would be above `ImportPreviews.maximumCombinedBytes`; `limitMegabytes` is that limit.
     case combinedTooLarge(limitMegabytes: Int)
-    /// Rewriting the file's prefixed names would need far more memory than the file itself (`GPXNamespace`).
+    /// A namespace name is far longer than a real one. The parser hands the name over with every element, so a long
+    /// one would make a small file very slow to read.
     case namespacesTooLarge
 
     public var errorDescription: String? {
@@ -97,8 +97,8 @@ public struct GPXImportSummary: Sendable, Hashable {
 
 /// Imports GPX 1.0 and 1.1 tracks as source `gpx` through `PointSink`, one route per track.
 public struct GPXImporter: Sendable {
-    /// Files above this size are refused: the XML tree is held in memory, many times the file size, and an
-    /// iPhone ends an app that grows past about a gigabyte or two. Estimated, not measured on a device.
+    /// Files above this size are refused: the file and all its points are in memory during an import, and an iPhone
+    /// ends an app that grows too large. The reader itself keeps no XML tree. Not measured on a device.
     public static let maximumFileBytes = 25_000_000
 
     let sink: any PointSink
@@ -218,108 +218,12 @@ struct GPXFix {
     var longitude: Double
     var elevation: Double?
     var time: Date?
-    /// Whether the time's instant (before rounding to the millisecond) is in 1990 to 2100; nil when the
-    /// time is CoreGPX's reading, which is checked as it stands.
+    /// Whether the time's instant (before rounding to the millisecond) is in 1990 to 2100; nil when the time was
+    /// read leniently, which is checked as it stands. An unreadable time is out of range.
     var timeInRange: Bool?
     var speed: Double?
     var course: Double?
     /// The capture offset a Trackex export kept (`trackex:offset`); nil for any other file, which takes the
     /// importer's local offset.
     var utcOffsetMinutes: Int?
-}
-
-/// Reads CoreGPX (1.1 model, or the legacy model for 1.0 so `speed` and `course` survive).
-enum GPXTrackReader {
-    /// tracks, then segments, then fixes. Times come from the raw `<time>` text (`GPXTime`), because
-    /// CoreGPX reads every time as UTC and drops a UTC offset and fractional seconds; a time that
-    /// text cannot give (unparseable, or the raw pass does not line up) keeps CoreGPX's value.
-    /// `positionless` counts the points dropped because they have no latitude or longitude.
-    static func read(_ file: Data) throws -> (tracks: [[[GPXFix]]], positionless: Int) {
-        let data = try GPXNamespace.unprefixed(file) ?? file
-        let raw = try RawTrack.read(data)
-        let isLegacy = declaredVersion(data) == "1.0"
-        let tracks: [[[GPXFix?]]]
-        if isLegacy {
-            guard let root = GPXParser(withData: data).legacyParsingData() else { throw GPXImportError.notGPX }
-            tracks = root.tracks.enumerated().map { t, track in
-                track.segments.enumerated().map { s, segment in
-                    // CoreGPX's 1.0 reader drops `speed` and `course`, so they come from the second pass over the XML.
-                    let extras = raw.points(track: t, segment: s)
-                    let aligned = extras?.count == segment.points.count ? extras : nil
-                    return segment.points.enumerated().map { i, point in
-                        fix(point, speed: aligned?[i].speed, course: aligned?[i].course)
-                    }
-                }
-            }
-        } else {
-            guard let root = GPXParser(withData: data).parsedData() else { throw GPXImportError.notGPX }
-            tracks = root.tracks.map { $0.segments.map { $0.points.map(fix) } }
-        }
-        let corrected = tracks.enumerated().map { t, track in
-            track.enumerated().map { s, segment in
-                correctingTimes(of: segment, from: raw.points(track: t, segment: s))
-            }
-        }
-        return (corrected, tracks.joined().joined().filter { $0 == nil }.count)
-    }
-
-    /// One segment's fixes with each time replaced by the one parsed from its raw text (a GPX point with no
-    /// GPX `time` child is untimed, whatever CoreGPX made of a vendor one); a point without a
-    /// position is dropped, as CoreGPX's reader does. The raw list is built by the rule that gives CoreGPX
-    /// its points (one entry per point, positionless ones included), so it lines up point for point; if a
-    /// segment's counts still differ, that segment alone keeps CoreGPX's times.
-    private static func correctingTimes(of segment: [GPXFix?], from raw: [RawPoint]?) -> [GPXFix] {
-        let fixes = segment.compactMap { $0 }
-        guard let raw, raw.count == segment.count else { return fixes }
-        return zip(segment, raw).compactMap { fix, entry in
-            guard var fix else { return nil }
-            guard entry.isGPX else { return fix }
-            fix.utcOffsetMinutes = entry.utcOffsetMinutes
-            if let text = entry.time {
-                if let exact = GPXTime.parseChecked(text) {
-                    fix.time = exact.date
-                    fix.timeInRange = exact.inRange
-                } else if entry.hasForeignTime {
-                    fix.time = nil  // CoreGPX may have read the vendor time instead of the unreadable GPX one.
-                }
-            } else {
-                fix.time = nil  // no GPX `time` child: whatever CoreGPX read is a vendor element.
-            }
-            return fix
-        }
-    }
-
-    private static func declaredVersion(_ data: Data) -> String? {
-        let head = String(bytes: data.prefix(4096), encoding: .utf8) ?? ""
-        guard let tag = head.range(of: "<gpx"), let end = head[tag.upperBound...].firstIndex(of: ">") else { return nil }
-        let attrs = head[tag.upperBound..<end]
-        guard let v = attrs.range(of: "version=") else { return nil }
-        let rest = attrs[v.upperBound...].dropFirst()
-        return String(rest.prefix { $0 != "\"" && $0 != "'" })
-    }
-
-    private static func fix(_ p: GPXTrackPoint) -> GPXFix? {
-        guard let lat = p.latitude, let lon = p.longitude else { return nil }
-        return GPXFix(
-            latitude: lat, longitude: lon, elevation: p.elevation, time: p.time,
-            speed: p.extensions.flatMap { number(named: "speed", in: $0.children) },
-            course: p.extensions.flatMap { number(named: "course", in: $0.children) })
-    }
-
-    private static func fix(_ p: GPXLegacyTrackPoint, speed: Double?, course: Double?) -> GPXFix? {
-        guard let lat = p.latitude, let lon = p.longitude else { return nil }
-        return GPXFix(
-            latitude: lat, longitude: lon, elevation: p.elevation, time: p.time,
-            speed: speed, course: course)
-    }
-
-    /// First numeric element called `name` (any namespace prefix) in the extension tree.
-    private static func number(named name: String, in elements: [GPXExtensionsElement]) -> Double? {
-        for e in elements {
-            let matches = e.name == name || e.name.hasSuffix(":" + name)
-            if matches, let t = e.text, let v = Double(t.trimmingCharacters(in: .whitespacesAndNewlines)) { return v }
-            if let v = number(named: name, in: e.children) { return v }
-        }
-        return nil
-    }
 }

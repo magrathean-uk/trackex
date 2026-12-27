@@ -50,7 +50,6 @@ APP_SBOM = Path("Sources/TrackexUI/Resources/ThirdPartySBOM.json")
 APP_NOTICES = Path("Sources/TrackexUI/Resources/ThirdPartyNotices.md")
 HUB_SBOM = Path("docs/legal/hub-third-party-sbom.json")
 HUB_NOTICES = Path("docs/legal/hub-third-party-notices.md")
-GENERATED = (APP_SBOM, APP_NOTICES, HUB_SBOM, HUB_NOTICES)
 
 # The hub ships for these targets (VPS and the public packages); the closure is their union.
 HUB_TARGETS = (
@@ -65,7 +64,6 @@ HUB_TARGETS = (
 # SwiftPM packages declare no licence, so each pin needs an entry here. The text is
 # still read from the package itself and must carry the family's marker.
 APP_LICENCES = {
-    "coregpx": "MIT",
     "grdb.swift": "MIT",
     "sentry-cocoa": "MIT",
 }

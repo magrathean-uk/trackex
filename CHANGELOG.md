@@ -50,6 +50,7 @@ iPhone and Apple Watch apps
 - A zone's radius is shown in the units of your region.
 - After uploads, Days reads the hub's days at most once a minute.
 - Crash reporter sentry-cocoa 9.38.0.
+- GPX files are read by Trackex's own reader, in one pass, instead of the CoreGPX package. A file with a document type declaration (`<!DOCTYPE`), with elements more than 100 deep or with a single value above 100,000 bytes is refused.
 
 Hub (`trackex-hub`)
 - Building the hub from source needs Rust 1.101. It was 1.89. The wheels on PyPI need no Rust; where none fits your computer, pip builds the hub from source and needs it.
@@ -83,6 +84,9 @@ iPhone and Apple Watch apps
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
 - Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
 - The Import screen says when the last automatic Health import failed or is held back, and why.
+- GPX files with an unusual or missing version or namespace keep the time zone and fractions of their times, and their speed and course. One point with an unreadable time is left out and counted; next to another program's time it stopped the whole file.
+- A GPX time with a comma before its fraction keeps its fraction and time zone. A point whose time zone cannot be read (`+02:00[Europe/Madrid]`, or a space before `+02:00`) is left out and counted; it was stored as if the time were UTC, hours off.
+- **Before you import an old GPX file again:** a file whose namespace is not exactly the one of GPX 1.0 or 1.1, or whose times use a comma, was stored without its time zone when its times named one. Imported again, its points are stored a second time, at the right hour. Undoing the old import first, under **Recent imports**, prevents that, but undo is permanent for the times it removes: a recording that lasts longer than its difference from UTC then stays without the points whose right time is one of the old wrong times.
 - Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
 
 Hub (`trackex-hub`)
