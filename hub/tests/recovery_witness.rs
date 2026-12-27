@@ -771,7 +771,8 @@ fn area_receipt_includes_drawn_edge_flags_across_local_days() {
 
 #[test]
 fn accepted_input_delta_is_linked_private_and_retried() {
-    use hub::recovery::witness::load_input_delta;
+    use hub::api::ingest::InputDelta;
+    use hub::recovery::verify_journal;
     use hub::store::points::{NewPoint, Source};
     let mut f = Fixture::new();
     let root = f.root.join("backup");
@@ -830,7 +831,13 @@ fn accepted_input_delta_is_linked_private_and_retried() {
             .is_err()
     );
     let (head, journal) = w.proof(&mut f.db).unwrap();
-    let delta = load_input_delta(&root, &head, &journal, "input-1").unwrap();
+    // The receipt in the verified journal names the delta file, and the file holds the batch.
+    let chain = verify_journal(Some(&head), Some(&journal)).unwrap();
+    assert!(chain.records.iter().any(|r| {
+        matches!(r.state, RecordState::Committed) && r.input_receipt.as_ref() == Some(&receipt)
+    }));
+    let artifact = root.join(&receipt.delta_digest);
+    let delta: InputDelta = serde_json::from_slice(&fs::read(&artifact).unwrap()).unwrap();
     assert_eq!(delta.points, vec![p]);
     assert_eq!(delta.flags.len(), 1);
     assert!(!delta.flags[0].old_break && delta.flags[0].new_break);
@@ -839,7 +846,6 @@ fn accepted_input_delta_is_linked_private_and_retried() {
             .unwrap()
             .contains("\"lat\"")
     );
-    let artifact = root.join(&receipt.delta_digest);
     assert_eq!(
         fs::metadata(&artifact).unwrap().permissions().mode() & 0o077,
         0
@@ -872,7 +878,6 @@ fn accepted_input_delta_is_linked_private_and_retried() {
     );
     assert_eq!(fs::read(journal_path).unwrap(), original_journal);
     fs::remove_file(artifact).unwrap();
-    assert!(load_input_delta(&root, &head, &journal, "input-1").is_err());
     assert!(w.accept_input(&mut f.db, &root, "input-1", &batch).is_err());
 }
 

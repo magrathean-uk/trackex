@@ -24,7 +24,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 
 use crate::api::{self, ApiState};
@@ -1845,11 +1845,7 @@ fn managed_revoke(
 
 fn revoke(config: &Config, device_id: &str) -> Result<(), CliError> {
     let conn = open_existing(&config.database)?;
-    let changed = conn.execute(
-        "UPDATE devices SET revoked_ms = ?2 WHERE device_id = ?1 AND revoked_ms IS NULL",
-        params![device_id, now_ms()],
-    )?;
-    if changed == 1 {
+    if crate::store::auth::revoke_device(&conn, device_id, now_ms())? {
         println!("revoked {device_id}");
         return Ok(());
     }

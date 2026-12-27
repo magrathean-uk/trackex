@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use hub::auth::token;
 use hub::store::Store;
 use hub::store::auth::{
-    Admission, GRACE_MS, IDLE_LIFETIME_MS, NewDevice, Rotation, admit, authenticate, pair_device,
-    recognises, recognises_for_rotation, revoke_device, rotate_bearer,
+    Admission, GRACE_MS, IDLE_LIFETIME_MS, NewDevice, Rotation, admit, pair_device, recognises,
+    recognises_for_rotation, revoke_device, rotate_bearer,
 };
 use hub::store::invitations::insert_invitation;
 
@@ -83,7 +83,10 @@ fn a_lost_rotation_reply_can_be_fetched_again_days_later() {
     ));
     let hash = token::sha256(old.as_bytes());
     let conn = hub.store.conn();
-    assert_eq!(authenticate(conn, &hash, &|| later).unwrap(), None);
+    assert!(matches!(
+        admit(conn, &hash, &|| later).unwrap(),
+        Admission::RotateOnly(_)
+    ));
     assert!(!recognises(conn, &hash, &|| later).unwrap());
     assert!(recognises_for_rotation(conn, &hash, &|| later).unwrap());
 

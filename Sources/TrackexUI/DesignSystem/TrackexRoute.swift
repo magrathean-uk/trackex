@@ -62,7 +62,7 @@ public enum TrackexRoute {
     /// the bucket sets the core alpha; a band's colour never changes with visits.
     public static let visitBucketFloors: [Int] = [1, 2, 4, 10]
     /// The core alpha of each visit bucket, from `minimumCoreAlpha` to opaque.
-    public static let visitBucketAlphas: [CGFloat] = [0.6, 0.75, 0.9, 1]
+    public static let visitBucketAlphas: [CGFloat] = [minimumCoreAlpha, 0.75, 0.9, 1]
 
     /// The brightness bucket of `visits` (index into `visitBucketAlphas`).
     public static func visitBucket(_ visits: Int) -> Int {

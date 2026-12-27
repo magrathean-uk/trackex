@@ -97,7 +97,6 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.magrathean.trackex.watchkitapp.widget
         INFOPLIST_FILE: App/WatchWidget/Info.plist
         CODE_SIGN_ENTITLEMENTS: App/WatchWidget/TrackexWatchWidget.entitlements
-        ENABLE_APP_INTENTS_METADATA_GENERATION: YES
         SKIP_INSTALL: YES
     dependencies:
       - package: Trackex
