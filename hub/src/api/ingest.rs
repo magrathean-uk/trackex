@@ -303,33 +303,26 @@ pub(crate) fn store_batch_tx(
             dropped_deleted += 1;
             continue;
         }
-        if points::insert_point(conn, p)? {
+        if let Some(day) = points::insert_point_day(conn, p)? {
             added += 1;
             delta.points.push(p.clone());
-            days.insert(points::day_key(p.ts_ms, p.utc_offset_min));
+            days.insert(day);
             if p.source == Source::Watch {
                 watch_gap_successor_changed(conn, &p.device_id, p.ts_ms, &mut changed_gap_days)?;
             }
         } else if p.break_before
-            && let Some(day) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
+            && let Some(stored) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
-            let keep: bool = conn
-                .prepare_cached(
-                    "SELECT keep FROM points WHERE device_id=?1 AND ts_ms=?2 AND source=?3",
-                )?
-                .query_row(params![p.device_id, p.ts_ms, p.source.as_str()], |r| {
-                    r.get(0)
-                })?;
             delta.flags.push(crate::recovery::UndoFlag {
                 device_id: p.device_id.clone(),
                 ts_ms: p.ts_ms,
                 source: p.source.as_str().into(),
                 old_break: false,
-                old_keep: keep,
+                old_keep: stored.keep,
                 new_break: true,
-                new_keep: keep,
+                new_keep: stored.keep,
             });
-            days.insert(day);
+            days.insert(stored.day);
         }
     }
     for gap in gaps {
@@ -814,6 +807,76 @@ mod tests {
             ingest_line("0123abcd", batch.len(), counts),
             "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
         );
+    }
+
+    /// A duplicate may name another offset and keep flag than the row it brings a break to: the day cleared and the
+    /// flags recorded for an undo are the stored row's.
+    #[test]
+    fn a_break_from_a_duplicate_uses_the_stored_points_day_and_keep_flag() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations::migrate(&mut conn).unwrap();
+        // 2026-06-14T23:30:00Z: at offset 0 on the 14th, at +60 on the 15th.
+        let late = 1_781_479_800_000;
+        let stored = [false, true].map(|keep| NewPoint {
+            keep,
+            ..point(late + i64::from(keep))
+        });
+        let (counts, delta) = store_batch_tx(&conn, &stored, &[]).unwrap();
+        assert_eq!((counts.added, delta.points.len()), (2, 2));
+        assert!(delta.flags.is_empty());
+
+        let days = ["2026-06-13", "2026-06-14", "2026-06-15"];
+        let build = |conn: &Connection| {
+            for day in days {
+                geometry::put(conn, day, 0, "", 0).unwrap();
+            }
+        };
+        let built = |conn: &Connection| days.map(|day| geometry::has(conn, day, 0).unwrap());
+        build(&conn);
+        // Both copies carry the other keep flag and offset, and a new point comes with them.
+        let mut batch: Vec<NewPoint> = stored
+            .iter()
+            .map(|p| NewPoint {
+                utc_offset_min: 60,
+                break_before: true,
+                keep: !p.keep,
+                ..p.clone()
+            })
+            .collect();
+        batch.push(point(late - 86_400_000));
+        let tx = conn.transaction().unwrap();
+        let (counts, delta) = store_batch_tx(&tx, &batch, &[]).unwrap();
+        assert_eq!((counts.added, counts.dropped_deleted), (1, 0));
+        let flags: Vec<_> = delta
+            .flags
+            .iter()
+            .map(|f| {
+                (
+                    f.ts_ms - late,
+                    f.old_break,
+                    f.new_break,
+                    f.old_keep,
+                    f.new_keep,
+                )
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            [(0, false, true, false, false), (1, false, true, true, true)]
+        );
+        assert_eq!(built(&tx), [false, false, true]);
+        drop(tx);
+        assert_eq!(built(&conn), [true; 3], "rolled back");
+
+        let tx = conn.transaction().unwrap();
+        store_batch_tx(&tx, &batch, &[]).unwrap();
+        tx.commit().unwrap();
+        build(&conn);
+        // Delivered again, nothing changes and nothing is cleared.
+        let (counts, delta) = store_batch_tx(&conn, &batch, &[]).unwrap();
+        assert_eq!((counts.added, delta.points.len()), (0, 0));
+        assert!(delta.flags.is_empty());
+        assert_eq!(built(&conn), [true; 3]);
     }
 
     /// A point whose UTC or local date lies before year 1 is refused, and its batch with it; the
