@@ -36,11 +36,11 @@ pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u3
         .optional()?)
 }
 
+pub(crate) const HAS_SQL: &str = "SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2";
+
 /// True when `day` has geometry at `level`; reads no geometry text.
 pub fn has(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
-    Ok(conn
-        .prepare_cached("SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2")?
-        .exists(params![day, level])?)
+    Ok(conn.prepare_cached(HAS_SQL)?.exists(params![day, level])?)
 }
 
 /// True when `day` has geometry and line boxes at `level` (what a tile read needs); reads
