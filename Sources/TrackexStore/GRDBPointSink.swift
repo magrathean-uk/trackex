@@ -200,14 +200,15 @@ public struct GRDBPointSink: PointSink {
         try store.step(.tombstonesApplied)
 
         var ids: [Int64] = []
-        var days: [LocalDay] = []
+        // Only an import's run needs the days.
+        var imported: [(id: Int64, day: LocalDay)] = []
         var markers: [(Int64, PointEvent)] = []
         var duplicateBreaks: [Int64] = []
         for p in kept {
             let twin = try watchInstall.flatMap { try PointRows.storedByAnotherInstall(p, watchInstall: $0, db) }
             if twin == nil, let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
                 ids.append(id)
-                days.append(p.day)
+                if importRun != nil { imported.append((id: id, day: p.day)) }
                 let position: HubRecoveryPosition?
                 if sameStoredFix(p, oldState.held), oldState.held != nil {
                     position = oldAdmissions.held
@@ -228,7 +229,7 @@ public struct GRDBPointSink: PointSink {
         receipt.stored += ids.count
         if let importRun {
             let nowMs = store.clock().storeMilliseconds
-            try PhoneStore.record(importRun, points: zip(ids, days).map { (id: $0, day: $1) }, nowMs: nowMs, db)
+            try PhoneStore.record(importRun, points: imported, nowMs: nowMs, db)
         }
         try store.step(.pointsWritten)
 
