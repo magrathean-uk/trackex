@@ -2762,26 +2762,6 @@ pub(crate) fn read_committed_delta(
     read_delta(&private_root(root)?, receipt)
 }
 
-/// Load only a delta linked to a committed receipt in an independently verified journal.
-pub fn load_input_delta(
-    root: &Path,
-    head: &TrustedHead,
-    journal: &[u8],
-    operation_id: &str,
-) -> Result<crate::api::ingest::InputDelta> {
-    let root = private_root(root)?;
-    let chain = super::verify_journal(Some(head), Some(journal))
-        .map_err(|e| err(format!("held: {e:?}")))?;
-    let receipt = chain
-        .records
-        .iter()
-        .filter(|r| matches!(r.state, RecordState::Committed))
-        .filter_map(|r| r.input_receipt.as_ref())
-        .find(|r| r.operation_id == operation_id)
-        .ok_or_else(|| err("input receipt missing"))?;
-    read_delta(&root, receipt)
-}
-
 fn request_digest(kind: &[u8], request: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

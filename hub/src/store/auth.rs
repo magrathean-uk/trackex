@@ -168,21 +168,6 @@ fn slid_expiry(row: &DeviceRow, now_ms: i64) -> i64 {
         .min(row.max_expires_ms)
 }
 
-/// Checks the bearer hashing to `hash` at the time `now` gives once this runs. A valid current
-/// bearer's expiry slides forward (never past the pairing's maximum), in steps of at least
-/// [`SLIDE_STEP_MS`]; a slide that cannot be written never refuses the request. `None` means
-/// unknown, expired or revoked.
-pub fn authenticate(
-    conn: &Connection,
-    hash: &[u8],
-    now: Now<'_>,
-) -> Result<Option<Authenticated>, StoreError> {
-    Ok(match admit(conn, hash, now)? {
-        Admission::Valid(device) => Some(device),
-        Admission::RotateOnly(_) | Admission::Refused => None,
-    })
-}
-
 /// What a presented bearer may do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Admission {
@@ -196,7 +181,9 @@ pub enum Admission {
     Refused,
 }
 
-/// [`authenticate`] that also tells a bearer apart that may only be rotated.
+/// Checks the bearer hashing to `hash` at the time `now` gives once this runs, and says what it may
+/// do. A valid current bearer's expiry slides forward (never past the pairing's maximum), in steps
+/// of at least [`SLIDE_STEP_MS`]; a slide that cannot be written never refuses the request.
 pub fn admit(conn: &Connection, hash: &[u8], now: Now<'_>) -> Result<Admission, StoreError> {
     let now_ms = now();
     let Some(row) = device_by_bearer(conn, hash)? else {
