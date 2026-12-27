@@ -529,9 +529,14 @@ def hub_watch_counts(url, token, fingerprint, dates):
 
 
 def days_around(points):
+    """The UTC day of every point and the day on either side, since the hub's local day can differ by one."""
     dates = set()
+    expanded = None  # consecutive fixes mostly share a day, so its dates are built once
     for p in points:
         day = dt.datetime.fromtimestamp(number(p.f("ts")) / 1000, dt.timezone.utc).date()
+        if day == expanded:
+            continue
+        expanded = day
         dates.update(str(day + dt.timedelta(days=k)) for k in (-1, 0, 1))
     return dates
 
