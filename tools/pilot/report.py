@@ -194,6 +194,20 @@ def delivered_counts(events):
     return counts
 
 
+def presence_replies(events):
+    """What became of the presence pings the phone received, or None without one. Receiving a ping proves no answer:
+    only `answered: true` does (the answer message was queued). A line without that field, as older builds wrote it,
+    is counted as unknown."""
+    pings = [e for e in events if e.kind == "heartbeat" and e.device == "phone" and e.f("direction") == "presence_ping"]
+    if not pings:
+        return None
+    woke = sum(e.f("app_state") == "not_running" for e in pings)
+    answered = sum(e.f("answered") is True for e in pings)
+    failed = sum(e.f("answered") is False for e in pings)
+    return (f"{len(pings)} presence pings received, {woke} woke a not-running app; answers: {answered} queued, "
+            f"{failed} failed, {len(pings) - answered - failed} unknown")
+
+
 def fmt_m(value):
     return f"{value:.1f} m"
 
@@ -712,19 +726,17 @@ def measure(events, all_events):
     if fixes:
         out[5] = "watch fixes by source: " + ", ".join(f"{k} {v}" for k, v in sorted(fixes.items()))
     received = [e for e in events if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"]
+    replies = presence_replies(events)
+    transfers = None
     if received:
         woke = sum(e.f("app_state") == "not_running" for e in received)
         counts = delivered_counts(all_events)
         kept = [int(number(p.f("ts"))) for p in kept_points(events)]
         once = sum(counts.get(ts, 0) == 1 for ts in kept)
-        answered = [e for e in events if e.kind == "heartbeat" and e.device == "phone"
-                    and e.f("direction") == "presence_ping"]
-        text = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
-                f"delivered exactly once")
-        if answered:
-            text += (f"; {len(answered)} presence pings answered, "
-                     f"{sum(e.f('app_state') == 'not_running' for e in answered)} woke a not-running app")
-        out[6] = text
+        transfers = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
+                     f"delivered exactly once")
+    if transfers or replies:
+        out[6] = "; ".join(part for part in (transfers, replies) if part)
     restarts = [e for e in watch if e.kind == "launch" and e.f("after_restart") is True]
     rearm = Counter(e.f("event") for e in watch if e.kind == "rearm")
     if restarts or rearm:
