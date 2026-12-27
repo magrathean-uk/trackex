@@ -6,7 +6,7 @@ enum GPXTime {
     /// The largest UTC offset the XML Schema `dateTime` type allows, in seconds.
     private static let maximumOffset = 14 * 3600
 
-    /// `YYYY-MM-DDThh:mm:ss`, then optional `.fraction`, then optional `Z`, `+hh:mm`, `+hhmm` or `+hh`.
+    /// `YYYY-MM-DDThh:mm:ss`, then optional `.fraction` or `,fraction`, then optional `Z`, `+hh:mm`, `+hhmm` or `+hh`.
     /// No designator means UTC. `24:00:00` (zero minutes, seconds and fraction) is the start of the next
     /// day. The result is on the millisecond the store keeps, rounded half up from the decimal digits.
     /// Anything else, or a value out of range, is nil.
@@ -25,7 +25,7 @@ enum GPXTime {
             hour <= 24, minute < 60, second < 60
         else { return nil }
         var fraction = Substring()
-        if take(&s, ".") {
+        if take(&s, ".") || take(&s, ",") {
             fraction = s.prefix { $0.isASCII && $0.isNumber }
             guard !fraction.isEmpty else { return nil }
             s = s.dropFirst(fraction.count)
@@ -94,9 +94,11 @@ enum GPXTime {
 }
 
 extension GPXTime {
-    /// The reading for text that `parseChecked` refuses: `year-month-dayThour:minute:second`, taken as UTC, whatever
-    /// follows the seconds. Each number may have leading whitespace and has at most nine digits; a field past its
-    /// range rolls over into the next, as on a calendar. Anything else, a negative number included, is nil.
+    /// The reading for text that `parseChecked` refuses: `year-month-dayThour:minute:second`, taken as UTC. Each
+    /// number may have leading whitespace and has at most nine digits; a field past its range rolls over into the
+    /// next, as on a calendar. After the seconds and a fraction, which is dropped, only the end or a `Z` may come.
+    /// Anything else there can be a UTC offset, and without it the point would land on a wrong hour or day, so the
+    /// result is nil. So is the result for any other text, a negative number included.
     static func lenient(_ text: String) -> Date? {
         var rest = Substring(text).utf8
         var fields: [Int] = []
@@ -107,12 +109,23 @@ extension GPXTime {
             guard let value = wholeNumber(&rest) else { return nil }
             fields.append(value)
         }
+        guard endsAsUTC(rest) else { return nil }
         // Months count from year zero, so month 0 and month 13 land in the neighbouring years.
         let months = fields[0] * 12 + fields[1] - 1
         let year = (months >= 0 ? months : months - 11) / 12
         let day = days(fromCivil: year, months - year * 12 + 1, 1) + fields[2] - 1
         let seconds = day * 86_400 + fields[3] * 3600 + fields[4] * 60 + fields[5]
         return Date(timeIntervalSince1970: Double(seconds))
+    }
+
+    /// Whether what follows the seconds leaves the time in UTC: an optional fraction, then the end or a `Z`.
+    private static func endsAsUTC(_ rest: Substring.UTF8View) -> Bool {
+        var rest = rest
+        if let c = rest.first, c == UInt8(ascii: ".") || c == UInt8(ascii: ",") {
+            rest = rest.dropFirst().drop { (48...57).contains($0) }
+        }
+        guard let next = rest.first(where: { $0 != 32 && !(9...13).contains($0) }) else { return true }
+        return next == UInt8(ascii: "Z") || next == UInt8(ascii: "z")
     }
 
     /// Leading whitespace, an optional `+`, then one to nine digits, consumed from `rest`.
