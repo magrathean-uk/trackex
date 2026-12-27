@@ -147,6 +147,50 @@ class CandidateTests(LogDirTest):
         self.assertIn("watch", receipt["missing"])
         self.assertIsNone(receipt["observed"]["alert"])
 
+    def health_receipt(self, *runs):
+        """The receipt of a log that is complete apart from its Health runs, each given as its import line's fields."""
+        with tempfile.TemporaryDirectory() as directory:
+            log = Log()
+            log.fix(0.5, PHONE)
+            log.deliver(1, [1])
+            for i, fields in enumerate(runs):
+                log.add(2 + i, "phone", "import", feature="health-import", **fields)
+            log.write(directory)
+            code, output = run(["candidate", "--logs", directory, "--mode", "synthetic", "--outstanding-batches", "0",
+                                "--alert", "shown", "--map", "updated", "--health-progress", "counted",
+                                "--foreground-response", "responsive"])
+        return code, json.loads(output)
+
+    def test_a_health_total_that_was_not_measured_leaves_the_receipt_incomplete(self):
+        good = {"workouts": 3, "stored": 48, "seconds": 2.5}
+        for field, shown in (("workouts", "routes"), ("stored", "stored")):
+            for value in ("absent", None, -1, 0.5, 3.0, True, False, "3"):
+                with self.subTest(field=field, value=value):
+                    fields = {k: v for k, v in good.items() if k != field}
+                    if value != "absent":
+                        fields[field] = value
+                    code, receipt = self.health_receipt(fields)
+                    self.assertEqual((code, receipt["receipt"]), (1, "incomplete"))
+                    self.assertEqual(receipt["missing"], ["health import totals"])
+                    self.assertEqual(receipt["health_runs"], [{"routes": 3, "stored": 48, "seconds": 2.5, shown: None}])
+
+    def test_a_recorded_zero_is_a_measured_health_total(self):
+        code, receipt = self.health_receipt({"workouts": 1, "stored": 0, "seconds": 0})
+        self.assertEqual((code, receipt["receipt"], receipt["missing"]), (0, "recorded", []))
+        self.assertEqual(receipt["health_runs"], [{"routes": 1, "stored": 0, "seconds": 0}])
+
+    def test_one_incomplete_health_run_among_several_leaves_the_receipt_incomplete(self):
+        runs = [{"workouts": 3, "stored": 48, "seconds": 2.5}, {"workouts": 2, "seconds": 1.5, "reason": "private detail"},
+                {"workouts": 1, "stored": 7, "seconds": 0.5}]
+        code, receipt = self.health_receipt(*runs)
+        self.assertEqual((code, receipt["receipt"], receipt["missing"]), (1, "incomplete", ["health import totals"]))
+        self.assertEqual(receipt["health_runs"], [{"routes": 3, "stored": 48, "seconds": 2.5},
+                                                  {"routes": 2, "stored": None, "seconds": 1.5},
+                                                  {"routes": 1, "stored": 7, "seconds": 0.5}])
+        self.assertNotIn("private detail", json.dumps(receipt))
+        code, receipt = self.health_receipt(runs[0], runs[2])
+        self.assertEqual((code, receipt["receipt"]), (0, "recorded"))
+
 
 class OutingTests(LogDirTest):
     def walk(self, count=6, step=20):
