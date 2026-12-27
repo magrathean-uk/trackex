@@ -72,6 +72,7 @@ iPhone and Apple Watch apps
 - Points from a Watch that was set up again are no longer held back for good. The Watch no longer sends batches again that are already on their way, and it keeps each batch within the size the connection takes. Batches stored earlier that are too large are split, and one unreadable batch no longer holds up the others.
 - A Watch restored from a backup no longer reuses batch numbers, which made the iPhone drop new points.
 - **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
+- The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
 - An inaccurate fix no longer makes the Watch leave a zone too early.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
