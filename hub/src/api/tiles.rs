@@ -83,9 +83,9 @@ pub async fn tile(
             if etag_matches(&headers, &tag) {
                 return Ok(Some((tag, None)));
             }
-            let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
-            Ok(stored(conn, (z, x, y), &days, &stored_tag)?
-                .map(|payload| (tag, Some(Built::Final(payload).into_version(version)))))
+            let stored_tag = stored_validator(&tag, version, (z, x, y), &days);
+            Ok(stored(conn, (z, x, y), &days, &stored_tag, version)?
+                .map(|payload| (tag, Some(Built::Final(payload)))))
         })
         .await;
     let reply = match found {
@@ -133,10 +133,10 @@ async fn draw_apart(
         let _turn = turn;
         let days = tiles::touching(conn, z, x, y)?;
         let tag = validator(version, z, x, y, &days);
-        let stored_tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+        let stored_tag = stored_validator(&tag, version, (z, x, y), &days);
         // Another request may have drawn it while this one waited for its turn.
-        if let Some(payload) = stored(conn, (z, x, y), &days, &stored_tag)? {
-            return Ok((tag, Built::Final(payload).into_version(version), None));
+        if let Some(payload) = stored(conn, (z, x, y), &days, &stored_tag, version)? {
+            return Ok((tag, Built::Final(payload), None));
         }
         let built = draw(conn, (z, x, y), &days, TileSegments::new())?;
         let keep = match &built {
@@ -454,21 +454,43 @@ fn validator(version: u32, z: u8, x: u32, y: u32, days: &[(String, i64)]) -> Str
     format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32])
 }
 
-/// The payload v2 of tile `z/x/y` without drawing: empty when no day touches it, the stored one when
-/// its validator is `tag`; `None` when the tile has to be drawn.
+/// The validator the store keeps tile `z/x/y` under, payload v2's, where `tag` is the one of format
+/// `version` over the same days. Both hold for the snapshot `days` was read in, no longer.
+fn stored_validator(
+    tag: &str,
+    version: u32,
+    (z, x, y): (u8, u32, u32),
+    days: &[(String, i64)],
+) -> String {
+    if version == FORMAT_VERSION_V2 {
+        tag.to_owned()
+    } else {
+        validator(FORMAT_VERSION_V2, z, x, y, days)
+    }
+}
+
+/// The payload of tile `z/x/y` in format `version` without drawing: empty when no day touches it, the
+/// stored one when its validator is `stored_tag`; `None` when the tile has to be drawn.
 fn stored(
     conn: &Connection,
     (z, x, y): (u8, u32, u32),
     days: &[(String, i64)],
-    tag: &str,
+    stored_tag: &str,
+    version: u32,
 ) -> Result<Option<Vec<u8>>, StoreError> {
     if days.is_empty() {
-        return Ok(Some(empty_payload_version(FORMAT_VERSION_V2)));
+        return Ok(Some(empty_payload_version(version)));
     }
-    // A stored row that is not a well-formed payload v2 is drawn again.
+    // A stored row that is not a well-formed payload v2 is drawn again; making v1 of it checks that too.
     Ok(tiles::get(conn, z, x, y)?
-        .filter(|(stored, payload)| stored == tag && decode_v2(payload).is_some())
-        .map(|(_, payload)| payload))
+        .filter(|(tag, _)| tag == stored_tag)
+        .and_then(|(_, payload)| {
+            if version == FORMAT_VERSION_V2 {
+                decode_v2(&payload).is_some().then_some(payload)
+            } else {
+                v1_from_v2(&payload)
+            }
+        }))
 }
 
 /// The payload v2 of tile `z/x/y` drawn into `segments` (an empty build with its draw and work
@@ -696,7 +718,7 @@ mod tests {
         tag: &str,
         segments: TileSegments,
     ) -> Result<Built, StoreError> {
-        if let Some(payload) = stored(conn, key, days, tag)? {
+        if let Some(payload) = stored(conn, key, days, tag, FORMAT_VERSION_V2)? {
             return Ok(Built::Final(payload));
         }
         let built = draw(conn, key, days, segments)?;
@@ -748,6 +770,53 @@ mod tests {
         let built = payload_within(conn, (z, x, y), &touching, &tag, budget()).unwrap();
         assert!(matches!(built, Built::Partial { .. }), "{built:?}");
         assert!(tiles::get(conn, z, x, y).unwrap().is_none());
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A stored tile serves both formats from one row: v2 its own bytes, v1 the same segments alone. A row that is
+    /// malformed, or kept under another tag, serves neither.
+    #[test]
+    fn tiles_a_stored_payload_serves_both_formats_and_a_malformed_one_neither() {
+        let (store, dir) = temp_store("formats");
+        let conn = store.conn();
+        let key = tile_key();
+        let (z, x, y) = key;
+        for version in [FORMAT_VERSION, FORMAT_VERSION_V2] {
+            assert_eq!(
+                stored(conn, key, &[], "", version).unwrap(),
+                Some(empty_payload_version(version)),
+                "no day touches it"
+            );
+        }
+        put_day(conn, "2026-06-10", 50.0, 10.0, 5);
+        warm_all(conn);
+        let days = tiles::touching(conn, z, x, y).unwrap();
+        let tag = validator(FORMAT_VERSION_V2, z, x, y, &days);
+        for version in [FORMAT_VERSION, FORMAT_VERSION_V2] {
+            let own = validator(version, z, x, y, &days);
+            assert_eq!(stored_validator(&own, version, key, &days), tag);
+            assert_eq!(stored(conn, key, &days, &tag, version).unwrap(), None);
+        }
+        let Built::Final(drawn) =
+            payload_within(conn, key, &days, &tag, TileSegments::new()).unwrap()
+        else {
+            panic!("warm: final");
+        };
+        let v1 = v1_from_v2(&drawn).unwrap();
+        assert_ne!(v1, empty_payload_version(FORMAT_VERSION));
+        let read = |tag: &str| {
+            [FORMAT_VERSION, FORMAT_VERSION_V2]
+                .map(|version| stored(conn, key, &days, tag, version).unwrap())
+        };
+        assert_eq!(read(&tag), [Some(v1.clone()), Some(drawn.clone())]);
+        assert_eq!(read("another"), [None, None]);
+        let mut late = drawn.clone();
+        late.pop();
+        for broken in [Vec::new(), late, v1] {
+            tiles::put(conn, z, x, y, &tag, &broken).unwrap();
+            assert_eq!(read(&tag), [None, None]);
+        }
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
