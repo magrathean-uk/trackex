@@ -73,7 +73,7 @@ import TrackexCore
         try await store.writer.read { db in
             let stream = GRDBPointSink.streamKey(watchOrigin(1))
             let state = try FilterStateRows.load(stream, db)
-            let watermark = try FilterStateRows.watermark(stream, db)
+            let watermark = try FilterStateRows.checkpoint(stream, db).watermark
             let blobs = try Data.fetchAll(db, sql: "SELECT points FROM watch_held")
             let batches = try blobs.map(HeldBatch.decoded)
             #expect(state.previousRaw == nil && state.held == nil)
@@ -140,7 +140,7 @@ import TrackexCore
         try await store.writer.read { db in
             let stream = GRDBPointSink.streamKey(watchOrigin(1))
             let state = try FilterStateRows.load(stream, db)
-            let watermark = try FilterStateRows.watermark(stream, db)
+            let watermark = try FilterStateRows.checkpoint(stream, db).watermark
             let batches = try Data.fetchAll(db, sql: "SELECT points FROM watch_held").map(HeldBatch.decoded)
             #expect(state.previousRaw == nil && state.held == nil)
             #expect(watermark == last.timestamp.storeMilliseconds)
@@ -173,7 +173,7 @@ import TrackexCore
 
         try await database.open(clock: clock).writer.read { db in
             #expect(try FilterStateRows.load(stream, db).previousRaw == nil)
-            #expect(try FilterStateRows.watermark(stream, db) == last.timestamp.storeMilliseconds)
+            #expect(try FilterStateRows.checkpoint(stream, db).watermark == last.timestamp.storeMilliseconds)
             let batches = try Data.fetchAll(db, sql: "SELECT points FROM watch_held").map(HeldBatch.decoded)
             #expect(batches.map(\.points) == [[]])
         }

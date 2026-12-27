@@ -179,15 +179,16 @@ public struct GRDBPointSink: PointSink {
         inputAcceptance: HubInputAcceptance? = nil,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let late = try watchInstall != nil && Self.isLate(points, stream: stream, db)
-        let oldState = try FilterStateRows.load(stream, db)
-        let oldAdmissions = try FilterStateRows.admissions(stream, db)
+        let checkpoint = try FilterStateRows.checkpoint(stream, db)
+        let late = watchInstall != nil && Self.isLate(points, watermark: checkpoint.watermark)
+        let oldState = checkpoint.state
+        let oldAdmissions = checkpoint.admissions
         let filteredInput = admissionBoundaries(
             in: points, acceptance: inputAcceptance,
             previousRaw: oldState.previousRaw, previousRawPosition: oldAdmissions.previousRaw,
             held: oldState.held, heldPosition: oldAdmissions.held)
         let (filtered, zoneState) = try zoneFiltered(
-            filteredInput, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
+            filteredInput, from: checkpoint, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
         try store.step(.zonesApplied)
@@ -259,7 +260,8 @@ public struct GRDBPointSink: PointSink {
             heldPosition = state.held.flatMap { admittedPosition(for: $0, acceptance: inputAcceptance) }
         }
         try FilterStateRows.save(
-            state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition), latestRawMs: latestRawMs, db)
+            state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition),
+            watermark: checkpoint.watermark, latestRawMs: latestRawMs, db)
         try store.step(.filterStateWritten)
     }
 
