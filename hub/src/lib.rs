@@ -3,6 +3,7 @@
 pub mod api;
 pub mod auth;
 pub mod backup;
+mod civil;
 pub mod cli;
 pub mod config;
 pub mod geo;

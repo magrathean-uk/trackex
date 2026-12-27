@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{ApiError, ApiState, device_prefix, log_stderr, recovery_gate};
 use crate::auth::Device;
+use crate::civil::{days_from_civil, days_in_month};
 use crate::store::points::{self, Event, NewPoint, Source};
 use crate::store::{StoreError, auth as store_auth, geometry};
 
@@ -689,26 +690,6 @@ pub fn parse_timestamp(s: &str) -> Result<(i64, i32), String> {
         ));
     }
     Ok((ts_ms, offset_min))
-}
-
-fn days_in_month(year: i64, month: i64) -> i64 {
-    match month {
-        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
 }
 
 /// Accepts any JSON value and fails on a duplicate member name in any object.
