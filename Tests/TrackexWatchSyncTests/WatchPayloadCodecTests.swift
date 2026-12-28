@@ -194,4 +194,26 @@ private enum Kind: String, CaseIterable {
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": "text"]) }
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": body, "extra": 1]) }
     }
+
+    /// #74: each member is valid, but the local date falls after 9999-12-31, so the phone has no day for the point.
+    /// The batch is refused before anything is stored or acknowledged, and the Watch cannot send one either.
+    @Test func aPointWithoutACalendarDateIsRefusedBothWays() throws {
+        var point = Point(
+            timestamp: Date(epochMilliseconds: 253_402_297_199_999), utcOffsetMinutes: 60, latitude: 10, longitude: -30,
+            altitude: nil, horizontalAccuracy: 5, speed: 5, course: 0, source: .watch)
+        func batch() -> WatchBatch { WatchBatch(installID: UUID(), seq: 1, points: [point]) }
+        let body = try WatchPayloadCodec.encode(batch())
+        #expect(try WatchPayloadCodec.decodeBatch(body).points == [point])
+        let text = try #require(String(bytes: body, encoding: .utf8))
+        let late = text.replacingOccurrences(of: "9999-12-31T22:59:59.999Z", with: "9999-12-31T23:00:00Z")
+        #expect(late != text)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodeBatch(Data(late.utf8)) }
+        point.timestamp = Date(epochMilliseconds: 253_402_297_200_000)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(batch()) }
+        // So the Watch never keeps such a fix, not even the one a takeover starts at.
+        for exitTakeover in [false, true] {
+            var spacing = PointSpacing()
+            #expect(FixAdmission.keep(point, exitTakeover: exitTakeover, spacing: &spacing) == nil)
+        }
+    }
 }

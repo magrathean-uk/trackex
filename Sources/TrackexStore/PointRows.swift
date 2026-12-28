@@ -85,7 +85,7 @@ struct TombstoneCoverage {
 
     func covers(_ p: Point) -> Bool {
         guard p.timestamp.storeMilliseconds < deletedMs else { return false }
-        if let day { return p.day == day }
+        if let day { return p.calendarDay == day }
         return zones?.contains(p) ?? false
     }
 }
@@ -104,7 +104,7 @@ struct Tombstone {
     func covers(_ p: Point) -> Bool {
         guard p.timestamp.storeMilliseconds < deletedMs else { return false }
         switch target {
-        case .day(let day): return p.day == day
+        case .day(let day): return p.calendarDay == day
         case .area(let circle): return ZoneSet(circles: [circle]).contains(p)
         }
     }

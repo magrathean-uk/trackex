@@ -190,11 +190,13 @@ public struct GRDBPointSink: PointSink {
             filteredInput, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
+        let dated = Self.withoutImpossibleDates(filtered.points, state: &state)
+        receipt.droppedWithoutDate += filtered.points.count - dated.count
         try store.step(.zonesApplied)
 
         let tombstones = try Tombstone.fetchAll(db)
         let staged = Self.includingPurgedTail(
-            filtered.points, watch: watchInstall != nil, state: &state, tombstones: tombstones)
+            dated, watch: watchInstall != nil, state: &state, tombstones: tombstones)
         let (kept, areaGaps) = try Self.tombstoneFiltered(staged, tombstones: tombstones, db)
         receipt.droppedByTombstone += staged.count - kept.count
         try store.step(.tombstonesApplied)

@@ -129,6 +129,25 @@ struct HubClientWireTests {
         #expect(try HubWire.point(first, "point").timestamp == Date(timeIntervalSince1970: 1_781_420_400))
     }
 
+    /// #74: a time and an offset that are each valid can still make a local date outside years 1 to 9999.
+    @Test func pointRefusesALocalDateOutsideTheCalendar() throws {
+        let base = try #require(JSONSerialization.jsonObject(
+            with: data("history/valid/day-detail--zone-day.json")) as? [String: Any])
+        var point = try #require((base["points"] as? [[String: Any]])?.first)
+        for (time, offset, valid) in [
+            ("0001-01-01T00:59:59.999Z", -60, false), ("0001-01-01T01:00:00Z", -60, true),
+            ("9999-12-31T22:59:59.999Z", 60, true), ("9999-12-31T23:00:00Z", 60, false)
+        ] {
+            point["timestamp"] = time
+            point["utc_offset_min"] = offset
+            if valid {
+                #expect(try HubWire.point(point, "point").calendarDay != nil)
+            } else {
+                #expect(throws: HubWireError.self) { try HubWire.point(point, "point") }
+            }
+        }
+    }
+
     @Test func utcTimestampsKeepMilliseconds() {
         #expect(HubWire.utcDate("2026-06-14T07:00:00.250Z") == Date(timeIntervalSince1970: 1_781_420_400.25))
         #expect(HubWire.utcDate("2026-02-30T07:00:00Z") == nil)
