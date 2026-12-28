@@ -67,6 +67,28 @@ import TrackexStore
         #expect(RouteSegments.split(points).count == 1)
     }
 
+    /// #77: another recording saved under the same file name, with as many points, leaves the cut off run as it is.
+    @Test func anotherFileOfTheSameNameAndLengthLeavesTheCutOffRunUnfinished() async throws {
+        let store = try PhoneStore.inMemory()
+        let data = syntheticGPX([(march1, Self.count)])
+        func importer() -> GPXImporter { makeImporter(store.pointSink.importSink(.gpx, title: "f.gpx")) }
+        let box = ImportTaskBox()
+        let first = importer()
+        let task = Task { () throws -> GPXImportSummary in
+            while box.task == nil { await Task.yield() }
+            return try await first.importFile(data, fileID: "f.gpx") { if $0.done > 0 { box.task?.cancel() } }
+        }
+        box.task = task
+        #expect(try await task.value.cancelled)
+
+        let other = try await importer().importFile(
+            syntheticGPX([(march1 + 7 * 86_400, Self.count)]), fileID: "f.gpx")
+        #expect(other.parsedPoints == Self.count && !other.cancelled)
+        #expect(try await store.importRuns().map { $0.completion == .unfinished } == [false, true])
+        _ = try await importer().importFile(data, fileID: "f.gpx")
+        #expect(try await store.importRuns().allSatisfy { $0.completion != .unfinished })
+    }
+
     @Test func aFailureInsideATrackReportsThePointsOfItsBlocks() async throws {
         let store = try PhoneStore.inMemory()
         let importer = makeImporter(FailingSecondCommit(store.pointSink))

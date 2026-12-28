@@ -59,7 +59,7 @@ extension GPXImporter {
             }
             imported += 1
         }
-        if end == .whole { await finishImportRun(of: sink) }
+        if end == .whole { await finishImportRun(of: sink, reading: parsed.tracks) }
         return GPXImportSummary(
             tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: tally.receipt,
             skippedPoints: parsed.skipped, tracksImported: imported, pointsDone: tally.done,
