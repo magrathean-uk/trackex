@@ -50,11 +50,17 @@ enum CivilTime {
         var scan = Scanner8(bytes: Array(text.utf8))
         guard let y = scan.digits(4), scan.eat(45), let mo = scan.digits(2), scan.eat(45), let d = scan.digits(2), scan.eat(84),
               let h = scan.digits(2), scan.eat(58), let mi = scan.digits(2), scan.eat(58), let s = scan.digits(2),
-              LocalDay(year: y, month: mo, day: d) != nil, h < 24, mi < 60, s < 60,
+              isDate(year: y, month: mo, day: d), h < 24, mi < 60, s < 60,
               let millis = scan.fraction(), let offset = scan.offset(), scan.atEnd
         else { return nil }
         let seconds = Int64(daysFromCivil(year: y, month: mo, day: d)) * 86_400 + Int64(h * 3600 + mi * 60 + s - offset * 60)
         return Stamp(epochMilliseconds: seconds * 1000 + Int64(millis), offsetMinutes: offset)
+    }
+
+    /// Whether the numbers form a real Gregorian date in years 1 to 9999, without a calendar lookup.
+    private static func isDate(year: Int, month: Int, day: Int) -> Bool {
+        guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day) else { return false }
+        return civilFromDays(daysFromCivil(year: year, month: month, day: day)) == CivilDate(year: year, month: month, day: day)
     }
 
     /// Byte cursor for `parse`.
@@ -139,6 +145,17 @@ extension Date {
     public var epochMilliseconds: Int64 { Int64((timeIntervalSince1970 * 1000).rounded()) }
 
     public init(epochMilliseconds: Int64) { self.init(timeIntervalSince1970: Double(epochMilliseconds) / 1000) }
+
+    /// Whether an ISO 8601 date-time the point decoder reads is also in the stricter `defs.utc_timestamp` form: `Z`
+    /// and no offset, and at most three digits of a second. It does not check the date.
+    public static func isUTCTimestampForm(_ text: String) -> Bool { text.utf8.last == 90 && text.utf8.count <= 24 }
+
+    /// Reads the `defs.utc_timestamp` wire form strictly: `YYYY-MM-DDTHH:MM:SS[.f]Z`, with one to three digits of a
+    /// second. Nil for anything else, an offset or an impossible date included.
+    public init?(utcTimestampText text: String) {
+        guard Self.isUTCTimestampForm(text), let stamp = CivilTime.parse(text) else { return nil }
+        self.init(epochMilliseconds: stamp.epochMilliseconds)
+    }
 
     /// The `defs.utc_timestamp` wire form: UTC with `Z`, milliseconds only when not zero.
     public var utcTimestampText: String { CivilTime.format(epochMilliseconds: epochMilliseconds, offsetMinutes: 0) }
