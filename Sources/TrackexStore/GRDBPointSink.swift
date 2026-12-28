@@ -190,7 +190,7 @@ public struct GRDBPointSink: PointSink {
             filteredInput, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
         var state = zoneState
         receipt.droppedInZone += filtered.droppedInZone
-        let dated = Self.withoutImpossibleDates(filtered.points, state: &state)
+        let dated = Self.withoutImpossibleDates(filtered.points, state: &state, late: late && endOfStream)
         receipt.droppedWithoutDate += filtered.points.count - dated.count
         try store.step(.zonesApplied)
 

@@ -40,6 +40,35 @@ import TrackexCore
         #expect(try await store.pendingPoints().map(\.breakBefore) == [false, true])
     }
 
+    /// Live recording, one fix in each commit: the filter holds the next fix back while the one without a day is
+    /// left out, and the break goes onto that one, not onto the fix after it.
+    @Test func inLiveRecordingTheBreakGoesOntoTheVeryNextFix() async throws {
+        let store = try PhoneStore.inMemory()
+        var impossible = point(0, offset: 60, metresNorth: 15)
+        impossible.breakBefore = true
+        let fixes = [point(-10, offset: 60), impossible, point(20, offset: 0, metresNorth: 30),
+                     point(30, offset: 0, metresNorth: 45), point(40, offset: 0, metresNorth: 60)]
+        for fix in fixes { _ = try await store.pointSink.commit([fix], origin: .phone, endOfStream: false) }
+        _ = try await store.pointSink.commit([], origin: .phone, endOfStream: true)
+        #expect(try await store.pendingPoints().map(\.breakBefore) == [false, true, false, false])
+    }
+
+    /// A batch below the watermark leaves the stream where it was: a break lost at its end is not owed further on.
+    @Test func aLateBatchDoesNotBreakTheNewerRoute() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 1)
+        let newer = track(from: 0, count: 4, source: .watch)
+        _ = try await store.pointSink.commit(Array(newer[0..<2]), origin: watchOrigin(2), endOfStream: true)
+        var impossible = Point(
+            timestamp: Date(timeIntervalSince1970: -62_135_596_790), utcOffsetMinutes: -60, latitude: north(0),
+            longitude: baseLon, altitude: nil, horizontalAccuracy: 5, speed: 5, course: 0, source: .watch)
+        impossible.breakBefore = true
+        let late = try await store.pointSink.commit([impossible], origin: watchOrigin(1), endOfStream: true)
+        #expect(late.stored == 0 && late.droppedWithoutDate == 1)
+        _ = try await store.pointSink.commit(Array(newer[2...]), origin: watchOrigin(3), endOfStream: true)
+        #expect(try await store.pendingPoints().map(\.breakBefore) == [false, false, false, false])
+    }
+
     /// The generated point of the review: both raw fixes stay, and nothing already stored is touched.
     @Test func aZoneAtTheEndOfTheCalendarLeavesHistoryIntact() async throws {
         let store = try PhoneStore.inMemory()

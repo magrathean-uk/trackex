@@ -31,8 +31,9 @@ extension GRDBPointSink {
 
     /// `points` without those whose local date lies outside years 1 to 9999: the `day` column cannot hold it, and
     /// no other day is right. The rest of the delivery is stored. A break one of them carried passes to the next
-    /// point, or through `state` to the next delivery.
-    static func withoutImpossibleDates(_ points: [Point], state: inout ZoneFilterState) -> [Point] {
+    /// point: here, to the one `state` holds back, or through `state` to the next delivery. A `late` batch has left
+    /// `state` as the stream had it, further on, so its break is not owed there.
+    static func withoutImpossibleDates(_ points: [Point], state: inout ZoneFilterState, late: Bool) -> [Point] {
         var kept: [Point] = []
         var owed = false
         for var p in points {
@@ -40,7 +41,8 @@ extension GRDBPointSink {
             owed = !p.hasDay && p.breakBefore
             if p.hasDay { kept.append(p) }
         }
-        if owed { state.previousRawInside = true }
+        guard owed, !late else { return kept }
+        if state.held == nil { state.previousRawInside = true } else { state.held?.breakBefore = true }
         return kept
     }
 

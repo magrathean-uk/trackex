@@ -82,6 +82,11 @@ extension PhoneTrackingEngine {
                 let receipt = try await sink.commit(next.points, origin: .phone, endOfStream: next.endOfStream)
                 queue.removeFirst()
                 confirmStored(next.id)
+                if receipt.droppedWithoutDate > 0 {
+                    diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
+                        "state": .string("points_without_date"), "points": .int(receipt.droppedWithoutDate)
+                    ]))
+                }
                 if let fix = receipt.insertedPhoneFix { onRecorded?(fix, next.generation == generation) }
             } catch {
                 // Commits recovered while this one was out come after it, never instead of it.
