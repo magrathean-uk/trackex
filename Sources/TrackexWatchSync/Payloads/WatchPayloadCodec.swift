@@ -113,9 +113,9 @@ private struct AnyKey: CodingKey {
 private func requireMembers(_ decoder: any Decoder, _ names: Set<String>) throws -> KeyedDecodingContainer<AnyKey> {
     let container = try decoder.container(keyedBy: AnyKey.self)
     let present = Set(container.allKeys.map(\.stringValue))
-    let unknown = present.subtracting(names).sorted()
-    let missing = names.subtracting(present).sorted()
-    guard unknown.isEmpty, missing.isEmpty else {
+    guard present == names else {
+        let unknown = present.subtracting(names).sorted()
+        let missing = names.subtracting(present).sorted()
         throw WatchPayloadError("members: unknown \(unknown), missing \(missing) at \(decoder.codingPath.map(\.stringValue))")
     }
     return container

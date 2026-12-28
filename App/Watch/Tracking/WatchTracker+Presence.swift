@@ -94,7 +94,7 @@ extension WatchTracker {
         let now = Date()
         let watch = currentFix(at: now)?.presenceFix
         let event = answer.policyEvent(watch: watch, at: now)
-        guard case let .presenceAnswer(_, verdict, _) = event else { return }
+        guard case let .presenceAnswer(_, verdict, proven) = event else { return }
         let matched = policy.acceptsAnswer(to: answer.pingID, at: now)
         var fields: [String: DiagnosticsValue] = [
             "event": .string("presence_answer"), "id": .string(answer.pingID.uuidString.lowercased()),
@@ -102,7 +102,7 @@ extension WatchTracker {
         ]
         // The proof the policy gets, not the distance: a few distances and the watch's route would place the phone
         // (round 3 blocker 6), and a stale fix nearby proves nothing (round 4 low 1).
-        fields.merge(answer.proximityFields(watch: watch, at: now)) { _, proof in proof }
+        fields.merge(PresenceAnswer.proximityFields(proven: proven)) { _, proof in proof }
         if let fix = answer.fix, let validAt = answer.validAt {
             fields["phone_fix_age_s"] = .double(now.timeIntervalSince(validAt).rounded())
             fields["phone_accuracy_m"] = .double(fix.horizontalAccuracy.rounded())
