@@ -72,6 +72,23 @@ import TrackexCore
         #expect(pending.filter { $0.timestamp > batch(3)[0].timestamp }.map(\.breakBefore) == [true, false])
     }
 
+    /// A zone saved since covers the whole stored batch, the last one, so no stored point can carry the break. No
+    /// covered point is sent again; the stream owes the break and the next point recorded gets it.
+    @Test func aBreakOnAPointCoveredSinceItsUploadGoesToTheNextRecordedOne() async throws {
+        let store = try await seeded(floor: true)
+        try await uploadAll(store)
+        let circle = ZoneCircle(centre: batch(3)[1].coordinate, radiusMetres: 40)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Zone", circle: circle))
+        let covered = ZoneSet(circles: [circle])
+        #expect(batch(3).allSatisfy { covered.contains($0) } && !batch(4).contains { covered.contains($0) })
+        _ = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        #expect(try await store.pendingPoints().isEmpty)
+        _ = try await store.pointSink.commit(batch(4), origin: watchOrigin(4), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(pending.first?.breakBefore == true)
+        #expect(!pending.contains { covered.contains($0) })
+    }
+
     /// A deleted point stays deleted, also when the copy with the break names it again.
     @Test(arguments: [false, true])
     func aRepeatedBreakBringsNoDeletedPointBack(floor: Bool) async throws {
