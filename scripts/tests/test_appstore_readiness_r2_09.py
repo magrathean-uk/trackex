@@ -131,6 +131,12 @@ class PictureTests(unittest.TestCase):
         self.commit("the file it leads to now")
         self.assertIn("App/Watch/UI/WatchStatus.swift", self.pictures_gap(moved))
 
+    def test_a_link_git_cannot_read_is_named(self):
+        before = self.commit("before")
+        blob = self.git("rev-parse", f"HEAD:{self.LINK}")
+        (self.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
+        self.assertIn(f"the link {self.LINK} cannot be read here", self.pictures_gap(before))
+
     def test_a_link_out_of_the_repository_is_left_alone(self):
         elsewhere = self.root.parent / "elsewhere.swift"
         untracked = self.root / "elsewhere.swift"

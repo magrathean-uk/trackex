@@ -409,19 +409,26 @@ SCREENS = {"iphone": ["App/iOS", "Sources/TrackexUI"], "watch": ["App/Watch"]}
 
 
 def git_out(*arguments):
-    return subprocess.run(["git", "-C", root, *arguments], capture_output=True, text=True).stdout
+    """What Git prints, or None when it fails."""
+    result = subprocess.run(["git", "-C", root, *arguments], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
 
 
 def linked_sources(folders):
     """The files outside `folders` that Swift links in them lead to. Git compares a link by its path alone, so a change
     to the file behind it does not show in the folder of the link."""
     found = set()
-    entries = git_out("ls-tree", "-r", "-z", "HEAD", "--", *folders).split("\0")
+    entries = (git_out("ls-tree", "-r", "-z", "HEAD", "--", *folders) or "").split("\0")
     links = [e.split("\t", 1)[1] for e in entries if e.startswith("120000 ") and e.endswith(".swift")]
     while links:
         link = links.pop()
-        target = os.path.normpath(os.path.join(os.path.dirname(link), git_out("cat-file", "blob", f"HEAD:{link}")))
-        entry = "" if target.startswith(("/", "..")) else git_out("ls-tree", "-z", "HEAD", "--", target)
+        path = git_out("cat-file", "blob", f"HEAD:{link}")
+        if path is None:  # A partial clone may not hold it.
+            print(f"GAP: docs/appstore/screenshots: the link {link} cannot be read here, so a change to the file behind it "
+                  "is not named", file=sys.stderr)
+            continue
+        target = os.path.normpath(os.path.join(os.path.dirname(link), path))
+        entry = "" if target.startswith(("/", "..")) else git_out("ls-tree", "-z", "HEAD", "--", target) or ""
         if target not in found and entry.startswith(("100", "120000 ")):
             found.add(target)
             if entry.startswith("120000 "):
