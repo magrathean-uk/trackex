@@ -44,6 +44,78 @@ import TrackexWatchSync
         }
     }
 
+    // MARK: A row left on screen (#73)
+
+    /// A clock the test moves: a wait ends at once and takes the time it asked for, or `drift` as well.
+    @MainActor private final class Clock {
+        var now: Date
+        var drift: [TimeInterval] = []
+        var waits: [TimeInterval] = []
+
+        init(_ now: Date) { self.now = now }
+
+        func wait(_ seconds: TimeInterval) {
+            waits.append(seconds)
+            now += seconds + (drift.isEmpty ? 0 : drift.removeFirst())
+        }
+    }
+
+    @MainActor private func shown(_ status: WatchPhoneStatus, _ clock: Clock) async -> [String] {
+        var texts: [String] = []
+        await status.follow(now: { clock.now }, wait: { clock.wait($0) }, show: { texts.append(status.rowText(now: $0)) })
+        return texts
+    }
+
+    /// Heard just under twelve hours ago, then nothing: no new report, no notification and no change of scene.
+    @Test @MainActor func aRowLeftOnScreenTurnsIntoLastKnownByItself() async {
+        for (state, word) in [(WatchState.full, "Tracking"), (.zoneSleep, "In a zone")] {
+            let status = report(state, heard: now.addingTimeInterval(60 - threshold))
+            let clock = Clock(now)
+            #expect(await shown(status, clock) == [word, "\(word), last known"])
+            #expect(clock.waits == [61], "one wait, to just after the threshold")
+            #expect(status.rowText(now: clock.now) == status.stateText(now: clock.now), "the page says the same")
+        }
+    }
+
+    @Test @MainActor func atTheThresholdTheStateIsStillCurrent() async {
+        let clock = Clock(now)
+        let status = report(.full, heard: now.addingTimeInterval(-threshold))
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [1])
+    }
+
+    @Test @MainActor func aRowWithNothingToWaitForNeverWaits() async {
+        let clock = Clock(now)
+        #expect(await shown(report(.full, heard: nil), clock) == ["Tracking, last known"])
+        #expect(await shown(report(.zoneSleep, heard: now.addingTimeInterval(-threshold - 1)), clock) == ["In a zone, last known"])
+        for state in [WatchState.dormant, .stopped, .idle, .needsReArm] {
+            let status = report(state, heard: now)
+            #expect(await shown(status, clock) == [status.stateWord])
+        }
+        #expect(clock.waits.isEmpty)
+    }
+
+    @Test @MainActor func aClockSetBackMeanwhileIsWaitedOutAgain() async {
+        let clock = Clock(now)
+        clock.drift = [-600]
+        let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
+        #expect(await shown(status, clock) == ["Tracking", "Tracking", "Tracking, last known"])
+        #expect(clock.waits == [61, 600])
+    }
+
+    /// Leaving Settings or a newer report cancels the wait; the old report must not speak again.
+    @Test @MainActor func aCancelledRowSaysNothingMore() async {
+        let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
+        var times = 0
+        let row = Task { @MainActor in
+            await status.follow(now: { now }, wait: { _ in try await Task.sleep(for: .seconds(3_600)) }, show: { _ in times += 1 })
+        }
+        while times == 0 { await Task.yield() }
+        row.cancel()
+        await row.value
+        #expect(times == 1)
+    }
+
     // MARK: Handover on the wrist (#293)
 
     @Test func coldStartRestoreAndPolicyOnlyContextsNeverCreateAHandoverTime() {
