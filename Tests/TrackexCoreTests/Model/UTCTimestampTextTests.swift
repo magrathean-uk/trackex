@@ -53,6 +53,29 @@ import TrackexCore
         #expect(Date(utcTimestampText: "2026-06-14T07:00:00.٢Z") == nil)
     }
 
+    /// Every date the reader takes is one a point can have. Foundation's calendar has no 5 to 14 October 1582, and none
+    /// for the day a device's own zone skipped, as Samoa did 30 December 2011; it has leap days in 1500 that the hub
+    /// does not.
+    @Test func everyDateReadIsADayAPointCanHave() throws {
+        for day in ["1582-10-04", "1582-10-05", "1582-10-10", "1582-10-14", "1582-10-15", "2011-12-29", "2011-12-30",
+                    "2011-12-31", "0004-02-29", "1600-02-29", "9999-12-31"] {
+            let date = try #require(Date(utcTimestampText: "\(day)T12:00:00Z"), "\(day)")
+            let point = Point(
+                timestamp: date, utcOffsetMinutes: 0, latitude: 10, longitude: -30, altitude: nil, horizontalAccuracy: 5,
+                speed: 5, course: 0, source: .overland)
+            #expect(point.day.description == day)
+            #expect(LocalDay(day) == point.day)
+        }
+        for day in ["0100-02-29", "1500-02-29", "1700-02-29", "1582-10-32", "2011-12-32"] {
+            #expect(Date(utcTimestampText: "\(day)T12:00:00Z") == nil && LocalDay(day) == nil, "\(day)")
+        }
+        for days in stride(from: -719_162, through: 2_932_896, by: 97) {
+            let date = Date(epochMilliseconds: Int64(days) * 86_400_000)
+            let text = date.utcTimestampText
+            #expect(Date(utcTimestampText: text) == date && LocalDay(String(text.prefix(10))) != nil, "\(text)")
+        }
+    }
+
     /// Every fourth hour or so from 1890 to 2110, written and read again.
     @Test func whatIsWrittenIsReadBack() throws {
         for step in 0..<20_000 {

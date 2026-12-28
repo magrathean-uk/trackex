@@ -57,8 +57,9 @@ enum CivilTime {
         return Stamp(epochMilliseconds: seconds * 1000 + Int64(millis), offsetMinutes: offset)
     }
 
-    /// Whether the numbers form a real Gregorian date in years 1 to 9999, without a calendar lookup.
-    private static func isDate(year: Int, month: Int, day: Int) -> Bool {
+    /// Whether the numbers form a real Gregorian date in years 1 to 9999, the calendar carried back before 1582 as on
+    /// the hub. Foundation's calendar leaves out ten days of that year, and any day a time zone skipped.
+    static func isDate(year: Int, month: Int, day: Int) -> Bool {
         guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day) else { return false }
         return civilFromDays(daysFromCivil(year: year, month: month, day: day)) == CivilDate(year: year, month: month, day: day)
     }
