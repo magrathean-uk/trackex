@@ -12,6 +12,9 @@ import Foundation
 /// - Retry: a failed batch transfer schedules its own resend at the end of that batch's window
 ///   (`retryAfterFailure`), so no batch waits for a later context, activation or flush.
 ///
+/// The times are the watch's own clock. When that is set back, whatever was sent before counts as sent at the first
+/// publish, resend or failure afterwards (`rebase`), so nothing waits longer than one `interval` from there.
+///
 /// In memory only: a relaunch starts with nothing throttled.
 public struct WatchSyncThrottle: Sendable {
     public static let interval: TimeInterval = 60
@@ -49,6 +52,7 @@ public struct WatchSyncThrottle: Sendable {
     public mutating func publish(
         _ context: WatchContext, afterPhoneContext: Bool, phoneAck: WatchAck?, now: Date, submit: (WatchContext) -> Bool
     ) -> Bool {
+        rebase(to: now)
         if afterPhoneContext, !shouldPublish(context, phoneAck: phoneAck, now: now) { return false }
         guard submit(context) else { return false }
         notePublished(context, now: now)
@@ -62,7 +66,7 @@ public struct WatchSyncThrottle: Sendable {
     }
 
     /// After a phone context: the batches to resend now. All of them when the context's ack deleted a batch,
-    /// otherwise those not sent within `interval`.
+    /// otherwise those not sent within `interval`. Call `noteSent` after it, also when nothing went out.
     public func resendable(_ batches: [WatchBatch], ackDeleted: Bool, now: Date) -> [WatchBatch] {
         guard !ackDeleted else { return batches }
         return batches.filter { batch in
@@ -84,6 +88,7 @@ public struct WatchSyncThrottle: Sendable {
     public mutating func retryAfterFailure(seq: Int?, now: Date) -> TimeInterval? {
         guard let seq, !retryPending else { return nil }
         retryPending = true
+        rebase(to: now)
         let due = (lastSentAt[seq] ?? now).addingTimeInterval(interval)
         return max(0, due.timeIntervalSince(now))
     }
@@ -98,10 +103,18 @@ public struct WatchSyncThrottle: Sendable {
         return interval
     }
 
-    /// Records the batches that went out; forgets those no longer unacknowledged.
+    /// Records the batches that went out, if any; forgets those no longer unacknowledged.
     public mutating func noteSent(_ seqs: [Int], unacknowledged: [Int], now: Date) {
+        rebase(to: now)
         for seq in seqs { lastSentAt[seq] = now }
         let keep = Set(unacknowledged)
         lastSentAt = lastSentAt.filter { keep.contains($0.key) }
+    }
+
+    /// A time ahead of `now` is from before the clock was set back; kept, it would hold its window open until the clock
+    /// had caught up.
+    private mutating func rebase(to now: Date) {
+        lastPublishedAt = lastPublishedAt.map { min($0, now) }
+        lastSentAt = lastSentAt.mapValues { min($0, now) }
     }
 }
