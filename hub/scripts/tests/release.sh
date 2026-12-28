@@ -90,6 +90,12 @@ for f in "trackex_hub-$v-py3-none-macosx_13_0_arm64.macosx_13_0_universal2.macos
   "trackex_hub-$v-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl" \
   "trackex_hub-$v-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl" \
   "trackex_hub-$v.tar.gz"; do echo "$f" > "$out/$f"; done
+cd "$out" || exit 1
+case "${STUB_WHEELS:-}" in
+  "missing "*) rm -- *"${STUB_WHEELS#* }"* ;;
+  "empty "*) for f in *"${STUB_WHEELS#* }"*; do : > "$f"; done ;;
+  double) echo second > "trackex_hub-$v-py3-none-macosx_14_0_arm64.macosx_14_0_universal2.macosx_14_0_x86_64.whl" ;;
+esac
 EOF
 cat > "$stubs/docker" <<'EOF'
 #!/bin/sh
@@ -249,7 +255,22 @@ STUB_DEVID=1 STUB_PROFILE=1 STUB_MAC_FAIL=1 run "$rel"
   || fail "Mac failure: SHA256SUMS written or RELEASE.txt not marked unfinished"
 pass "a failing Mac release fails without SHA256SUMS"
 
-# 4e. Dirty tree, docker down and a foreign --out are refused before any build.
+# 4e. One file per platform and one sdist, none empty: anything else stops the release.
+wheels_refused() { # <STUB_WHEELS> <text>
+  STUB_WHEELS="$1" run "$rel"
+  [ "$code" = 1 ] && grep -qF -- "$2" "$tmp/log" || fail "wheels ($1): exit $code: $(cat "$tmp/log")"
+  [ ! -e "$rel/SHA256SUMS" ] && grep -q '^status: unfinished' "$rel/RELEASE.txt" \
+    || fail "wheels ($1): SHA256SUMS written or RELEASE.txt not marked unfinished"
+}
+for platform in universal2 manylinux2014_x86_64 manylinux2014_aarch64 .tar.gz; do
+  wheels_refused "missing $platform" "build-wheels.sh left no trackex_hub-$version"
+  wheels_refused "empty $platform" "build-wheels.sh left an empty trackex_hub-$version"
+done
+wheels_refused double "build-wheels.sh left 2 files for trackex_hub-$version-py3-none-macosx_*universal2*.whl, expected one"
+grep -q 'macosx_13_0_x86_64.whl trackex_hub-.*macosx_14_0_x86_64.whl$' "$tmp/log" || fail "wheels (double): the two files are not named"
+pass "a missing, empty or second wheel for a platform and a missing or empty sdist stop the release"
+
+# 4f. Dirty tree, docker down and a foreign --out are refused before any build.
 STUB_DIRTY=1 run "$tmp/rel-dirty"
 [ "$code" = 1 ] && grep -q "uncommitted changes" "$tmp/log" && [ ! -s "$tmp/calls" ] || fail "dirty tree: exit $code"
 STUB_DIRTY=1 run "$tmp/rel-dirty" --allow-dirty
