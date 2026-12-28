@@ -55,42 +55,94 @@ class ListingTests(unittest.TestCase):
 
 
 class PictureTests(unittest.TestCase):
+    """The pictures in a disposable repository that tracks a copy of App, links kept as links."""
+    LINK = "App/iOS/Watch/WatchPhoneStatus.swift"
+    TARGET = "App/Watch/UI/WatchPhoneStatus.swift"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.environment = tree_with_listing(temporary.name, VERSION)
+        self.root = Path(self.environment["TRACKEX_ROOT"])
+        (self.root / "App").unlink()
+        shutil.copytree(ROOT / "App", self.root / "App", symlinks=True)
+        self.git("init", "-q")
+
+    def git(self, *arguments):
+        identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
+        return subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def commit(self, message):
+        self.git("add", "App")
+        self.git("commit", "-qm", message)
+        return self.git("rev-parse", "HEAD")
+
+    def change(self, path):
+        screen = self.root / path
+        screen.write_text(screen.read_text() + "// changed\n")
+
+    def pictures_gap(self, taken_from, kind="iphone"):
+        folder = self.root / "docs/appstore/screenshots"
+        folder.mkdir(exist_ok=True)
+        shot = {"kind": kind, "scene": "appstore-06-settings", "commit": taken_from}
+        (folder / "receipts.json").write_text(json.dumps({"format": 1, "screenshots": [shot]}))
+        result = subprocess.run([CHECK], capture_output=True, text=True, env=self.environment)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stderr
+
     def test_a_screen_changed_after_the_capture_is_named(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            environment = tree_with_listing(temporary, VERSION)
-            root = Path(environment["TRACKEX_ROOT"])
-            (root / "App").unlink()
-            shutil.copytree(ROOT / "App", root / "App")
+        before = self.commit("before")
+        self.assertNotIn("GAP:", self.pictures_gap(before))
+        self.change("App/iOS/Shell/SettingsRoot.swift")
+        after = self.commit("after")
+        self.assertIn("App/iOS/Shell/SettingsRoot.swift", self.pictures_gap(before))
+        self.assertIn("App/iOS/Shell/SettingsRoot.swift", self.pictures_gap(before + "+changes"))
+        self.assertNotIn("GAP:", self.pictures_gap(after))
+        self.assertIn("does not hold", self.pictures_gap("0123456789"))
 
-            def git(*arguments):
-                identity = ("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false")
-                return subprocess.run(["git", *identity, *arguments], cwd=root, check=True, capture_output=True,
-                                      text=True).stdout.strip()
+    def test_a_change_behind_a_link_is_named(self):
+        before = self.commit("before")
+        self.change(self.TARGET)
+        after = self.commit("the file behind the link")
+        gap = self.pictures_gap(before)
+        self.assertIn(f"1 file(s) of the screens changed since: {self.TARGET}\n", gap)
+        self.assertNotIn("GAP:", self.pictures_gap(after))
+        self.assertIn("does not hold", self.pictures_gap("0123456789"))
+        # The Watch pictures follow their own folder, and no other Watch file reaches the iPhone's.
+        self.assertIn(self.TARGET, self.pictures_gap(before, "watch"))
+        self.change("App/Watch/UI/WatchStatus.swift")
+        self.commit("a Watch file no iPhone link leads to")
+        self.assertNotIn("GAP:", self.pictures_gap(after))
+        self.assertIn("App/Watch/UI/WatchStatus.swift", self.pictures_gap(after, "watch"))
 
-            def commit(message):
-                git("add", "App")
-                git("commit", "-qm", message)
-                return git("rev-parse", "HEAD")
+    def test_a_link_led_elsewhere_is_named_and_followed(self):
+        before = self.commit("before")
+        link = self.root / self.LINK
+        link.unlink()
+        link.symlink_to("../../Watch/UI/WatchStatus.swift")
+        moved = self.commit("the link leads to another file")
+        self.assertIn(self.LINK, self.pictures_gap(before))
+        self.assertNotIn("GAP:", self.pictures_gap(moved))
+        self.change(self.TARGET)
+        self.commit("the file it no longer leads to")
+        self.assertNotIn("GAP:", self.pictures_gap(moved))
+        self.change("App/Watch/UI/WatchStatus.swift")
+        self.commit("the file it leads to now")
+        self.assertIn("App/Watch/UI/WatchStatus.swift", self.pictures_gap(moved))
 
-            def pictures_gap(taken_from):
-                folder = root / "docs/appstore/screenshots"
-                folder.mkdir(exist_ok=True)
-                shot = {"kind": "iphone", "scene": "appstore-06-settings", "commit": taken_from}
-                (folder / "receipts.json").write_text(json.dumps({"format": 1, "screenshots": [shot]}))
-                result = subprocess.run([CHECK], capture_output=True, text=True, env=environment)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                return result.stderr
-
-            git("init", "-q")
-            before = commit("before")
-            self.assertNotIn("GAP:", pictures_gap(before))
-            screen = root / "App/iOS/Shell/SettingsRoot.swift"
-            screen.write_text(screen.read_text() + "// changed\n")
-            after = commit("after")
-            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before))
-            self.assertIn("App/iOS/Shell/SettingsRoot.swift", pictures_gap(before + "+changes"))
-            self.assertNotIn("GAP:", pictures_gap(after))
-            self.assertIn("does not hold", pictures_gap("0123456789"))
+    def test_a_link_out_of_the_repository_is_left_alone(self):
+        elsewhere = self.root.parent / "elsewhere.swift"
+        untracked = self.root / "elsewhere.swift"
+        for path in (elsewhere, untracked):
+            path.write_text("// before\n")
+        (self.root / "App/iOS/Outside.swift").symlink_to("../../../elsewhere.swift")
+        (self.root / "App/iOS/Absolute.swift").symlink_to(elsewhere)
+        (self.root / "App/iOS/Untracked.swift").symlink_to("../../elsewhere.swift")
+        before = self.commit("links this repository does not follow")
+        for path in (elsewhere, untracked):
+            path.write_text("// after\n")
+        self.assertNotIn("GAP:", self.pictures_gap(before))
 
 
 class ArchiveManifestTests(unittest.TestCase):
