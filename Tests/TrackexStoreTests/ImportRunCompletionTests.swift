@@ -116,6 +116,73 @@ import TrackexCore
         #expect(try await completions(store) == [true])
     }
 
+    /// Half of the run's points are deleted: a file that holds only the other half is not the one it came from.
+    @Test func theDeletedPointsOfARunCountToo() async throws {
+        let store = try PhoneStore.inMemory()
+        // Two fixes before midnight and two after it.
+        let points = track(from: 43_180, count: 6, source: .gpx)
+        try await commit(0..<4, of: points, through: store.pointSink.importing(.gpx, title: "a.gpx").expecting(6))
+        _ = try await store.deleteLocally(.day(day1))
+        #expect(try await store.pendingPoints().count == 2)
+        let unlike = track(from: 5_000, count: 2, source: .gpx) + points[2...]
+        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [unlike])
+        #expect(try await completions(store) == [false])
+        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [points])
+        #expect(try await completions(store) == [true])
+    }
+
+    /// Two fixes in one millisecond, the first in an area deleted before: the run stored the second, and the file
+    /// holds both.
+    @Test func aFileWithTwoFixesAtOneTimeCompletesItsRun() async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        var points = track(from: -600, count: 6, source: .gpx)
+        points[1].timestamp = points[2].timestamp
+        _ = try await store.deleteLocally(.area(ZoneCircle(centre: points[1].coordinate, radiusMetres: 10)))
+        try await commit(0..<4, of: points, through: store.pointSink.importing(.gpx, title: "a.gpx").expecting(6))
+        let stored = try await store.pendingPoints().map(\.coordinate)
+        #expect(stored.contains(points[2].coordinate) && !stored.contains(points[1].coordinate))
+        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [points])
+        #expect(try await completions(store) == [true])
+    }
+
+    /// The app ends while the filter still holds the last fix of a file. Another file of that name must not store it
+    /// as its own: its undo would take it along, and the file could never complete its own run.
+    @Test func theFixHeldForOneFileNeverJoinsAnother() async throws {
+        let database = try TempDatabase()
+        let points = track(from: 0, count: 6, source: .gpx), others = track(from: 5_000, count: 6, source: .gpx)
+        func sink(_ store: PhoneStore) -> GRDBPointSink { store.pointSink.importing(.gpx, title: "a.gpx").expecting(6) }
+        func start(_ file: [Point], _ store: PhoneStore) async throws {
+            var first = Array(file[0..<4])
+            first[0].breakBefore = true
+            _ = try await sink(store).commit(first, origin: .gpx(routeID: "a#0"), endOfStream: false)
+        }
+        do {
+            let store = try database.open()
+            try await start(points, store)
+            try store.close()
+        }
+        do {
+            let store = try database.open()
+            // The preview says what the commit will do.
+            let preview = try await store.pointSink.preview(others, origin: .gpx(routeID: "a#0"))
+            #expect(preview.receipt.stored == 6)
+            try await start(others, store)
+            #expect(try await store.importRuns().map(\.pointCount) == [3, 3])
+            #expect(try store.rowCount("filter_state") == 1, "what the first run held is not kept")
+            try store.close()
+        }
+        let store = try database.open()
+        for file in [others, points] {
+            let again = sink(store)
+            try await commit(0..<6, of: file, through: again)
+            try await again.finishImportRun(reading: [file])
+        }
+        #expect(try await completions(store) == [true, true, true, true])
+        #expect(try await store.pendingPoints().count == 12)
+        for run in try await store.importRuns() { _ = try await store.undoImport(run.id) }
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
     /// Completing a run changes only its finish time: each run keeps its own points, and each undo its own keys.
     @Test func completingARunMovesNoPointBetweenRuns() async throws {
         let store = try PhoneStore.inMemory()

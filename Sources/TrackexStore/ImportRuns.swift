@@ -168,6 +168,20 @@ extension PhoneStore {
 }
 
 extension GRDBPointSink {
+    /// The stream of a delivery that is no Watch batch. A route of a GPX file is named after the file, so the last fix
+    /// of a run the app was ended in could pass to another file of that name, which then stored it as its own. Each
+    /// run therefore has a stream of its own, and removes what an earlier one left in the same route. Nothing is
+    /// lost: choosing the earlier file again reads that fix again.
+    func importStream(_ origin: PointOrigin, _ db: Database) throws -> String {
+        let route = Self.streamKey(origin)
+        guard let importRun, importRun.source == .gpx else { return route }
+        let own = "\(route)|\(importRun.token)"
+        try db.cachedStatement(sql: """
+            DELETE FROM filter_state WHERE stream != ? AND (stream = ? OR substr(stream, 1, length(?)) = ?)
+            """).execute(arguments: [own, route, "\(route)|", "\(route)|"])
+        return own
+    }
+
     /// This sink for an import that reads `points` points, kept with the run its first commit creates.
     public func expecting(_ points: Int) -> GRDBPointSink {
         guard var tag = importRun else { return self }
@@ -184,14 +198,29 @@ extension GRDBPointSink {
         let nowMs = store.clock().storeMilliseconds
         let earlier = try await store.writer.read { db in try Self.unfinishedRuns(like: tag, db) }
         // Built only when there is something to compare, and before the write, so recording does not wait for it.
-        let read = earlier.isEmpty || tag.source == .health ? [:] : Dictionary(
-            tracks.joined().map { ($0.timestamp.storeMilliseconds, $0.coordinate) }, uniquingKeysWith: { first, _ in first })
+        let file = FileFixes(earlier.isEmpty || tag.source == .health ? [] : tracks)
         try await store.writer.write { db in
-            let finish = try db.cachedStatement(sql: "UPDATE import_run SET finished_ms = ? WHERE id = ?")
-            for run in earlier where try tag.source == .health || Self.continues(run, in: read, db) {
+            let finish = try db.cachedStatement(sql: "UPDATE import_run SET finished_ms = ? WHERE id = ? AND finished_ms IS NULL")
+            for run in earlier where try tag.source == .health || Self.continues(run, in: file, db) {
                 try finish.execute(arguments: [nowMs, run])
             }
             try db.execute(sql: "UPDATE import_run SET finished_ms = ? WHERE token = ?", arguments: [nowMs, tag.token])
+        }
+    }
+
+    /// The fixes of a file, to look one up by its time alone or with its position. Two can share a time.
+    private struct FileFixes {
+        private var places: [Int64: Set<Coordinate>] = [:]
+
+        init(_ tracks: [[Point]]) {
+            for point in tracks.joined() {
+                places[point.timestamp.storeMilliseconds, default: []].insert(point.coordinate)
+            }
+        }
+
+        func holds(_ time: Int64, at place: Coordinate? = nil) -> Bool {
+            guard let known = places[time] else { return false }
+            return place.map(known.contains) ?? true
         }
     }
 
@@ -204,22 +233,27 @@ extension GRDBPointSink {
             """, arguments: [tag.source.rawValue, tag.title, tag.token, tag.expected])
     }
 
-    /// Whether the import that read `read` (time to position) went on with the file `run` was cut off in: it holds
-    /// every fix that `run` stored, time and position. The rim points of zones are not in any file and do not count.
-    /// Once all of them have been deleted, the times the run keeps for its undo are compared instead. With neither
-    /// there is nothing to go by, and the run stays unfinished.
-    private static func continues(_ run: Int64, in read: [Int64: Coordinate], _ db: Database) throws -> Bool {
-        var compared = false
-        let stored = try Row.fetchCursor(
-            db, sql: "SELECT t_ms, lat, lon FROM point WHERE import_id = ? AND NOT synthetic", arguments: [run])
-        while let row = try stored.next() {
-            guard read[row["t_ms"]] == Coordinate(latitude: row["lat"], longitude: row["lon"]) else { return false }
-            compared = true
+    /// Whether `file` is the one `run` was cut off in: it holds every fix that `run` stored, by time and position, or
+    /// by the time alone, which the run keeps for its undo, for one deleted since. The rim points of zones are in no
+    /// file and do not count; a deleted one cannot be told from a fix, and then the run stays unfinished, as one with
+    /// nothing to go by does.
+    private static func continues(_ run: Int64, in file: FileFixes, _ db: Database) throws -> Bool {
+        var stored: [Int64: Coordinate?] = [:]
+        let points = try Row.fetchCursor(
+            db, sql: "SELECT t_ms, lat, lon, synthetic FROM point WHERE import_id = ?", arguments: [run])
+        while let row = try points.next() {
+            let rim: Bool = row["synthetic"]
+            stored[row["t_ms"]] = .some(rim ? nil : Coordinate(latitude: row["lat"], longitude: row["lon"]))
         }
-        if compared { return true }
+        var compared = false
         let keys = try Int64.fetchCursor(db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ?", arguments: [run])
         while let time = try keys.next() {
-            guard read[time] != nil else { return false }
+            if let kept = stored[time] {
+                guard let place = kept else { continue }
+                guard file.holds(time, at: place) else { return false }
+            } else {
+                guard file.holds(time) else { return false }
+            }
             compared = true
         }
         return compared

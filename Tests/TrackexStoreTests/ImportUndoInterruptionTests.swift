@@ -154,8 +154,13 @@ import TrackexCore
             .commit(points, origin: .gpx(routeID: "a#0"), endOfStream: false)
         let run = try #require(try await store.importRuns().first)
         #expect(run.pointCount == 4)
+        // The stream carries the name of its import, so it is looked up, not named here.
+        let stream = try #require(try await store.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT stream FROM filter_state WHERE stream LIKE 'gpx:a#0%'")
+        })
+        #expect(try await store.writer.read { db in try FilterStateRows.load(stream, db) }.held?.timestamp == points[4].timestamp)
         try await store.undoImport(run.id)
-        let state = try await store.writer.read { db in try FilterStateRows.load("gpx:a#0", db) }
+        let state = try await store.writer.read { db in try FilterStateRows.load(stream, db) }
         #expect(state.held == nil && state.previousRaw == nil)
     }
 }
