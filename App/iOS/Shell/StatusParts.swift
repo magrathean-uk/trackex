@@ -10,11 +10,17 @@ struct WatchSummaryRow: View {
     @State private var now = Date()
     @Environment(\.scenePhase) private var scenePhase
 
+    /// What starts the row's clock again: another report, or the app coming back, when the time and even the
+    /// phone's clock may have moved.
+    private struct Showing: Equatable {
+        var status: WatchPhoneStatus?
+        var isActive: Bool
+    }
+
     var body: some View {
         SettingsRow(symbol: "applewatch", title: "Watch", value: status?.rowText(now: now) ?? "Not heard from yet", page: .watch)
-            .task(id: status) { await status?.follow(show: { now = $0 }) }
-            .onChange(of: scenePhase) { _, phase in
-                if phase == .active { now = Date() }
+            .task(id: Showing(status: status, isActive: scenePhase == .active)) {
+                await status?.follow(show: { now = $0 })
             }
     }
 }

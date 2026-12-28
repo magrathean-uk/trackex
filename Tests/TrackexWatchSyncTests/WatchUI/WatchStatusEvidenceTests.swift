@@ -103,6 +103,16 @@ import TrackexWatchSync
         #expect(clock.waits == [61, 600])
     }
 
+    /// The app comes back with the clock set back past the limit: the row starts again, and waits for it once more.
+    @Test @MainActor func startedAgainARowForgetsThatTheReportWasOld() async {
+        let clock = Clock(now)
+        let status = report(.full, heard: now.addingTimeInterval(-threshold - 3_600))
+        #expect(await shown(status, clock) == ["Tracking, last known"])
+        clock.now -= 7_200
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [3_601])
+    }
+
     /// Leaving Settings or a newer report cancels the wait; the old report must not speak again.
     @Test @MainActor func aCancelledRowSaysNothingMore() async {
         let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
