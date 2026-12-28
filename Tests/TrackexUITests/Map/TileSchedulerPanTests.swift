@@ -57,14 +57,22 @@ import TrackexCore
         #expect(recent.count == 2)
     }
 
-    @Test func aZoomChangeEmptiesTheCandidatesAndStopLeavesNoWarmWork() async {
+    @Test func aZoomChangeEmptiesTheCandidatesAndStopLeavesNoWarmWork() async throws {
         let scheduler = RouteTileLoadScheduler(cached: { _ in nil }, sleep: { _ in })
+        defer { scheduler.stop() }
         let loaded = Loaded()
         scheduler.cameraMoved(toZoom: 14)
         let keys = view(column: 0)
         scheduler.request(keys, drawn: keys) { await loaded.add($0) }
-        await waitUntil { loaded.batches.count >= 2 }
+        try await requireEvent("the old zoom's batch and prefetch loaded") { loaded.batches.count >= 2 }
+        // The prefetch after the first batch of the new zoom is around that batch only.
         scheduler.cameraMoved(toZoom: 10)
+        let moved = (0..<4).compactMap { RouteTileKey(z: 10, x: 500 + $0, y: 300) }
+        scheduler.request(moved, drawn: moved) { await loaded.add($0) }
+        try await requireEvent("the new zoom's batch and prefetch loaded") { loaded.batches.count >= 4 }
+        #expect(loaded.batches[2] == moved)
+        let warm = loaded.batches[3]
+        #expect(!warm.isEmpty && warm.allSatisfy { $0.z == 9 || $0.z == 11 }, "no candidate is left from the old zoom")
         scheduler.stop()
         let before = loaded.batches.count
         scheduler.request(keys, drawn: keys) { await loaded.add($0) }

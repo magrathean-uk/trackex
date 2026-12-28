@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import TrackexCore
 @testable import TrackexUI
@@ -77,9 +78,10 @@ struct MapModelRefreshTests {
     }
 
     @Test("An acknowledgement inside the window gets one trailing refresh at its end, however many arrive")
-    func suppressedAcknowledgementsGetATrailingRefresh() async {
+    func suppressedAcknowledgementsGetATrailingRefresh() async throws {
         let clock = MapTestClock()
         let gate = SleepGate()
+        defer { gate.open() }
         let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
         let model = MapModel(history: history, zones: nil, now: { clock.now }, sleep: { try await gate.wait($0) })
         await model.load()
@@ -93,11 +95,11 @@ struct MapModelRefreshTests {
         clock.advance(10)
         await model.refreshAfterUpload()
         #expect(await history.trackCalls.count == 2)
-        await gate.waitForSleepers(1)
-        #expect(await gate.requested == [.seconds(50)])
+        try await requireEvent("the trailing refresh was scheduled") { !gate.requested.isEmpty }
+        #expect(gate.requested == [.seconds(50)])
 
         clock.advance(40)
-        await gate.open()
+        gate.open()
         // Wait for the trailing refresh to be applied, not only requested.
         for _ in 0..<1000 where !model.allDays.map(\.date.description).contains("2026-11-14") { await Task.yield() }
         #expect(model.allDays.map(\.date.description).contains("2026-11-14"))
@@ -105,53 +107,62 @@ struct MapModelRefreshTests {
     }
 
     @Test("An import run's end cancels the pending trailing refresh, which it makes redundant")
-    func importEndCancelsTheTrailingRefresh() async {
+    func importEndCancelsTheTrailingRefresh() async throws {
         let clock = MapTestClock()
         let gate = SleepGate()
+        defer { gate.open() }
         let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
         let model = MapModel(history: history, zones: nil, now: { clock.now }, sleep: { try await gate.wait($0) })
         await model.load()
         await model.refreshAfterUpload()
         clock.advance(5)
         await model.refreshAfterUpload()
-        await gate.waitForSleepers(1)
+        try await requireEvent("the trailing refresh was scheduled") { !gate.requested.isEmpty }
         await model.refreshAfterImport()
-        await gate.open()
+        gate.open()
         for _ in 0..<20 { await Task.yield() }
         #expect(await history.trackCalls.count == 3)
     }
 }
 
-/// Parks every `sleep` the model asks for until `open()`; the trailing refresh task then wakes.
-private actor SleepGate {
-    private(set) var requested: [Duration] = []
-    private var waiters: [CheckedContinuation<Void, any Error>] = []
-    private var sleeperWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+/// Parks every `sleep` the model asks for until `open()`; the trailing refresh task then wakes. Once open it stays
+/// open, so a sleep that comes late, after a test gave up, does not park.
+private final class SleepGate: Sendable {
+    private struct State {
+        var requested: [Duration] = []
+        var waiters: [CheckedContinuation<Void, any Error>] = []
+        var isOpen = false
+    }
+
+    private let state = Mutex(State())
+    var requested: [Duration] { state.withLock { $0.requested } }
 
     func wait(_ duration: Duration) async throws {
-        requested.append(duration)
-        let ready = sleeperWaiters.filter { requested.count >= $0.0 }
-        sleeperWaiters.removeAll { requested.count >= $0.0 }
-        ready.forEach { $0.1.resume() }
         try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { waiters.append($0) }
+            try await withCheckedThrowingContinuation { continuation in
+                let parked = state.withLock { state in
+                    state.requested.append(duration)
+                    guard !state.isOpen, !Task.isCancelled else { return false }
+                    state.waiters.append(continuation)
+                    return true
+                }
+                // Outside the lock; a cancelled sleep throws, as `Task.sleep` does.
+                if !parked { continuation.resume(with: Result { try Task.checkCancellation() }) }
+            }
         } onCancel: {
-            Task { await self.cancelAll() }
+            takeWaiters().forEach { $0.resume(throwing: CancellationError()) }
         }
     }
 
-    func waitForSleepers(_ count: Int) async {
-        if requested.count >= count { return }
-        await withCheckedContinuation { sleeperWaiters.append((count, $0)) }
-    }
-
     func open() {
-        waiters.forEach { $0.resume() }
-        waiters = []
+        state.withLock { $0.isOpen = true }
+        takeWaiters().forEach { $0.resume() }
     }
 
-    private func cancelAll() {
-        waiters.forEach { $0.resume(throwing: CancellationError()) }
-        waiters = []
+    private func takeWaiters() -> [CheckedContinuation<Void, any Error>] {
+        state.withLock { state in
+            defer { state.waiters = [] }
+            return state.waiters
+        }
     }
 }

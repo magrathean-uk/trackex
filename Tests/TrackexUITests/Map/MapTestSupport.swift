@@ -77,7 +77,10 @@ actor MapStubHistory: HistoryReading {
         }
         return held != nil
     }
+    /// Answers the held read, or takes back a hold no read has reached yet: a read that comes after the test stopped
+    /// waiting must not park with nobody left to release it.
     func release() {
+        holdNext = false
         held?.resume()
         held = nil
     }
@@ -140,7 +143,9 @@ actor MapStubHistory: HistoryReading {
     /// The next day-deletions read answers with what is stored now, but only after `releaseDeletions()`.
     func holdDeletionsRead() { holdNextDeletions = true }
     var isHoldingDeletions: Bool { heldDeletions != nil }
+    /// As `release()`, for the day-deletions read only.
     func releaseDeletions() {
+        holdNextDeletions = false
         heldDeletions?.resume()
         heldDeletions = nil
     }

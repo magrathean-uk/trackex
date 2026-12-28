@@ -10,14 +10,14 @@ extension MapTilesTests {
         let (model, _) = await model(history: history, answer: .init(tilesAllowed: true, pending: []))
         #expect(model.drawsFromTiles && model.tileSummaryBounds == nil)
         let driver = MapOverlayDriver(model: model, renderer: GlowRenderCore())
-        let (applied, continuation) = AsyncStream<Void>.makeStream()
-        driver.onApplied = { continuation.finish() }
+        defer { driver.stop() }
+        var applied = false
+        driver.onApplied = { applied = true }
         driver.refresh(model, wantsBounds: true)
         #expect(driver.routeBounds(model).isNull, "nothing is worked out on the main actor")
-        for await _ in applied {}
+        try await requireEvent("the prepared content was applied") { applied }
         let whole = GlowOverlayContent.bounds(of: history)
         #expect(MKMapRectEqualToRect(try #require(driver.fitBounds), whole))
         #expect(MKMapRectEqualToRect(driver.routeBounds(model), whole))
-        driver.stop()
     }
 }
