@@ -69,8 +69,38 @@ import TrackexCore
         let queue = try WatchBatchQueue(persistence: persistence)
         let batches = await queue.batchesToSend(outstanding: [])
         for batch in batches { #expect(try WatchPayloadCodec.encode(batch).count <= WatchBatchQueue.maxBodyBytes) }
-        let sent = Set(batches.flatMap(\.points).map(\.timestamp))
-        #expect(sent == Set((precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]).map(\.timestamp)))
+        let clean = try await WatchBatchQueue(persistence: oversized()).batchesToSend(outstanding: [])
+        #expect(batches.map(\.seq) == clean.map(\.seq) && batches.map(\.points) == clean.map(\.points))
+        #expect(await queue.lastSeq == clean.count)
+    }
+
+    /// The app ends three times when the new batches count already and the whole one is not yet shortened.
+    @Test func aSplitStoppedBeforeItsLastWriteAgainAndAgainAddsNoCopies() async throws {
+        let clean = try await WatchBatchQueue(persistence: oversized()).batchesToSend(outstanding: [])
+        let persistence = try await oversized()
+        persistence.failSaves(ofBatch: 1)
+        for _ in 0..<3 {
+            #expect(throws: ScriptedFailure.self) { _ = try WatchBatchQueue(persistence: persistence) }
+            #expect(persistence.storedBatchSeqs == clean.map(\.seq))
+        }
+        persistence.failSaves(ofBatch: nil)
+        let queue = try WatchBatchQueue(persistence: persistence)
+        let batches = await queue.batchesToSend(outstanding: [])
+        #expect(batches.map(\.seq) == clean.map(\.seq) && batches.map(\.points) == clean.map(\.points))
+        #expect(await queue.unacknowledgedPointCount == 502)
+        #expect(await queue.lastSeq == clean.count)
+    }
+
+    /// One of the new batches is damaged before the split resumes: the whole batch still has its points.
+    @Test func aResumedSplitAddsOnlyThePointsNoOtherBatchHolds() async throws {
+        let persistence = try await oversized()
+        persistence.failSaves(ofBatch: 1)
+        _ = try? WatchBatchQueue(persistence: persistence)
+        persistence.failSaves(ofBatch: nil)
+        persistence.setBatch(Data([1]), seq: 4)
+        let queue = try WatchBatchQueue(persistence: persistence)
+        let sent = await queue.batchesToSend(outstanding: []).flatMap(\.points)
+        #expect(times(sent) == times(precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]))
     }
 
     /// The phone already holds 2 and 3 behind the refused batch 1. It stores every point once and closes the sequence.

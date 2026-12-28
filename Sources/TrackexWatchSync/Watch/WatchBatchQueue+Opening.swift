@@ -6,7 +6,7 @@ import TrackexCore
 public enum WatchQueueRepair: Sendable, Equatable {
     /// The main value could not be decoded: it was set aside and the queue went on as a new install.
     case mainSetAside
-    /// A sealed batch could not be decoded and was set aside.
+    /// A sealed batch could not be decoded, or carried another number than its file, and was set aside.
     case batchSetAside(seq: Int)
     /// A sealed batch was too large to send: it kept its first points, the others went into new batches.
     case batchSplit(seq: Int, parts: Int)
@@ -44,22 +44,11 @@ extension WatchBatchQueue {
         _ main: Snapshot, _ stored: [Int: Data], _ persistence: any WatchSyncPersistence, _ repairs: [WatchQueueRepair]
     ) throws -> Opened {
         var repairs = repairs
-        var byKey: [Int: Batch] = [:]
         var sizes = stored.mapValues(\.count)
-        var damaged: [Int] = []
         let inline = Set(main.unacknowledged.map(\.seq))
-        for (seq, data) in stored.sorted(by: { $0.key < $1.key }) where !inline.contains(seq) {
-            guard seq <= main.lastSeq else {
-                try persistence.removeBatch(seq: seq)
-                continue
-            }
-            if let batch = try? JSONDecoder().decode(Batch.self, from: data) {
-                byKey[seq] = batch
-            } else {
-                damaged.append(seq)
-                repairs.append(.batchSetAside(seq: seq))
-            }
-        }
+        let (usable, damaged) = try separate(
+            stored.filter { !inline.contains($0.key) }, lastSeq: main.lastSeq, persistence, repairs: &repairs)
+        var byKey = usable
         if !main.unacknowledged.isEmpty {
             // The inline list is the truth for its sequences; a batch only stored separately (written by this layout
             // before a rollback) stays as well, and at worst the phone sees it again as a repeat.
@@ -78,7 +67,33 @@ extension WatchBatchQueue {
         return (snapshot, repairs)
     }
 
-    /// Takes a batch that cannot be decoded out of the queue. Its number needs no substitute: once every batch below it
+    /// The stored batches that can be used, and the sequences of those that cannot. The file's number decides: a batch
+    /// that carries another one could stand in the queue twice under it, or move the floor.
+    private static func separate(
+        _ stored: [Int: Data], lastSeq: Int, _ persistence: any WatchSyncPersistence, repairs: inout [WatchQueueRepair]
+    ) throws -> (usable: [Int: Batch], damaged: [Int]) {
+        var usable: [Int: Batch] = [:]
+        var damaged: [Int] = []
+        for (seq, data) in stored.sorted(by: { $0.key < $1.key }) {
+            let batch = try? JSONDecoder().decode(Batch.self, from: data)
+            let misnamed = batch.map { $0.seq != seq } ?? false
+            if seq > lastSeq, !misnamed {
+                try persistence.removeBatch(seq: seq)
+            } else if seq > lastSeq {
+                // No seal left this here, so its bytes are kept; it was never in the queue, so no break is owed.
+                try persistence.setAsideBatch(seq: seq)
+                repairs.append(.batchSetAside(seq: seq))
+            } else if let batch, !misnamed {
+                usable[seq] = batch
+            } else {
+                damaged.append(seq)
+                repairs.append(.batchSetAside(seq: seq))
+            }
+        }
+        return (usable, damaged)
+    }
+
+    /// Takes a batch that cannot be used out of the queue. Its number needs no substitute: once every batch below it
     /// is acknowledged, the floor passes it and the phone stops waiting. Its fixes are missing, so the next point kept
     /// starts a new segment; that is saved first, because nothing shows the gap once the batch is gone.
     private static func setAside(_ seq: Int, in snapshot: inout Snapshot, _ persistence: any WatchSyncPersistence) throws {
@@ -100,8 +115,9 @@ extension WatchBatchQueue {
     /// acknowledge the new content without storing it. Points that arrive out of order it puts in their place.
     ///
     /// The new batches are written first, then the main value that makes them count, then the shortened batch, so at
-    /// every moment each point is in a batch that counts. An interruption before the last write, or a copy of the
-    /// whole batch still in transfer, can only send points twice, and the phone keeps one of each.
+    /// every moment each point is in a batch that counts. After an interruption before the last write the new batches
+    /// are there already, so only points no later batch holds are added. A copy of the whole batch still in transfer
+    /// can only send points twice, and the phone keeps one of each.
     private static func splitOversized(
         _ snapshot: inout Snapshot, sizes: [Int: Int], _ persistence: any WatchSyncPersistence,
         repairs: inout [WatchQueueRepair]
@@ -115,17 +131,26 @@ extension WatchBatchQueue {
             guard parts.count > 1 else { continue }
             next.unacknowledged[index].points = parts[0]
             shortened.append(next.unacknowledged[index])
-            for part in parts.dropFirst() {
+            let later = Set(snapshot.unacknowledged[(index + 1)...].flatMap(\.points))
+            let missing = batch.points.dropFirst(parts[0].count).filter { !isHeld($0, in: later) }
+            for part in try cut(missing) {
                 next.lastSeq += 1
                 added.append(Batch(seq: next.lastSeq, points: part))
             }
             repairs.append(.batchSplit(seq: batch.seq, parts: parts.count))
         }
-        guard !added.isEmpty else { return }
+        guard !shortened.isEmpty else { return }
         for batch in added { try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq) }
-        try persistence.save(try encodeMain(next))
+        if !added.isEmpty { try persistence.save(try encodeMain(next)) }
         for batch in shortened { try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq) }
         next.unacknowledged += added
         snapshot = next
+    }
+
+    /// Whether `points` hold `point`, also with a break it does not carry (a batch before that copy was set aside).
+    private static func isHeld(_ point: Point, in points: Set<Point>) -> Bool {
+        var broken = point
+        broken.breakBefore = true
+        return points.contains(point) || points.contains(broken)
     }
 }

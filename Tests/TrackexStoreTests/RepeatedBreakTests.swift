@@ -1,0 +1,108 @@
+import Foundation
+import Testing
+import TrackexCore
+@testable import TrackexStore
+
+/// A repeated Watch batch that brings a break its first copy did not carry: the break is kept, no point is added.
+@Suite struct RepeatedBreakTests {
+    private func batch(_ seq: Int, broken: Bool = false) -> [Point] {
+        var points = track(from: Double(seq) * 100, count: 3, startMetres: Double(seq) * 100, source: .watch)
+        points[0].breakBefore = broken
+        return points
+    }
+
+    /// 1 is stored and 3 held above the missing 2; with `floor`, 3 is stored as well.
+    private func seeded(floor: Bool) async throws -> PhoneStore {
+        let store = try PhoneStore.inMemory()
+        for seq in [1, 3] { _ = try await store.pointSink.commit(batch(seq), origin: watchOrigin(seq), endOfStream: true) }
+        if floor { #expect(try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2).ackedSeq == 3) }
+        return store
+    }
+
+    private func times(_ points: [Point]) -> [Date] { points.map(\.timestamp) }
+
+    private func uploadAll(_ store: PhoneStore) async throws {
+        let upload = try #require(try await store.formBatch())
+        try await store.markInFlight(upload.id)
+        _ = try store.withCurrentBatch(upload.id) { $0 }
+        try await store.acknowledgeBatch(upload.id)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    @Test func aHeldBatchTakesTheBreakAndKeepsItsPoints() async throws {
+        let store = try await seeded(floor: false)
+        let repeated = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        #expect(repeated == PointSinkReceipt(ackedSeq: 1, repeatedBatch: true))
+        // A plain copy that comes later does not take it away.
+        _ = try await store.pointSink.commit(batch(3), origin: watchOrigin(3), endOfStream: true)
+        #expect(try store.rowCount("watch_held") == 1)
+        #expect(try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2).stored == 3)
+        let pending = try await store.pendingPoints()
+        #expect(times(pending) == times(batch(1) + batch(3)))
+        #expect(pending.map(\.breakBefore) == [false, false, false, true, false, false])
+    }
+
+    @Test func aStoredAndUploadedBatchTakesTheBreakAndSendsThatPointAgain() async throws {
+        let store = try await seeded(floor: true)
+        try await uploadAll(store)
+        let repeated = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        #expect(repeated == PointSinkReceipt(ackedSeq: 3, repeatedBatch: true, queuedGapCarrier: true))
+        let pending = try await store.pendingPoints()
+        #expect(times(pending) == [batch(3)[0].timestamp] && pending[0].breakBefore)
+        #expect(try store.rowCount("point") == 6)
+
+        try await uploadAll(store)
+        let again = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        #expect(again == PointSinkReceipt(ackedSeq: 3, repeatedBatch: true))
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    /// A zone hides the point with the break: it is not stored, and the next one carries the break already.
+    @Test(arguments: [false, true])
+    func aBreakOnAHiddenPointStaysWithTheNextOne(floor: Bool) async throws {
+        let store = try PhoneStore.inMemory()
+        let circle = ZoneCircle(centre: batch(3)[0].coordinate, radiusMetres: 10)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Zone", circle: circle))
+        for seq in [1, 3] { _ = try await store.pointSink.commit(batch(seq), origin: watchOrigin(seq), endOfStream: true) }
+        if floor { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2) }
+        _ = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        if !floor { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2) }
+        let pending = try await store.pendingPoints()
+        #expect(!pending.contains { $0.timestamp == batch(3)[0].timestamp })
+        #expect(pending.filter { $0.timestamp > batch(3)[0].timestamp }.map(\.breakBefore) == [true, false])
+    }
+
+    /// A deleted point stays deleted, also when the copy with the break names it again.
+    @Test(arguments: [false, true])
+    func aRepeatedBreakBringsNoDeletedPointBack(floor: Bool) async throws {
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 5000))
+        let database = try TempDatabase()
+        let store = try database.open(clock: clock)
+        for seq in [1, 3] { _ = try await store.pointSink.commit(batch(seq), origin: watchOrigin(seq), endOfStream: true) }
+        if floor { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2) }
+        _ = try await store.deleteLocally(.day(day1))
+        let copy = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        #expect(copy.repeatedBatch && copy.stored == 0)
+        if !floor { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2) }
+        #expect(try store.rowCount("point") == 0)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    /// The phone app ends before the write is complete: the batch is not acknowledged, so the copy comes again.
+    @Test func aFailedWriteLeavesTheHeldBatchForTheNextCopy() async throws {
+        let store = try await seeded(floor: false)
+        try await store.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refuse BEFORE UPDATE ON watch_held BEGIN SELECT RAISE(ABORT, 'refused'); END
+                """)
+        }
+        await #expect(throws: (any Error).self) {
+            try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        }
+        #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 1)
+        try await store.writer.write { db in try db.execute(sql: "DROP TRIGGER refuse") }
+        _ = try await store.pointSink.commit(batch(3, broken: true), origin: watchOrigin(3), endOfStream: true)
+        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 2)
+        #expect(try await store.pendingPoints().filter(\.breakBefore).map(\.timestamp) == [batch(3)[0].timestamp])
+    }
+}

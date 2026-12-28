@@ -15,7 +15,8 @@ import TrackexCore
 /// written with a break in place of the gap (`releaseReplaced`, `releaseOverdue`). So arrival order adds no other
 /// break beyond those for dropped fixes; a crossing inside a held batch has no rim points. A batch at or below
 /// `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded);
-/// otherwise, below a watch floor, it is committed.
+/// otherwise, below a watch floor, it is committed. A repeat adds no point, but a break it now carries is kept
+/// (`takeBreaks`).
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
     let managedInputAcceptance: @Sendable () async -> HubInputAcceptance?
@@ -96,7 +97,8 @@ public struct GRDBPointSink: PointSink {
         // Only a batch this phone has a record of committing is a repeat (DEC-056 fix): one at or below a floor that
         // this phone never committed goes through the normal filtered path below.
         if try key.seq <= committed || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {
-            return PointSinkReceipt(ackedSeq: current, repeatedBatch: true)
+            let queued = try Self.takeBreaks(of: points, key: key, db)
+            return PointSinkReceipt(ackedSeq: current, repeatedBatch: true, queuedGapCarrier: queued)
         }
         try store.step(.batchChecked)
         var receipt = PointSinkReceipt()
@@ -276,7 +278,7 @@ public struct GRDBPointSink: PointSink {
     /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
     /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
     /// medium 1).
-    private static func breakCarrier(of p: Point, watchInstall: String?, twin: Int64?, _ db: Database) throws -> Int64? {
+    static func breakCarrier(of p: Point, watchInstall: String?, twin: Int64?, _ db: Database) throws -> Int64? {
         guard p.breakBefore else { return nil }
         return try twin ?? Int64.fetchOne(
             db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",

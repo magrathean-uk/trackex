@@ -54,6 +54,22 @@ struct HeldBatch: Codable, Equatable {
         return HeldBatch(points: kept, breakAfter: breakAfter || owed, endOfStream: endOfStream)
     }
 
+    /// This batch with every break `copy`, a later copy of it, carries. A break on a point this one no longer holds
+    /// passes to the next one it does.
+    func withBreaks(of copy: HeldBatch) -> HeldBatch {
+        var batch = self
+        let places = Dictionary(points.enumerated().map { ($1.timestamp.storeMilliseconds, $0) }, uniquingKeysWith: { first, _ in first })
+        var owed = false
+        for p in copy.points {
+            owed = owed || p.breakBefore
+            guard owed, let place = places[p.timestamp.storeMilliseconds] else { continue }
+            batch.points[place].breakBefore = true
+            owed = false
+        }
+        batch.breakAfter = breakAfter || copy.breakAfter || owed
+        return batch
+    }
+
     /// Stored as the plain point array an older build wrote when there is no trailing break and no flag.
     func encoded() throws -> Data {
         breakAfter || endOfStream != nil ? try JSONEncoder().encode(self) : try JSONEncoder().encode(points)
@@ -101,6 +117,22 @@ enum HeldBatchRows {
                 acceptance?.recordedAtOrAfter.map { $0.storeMilliseconds }
             ])
         return queuedCarrier
+    }
+
+    /// Keeps the breaks `received`, a later copy of a held batch, carries; nothing else of it. The copy goes through
+    /// the zones and deletions first, as the held one did.
+    static func takeBreaks(of received: HeldBatch, key: WatchBatchKey, _ db: Database) throws {
+        let args: StatementArguments = [key.installID.uuidString, key.seq]
+        guard let data = try Data.fetchOne(
+            db, sql: "SELECT points FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
+        else { return }
+        let stored = try HeldBatch.decoded(data)
+        let copy = received.withoutInterior(ZoneSet(circles: try GRDBZoneStore.circles(db)))
+            .without(coveredBy: try Tombstone.fetchAll(db))
+        let batch = stored.withBreaks(of: copy)
+        guard batch != stored else { return }
+        try db.execute(
+            sql: "UPDATE watch_held SET points = ? WHERE install_id = ? AND seq = ?", arguments: [try batch.encoded()] + args)
     }
 
     /// Removes and returns the held batch; nil when that batch is not held.

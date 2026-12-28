@@ -32,6 +32,7 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private var batches: [Int: Data] = [:]
     private var failSaves = false
     private var writesLeft: Int?
+    private var failingBatch: Int?
     private(set) var mainWrites = 0
     private(set) var batchWrites = 0
     private(set) var setAsideCount = 0
@@ -51,6 +52,7 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     func saveBatch(_ data: Data, seq: Int) throws {
         try lock.withLock {
             try allowWrite()
+            if seq == failingBatch { throw ScriptedFailure() }
             batchWrites += 1
             batches[seq] = data
         }
@@ -92,6 +94,9 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
 
     /// Lets `count` more writes or removals through, then fails every one until reset with nil.
     func failWrites(after count: Int?) { lock.withLock { writesLeft = count } }
+
+    /// Fails every save of batch `seq` until reset with nil; other writes go through.
+    func failSaves(ofBatch seq: Int?) { lock.withLock { failingBatch = seq } }
 
     private func allowWrite() throws {
         if failSaves { throw ScriptedFailure() }
