@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::crash_tests::{Fixture, STEPS, cli, commits, fixture, gate, point_times, private_dir};
-use super::witness::fault::{self, Step};
+use super::witness::fault::{self, Mode, Step};
 use super::witness::{Error, Settlement, Witness};
 use crate::api::delete::Circle;
 use crate::api::delete_keys::KeySet;
@@ -316,6 +316,22 @@ fn files(root: &Path, found: &mut Files) {
     }
 }
 
+/// Replace everything in `roots` with the files `saved` from them earlier.
+fn put_back(roots: &[&Path], saved: &Files) {
+    let mut now = Files::new();
+    for root in roots {
+        files(root, &mut now);
+    }
+    for (path, _) in now {
+        std::fs::remove_file(path).unwrap();
+    }
+    for (path, bytes) in saved {
+        std::fs::write(path, bytes).unwrap();
+        let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+        std::fs::set_permissions(path, private).unwrap();
+    }
+}
+
 /// Make the change that leads to `revision` and leave the disk as it was when the writer reached
 /// `step`, as if the process had been killed there: its connection never closed, so what SQLite
 /// had committed is still only in the write-ahead log.
@@ -341,25 +357,16 @@ fn killed_at(f: &Fixture, revision: usize, step: Step) {
         "{step:?}: nothing left in the log"
     );
 
-    let mut now = Files::new();
-    for root in roots(f) {
-        files(root, &mut now);
-    }
-    for (path, _) in now {
-        std::fs::remove_file(path).unwrap();
-    }
-    for (path, bytes) in left {
-        std::fs::write(&path, bytes).unwrap();
-        let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
-        std::fs::set_permissions(&path, private).unwrap();
-    }
+    put_back(&roots(f), &left);
 }
 
 #[test]
 fn a_hub_killed_at_any_step_of_any_revision_recovers_the_last_committed_state() {
     let reference = reference();
     for revision in 1..=LAST {
-        for step in STEPS {
+        // A kill at the commit itself leaves the same disk as one just before it. The commit that
+        // fails is the next test.
+        for step in STEPS.into_iter().filter(|s| *s != Step::SqliteCommit) {
             let context = format!("revision {revision}, {step:?}");
             let f = fixture();
             for earlier in 1..revision {
@@ -396,6 +403,30 @@ fn a_hub_killed_at_any_step_of_any_revision_recovers_the_last_committed_state() 
     }
 }
 
+/// The commit itself fails, as on a full disk, and SQLite rolls back. The writer lives on and
+/// settles its own revision.
+#[test]
+fn a_failed_commit_of_any_revision_leaves_the_last_committed_state() {
+    let reference = reference();
+    for revision in 1..=LAST {
+        let context = format!("revision {revision}");
+        let f = fixture();
+        for earlier in 1..revision {
+            apply(&f, earlier).unwrap();
+        }
+        fault::arm(&f.database, Step::SqliteCommit, Mode::Fail);
+        let error = apply(&f, revision).unwrap_err();
+        assert!(error.0.contains("SqliteCommit"), "{context}: {error}");
+        assert_same(&whole(&f), &reference.whole[revision - 1], &context);
+        assert_eq!(gate(&f).settle_interrupted().unwrap(), None, "{context}");
+
+        for (later, expected) in reference.whole.iter().enumerate().skip(revision) {
+            assert_eq!(apply(&f, later).unwrap(), later as u64, "{context}");
+            assert_same(&whole(&f), expected, &context);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Restore {
     Normal,
@@ -405,13 +436,17 @@ enum Restore {
     KilledBeforeTheAuthority,
 }
 
-/// Restore the package taken at `packaged` onto the hub at the last revision.
+/// Restore the package taken at `packaged` after the last revision, onto a volume that was put back
+/// empty. Only the restore can bring the history back.
 fn restored(packaged: usize, restore: Restore) -> Fixture {
     let f = fixture();
     let packages = f.dir.join("packages");
     let stages = f.dir.join("stages");
     private_dir(&packages);
     private_dir(&stages);
+    let volume: [&Path; 1] = [&f.recovery.journal];
+    let mut empty = Files::new();
+    files(volume[0], &mut empty);
     for revision in 0..=LAST {
         if revision > 0 {
             apply(&f, revision).unwrap();
@@ -420,6 +455,8 @@ fn restored(packaged: usize, restore: Restore) -> Fixture {
             cli(&f, &["snapshot", packages.to_str().unwrap(), "package"]).unwrap();
         }
     }
+    put_back(&volume, &empty);
+    assert!(history(&f).values().all(Vec::is_empty));
     let package = packages.join("package");
     let (package, stages_text) = (package.to_str().unwrap(), stages.to_str().unwrap());
     cli(&f, &["stage", package, stages_text, "staged"]).unwrap();
@@ -457,7 +494,12 @@ fn a_restore_finished_or_resumed_brings_back_the_last_committed_history() {
         ] {
             let context = format!("package of revision {packaged}, {restore:?}");
             let f = restored(packaged, restore);
-            cli(&f, &["status"]).unwrap();
+            {
+                let (mut conn, witness) = open(&f);
+                let head = witness.read(&mut conn).unwrap();
+                let restored = (1, LAST as u64 + 1);
+                assert_eq!((head.generation, head.revision), restored, "{context}");
+            }
             assert_same(&history(&f), &reference.history[LAST], &context);
         }
     }
