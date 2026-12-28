@@ -41,8 +41,9 @@ struct SettingsRoot: View {
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var watchBatchesWaiting: Int?
-    @State private var watchReads = 0
+    @State private var watchReads = CoalescedReload()
     @State private var zoneCount: Int?
+    @State private var zoneReads = CoalescedReload()
     @State private var backgroundRefresh = BackgroundRefresh.current
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -91,8 +92,6 @@ struct SettingsRoot: View {
             refresh()
             await model.refreshNotificationAnswer()
             await model.router.refresh()
-            await readZoneCount()
-            await readWatchBatches()
         }
         // Again after pairing: until then there was no hub to ask.
         .task(id: model.router.isPaired) { await readHistory() }
@@ -107,16 +106,18 @@ struct SettingsRoot: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             watchSummary = StatusWatchSummary.load()
-            Task { await readWatchBatches() }
+            readWatchBatches()
         }
         // A commit of watch batches moves the phone's acknowledged sequence without a new watch context, and a batch
         // the zones drop entirely does not change the outbox either.
         .onReceive(NotificationCenter.default.publisher(for: PhoneWatchReceiver.didAcknowledge)) { _ in
             watchSummary = StatusWatchSummary.load()
-            Task { await readWatchBatches() }
+            readWatchBatches()
         }
-        .onChange(of: model.outboxStatus) { Task { await readWatchBatches() } }
-        .onAppear { Task { await readZoneCount() } }
+        .onChange(of: model.outboxStatus) { readWatchBatches() }
+        .onAppear { readZoneCount() }
+        // Zones that came back from a backup while Settings was open.
+        .onChange(of: model.zonesSettled) { readZoneCount() }
     }
 
     private static let headerID = "settings.header"
@@ -124,18 +125,15 @@ struct SettingsRoot: View {
     private func refresh() {
         backgroundRefresh = BackgroundRefresh.current
         watchSummary = StatusWatchSummary.load()
-        Task { await readWatchBatches() }
+        readWatchBatches()
         model.refreshRuntimeStop()
         Task { await model.refreshRuntimeStopChecked() }
     }
 
-    /// Only the latest read publishes, so one that waited on the store never overwrites a newer count.
-    private func readWatchBatches() async {
-        watchReads += 1
-        let read = watchReads
-        let count = await StatusWatchSummary.batchesWaiting(sink: model.environment.pointSink)
-        guard read == watchReads else { return }
-        watchBatchesWaiting = count
+    /// Asked for on every event that can move the count; `CoalescedReload` keeps that to the reads needed.
+    private func readWatchBatches() {
+        let sink = model.environment.pointSink
+        watchReads.request({ await StatusWatchSummary.batchesWaiting(sink: sink) }, publish: { watchBatchesWaiting = $0 })
     }
 
     /// Only while the map has not reported where its history came from (`HistoryCheck`).
@@ -144,8 +142,10 @@ struct SettingsRoot: View {
         await model.historyCheck.read(DaysUITest.history(model.environment.history))
     }
 
-    private func readZoneCount() async {
-        zoneCount = try? await model.environment.zones.zones().count
+    /// On entry and on the way back from Zones. A read that fails says Unavailable, not the count before it.
+    private func readZoneCount() {
+        let zones = model.environment.zones
+        zoneReads.request({ try? await zones.zones().count }, publish: { zoneCount = $0 })
     }
 
     // MARK: Sections
@@ -294,7 +294,7 @@ struct SettingsRoot: View {
         case .zones:
             FeatureHost.entry(ZonesFeature.self, model.environment)
                 .toolbar(.hidden, for: .tabBar)
-                .onDisappear { Task { await readZoneCount() } }
+                .onDisappear { readZoneCount() }
         case .diagnostics, .licences, .licence, .importData: plainDestination(page)
         case let .chooseDay(purpose):
             ChooseDayScreen(model: model, purpose: purpose)
