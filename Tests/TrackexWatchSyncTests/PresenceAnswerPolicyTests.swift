@@ -259,7 +259,7 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         _ = policy.handle(presenceAnswer(id, near: false), at: at(194))
         #expect(policy.state == .full && policy.elsewhereSince == at(194))
 
-        // Long after the movement it takes nothing over and leaves no mark; the next movement asks again.
+        // Once the watch is still it takes nothing over and leaves no mark; the next movement asks again.
         var late = try pinged(at: 190)
         _ = late.0.handle(.stoppedMoving, at: at(200))
         _ = late.0.handle(presenceAnswer(late.1, near: false), at: at(260))
@@ -343,6 +343,19 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
 }
 
 extension PresenceAnswerPolicyTests {
+    /// Without a still report only the age of the movement holds a far answer back: it takes over up to
+    /// `movementWindow` after the movement and not a second later.
+    @Test(arguments: [(310, true), (311, false)] as [(TimeInterval, Bool)])
+    func aFarAnswerTakesOverOnlyWhileTheMovementIsRecent(answeredAt: TimeInterval, takesOver: Bool) throws {
+        var (policy, id) = try pinged(at: 190)
+        _ = policy.handle(.heartbeat, at: at(192))
+        #expect(policy.acceptsAnswer(to: id, at: at(answeredAt)))
+        #expect(policy.handle(presenceAnswer(id, near: false), at: at(answeredAt)) == [])
+        #expect(policy.state == (takesOver ? .full : .dormant))
+        #expect(policy.elsewhereSince == (takesOver ? at(answeredAt) : nil))
+        #expect(policy.lastMovement == at(190) && policy.activePing == nil)
+    }
+
     /// Motion that alternates between still and walking: with no wait and no answer in the way, only the interval
     /// holds back the next ping.
     @Test func pingsGoOutAtMostOnceAMinute() {

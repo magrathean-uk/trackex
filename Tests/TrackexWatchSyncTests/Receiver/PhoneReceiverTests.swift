@@ -234,18 +234,22 @@ import TrackexStore
     @Test func aPresencePingPublishesAFreshContext() async throws {
         let h = try await ReceiverHarness()
         let log = RecordingLog()
-        let clock = ReceiverClock(Date(timeIntervalSince1970: 1_781_604_000))
+        let launchedAt = Date(timeIntervalSince1970: 1_781_604_000)
+        let answeredAt = launchedAt.addingTimeInterval(12)
+        let clock = ReceiverClock(launchedAt)
         let link = h.link
-        let publisher = PhoneContextPublisher(now: { clock.now }, send: { try link.send($0, pending: 0) })
+        // Time passes once the launch context is out, so the ping cannot reuse the launch heartbeat.
+        let publisher = PhoneContextPublisher(now: { clock.now }, send: {
+            try link.send($0, pending: 0)
+            clock.set(answeredAt)
+        })
         let receiver = PhoneWatchReceiver(
             sink: h.phone.sink, publisher: publisher, installs: h.installs, diagnostics: log, now: { clock.now })
-        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
-        clock.set(Date(timeIntervalSince1970: 1_781_604_012))
+        let ping = PresencePing(sentAt: launchedAt.addingTimeInterval(10))
         receiver.deliver(.presencePing(ping))
         receiver.finishInbox()
         await receiver.run(zones: [])
-        #expect(h.link.sent.count == 2)
-        #expect(h.link.last?.heartbeatAt == Date(timeIntervalSince1970: 1_781_604_012))
+        #expect(h.link.sent.map(\.heartbeatAt) == [launchedAt, answeredAt])
         let lines = log.events.filter { $0.fields["direction"] == .string("presence_ping") }
         #expect(lines.count == 1)
         #expect(lines.first?.fields["age_s"] == .double(2))
