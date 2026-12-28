@@ -154,11 +154,18 @@ rm "$kit_archive"
 cp "$repo_dir/LICENSE" "$repo_dir/NOTICE" "$kit/"
 cp "$repo_dir/docs/legal/hub-third-party-notices.md" "$kit/THIRD-PARTY-NOTICES.md"
 mkdir -p "$kit/docs"
-cp "$repo_dir"/docs/hub/*.md "$kit/docs/"
+# The kit carries the hub guides and no other document, so their links out of docs/hub/ lead to the
+# published files of the commit the kit is built from.
+published="https://github.com/magrathean-uk/trackex/blob/${commit%-dirty}"
+for guide in "$repo_dir"/docs/hub/*.md; do
+  sed -e "s|](\.\./\.\./|]($published/|g" -e "s|](\.\./|]($published/docs/|g" "$guide" \
+    > "$kit/docs/$(basename "$guide")"
+done
 cat > "$kit/README.md" <<EOF
 # Trackex hub $version for Docker
 
 Install: docs/install-docker.md. Pairing, away from home, upgrade, backup and uninstall: docs/.
+The guides link to the rest of the documentation on GitHub, at the commit the kit was built from.
 Built from commit $commit. Licence: LICENSE (AGPL-3.0-only); source offer: NOTICE; the licences
 of every crate in the hub: THIRD-PARTY-NOTICES.md.
 EOF

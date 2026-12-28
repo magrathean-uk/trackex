@@ -43,13 +43,21 @@ grep -q 'doc/trackex-hub/NOTICE"' "$hub_dir/scripts/build-deb.sh" \
 for doc in README install-mac install-debian install-docker pairing away-from-home maintenance; do
   [ -s "$repo_dir/docs/hub/$doc.md" ] || fail "docs/hub/$doc.md is missing"
 done
-for f in "$repo_dir"/docs/hub/*.md "$hub_dir/README.md"; do
-  dir="$(dirname "$f")"
-  while IFS= read -r link; do
-    target="${link%%#*}"
-    [ -z "$target" ] || [ -e "$dir/$target" ] || fail "$(basename "$f") links to a missing $target"
-  done < <(grep -o '](\([^)]*\))' "$f" | sed 's/^](\(.*\))$/\1/' | grep -v '^[a-z]*:' || true)
-done
+links() { # <markdown file>: the target of every link, one per line
+  grep -o '](\([^)]*\))' "$1" | sed 's/^](\(.*\))$/\1/' || true
+}
+links_resolve() { # <markdown file...>: every relative link leads to a file beside its guide
+  local f link target missing=0
+  for f in "$@"; do
+    while IFS= read -r link; do
+      target="${link%%#*}"
+      [ -z "$target" ] || [ -e "$(dirname "$f")/$target" ] \
+        || { echo "$(basename "$f") links to a missing $target" >&2; missing=1; }
+    done < <(links "$f" | grep -v '^[a-z]*:' || true)
+  done
+  return "$missing"
+}
+links_resolve "$repo_dir"/docs/hub/*.md "$hub_dir/README.md" || fail "a guide has a dead link"
 grep -qi 'never put a proxy' "$repo_dir/docs/hub/away-from-home.md" || fail "away-from-home.md does not forbid a proxy"
 grep -q 'TRACKEX_PUBLISH_ADDRESS' "$repo_dir/docs/hub/install-docker.md" || fail "install-docker.md does not explain the publish address"
 pass "notices bundled in the Mac app and the .deb; guides present and linked"
@@ -210,11 +218,38 @@ for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock rust-toolch
   docs/install-docker.md docs/pairing.md; do
   grep -qx -- "$f" "$tmp/kit" || fail "Docker kit lacks $f"
 done
+top="$(cut -d/ -f1 "$tmp/kit" | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ')"
+[ "$top" = ".dockerignore Cargo.lock Cargo.toml Dockerfile LICENSE NOTICE README.md THIRD-PARTY-NOTICES.md compose.yaml docs examples migrations packaging rust-toolchain.toml src " ] \
+  || fail "Docker kit holds something else at its top: $top"
+[ "$(grep '^docs/.' "$tmp/kit" | LC_ALL=C sort)" = "$(cd "$repo_dir" && printf '%s\n' docs/hub/*.md | sed 's|^docs/hub/|docs/|' | LC_ALL=C sort)" ] \
+  || fail "Docker kit does not hold exactly the hub guides"
 ! grep -qE '(^|/)(target|\.git)/|\.sqlite|config\.toml$' "$tmp/kit" || fail "Docker kit carries build output or data"
 grep -q "^docker build -q -t trackex-hub:local -t trackex-hub:$version .*/trackex-hub-docker-$version$" "$tmp/calls" \
   || fail "the image was not built from the kit"
 grep -q "^docker save trackex-hub:$version trackex-hub:local$" "$tmp/calls" || fail "the image was not saved"
 pass "Docker kit: build context, compose, guides and notices; the image is built from it"
+
+# A reader of the unpacked kit can follow every link: a relative one leads to a file in the kit, and
+# one to the repository names the kit's commit and a file that is there.
+unpacked="$tmp/unpacked-kit/trackex-hub-docker-$version"
+published="https://github.com/magrathean-uk/trackex/blob/0123456789abcdef0123456789abcdef01234567"
+links_resolve "$unpacked/README.md" "$unpacked"/docs/*.md || fail "Docker kit: a guide has a dead link"
+while IFS= read -r link; do
+  target="${link#"$published"/}"
+  target="${target%%#*}"
+  [ -f "$repo_dir/$target" ] || fail "Docker kit links to $target, which the repository does not hold"
+done < <(for f in "$unpacked"/docs/*.md; do links "$f"; done | grep "^$published/" || true)
+kit_links() { grep -qF "]($published/$2" "$unpacked/docs/$1" || fail "Docker kit: $1 does not link to $2"; }
+kit_links install-docker.md docs/releases/verification.md#verifying-a-release
+kit_links maintenance.md docs/api/restore-recovery.md
+kit_links configuration.md docs/guides/troubleshooting.md#the-hub-will-not-start
+kit_links README.md CHANGELOG.md
+# Nothing but those links differs from the guides in the repository.
+for f in "$repo_dir"/docs/hub/*.md; do
+  sed -e "s|]($published/docs/|](../|g" -e "s|]($published/|](../../|g" "$unpacked/docs/$(basename "$f")" \
+    | cmp -s - "$f" || fail "Docker kit: $(basename "$f") differs from the repository's in more than its links"
+done
+pass "Docker kit: every link in its guides leads to a file in the kit or to the published commit"
 
 # 4b. Developer ID but no notary profile: the same, naming the profile.
 STUB_DEVID=1 run "$rel"
