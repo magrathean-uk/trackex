@@ -230,15 +230,30 @@ grep -q "^docker save trackex-hub:$version trackex-hub:local$" "$tmp/calls" || f
 pass "Docker kit: build context, compose, guides and notices; the image is built from it"
 
 # A reader of the unpacked kit can follow every link: a relative one leads to a file in the kit, and
-# one to the repository names the kit's commit and a file that is there.
+# one to a file of the repository names the kit's commit and a file that is there. A link to a branch
+# or another commit would lead to another version of the text.
 unpacked="$tmp/unpacked-kit/trackex-hub-docker-$version"
-published="https://github.com/magrathean-uk/trackex/blob/0123456789abcdef0123456789abcdef01234567"
+repository="https://github.com/magrathean-uk/trackex"
+published="$repository/blob/0123456789abcdef0123456789abcdef01234567"
+published_resolve() { # <markdown file...>: every link into the repository's files is such a link
+  local f link target missing=0
+  for f in "$@"; do
+    while IFS= read -r link; do
+      target="${link#"$published"/}"
+      target="${target%%#*}"
+      [ "$target" != "$link" ] && [ -e "$repo_dir/$target" ] \
+        || { echo "$(basename "$f") links to $link, not to a file of the kit's commit" >&2; missing=1; }
+    done < <(links "$f" | grep -E "^$repository/(blob|tree|raw)/" || true)
+  done
+  return "$missing"
+}
 links_resolve "$unpacked/README.md" "$unpacked"/docs/*.md || fail "Docker kit: a guide has a dead link"
-while IFS= read -r link; do
-  target="${link#"$published"/}"
-  target="${target%%#*}"
-  [ -f "$repo_dir/$target" ] || fail "Docker kit links to $target, which the repository does not hold"
-done < <(for f in "$unpacked"/docs/*.md; do links "$f"; done | grep "^$published/" || true)
+published_resolve "$unpacked"/docs/*.md || fail "Docker kit: a guide links to a wrong file on GitHub"
+# The check itself: a branch, another commit and a file that is not there are all refused.
+for wrong in "$repository/blob/main/docs/hub/README.md" "$repository/blob/89abcdef/docs/hub/README.md" "$published/docs/nope.md"; do
+  echo "[wrong]($wrong)" > "$tmp/wrong.md"
+  ! published_resolve "$tmp/wrong.md" 2>/dev/null || fail "the link check accepts $wrong"
+done
 kit_links() { grep -qF "]($published/$2" "$unpacked/docs/$1" || fail "Docker kit: $1 does not link to $2"; }
 kit_links install-docker.md docs/releases/verification.md#verifying-a-release
 kit_links maintenance.md docs/api/restore-recovery.md
