@@ -85,4 +85,24 @@ import TrackexCore
         let long = try await workOfASparseUnpositionedBatch(backlog: 2000)
         #expect(long <= short + 100)
     }
+
+    /// #207: when no point has a position, reading stops at the full batch and not at the end of the window.
+    @Test func theCostOfADenseUnpositionedBatchDoesNotGrowWithTheWindow() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink
+            .commit(track(from: 0, count: 2000, source: .gpx), origin: .gpx(routeID: "a"), endOfStream: true)
+        func work(window: Int) throws -> Int {
+            let steps = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+            steps.initialize(to: 0)
+            defer { steps.deallocate() }
+            try count(into: steps, store)
+            let found = try store.writer.write { try ManagedInputRows.oldestUnpositioned(limit: 10, scanWindow: window, $0) }
+            try count(into: nil, store)
+            #expect(found == Array(1...10))
+            return steps.pointee
+        }
+        let narrow = try work(window: 50)
+        let wide = try work(window: 2000)
+        #expect(wide <= narrow + 100)
+    }
 }
