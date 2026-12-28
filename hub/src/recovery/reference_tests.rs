@@ -388,9 +388,9 @@ fn a_hub_killed_at_any_step_of_any_revision_recovers_the_last_committed_state() 
             assert_same(&whole(&f), &reference.whole[last], &context);
 
             // The same request again, then the rest of the history.
-            for later in revision..=LAST {
+            for (later, expected) in reference.whole.iter().enumerate().skip(revision) {
                 assert_eq!(apply(&f, later).unwrap(), later as u64, "{context}");
-                assert_same(&whole(&f), &reference.whole[later], &context);
+                assert_same(&whole(&f), expected, &context);
             }
         }
     }
