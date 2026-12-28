@@ -40,10 +40,7 @@ struct SettingsRoot: View {
     @State private var resetPreflight = ResetPreflight(phone: .unavailable)
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
-    @State private var watchBatchesWaiting: Int?
-    @State private var watchReads = CoalescedReload()
-    @State private var zoneCount: Int?
-    @State private var zoneReads = CoalescedReload()
+    @State private var counts = SettingsCounts()
     @State private var backgroundRefresh = BackgroundRefresh.current
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -98,6 +95,7 @@ struct SettingsRoot: View {
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             refresh()
+            count(.foreground)
             Task { await readHistory() }
             Task { await model.refreshNotificationAnswer() }
         }
@@ -106,18 +104,17 @@ struct SettingsRoot: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             watchSummary = StatusWatchSummary.load()
-            readWatchBatches()
+            count(.watchContext)
         }
         // A commit of watch batches moves the phone's acknowledged sequence without a new watch context, and a batch
         // the zones drop entirely does not change the outbox either.
         .onReceive(NotificationCenter.default.publisher(for: PhoneWatchReceiver.didAcknowledge)) { _ in
             watchSummary = StatusWatchSummary.load()
-            readWatchBatches()
+            count(.watchAcknowledged)
         }
-        .onChange(of: model.outboxStatus) { readWatchBatches() }
-        .onAppear { readZoneCount() }
-        // Zones that came back from a backup while Settings was open.
-        .onChange(of: model.zonesSettled) { readZoneCount() }
+        .onChange(of: model.outboxStatus) { count(.outboxChanged) }
+        .onAppear { count(.appeared) }
+        .onChange(of: model.zonesSettled) { count(.zonesSettled) }
     }
 
     private static let headerID = "settings.header"
@@ -125,27 +122,22 @@ struct SettingsRoot: View {
     private func refresh() {
         backgroundRefresh = BackgroundRefresh.current
         watchSummary = StatusWatchSummary.load()
-        readWatchBatches()
         model.refreshRuntimeStop()
         Task { await model.refreshRuntimeStopChecked() }
     }
 
-    /// Asked for on every event that can move the count; `CoalescedReload` keeps that to the reads needed.
-    private func readWatchBatches() {
-        let sink = model.environment.pointSink
-        watchReads.request({ await StatusWatchSummary.batchesWaiting(sink: sink) }, publish: { watchBatchesWaiting = $0 })
+    /// Tells `counts` what happened; it reads what that event can have changed.
+    private func count(_ event: SettingsCounts.Event) {
+        let sink = model.environment.pointSink, zones = model.environment.zones
+        counts.handle(event, reading: .init(
+            zones: { try? await zones.zones().count },
+            watchBatches: { await StatusWatchSummary.batchesWaiting(sink: sink) }))
     }
 
     /// Only while the map has not reported where its history came from (`HistoryCheck`).
     private func readHistory() async {
         guard model.router.isPaired, !model.services.demo.isOn else { return }
         await model.historyCheck.read(DaysUITest.history(model.environment.history))
-    }
-
-    /// On entry and on the way back from Zones. A read that fails says Unavailable, not the count before it.
-    private func readZoneCount() {
-        let zones = model.environment.zones
-        zoneReads.request({ try? await zones.zones().count }, publish: { zoneCount = $0 })
     }
 
     // MARK: Sections
@@ -188,7 +180,7 @@ struct SettingsRoot: View {
     private var zonesValue: String {
         // "Restoring", not the restore card's own title right under this row.
         if !model.zonesSettled { return "Restoring" }
-        guard let zoneCount else { return "Unavailable" }
+        guard let zoneCount = counts.zones else { return "Unavailable" }
         return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 
@@ -288,13 +280,13 @@ struct SettingsRoot: View {
         #if DEBUG
         case .magraFixtures: MagraFixturesScreen(title: "Magra fixtures")
         #endif
-        case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: watchBatchesWaiting)
+        case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: counts.watchBatches)
         case .hub: StatusHubDetail(model: model)
         case .watch: FeatureHost.entry(WatchFeature.self, model.environment)
         case .zones:
             FeatureHost.entry(ZonesFeature.self, model.environment)
                 .toolbar(.hidden, for: .tabBar)
-                .onDisappear { readZoneCount() }
+                .onDisappear { count(.zonesClosed) }
         case .diagnostics, .licences, .licence, .importData: plainDestination(page)
         case let .chooseDay(purpose):
             ChooseDayScreen(model: model, purpose: purpose)
@@ -314,7 +306,7 @@ extension SettingsRoot {
         let status = model.outboxStatus
         let leading = StatusHeadline(
             status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss,
-            watchBatchesWaiting: watchBatchesWaiting, historyFailure: model.historyCheck.failure)
+            watchBatchesWaiting: counts.watchBatches, historyFailure: model.historyCheck.failure)
         return SettingsSection("Sync and hub") {
             SettingsRow(
                 symbol: "link", title: "Hub",
