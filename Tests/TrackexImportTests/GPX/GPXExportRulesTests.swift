@@ -50,6 +50,7 @@ private actor Maker {
     var rules = GPXExportRules(clipCircles: [], revision: 1)
     var revision: Int64 = 1
     var writes = 0
+    var exportAllowed = true
 
     func save(_ circles: [ZoneCircle]) {
         revision += 1
@@ -84,7 +85,7 @@ private actor Maker {
     private func start(_ job: GPXExportJob, _ store: Store) {
         job.start(
             day: day, points: [], rules: { await MainActor.run { store.rules } }, revisionNow: { store.revision },
-            allowed: { true })
+            allowed: { store.exportAllowed })
     }
 
     private func contents(_ file: GPXTempFile?) throws -> String {
@@ -172,6 +173,41 @@ private actor Maker {
         #expect(maker.circles.count == GPXExportJob.maxAttempts)
         // No result was made under the rules in force, so none says that there is nothing to export.
         #expect(job.file == nil && job.failure == .couldNotMake && store.writes == 0)
+    }
+
+    /// A zone change makes the screen load the day again, and it allows no export until that ends. The export must
+    /// outlast the reload, whether or not the first result had content.
+    @Test(arguments: [nil, Data("old rules".utf8)])
+    func aReloadUnderNewRulesDoesNotEndTheExport(first: Data?) async throws {
+        let maker = ScriptedMaker()
+        let store = Store()
+        maker.result = { call in
+            // The reload has ended by the second try.
+            store.exportAllowed = call > 1
+            guard call == 1 else { return Data("call \(call)".utf8) }
+            store.save([zone])
+            return first
+        }
+        let job = job(maker, store)
+        start(job, store)
+        await job.finished()
+        #expect(try contents(job.file) == "call 2")
+        #expect(store.writes == 1 && !job.failed)
+        job.close()
+    }
+
+    @Test func aDeletionStartedDuringAnEmptyResultGivesNeitherAFileNorAMessage() async {
+        let maker = ScriptedMaker()
+        let store = Store()
+        maker.result = { call in
+            if call == 1 { store.save([zone]) }
+            store.exportAllowed = false
+            return call == 1 ? nil : Data("x".utf8)
+        }
+        let job = job(maker, store)
+        start(job, store)
+        await job.finished()
+        #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
     }
 
     @Test func aCancelDuringAnEmptyResultEndsTheExportWithoutAMessage() async {

@@ -144,6 +144,7 @@ public final class GPXExportJob {
                     why = .noEligibleGeometry
                     break
                 }
+                // Checked only under settled rules: a day that reloads after a zone change allows no export meanwhile.
                 guard allowed() else { break }
                 published = writer(bytes, day).map { ($0, read.revision) }
                 break
