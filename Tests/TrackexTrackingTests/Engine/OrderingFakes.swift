@@ -158,6 +158,18 @@ final class ScriptedZoneObserver: ZoneStoring {
         }
     }
 
+    /// Delivers every held first list, however old by now, and then the current one.
+    func releaseHeld() {
+        let (held, list) = state.withLock { state in
+            defer { state.held = [] }
+            return (state.held, state.list)
+        }
+        for entry in held {
+            entry.feed.send(entry.list)
+            entry.feed.send(list)
+        }
+    }
+
     /// Changes the zones; every subscription not holding its first list receives the new list.
     func publish(_ list: [Zone]) {
         let feeds = state.withLock { state -> [ZoneFeed] in

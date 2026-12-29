@@ -75,12 +75,11 @@ extension PhoneTrackingEngine {
     /// Retries failed commits before delivering `commit`. A failure leaves the remaining queue in memory
     /// for the next delivery and in the journal for the next launch.
     func deliver(_ commit: Commit?) async {
-        var queue = unsent + (commit.map { [$0] } ?? [])
+        let queue = unsent + (commit.map { [$0] } ?? [])
         unsent = []
-        while let next = queue.first {
+        for (index, next) in queue.enumerated() {
             do {
                 let receipt = try await sink.commit(next.points, origin: .phone, endOfStream: next.endOfStream)
-                queue.removeFirst()
                 confirmStored(next.id)
                 if receipt.droppedWithoutDate > 0 {
                     diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
@@ -90,9 +89,10 @@ extension PhoneTrackingEngine {
                 if let fix = receipt.insertedPhoneFix { onRecorded?(fix, next.generation == generation) }
             } catch {
                 // Commits recovered while this one was out come after it, never instead of it.
-                unsent = queue + unsent
+                let left = queue[index...]
+                unsent = left + unsent
                 diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
-                    "state": .string("commit_failed"), "points": .int(queue.reduce(0) { $0 + $1.points.count }),
+                    "state": .string("commit_failed"), "points": .int(left.reduce(0) { $0 + $1.points.count }),
                     "error": .string("\(error)")
                 ]))
                 return
@@ -131,6 +131,9 @@ extension PhoneTrackingEngine {
             journalWrites.lastWritten = snapshot
             journalWrites.dirty = false
             journalWrites.nextDelay = nil
+            // Its pause belongs to the failures before this write: a new failure starts from the first pause again.
+            journalWrites.retry?.cancel()
+            journalWrites.retry = nil
             if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
             journalWriteFailing = false
             return true
@@ -147,14 +150,16 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// One pending retry of an owed write at a time; each failure doubles the pause, up to the cap.
+    /// One pending retry of an owed write at a time; each failure doubles the pause, up to the cap. A write that
+    /// succeeds meanwhile cancels it, and a cancelled one touches nothing: a later retry may have taken its place.
     func scheduleJournalRetry() {
         guard journalWrites.retry == nil else { return }
         let delay = journalWrites.nextDelay ?? journalWrites.retryBase
         journalWrites.nextDelay = min(delay * 2, JournalWrites.retryCap)
+        let pause = journalWrites.pause
         journalWrites.retry = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self else { return }
+            try? await pause(delay)
+            guard let self, !Task.isCancelled else { return }
             self.journalWrites.retry = nil
             if self.journalWrites.dirty { self.persist() }
         }
@@ -198,8 +203,8 @@ extension PhoneTrackingEngine {
         return true
     }
 
-    /// The zones every write is scrubbed against: the latest list the store published (to either observer). No
-    /// write with a stay or a fix happens before the first one.
+    /// The zones every write is scrubbed against: the latest list the zone observation delivered. No write
+    /// with a stay or a fix happens before the first one.
     var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
     /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
@@ -232,17 +237,6 @@ extension PhoneTrackingEngine {
         if passed { breakOwed = true }
     }
 
-    /// Follows the zone store for the life of the engine, so a zone saved while idle still scrubs the journal.
-    func observeJournalZones() {
-        let updates = zoneStore.updates()
-        journalZoneObserver = Task { [weak self] in
-            for await list in updates {
-                guard let self else { return }
-                self.noteJournalZones(list)
-            }
-        }
-    }
-
     /// A new zone list: rewrites the saved state when it differs from the last snapshot written (a zone now covers
     /// a saved fix or the stay), or a write is owed. A state not read yet is read first, so a zone saved after a
     /// launch before first unlock still reaches what the file holds.
@@ -265,4 +259,6 @@ struct JournalWrites {
     /// The first retry's pause; tests shorten it.
     var retryBase: Duration = .seconds(2)
     var nextDelay: Duration?
+    /// Waits before a retry; tests hold it.
+    var pause: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 }
