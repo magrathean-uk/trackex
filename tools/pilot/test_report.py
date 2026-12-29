@@ -1064,7 +1064,50 @@ class NewVocabularySummaryTests(LogDirTest):
         log.write(self.dir)
         _, out = run(["summary", self.dir])
         self.assertIn("Q2: 1 automatic tracking starts; presence waits: phone_nearby 1, takeover 1", out)
-        self.assertIn("1 presence pings answered, 1 woke a not-running app", out)
+        # A line without `answered`, as older builds wrote it, proves the ping arrived, not that it was answered.
+        self.assertIn("Q6: 1 transfers, 0 woke a not-running app; 0 of 0 kept points delivered exactly once; "
+                      "1 presence pings received, 1 woke a not-running app; answers: 0 queued, 0 failed, 1 unknown", out)
+
+    def test_q6_counts_an_answer_only_when_the_phone_queued_one(self):
+        cases = {
+            "answered": ([True], "1 queued, 0 failed, 0 unknown"),
+            "failed": ([False], "0 queued, 1 failed, 0 unknown"),
+            "no field": ([None], "0 queued, 0 failed, 1 unknown"),
+            "not a boolean": (["true"], "0 queued, 0 failed, 1 unknown"),
+            "mixed": ([True, False, None, True], "2 queued, 1 failed, 1 unknown"),
+        }
+        for name, (answers, expected) in cases.items():
+            for transfer in (False, True):
+                with self.subTest(name, transfer=transfer), tempfile.TemporaryDirectory() as directory:
+                    log = Log()
+                    for i, answer in enumerate(answers):
+                        fields = {} if answer is None else {"answered": answer}
+                        log.add(T0 + i, "phone", "heartbeat", direction="presence_ping", id=f"ping-{i}", age_s=2.0,
+                                app_state="background" if i else "not_running", **fields)
+                    if transfer:
+                        log.fix(T0 + 10, PHONE)
+                        log.deliver(T0 + 11, [T0 + 10])
+                    log.write(directory)
+                    code, out = run(["summary", directory])
+                    self.assertEqual(code, 0, out)
+                    delivered = ("1 transfers, 1 woke a not-running app; 1 of 1 kept points delivered exactly once; "
+                                 if transfer else "")
+                    self.assertIn(f"Q6: {delivered}{len(answers)} presence pings received, 1 woke a not-running app; "
+                                  f"answers: {expected}\n", out)
+                    self.assertNotIn("ping-0", out)
+
+    def test_q6_answer_does_not_depend_on_the_heartbeat_sent_with_it(self):
+        # The phone answers, then publishes its heartbeat, and either can fail alone.
+        for answered, heartbeat, expected in ((False, {}, "0 queued, 1 failed, 0 unknown"),
+                                              (True, {"failed": True, "error": "stub"}, "1 queued, 0 failed, 0 unknown")):
+            with self.subTest(answered=answered), tempfile.TemporaryDirectory() as directory:
+                log = Log()
+                log.add(T0, "phone", "heartbeat", direction="presence_ping", id="p1", app_state="background",
+                        answered=answered, **heartbeat)
+                log.add(T0 + 1, "phone", "heartbeat", direction="sent", **heartbeat)
+                log.write(directory)
+                _, out = run(["summary", directory])
+                self.assertIn(f"Q6: 1 presence pings received, 0 woke a not-running app; answers: {expected}\n", out)
 
     def test_outing_check_reads_new_events_and_ignores_summary_lines(self):
         log = Log()
