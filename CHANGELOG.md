@@ -44,6 +44,7 @@ iPhone and Apple Watch apps
 - **Pair Again** keeps the current pairing until the new one replaces it. **Unpair** asks the hub to revoke the phone, and says so when the hub did not confirm it.
 - The connection test reports only what it could check.
 - In the background, new points share an upload that goes out about once a minute.
+- Before deleting a day, the iPhone now checks only uploads that could still arrive. This makes the check faster on phones with a long upload history.
 - **Up to date** needs a confirmed answer from the hub.
 - First run: **Set Up Later** still asks which places to leave out, and **Continue Anyway** goes on when the connection test fails for a hub that is off or out of reach.
 - Before pairing, the first half of the hub's certificate fingerprint is shown, not only its start.
