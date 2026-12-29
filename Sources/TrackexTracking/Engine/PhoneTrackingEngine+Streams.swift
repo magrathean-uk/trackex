@@ -125,6 +125,7 @@ extension PhoneTrackingEngine {
         pause.note(event)
         pipelineUntouched = false
         let stayBefore = pipeline.stay
+        let owedBefore = pipeline.owesBreak
         let wasStationary = pipeline.isStationary
         let step = pipeline.handle(event, now: time, zones: zones)
         for line in step.diagnostics { diagnostics.record(line) }
@@ -133,8 +134,9 @@ extension PhoneTrackingEngine {
         }
         let commits = !step.points.isEmpty || step.endsStream
         // A step that commits saves its stay with the commit, in one write, so the checkpoint never runs
-        // ahead of the marker that goes with it (#143).
-        if pipeline.stay != stayBefore, !commits { persist() }
+        // ahead of the marker that goes with it (#143). Without a commit, a changed stay or owed break is saved
+        // now: the process may end before anything else writes (#164, #187).
+        if !commits, pipeline.stay != stayBefore || pipeline.owesBreak != owedBefore { persist() }
         if pipeline.isStationary != wasStationary { noteActivity() }
         if let fix = step.usableFix {
             noteUsable(fix, sleepZones: step.sleepZones, in: run)

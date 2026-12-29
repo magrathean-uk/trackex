@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import TrackexCore
 @testable import TrackexTracking
@@ -6,8 +7,9 @@ import Testing
 /// The pipeline derives no speed it will not use, and classifies an inside fix in one pass (#170).
 @Suite struct PipelineWorkTests {
     /// Sixty fixes a second apart, moving north at 8 m/s with a known speed.
-    private func moving() -> TrackingPipeline {
+    private func moving(counting derivations: Calls) -> TrackingPipeline {
         var pipeline = TrackingPipeline()
+        pipeline.onSpeedDerivation = { derivations.add() }
         for second in 0..<60 {
             let time = TimeInterval(second)
             _ = pipeline.handle(Fix.event(at: time, north: 8 * time, speed: 8), now: Fix.time(time))
@@ -22,34 +24,39 @@ import Testing
 
     @Test(arguments: [false, true])
     func aMovingOrInsideFixStillGetsItsDerivedSpeed(inside: Bool) throws {
-        var pipeline = moving()
+        let derivations = Calls()
+        var pipeline = moving(counting: derivations)
         let zones = ZoneSet(circles: inside ? [Fix.zone(north: 480, radius: 30)] : [])
         let step = pipeline.handle(next(), now: Fix.time(60), zones: zones)
         let point = try #require(step.points.last)
         #expect(point.timestamp == Fix.time(60))
         #expect(abs(point.speed - 8) < 1e-6)
-        #expect(pipeline.speedDerivations == 1)
+        #expect(derivations.total == 1)
     }
 
     @Test func anUnusableFixDerivesNothing() {
-        var pipeline = moving()
+        let derivations = Calls()
+        var pipeline = moving(counting: derivations)
         #expect(pipeline.handle(next(accuracy: 80), now: Fix.time(60)).points.isEmpty)
-        #expect(pipeline.speedDerivations == 0)
+        #expect(derivations.total == 0)
     }
 
     @Test func anUncertainFixDerivesNothing() {
-        var pipeline = moving()
+        let derivations = Calls()
+        var pipeline = moving(counting: derivations)
         let zones = ZoneSet(circles: [Fix.zone(north: 500, radius: 15)])     // 5 m clear, accurate to 10 m
         #expect(pipeline.handle(next(), now: Fix.time(60), zones: zones).points.isEmpty)
-        #expect(pipeline.speedDerivations == 0 && pipeline.owesBreak)
+        #expect(derivations.total == 0 && pipeline.owesBreak)
     }
 
     @Test func aStationaryFixDerivesNothingAndStillPlacesTheMarker() {
+        let derivations = Calls()
         var pipeline = TrackingPipeline()
+        pipeline.onSpeedDerivation = { derivations.add() }
         _ = pipeline.handle(.stationary(true), now: Fix.start)
         #expect(pipeline.handle(next(), now: Fix.time(60)).points.map(\.event) == [.arrived])
         #expect(pipeline.handle(Fix.event(at: 70, north: 700, speed: -1), now: Fix.time(70)).points.isEmpty)
-        #expect(pipeline.speedDerivations == 0)
+        #expect(derivations.total == 0)
     }
 
     /// Duplicates, overlaps, a miss, a rim and radii outside the range, in a fixed order.
@@ -85,4 +92,10 @@ import Testing
         let after = pipeline.handle(Fix.event(at: 10, north: 0), now: Fix.time(10), zones: edited)
         #expect(after.sleepZones == [edited.circles[1]])
     }
+}
+
+private final class Calls: Sendable {
+    private let count = Mutex(0)
+    var total: Int { count.withLock { $0 } }
+    func add() { count.withLock { $0 += 1 } }
 }

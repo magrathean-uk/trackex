@@ -53,7 +53,8 @@ public struct Stay: Sendable, Hashable, Codable {
 ///   before the last sighting or the arrival). `stationary(false)` alone does not close it, so Core
 ///   Location flapping in one place gives no extra markers. A close less than a minute after the
 ///   arrival logs a `session` `stay_closed_early` line.
-///   A fix inside a zone or beyond the radius that is no newer than the latest sighting within it is ignored.
+///   A visit departure, or a fix inside a zone or beyond the radius, that is no newer than the latest sighting
+///   within the radius is ignored.
 /// - An `arrived` marker takes the device zone's offset at its own time, when that zone explains the fix's offset.
 /// - Markers have speed 0 and unknown course. Output timestamps strictly increase in milliseconds, the
 ///   precision that is stored (a marker, or a fix right after a marker, is stamped at least 1 ms after the
@@ -64,7 +65,7 @@ public struct Stay: Sendable, Hashable, Codable {
 /// zones that contain it in `sleepZones`. After the sleep the engine calls `resume()`.
 ///
 /// A usable fix outside every zone whose accuracy reaches into one (`ZoneSet.withholds`) is not emitted and places
-/// no marker; the next output carries `breakBefore` (`owesBreak`, kept in memory). It is neither evidence for a
+/// no marker; the next output carries `breakBefore` (`owesBreak`, saved by the engine). It is neither evidence for a
 /// zone sleep nor against one. An open stay whose position the zones withhold is forgotten without a marker.
 ///
 /// Diagnostics: `stationary(true)` logs `session` `paused`; `stationary(false)` logs `session`
@@ -117,8 +118,8 @@ public struct TrackingPipeline: Sendable {
     var lastPointSpeed: (time: Date, speed: Double)?
     /// The latest usable fix within the stay radius during the open stay.
     var stayLastSeen: Date?
-    /// How often a speed had to be derived; tests read it to see that no fix pays for an unused one.
-    var speedDerivations = 0
+    /// Test hook, nil in the app: called when a speed has to be derived.
+    var onSpeedDerivation: (@Sendable () -> Void)?
     /// Resolve daylight-saving changes at an inferred marker's own instant.
     var deviceTimeZone: TimeZone = .autoupdatingCurrent
 
@@ -217,7 +218,8 @@ public struct TrackingPipeline: Sendable {
             pendingArrival = nil
             return [openArrival(at: sample, time: sample.timestamp)]
         case .left:
-            guard let open = stay, sample.timestamp > open.arrivedAt else { return [] }
+            // A delayed departure no newer than the arrival or the last sighting is stale.
+            guard let open = stay, sample.timestamp > max(open.arrivedAt, stayLastSeen ?? open.arrivedAt) else { return [] }
             let marker = closeStay(at: sample.timestamp, offset: sample.utcOffsetMinutes)
             spacing = PointSpacing(lastKept: marker)
             return [marker]
@@ -327,7 +329,7 @@ public struct TrackingPipeline: Sendable {
     /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
     private mutating func speed(of sample: LocationSample, at point: Point) -> Double? {
         if sample.speed >= 0 { return sample.speed }
-        speedDerivations += 1
+        onSpeedDerivation?()
         return references.derivedSpeed(at: point, previous: lastPointSpeed)
     }
 
