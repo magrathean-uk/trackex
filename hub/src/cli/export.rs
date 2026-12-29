@@ -6,12 +6,14 @@
 //! inside a zone never reached the hub and a deleted one is gone, so nothing more is left out.
 
 use std::ffi::OsString;
-use std::io::{BufWriter, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use super::{CliError, Command, flag_value, open_existing, prove_managed};
+use crate::auth::token;
 use crate::config::Config;
 use crate::geo::gaps::DeletedGaps;
 use crate::geo::segments::{displayed, segments};
@@ -83,33 +85,100 @@ pub(super) fn run(
         write_gpx(&conn, first, to, std::io::stdout().lock())?;
         return Ok(());
     };
-    let file = create_private(path)?;
-    let days = write_gpx(&conn, first, to, &file)
-        .and_then(|days| {
-            file.sync_all()?;
-            Ok(days)
-        })
-        .inspect_err(|_| {
-            // Half a file would read as the whole history.
-            let _ = std::fs::remove_file(path);
-        })?;
+    let days = write_new(path, |file| write_gpx(&conn, first, to, file))?;
     eprintln!("trackex-hub: wrote {days} day(s)");
     println!("{}", path.display());
     Ok(())
 }
 
-/// The new file, readable by its owner only; one that exists is never replaced.
-fn create_private(path: &Path) -> Result<std::fs::File, CliError> {
-    let mut options = std::fs::OpenOptions::new();
+/// Makes the file `path`, readable by its owner only, out of what `write` puts in it. It is staged
+/// in a hidden file of its own beside `path` and given the name only once it is complete and on
+/// disk, so a process that is stopped leaves no half of a history there. A file that exists is
+/// never replaced.
+fn write_new<T>(
+    path: &Path,
+    write: impl FnOnce(&File) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    let failed = |e: std::io::Error| CliError(format!("cannot create {}: {e}", path.display()));
+    // Refused before the work of writing; publication refuses again, without a race.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Err(failed(ErrorKind::AlreadyExists.into())),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(failed(e)),
+    }
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let staged = dir.join(format!(
+        ".trackex-export-{}.partial",
+        token::hex(&token::random_bytes::<8>())
+    ));
+    let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options
-        .open(path)
-        .map_err(|e| CliError(format!("cannot create {}: {e}", path.display())))
+    let file = options.open(&staged).map_err(failed)?;
+    let written = write(&file).and_then(|value| {
+        file.sync_all()?;
+        publish(&staged, path).map_err(failed)?;
+        Ok(value)
+    });
+    // Published under its own name by now, or not wanted.
+    let _ = std::fs::remove_file(&staged);
+    let value = written?;
+    #[cfg(unix)]
+    if let Err(e) = File::open(dir).and_then(|dir| dir.sync_all()) {
+        eprintln!(
+            "trackex-hub: {} is complete, but a power cut could still lose its name: {e}",
+            path.display()
+        );
+    }
+    Ok(value)
+}
+
+/// Gives the staged file the name `path`, never over an existing file: by a second link, or, where
+/// the filesystem has none (a USB stick, a network share), by a rename that refuses to replace.
+fn publish(staged: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(staged, path) {
+        Err(e) if e.kind() != ErrorKind::AlreadyExists => rename_new(staged, path),
+        linked => linked,
+    }
+}
+
+#[cfg(any(target_vendor = "apple", target_os = "linux"))]
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both are NUL-terminated paths that live for the whole call.
+    #[cfg(target_vendor = "apple")]
+    let status = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    // SAFETY: as above; the descriptors stand for the current directory.
+    #[cfg(target_os = "linux")]
+    let status = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+fn rename_new(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
 }
 
 /// Writes the file from the day `first` on, a day at a time, so a whole history needs the memory of
@@ -179,4 +248,86 @@ fn write_point(out: &mut impl Write, p: &NewPoint) -> std::io::Result<()> {
         "<trackex:offset>{}</trackex:offset></extensions></trkpt>",
         p.utc_offset_min
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("trackex-export-new-{}", token::new_uuid()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    fn names(dir: &Path) -> Vec<OsString> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect()
+    }
+
+    /// While the file is written, which is where a stopped process leaves things, its name is not
+    /// taken; what such a process leaves does not stand in the way of the next export.
+    #[test]
+    fn the_name_appears_only_with_the_whole_file() {
+        let dir = scratch();
+        let out = dir.join("days.gpx");
+        let left = dir.join(".trackex-export-0000000000000000.partial");
+        std::fs::write(&left, b"half").unwrap();
+
+        write_new(&out, |mut file| {
+            file.write_all(b"half")?;
+            assert!(!out.exists(), "an interrupted export would leave this");
+            file.write_all(b" and the rest")?;
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(&out).unwrap(), b"half and the rest");
+        assert_eq!(std::fs::read(&left).unwrap(), b"half");
+        assert_eq!(names(&dir).len(), 2, "{:?}", names(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A failed export leaves nothing, and a file that appears during one is kept as it is.
+    #[test]
+    fn a_failed_or_overtaken_export_leaves_only_what_was_there() {
+        let dir = scratch();
+        let out = dir.join("days.gpx");
+
+        let failed = write_new(&out, |mut file| {
+            file.write_all(b"half")?;
+            Err::<(), _>(CliError("injected".to_owned()))
+        });
+        assert!(failed.is_err());
+        assert!(names(&dir).is_empty(), "{:?}", names(&dir));
+
+        let overtaken = write_new(&out, |_| {
+            std::fs::write(&out, b"theirs")?;
+            Ok(())
+        });
+        assert!(overtaken.is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"theirs");
+        assert_eq!(names(&dir).len(), 1, "{:?}", names(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The fallback for filesystems without hard links refuses to replace too.
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    #[test]
+    fn the_exclusive_rename_never_replaces() {
+        let dir = scratch();
+        let (from, to) = (dir.join("staged"), dir.join("days.gpx"));
+        std::fs::write(&from, b"new").unwrap();
+        std::fs::write(&to, b"old").unwrap();
+        let refused = rename_new(&from, &to).unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        std::fs::remove_file(&to).unwrap();
+        rename_new(&from, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert!(!from.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

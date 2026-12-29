@@ -240,7 +240,7 @@ A managed-recovery hub ([`[recovery]`](configuration.md#recovery)) proves its hi
 trackex-hub backup --out <dir> [--keep <n>]
 ```
 
-Writes a consistent snapshot of the database into `<dir>` (created, private to you, if it does not exist) and prints its path. The hub can keep running. It never overwrites a snapshot, and it leaves no partial file if it fails.
+Writes a consistent snapshot of the database into `<dir>` (created, private to you, if it does not exist) and prints its path. The hub can keep running. It never overwrites a snapshot, and it leaves no partial file if it fails. Backups into one folder run one at a time, each including its `--keep` clearing. The time `status` shows is kept beside the database in `last-backup`, written through `last-backup.new`. If your database has either name, the snapshot is still made, and a warning says that `status` will not show it.
 
 With `--keep <n>` it then deletes the oldest snapshots in `<dir>` until `<n>` are left. It touches only files with the name a snapshot has, and never the one it has just written. It deletes nothing, and says so, when the hub's own database is in `<dir>` under such a name. The newest copy made before a schema change is among the `<n>` and goes last. Use it for a scheduled backup, because every snapshot is a full copy.
 
@@ -260,7 +260,7 @@ The file name carries the UTC time. Keep the certificate and key beside your sna
 trackex-hub export --from <date> --to <date> [--out <file.gpx>]
 ```
 
-Writes the local days from one date to the other, both included, as one GPX 1.1 file: a track for each day and a segment for each stretch the phone draws, with the same breaks. Use the first and last day of a month, a year or your whole history. Dates are `YYYY-MM-DD`. With `--out` it makes a new file that only you can read and prints its path; it never replaces a file, and it leaves no partial file if it fails. Without `--out` the GPX goes to standard output. The hub can keep running, and nothing is changed. A range without history fails with `no history from <date> to <date>`.
+Writes the local days from one date to the other, both included, as one GPX 1.1 file: a track for each day and a segment for each stretch the phone draws, with the same breaks. Use the first and last day of a month, a year or your whole history. Dates are `YYYY-MM-DD`. With `--out` it makes a new file that only you can read and prints its path; it never replaces a file. The file gets its name only once it is complete. A failed export leaves nothing. One that is killed can leave a hidden `.trackex-export-<random>.partial` file in the folder, which does not stop the next export and which you can delete. Without `--out` the GPX goes to standard output. The hub can keep running, and nothing is changed. A range without history fails with `no history from <date> to <date>`.
 
 ```sh
 trackex-hub export --from 2026-01-01 --to 2026-12-31 --out ~/trackex-2026.gpx
@@ -286,7 +286,7 @@ made a new certificate /home/you/.local/share/trackex-hub/trackex-hub-cert.pem (
 trackex-hub remove-data --yes
 ```
 
-Deletes the directory that holds the config and the database, including snapshots in `pre-upgrade/`. The Mac app runs it for **Delete Hub and Data**. It cannot be undone. Without `--yes` it does nothing. It refuses, and deletes nothing, while a hub uses the database, if the directory holds anything that is not the hub's own, if the config names a database outside the directory, if the folder is a symbolic link, if it is your home folder or a parent of it, or if the config names recovery-managed history.
+Deletes the directory that holds the config and the database, including snapshots in `pre-upgrade/` and what an interrupted `init` left behind. The Mac app runs it for **Delete Hub and Data**. It cannot be undone. Without `--yes` it does nothing. It refuses, and deletes nothing, while a hub uses the database, if the directory holds anything that is not the hub's own, if the config names a database outside the directory, if the folder is a symbolic link, if it is your home folder or a parent of it, or if the config names recovery-managed history.
 
 ## recovery
 
