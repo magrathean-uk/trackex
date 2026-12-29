@@ -209,7 +209,10 @@ fn a_restore_lost_with_its_volume_is_replaced_under_a_new_generation() {
             drop((conn, witness));
             // While the reserved image is there, the restore is finished and not replaced.
             let error = stage(&f, &package, "too-early").unwrap_err();
-            assert!(error.0.contains("resume-activation"), "{}", error.0);
+            assert!(
+                error.0.contains("resume-activation"),
+                "the refusal to replace a reserved image must name resume-activation"
+            );
             if published {
                 let authority = f.recovery.authority.join("authority.json");
                 let reserved = std::fs::read(&authority).unwrap();

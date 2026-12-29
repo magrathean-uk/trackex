@@ -606,7 +606,10 @@ fn holds(database: &Path, suffix: &str, needle: &[u8]) -> bool {
     match std::fs::read(&path) {
         Ok(bytes) => bytes.windows(needle.len()).any(|w| w == needle),
         Err(e) if suffix == "-wal" && e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => panic!("{path:?}: {e}"),
+        Err(e) => panic!(
+            "cannot read the database file with suffix {suffix:?}: {:?}",
+            e.kind()
+        ),
     }
 }
 

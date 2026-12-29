@@ -338,6 +338,55 @@ fn export_makes_a_private_file_and_never_replaces_one() {
     assert_eq!(fs::read_to_string(&file).unwrap(), written);
 }
 
+/// A directory that can be written but not opened cannot be synced: the export is still made and
+/// named on standard output, and the warning does not repeat where it went.
+#[test]
+fn a_failed_directory_sync_warns_without_the_destination() {
+    let hub = Hub::new();
+    let store = Store::open(&hub.db).unwrap();
+    insert_point(store.conn(), &point(0, Source::Phone)).unwrap();
+    let dir = hub.dir.join("unlisted-destination");
+    private_dir(&dir);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    // A privileged user opens it all the same, so no sync fails there.
+    if fs::File::open(&dir).is_ok() {
+        eprintln!("skipped: this user can open a directory without read permission");
+        return;
+    }
+    let file = dir.join("june.gpx");
+    let path = file.to_str().unwrap();
+    let out = hub.run(&[
+        "export",
+        "--from",
+        "2026-06-14",
+        "--to",
+        "2026-06-14",
+        "--out",
+        path,
+    ]);
+    // Restored before anything can fail, so the scratch directory can be removed.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(out.status.success(), "the export failed");
+    assert!(
+        text(&out.stdout).trim() == path,
+        "standard output must name the file"
+    );
+    let warnings = text(&out.stderr);
+    assert!(
+        warnings.contains("a power cut could still lose its name: "),
+        "the warning and its cause are missing"
+    );
+    assert!(
+        !warnings.contains("unlisted-destination") && !warnings.contains("june.gpx"),
+        "the warning names the destination"
+    );
+    assert!(
+        stretches(&fs::read_to_string(&file).unwrap()) == vec![vec![0]],
+        "the export is incomplete"
+    );
+}
+
 /// A managed hub exports a history it can prove and nothing else: a point that reached the database
 /// outside the witness could be a deleted one a restored copy brought back.
 #[test]

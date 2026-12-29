@@ -133,8 +133,7 @@ fn write_new<T>(
     #[cfg(unix)]
     if let Err(e) = File::open(dir).and_then(|dir| dir.sync_all()) {
         eprintln!(
-            "trackex-hub: {} is complete, but a power cut could still lose its name: {e}",
-            path.display()
+            "trackex-hub: the export is complete, but a power cut could still lose its name: {e}"
         );
     }
     Ok(value)

@@ -54,8 +54,11 @@ fn circle(m: Metres, radius_m: f64) -> Circle {
     Circle { lat, lon, radius_m }
 }
 
-fn rng_for(salt: u64) -> Rng {
-    let mut rng = Rng::new(SEED ^ salt.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+/// The generator of one numbered stream of the synthetic fixture: each part of the history (the
+/// places, a route, a day) draws from its own, so it repeats whatever else was drawn. Not for
+/// secrets.
+fn rng_for(stream: u64) -> Rng {
+    let mut rng = Rng::new(SEED ^ stream.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     for _ in 0..8 {
         rng.next_u64();
     }

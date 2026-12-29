@@ -89,12 +89,13 @@ fn snapshots(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+#[track_caller]
 fn assert_complete(database: &Path) {
     let conn = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let integrity: String = conn
         .pragma_query_value(None, "integrity_check", |r| r.get(0))
         .unwrap();
-    assert_eq!(integrity, "ok", "{}", database.display());
+    assert!(integrity == "ok", "a database failed its integrity check");
 }
 
 /// A database one schema version behind this build.
