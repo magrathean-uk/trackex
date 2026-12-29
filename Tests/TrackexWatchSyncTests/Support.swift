@@ -35,6 +35,7 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private(set) var mainWrites = 0
     private(set) var batchWrites = 0
     private(set) var setAsideCount = 0
+    private var mainWasSetAside = false
 
     func load() throws -> Data? { lock.withLock { data } }
 
@@ -68,8 +69,11 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
             try allowWrite()
             data = nil
             setAsideCount += 1
+            mainWasSetAside = true
         }
     }
+
+    func hasSetAsideMain() throws -> Bool { lock.withLock { mainWasSetAside } }
 
     func setAsideBatch(seq: Int) throws {
         try lock.withLock {

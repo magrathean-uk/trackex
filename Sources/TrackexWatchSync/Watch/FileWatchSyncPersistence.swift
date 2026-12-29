@@ -49,13 +49,22 @@ public struct FileWatchSyncPersistence: WatchSyncPersistence {
         try Self.setAside(url)
     }
 
+    public func hasSetAsideMain() throws -> Bool {
+        let folder = url.deletingLastPathComponent()
+        guard FileManager.default.fileExists(atPath: folder.path) else { return false }
+        return try FileManager.default.contentsOfDirectory(atPath: folder.path)
+            .contains { $0.hasPrefix(url.lastPathComponent + "." + Self.asidePrefix) }
+    }
+
     public func setAsideBatch(seq: Int) throws {
         try Self.setAside(batchDirectory.appendingPathComponent("\(seq).json"))
     }
 
-    /// Renames `file` to an ending that nothing here reads. It stays until Trackex is reset.
+    private static let asidePrefix = "unreadable-"
+
+    /// Renames `file` to an ending under which nothing here reads it. It stays until Trackex is reset.
     private static func setAside(_ file: URL) throws {
-        let aside = file.appendingPathExtension("unreadable-\(UUID().uuidString)")
+        let aside = file.appendingPathExtension(asidePrefix + UUID().uuidString)
         try FileManager.default.moveItem(at: file, to: aside)
         excludeFromBackup(aside)
     }

@@ -28,6 +28,9 @@ extension WatchBatchQueue {
             }
             try persistence.setAsideMain()
             repairs.append(.mainSetAside)
+        } else if try persistence.hasSetAsideMain() {
+            // An earlier opening moved the damaged value and was cut off before the new one was saved.
+            repairs.append(.mainSetAside)
         }
         // The first launch, or batches whose main value is gone and with it the install and the last sequence. The
         // batches keep their numbers under a new install, and the floor tells the phone where it starts.
