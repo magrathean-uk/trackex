@@ -1,4 +1,4 @@
-//! The phone's stored output for the shared zone fixtures (`fixtures/geometry/zone-filter.json`,
+//! The phone's stored output for the shared zone fixtures (`fixtures/geometry/valid/zone-filter--cases.json`,
 //! `docs/api/zone-fixtures.md`) after the hub has stored it and rebuilt the day. The phone's side
 //! of the same file is `SharedZoneFilterTests.swift`. The hub filters no zones, so no filter runs
 //! here.
@@ -52,7 +52,8 @@ struct Stored {
 }
 
 fn fixture() -> Fixture {
-    let text = std::fs::read(repo_root().join("fixtures/geometry/zone-filter.json")).unwrap();
+    let text =
+        std::fs::read(repo_root().join("fixtures/geometry/valid/zone-filter--cases.json")).unwrap();
     axum::Json::<Fixture>::from_bytes(&text).unwrap().0
 }
 

@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import TrackexCore
 
-/// `fixtures/geometry/zone-filter.json` (docs/api/zone-fixtures.md), which the hub's tests read too.
+/// `fixtures/geometry/valid/zone-filter--cases.json` (docs/api/zone-fixtures.md), which the hub's tests read too.
 private struct Fixture: Decodable {
     struct Centre: Decodable { var lat: Double; var lon: Double }
     struct Readings: Decodable {
@@ -34,7 +34,7 @@ private struct Fixture: Decodable {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
         return try decoder.decode(
-            Fixture.self, from: Data(contentsOf: root.appendingPathComponent("fixtures/geometry/zone-filter.json")))
+            Fixture.self, from: Data(contentsOf: root.appendingPathComponent("fixtures/geometry/valid/zone-filter--cases.json")))
     }
 
     private var metresPerDegreeEast: Double {

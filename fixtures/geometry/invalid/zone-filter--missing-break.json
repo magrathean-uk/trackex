@@ -1,0 +1,21 @@
+{
+  "start_ms": 1781424000000,
+  "centre": { "lat": 47.5, "lon": 19.0 },
+  "point": { "utc_offset_min": 60, "altitude": 200.0, "horizontal_accuracy": 5.0, "speed": 5.0, "course": 90.0 },
+  "cases": [
+    {
+      "name": "shared timestamps",
+      "radii_m": [100.0],
+      "raw": [
+        { "ms": 0, "east_m": -250.0 },
+        { "ms": 2, "east_m": 250.0 }
+      ],
+      "stored": [
+        { "ms": 0, "east_m": -250.0, "synthetic": false, "break_before": false, "keep": true },
+        { "ms": 1, "east_m": -100.0, "synthetic": true, "break_before": false, "keep": true },
+        { "ms": 2, "east_m": 250.0, "synthetic": false, "keep": true }
+      ],
+      "lines": 1
+    }
+  ]
+}

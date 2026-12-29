@@ -482,7 +482,7 @@ fn emit_rim(out: &mut Vec<Point>, mut p: Point, owed: &mut bool) {
 /// constructed track tests and the benchmark generator.
 ///
 /// This is not a reference for the phone's `ZoneFilter`: it approximates it and, for one, takes
-/// no account of accuracy. Expected phone output is in `fixtures/geometry/zone-filter.json`
+/// no account of accuracy. Expected phone output is in `fixtures/geometry/valid/zone-filter--cases.json`
 /// (`docs/api/zone-fixtures.md`).
 pub fn synthetic_zone_cut(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::new();

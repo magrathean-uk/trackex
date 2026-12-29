@@ -62,7 +62,7 @@ class CheckerTests(CopiedRepo):
     def move_invalid_to_valid(self):
         """Move every invalid fixture into its area's valid folder; return the new relative paths."""
         moved = set()
-        for area in ("overland", "watch", "hub"):
+        for area in ("overland", "watch", "hub", "geometry"):
             folder = self.path("fixtures", area, "invalid")
             for name in os.listdir(folder):
                 rel = os.path.join("fixtures", area, "valid", name)
@@ -785,6 +785,46 @@ class AntimeridianTests(unittest.TestCase):
         lons = (179.997, 179.998, 179.999, -179.999, -179.998, -179.997)
         seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in lons]
         self.assertEqual([p["lon"] for p in ref.simplify(seg, 0)], [179.997, 179.999, -179.999, -179.997])
+
+
+class ZoneFilterFixtureTests(unittest.TestCase):
+    """The test-only zone filter fixture is held to its schema as strictly as a body."""
+
+    def errors(self, instance):
+        return Validator(os.path.join(ROOT, "docs", "api", "schemas")).errors(instance, "zone-filter.schema.json")
+
+    def test_the_negative_fixture_lacks_only_one_stored_break(self):
+        bad = load("geometry", "invalid", "zone-filter--missing-break.json")
+        self.assertEqual(self.errors(bad), ["$.cases[0].stored[2]: missing 'break_before'"])
+
+    def test_every_stored_field_is_required_and_typed(self):
+        for field in ("ms", "east_m", "synthetic", "break_before", "keep"):
+            for change in ("missing", "mistyped"):
+                with self.subTest(field=field, change=change):
+                    data = load("geometry", "valid", "zone-filter--cases.json")
+                    if change == "missing":
+                        del data["cases"][0]["stored"][0][field]
+                    else:
+                        data["cases"][0]["stored"][0][field] = "false"
+                    self.assertEqual(len(self.errors(data)), 1)
+
+    def test_unknown_fields_and_values_out_of_range_fail(self):
+        for where, key, value in (
+            ((), "extra", 0),
+            (("centre",), "lat", 91),
+            (("point",), "course", 360),
+            (("cases", 0), "radii_m", []),
+            (("cases", 0), "lines", -1),
+            (("cases", 0, "raw", 0), "keep", True),
+            (("cases", 0, "stored", 0), "ms", -1),
+        ):
+            with self.subTest(where=where, key=key):
+                data = load("geometry", "valid", "zone-filter--cases.json")
+                node = data
+                for step in where:
+                    node = node[step]
+                node[key] = value
+                self.assertEqual(len(self.errors(data)), 1)
 
 
 class WatchFixtureTests(unittest.TestCase):

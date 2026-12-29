@@ -1,6 +1,6 @@
 # Shared zone filter fixtures
 
-`fixtures/geometry/zone-filter.json` holds synthetic phone tracks past a zone and what the phone stores of each. The expected points were computed by hand from the rules in [hub-v1.md](hub-v1.md). They are the reference. No test helper is.
+`fixtures/geometry/valid/zone-filter--cases.json` holds synthetic phone tracks past a zone and what the phone stores of each. The expected points were computed by hand from the rules in [hub-v1.md](hub-v1.md). They are the reference. No test helper is.
 
 | Test | What it checks |
 | --- | --- |
@@ -10,6 +10,8 @@
 The hub does not filter zones, so its test reads `stored` and not `raw`.
 
 ## Format
+
+`docs/api/schemas/zone-filter.schema.json` states the fields, types and ranges, and `tools/contract/check.py` checks the file against it. `fixtures/geometry/invalid/zone-filter--missing-break.json` lacks one stored `break_before` and must fail. The schema is for this test data only and is not part of the wire contract.
 
 - `start_ms` is the UTC time of each track's start, in milliseconds since 1970. `ms` counts from it.
 - `centre` is the centre of every zone. `radii_m` gives one circle for each radius.
