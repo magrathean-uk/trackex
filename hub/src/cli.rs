@@ -34,6 +34,7 @@ use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
 mod export;
+mod invitation_output;
 #[cfg(unix)]
 mod log_file;
 mod recovery_commands;
@@ -2170,7 +2171,8 @@ fn cancel_invitations(config: &Config) -> Result<(), CliError> {
 /// stored only as its hash, and the code's expiry. With `qr`, the same line is first drawn as a
 /// QR code (the phone's scanner reads exactly that line); a terminal too narrow for it is
 /// refused before any invitation is written. Stderr then gets the fingerprint to compare with the
-/// phone's screen, and a note when the hub does not answer.
+/// phone's screen, and a note when the hub does not answer. A result that cannot be written is an
+/// error that does not repeat it.
 pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
@@ -2191,13 +2193,13 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
     };
     invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), now, expires)?;
     if let Some(drawing) = drawing {
-        println!("{drawing}");
+        invitation_output::write(&mut invitation_output::stdout(), &drawing)?;
         eprintln!(
             "trackex-hub: scan with trackex on the phone; single use, expires {}",
             auth::iso_utc_ms(expires)
         );
     }
-    println!("{line}");
+    invitation_output::write(&mut invitation_output::stdout(), &line)?;
     eprintln!(
         "trackex-hub: certificate fingerprint {}",
         fingerprint(&identity.pin())

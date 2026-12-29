@@ -469,6 +469,71 @@ fn cli_invite_is_refused_until_serve_created_the_certificate() {
     assert!(text(&out.stderr).contains("start the hub once"));
 }
 
+/// A hub with the database and certificate `invite` needs, without a running `serve`.
+fn invitable(tag: &str) -> Hub {
+    let hub = Hub::new(tag);
+    drop(Store::open(&hub.db()).unwrap());
+    let (cert, key) = hub::tls::paths_for(&hub.db());
+    hub::tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
+    hub
+}
+
+// The assertions here name no output: it holds a pairing code.
+#[test]
+fn cli_invite_puts_the_result_on_stdout_and_only_diagnostics_on_stderr() {
+    let hub = invitable("invite-streams");
+    for qr in [false, true] {
+        let args: &[&str] = if qr { &["invite", "--qr"] } else { &["invite"] };
+        let out = hub.run(args);
+        assert!(out.status.success(), "invite failed, qr: {qr}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let line = stdout.lines().last().unwrap();
+        let expected = if qr {
+            format!("{}\n{line}\n", cli::qr_text(line, false).unwrap())
+        } else {
+            format!("{line}\n")
+        };
+        assert!(stdout == expected, "stdout is not the result, qr: {qr}");
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            panic!("the line is not JSON, qr: {qr}");
+        };
+        let code = value["code"].as_str().expect("the line has no code");
+        let stderr = text(&out.stderr);
+        assert!(!stderr.contains(code), "the code is on stderr, qr: {qr}");
+        assert!(
+            stderr.contains("certificate fingerprint"),
+            "no fingerprint on stderr, qr: {qr}"
+        );
+    }
+}
+
+/// A reader that went away is an ordinary error, not a panic.
+#[cfg(unix)]
+#[test]
+fn cli_invite_reports_a_closed_stdout_without_the_result() {
+    let hub = invitable("invite-closed");
+    for args in [&["invite"][..], &["invite", "--qr"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(hub.dir.join("hub.toml"))
+            .args(args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("cannot write the invitation to standard output (BrokenPipe)"),
+            "no safe error, {args:?}"
+        );
+        for part in ["panicked", "hub_url", "\"code\"", "\u{2588}"] {
+            assert!(!stderr.contains(part), "{part} on stderr, {args:?}");
+        }
+    }
+}
+
 async fn get(addr: std::net::SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
