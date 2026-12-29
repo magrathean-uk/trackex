@@ -53,14 +53,10 @@ import TrackexCore
     // MARK: The return control's tile query
 
     private func tile(segments: Int, key: RouteTileKey) -> RouteTile {
-        var data = Data()
-        for index in 0..<segments {
-            let y = Int16(2 + (index * 7) % 250)
-            for v in [Int16(2), y, Int16(250), y] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(0).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [1, 0])
-        }
-        return RouteTile(key: key, segments: data, days: [LocalDay("2026-06-14")!], stride: 12)
+        RouteTileFixture.detail(key, days: ["2026-06-14"], (0..<segments).map { index in
+            let y = 2 + (index * 7) % 250
+            return [2, y, 250, y, 0, 1]
+        })
     }
 
     /// The query before: every segment in view built into one path, then walked.

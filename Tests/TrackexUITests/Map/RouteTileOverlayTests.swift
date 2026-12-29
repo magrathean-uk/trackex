@@ -8,17 +8,6 @@ import TrackexCore
 
 /// The tile renderer's stroke grouping, draw budget, placeholders and prefetch (9C, 9F).
 @Suite struct RouteTileOverlayTests {
-    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, speed bin, weight]` (bin 255 none).
-    private func detailTile(_ key: RouteTileKey, _ segments: [[Int]]) -> RouteTile {
-        var data = Data()
-        for s in segments {
-            for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), UInt8(s[6])])
-        }
-        return RouteTile(key: key, segments: data, days: [LocalDay("2026-06-14")!], stride: 12)
-    }
-
     private func plainTile(_ key: RouteTileKey, _ segments: [[Int16]]) -> RouteTile {
         RouteTile(key: key, segments: RouteTileSegment.bytes(segments.map { RouteTileSegment(x1: $0[0], y1: $0[1], x2: $0[2], y2: $0[3]) }))
     }
@@ -50,7 +39,7 @@ import TrackexCore
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let walk = RouteTilePayload.speedBin(metresPerSecond: 1.4)!
         let drive = RouteTilePayload.speedBin(metresPerSecond: 20)!
-        let tile = detailTile(key, [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], [
             [10, 10, 20, 20, 0, walk, 1], [30, 30, 40, 40, 0, walk, 2], [50, 50, 60, 60, 0, drive, 200],
             [70, 70, 80, 80, 0, 255, 3], [90, 90, 95, 95, 0, walk, 3], [96, 96, 99, 99, 0, walk, 5]
         ])
@@ -151,7 +140,7 @@ import TrackexCore
             let x = next() + next(), y = next() + next()
             segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next() % 4])
         }
-        let tile = detailTile(key, segments)
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], segments)
         let rect = RouteTileGeometry.mapRect(key)
         let side = 512
         let context = try #require(CGContext(
