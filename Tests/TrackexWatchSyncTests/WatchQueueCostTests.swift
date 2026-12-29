@@ -161,6 +161,7 @@ private struct AllocationCounter {
     private let slot: UnsafeMutablePointer<MallocLogger?>
 
     init?() {
+        #if os(macOS)
         // RTLD_DEFAULT
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger") else { return nil }
         slot = symbol.assumingMemoryBound(to: MallocLogger?.self)
@@ -174,6 +175,9 @@ private struct AllocationCounter {
         for block in blocks { free(block) }
         // Other threads may add to the totals, never take away.
         guard seen.allocations >= blocks.count, seen.bytes >= blocks.count * 12_345 else { return nil }
+        #else
+        return nil
+        #endif
     }
 
     func start() {
