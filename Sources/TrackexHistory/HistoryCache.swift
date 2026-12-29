@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 /// One history query, as a cache file identity.
@@ -99,6 +100,18 @@ struct CacheDisk: Sendable {
         let code = (error as? CocoaError)?.code
         return code == .fileNoSuchFile || code == .fileReadNoSuchFile
     }
+
+    /// Gets rid of what `file` holds: removed, or emptied in place when it cannot be (a folder that refuses changes
+    /// can still hold a writable file). False when the old content may still be there.
+    func discard(_ file: URL) -> Bool {
+        do {
+            try remove(file)
+            return true
+        } catch {
+            if Self.isMissing(error) { return true }
+        }
+        return (try? write(Data(), file, [])) != nil
+    }
 }
 
 /// A JSON file per query under one directory. A missing or unreadable file is a cache miss; a
@@ -110,6 +123,12 @@ struct HistoryDiskCache: Sendable {
     let oneDayFiles: Int
     let oneDayBytes: Int
     let disk: CacheDisk
+    /// An unfinished `removeAll`, kept here too in case its marker file could not be written.
+    let doubt = Doubt()
+
+    final class Doubt: Sendable {
+        let held = Mutex(false)
+    }
 
     init(directory: URL, oneDayFiles: Int = 400, oneDayBytes: Int = 100 * 1_048_576, disk: CacheDisk = CacheDisk()) {
         self.directory = directory
@@ -132,8 +151,10 @@ struct HistoryDiskCache: Sendable {
         return decoder
     }
 
+    /// Nil while a `removeAll` is unfinished: what is left is not trusted.
     func load<Item>(_ key: CacheKey, as _: Item.Type = Item.self) -> CacheEntry<Item>? {
-        (try? disk.read(url(key))).flatMap { decode($0, as: key) }
+        guard !isDoubtful else { return nil }
+        return (try? disk.read(url(key))).flatMap { decode($0, as: key) }
     }
 
     func decode<Item>(_ data: Data, as key: CacheKey) -> CacheEntry<Item>? {
@@ -141,9 +162,10 @@ struct HistoryDiskCache: Sendable {
         return entry
     }
 
+    /// An unfinished `removeAll` is finished first, or nothing is saved: a fresh reply is never put among old ones.
     @discardableResult
     func save<Item>(_ entry: CacheEntry<Item>) -> Bool {
-        guard write(entry) else { return false }
+        guard !isDoubtful || removeAll(), write(entry) else { return false }
         if entry.key.oneDay != nil { trimOneDayFiles() }
         return true
     }
@@ -167,11 +189,11 @@ struct HistoryDiskCache: Sendable {
     }
 
     /// Clears every page's `ETag`, so the next read refetches each page whole; the items stay as the
-    /// offline fallback until then.
+    /// offline fallback until then. A file that keeps its tags because it cannot be written is discarded.
     func forgetTags<Item: Codable & Sendable>(_ key: CacheKey, as type: Item.Type) {
         guard var entry = load(key, as: type) else { return }
         for index in entry.pages.indices { entry.pages[index].etag = nil }
-        _ = write(entry)
+        if !write(entry), !disk.discard(url(key)) { removeAll() }
     }
 
     func url(_ key: CacheKey) -> URL { directory.appendingPathComponent(key.fileName) }

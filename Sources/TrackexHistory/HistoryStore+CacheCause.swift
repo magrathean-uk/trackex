@@ -63,3 +63,31 @@ extension HistoryStore {
         }
     }
 }
+
+// MARK: Dropping what is saved
+
+extension HistoryStore {
+    /// Clears the `ETag` of every cached query the deletion can have changed, so the next read
+    /// refetches each of its pages; until then the cached items remain the offline fallback, scrubbed when
+    /// the deletion was stored.
+    public func invalidate(after target: DeletionTarget) async {
+        guard !stopped else { return }
+        // Tags that cannot even be listed cannot be forgotten: nothing saved is trusted then.
+        guard let saved = try? cache.listedKeys() else {
+            purgeCache()
+            return
+        }
+        for key in saved where key.isAffected(by: target) {
+            switch key {
+            case .days: cache.forgetTags(key, as: DaySummaryRecord.self)
+            case .day: cache.forgetTags(key, as: Point.self)
+            case .tracks: cache.forgetTags(key, as: DayTrackRecord.self)
+            }
+        }
+    }
+
+    func purgeCache() {
+        cachePurges += 1
+        cache.removeAll()
+    }
+}

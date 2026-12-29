@@ -112,7 +112,17 @@ extension RouteTileStore {
         if state.withLock({ $0.recovery.position == nil }) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let text = days.sorted().map(\.description).joined(separator: "\n")
-            try? disk.write(Data(text.utf8), daysFile, .atomic)
+            do {
+                try disk.write(Data(text.utf8), daysFile, .atomic)
+            } catch {
+                // An older, shorter list would miss the deletion of a day it lacks. Removed, not emptied: without a
+                // list the next launch drops the tiles.
+                do {
+                    try disk.remove(daysFile)
+                } catch where !CacheDisk.isMissing(error) {
+                    diskWrites.withLock { _ = removeUntrusted(.derived) }
+                } catch {}
+            }
         }
         state.withLock { state in
             state.knownDays = days

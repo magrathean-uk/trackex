@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 /// What keeps deleted and forgotten history out of the cache folder.
@@ -37,8 +38,47 @@ extension HistoryDiskCache {
         }
     }
 
-    /// Removes every saved reply.
-    func removeAll() { keys().forEach { remove($0) } }
+    /// Not a `.json` file, so it is never taken for a reply. There while a `removeAll` is unfinished.
+    private var invalidFile: URL { directory.appendingPathComponent("invalid") }
+
+    /// Whether a `removeAll` of this launch or an earlier one has not finished.
+    var isDoubtful: Bool {
+        if doubt.held.withLock({ $0 }) { return true }
+        do {
+            _ = try disk.read(invalidFile)
+            return true
+        } catch {
+            return !CacheDisk.isMissing(error)
+        }
+    }
+
+    /// Removes every saved reply. A marker says first that none is trusted, and goes only once all are gone; when it
+    /// cannot be written, a file that cannot be removed is emptied instead. False when some may be left: nothing is
+    /// read or saved until a later call removes them.
+    @discardableResult
+    func removeAll() -> Bool {
+        let saved = try? listedKeys()
+        if saved?.isEmpty == true, !isDoubtful { return true }
+        doubt.held.withLock { $0 = true }
+        // Readable while the phone is locked, like the scrub mark; written in place when an atomic write fails.
+        let protection = Data.WritingOptions.completeFileProtectionUntilFirstUserAuthentication
+        let marked = (try? disk.write(Data("1".utf8), invalidFile, [.atomic, protection])) != nil
+            || (try? disk.write(Data("1".utf8), invalidFile, protection)) != nil
+        guard let saved else { return false }
+        var gone = true
+        for key in saved where !remove(key) {
+            gone = false
+            if !marked { try? disk.write(Data(), url(key), []) }
+        }
+        guard gone else { return false }
+        do {
+            try disk.remove(invalidFile)
+        } catch {
+            guard CacheDisk.isMissing(error) else { return false }
+        }
+        doubt.held.withLock { $0 = false }
+        return true
+    }
 
     private struct SavedFile {
         var key: CacheKey

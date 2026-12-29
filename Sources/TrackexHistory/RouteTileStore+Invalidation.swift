@@ -80,7 +80,9 @@ extension RouteTileStore {
             state.diskBytes = nil
         }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? disk.write(Data(String(scope.rawValue).utf8), doubtFile, .atomic)
+        // In place when an atomic write fails; a half-written marker reads as `derived`.
+        let marker = Data(String(scope.rawValue).utf8)
+        let marked = (try? disk.write(marker, doubtFile, .atomic)) != nil || (try? disk.write(marker, doubtFile, [])) != nil
         var files: [URL] = []
         do {
             files = try disk.list(directory)
@@ -91,7 +93,10 @@ extension RouteTileStore {
         }
         var gone = true
         for file in files where scope.covers(file) {
-            if !removeCached(file) { gone = false }
+            if removeCached(file) { continue }
+            gone = false
+            // With no marker, an emptied file is all that a later launch can be told by.
+            if !marked { try? disk.write(Data(), file, []) }
         }
         guard gone, removeCached(doubtFile) else { return false }
         state.withLock { state in

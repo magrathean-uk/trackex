@@ -50,7 +50,12 @@ extension RouteTileStore {
         let url = file(key)
         _ = countedDiskBytes()
         let previous = Self.fileSize(url)
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        guard (try? disk.write(data, url, .atomic)) != nil else {
+            // The older tile and its tag must not stand in for the one that could not be saved.
+            if !disk.discard(url) { removeUntrusted(.tiles) }
+            state.withLock { $0.diskBytes = nil }
+            return
+        }
         // Clears wait for this write (`diskWrites`); the epoch is checked again all the same.
         if state.withLock({ $0.epoch != epoch }) {
             try? FileManager.default.removeItem(at: url)

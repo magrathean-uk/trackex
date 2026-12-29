@@ -12,17 +12,34 @@ import TrackexStore
 struct TombstoneScrub: Sendable {
     let tombstones: [HistoryTombstone]
     /// Keys an import undo removed (DEC-060), by timestamp and source; only day detail carries keys.
-    let undone: [UndoneID: HistoryUndoneKey]
+    private(set) var undone: [UndoneID: HistoryUndoneKey]
     /// The days import undos removed points from, for day totals and track lines, which carry no keys.
     let undoneDays: [LocalDay: [HistoryUndoneDay]]
+
+    /// The area tombstones, each with the last day it can reach, converted once for this snapshot.
+    private let areas: [Area]
+
+    private struct Area {
+        let tombstone: HistoryTombstone
+        let circle: ZoneCircle
+        let lastDay: LocalDay
+    }
 
     struct UndoneID: Hashable {
         let milliseconds: Int64
         let source: PointSource
     }
 
-    init(tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = [], undoneDays: [HistoryUndoneDay] = []) {
-        self.tombstones = Self.standing(tombstones)
+    init(
+        tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = [], undoneDays: [HistoryUndoneDay] = [],
+        latestDay: (Date) -> LocalDay = PurgedArea.latestDay(of:)
+    ) {
+        let standing = Self.standing(tombstones)
+        self.tombstones = standing
+        areas = standing.compactMap { tombstone in
+            guard case let .area(circle) = tombstone.target else { return nil }
+            return Area(tombstone: tombstone, circle: circle, lastDay: latestDay(tombstone.deletedAt))
+        }
         self.undoneDays = Dictionary(grouping: undoneDays, by: \.day)
         self.undone = Dictionary(
             undone.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
@@ -87,13 +104,17 @@ struct TombstoneScrub: Sendable {
     /// (it starts before `deleted_at` at the latest possible offset, UTC+14) and the hub had not
     /// confirmed the deletion when the request was sent.
     func areaClips(for day: LocalDay, requestedAt: Date) -> [ZoneCircle] {
-        tombstones.compactMap { tombstone in
-            guard case let .area(circle) = tombstone.target,
-                  tombstone.applies(toReplyRequestedAt: requestedAt),
-                  day <= Self.latestDay(of: tombstone.deletedAt)
-            else { return nil }
-            return circle
+        areas.compactMap { area in
+            day <= area.lastDay && area.tombstone.applies(toReplyRequestedAt: requestedAt) ? area.circle : nil
         }
+    }
+
+    /// This snapshot with the keys undone on one day, without converting the cut-offs again.
+    func withUndone(_ keys: [HistoryUndoneKey]) -> TombstoneScrub {
+        var copy = self
+        copy.undone = Dictionary(
+            keys.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
+        return copy
     }
 
     /// The import sources with points on `day` that an undo removed and that the reply can still hold.

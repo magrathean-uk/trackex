@@ -225,11 +225,21 @@ extension RouteTileStore {
         }
         if let doubt = diskDoubt, doubt >= .summary, !settleDiskLocked() { return }
         guard state.withLock({ $0.recovery.position == nil }), let tag, let fingerprint else {
-            try? disk.remove(summaryFile)
+            discardSummaryFileLocked()
             return
         }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? disk.write(Self.field(tag) + Self.field(fingerprint) + body, summaryFile, .atomic)
+        do {
+            try disk.write(Self.field(tag) + Self.field(fingerprint) + body, summaryFile, .atomic)
+        } catch {
+            // The older summary, with its days and box, must not come back at the next launch.
+            discardSummaryFileLocked()
+        }
+    }
+
+    /// The caller holds `diskWrites`.
+    private func discardSummaryFileLocked() {
+        if !disk.discard(summaryFile) { removeUntrusted(.summary) }
     }
 
     func dropSummary() {
@@ -237,6 +247,6 @@ extension RouteTileStore {
             state.summary.stored = nil
             state.summary.didRead = true
         }
-        try? disk.remove(summaryFile)
+        diskWrites.withLock { discardSummaryFileLocked() }
     }
 }
