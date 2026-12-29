@@ -46,6 +46,73 @@ fn key(ts: i64) -> Key {
         source: "gpx".into(),
     }
 }
+/// Put stale derived data and grants beside the history. None of it is digested.
+fn seed_caches(db: &Connection) {
+    db.execute_batch(
+        "INSERT INTO devices VALUES ('old', 'old', X'01', 1, 2, 3, NULL, NULL, NULL);
+         INSERT INTO invitations VALUES (X'02', 1, 2, 1, 'old');
+         INSERT INTO hub_secret VALUES (1, zeroblob(32));
+         INSERT INTO day_geometry VALUES ('1970-01-01', 0, 'stale', 1);
+         INSERT INTO day_line_boxes VALUES ('1970-01-01', 0, X'01');
+         INSERT INTO day_summary VALUES ('1970-01-01', 1, 10, 1, 1, 99);
+         INSERT INTO tiles (z, x, y, etag, payload) VALUES (2, 0, 0, 'stale', X'01');
+         UPDATE day_index SET point_count=99;
+         INSERT INTO day_bounds VALUES (123, 100, 101, 50, 51, '1970-01-01');",
+    )
+    .unwrap();
+}
+
+/// Rows of each kind [`seed_caches`] leaves, in one order: the seven removed tables, the stale
+/// day count, the stale box and the tile cache totals.
+fn seeded_rows(db: &Connection) -> Vec<i64> {
+    [
+        "SELECT count(*) FROM invitations",
+        "SELECT count(*) FROM devices",
+        "SELECT count(*) FROM hub_secret",
+        "SELECT count(*) FROM day_geometry",
+        "SELECT count(*) FROM day_line_boxes",
+        "SELECT count(*) FROM day_summary",
+        "SELECT count(*) FROM tiles",
+        "SELECT count(*) FROM day_index WHERE point_count=99",
+        "SELECT count(*) FROM day_bounds WHERE id=123",
+        "SELECT tile_rows FROM tile_cache_state",
+        "SELECT tile_bytes FROM tile_cache_state",
+    ]
+    .iter()
+    .map(|sql| db.query_row(sql, [], |r| r.get(0)).unwrap())
+    .collect()
+}
+
+fn schema(db: &Connection) -> Vec<(String, String, Option<String>)> {
+    db.prepare("SELECT type, name, sql FROM sqlite_schema ORDER BY type, name")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The schema a new database has after the migrations up to `version`.
+fn schema_at(version: u32) -> Vec<(String, String, Option<String>)> {
+    let mut db = Connection::open_in_memory().unwrap();
+    migrations::migrate_to(&mut db, version).unwrap();
+    schema(&db)
+}
+
+/// Some of the objects migrations 12 and later add.
+const ADDED_AFTER_11: [&str; 10] = [
+    "watch_privacy_gap",
+    "watch_gap_successor",
+    "history_changes",
+    "history_changes_points_insert",
+    "purged_run",
+    "history_changes_purged_run_insert",
+    "purged_run_by_from",
+    "store_mark",
+    "store_mark_deleted_keys_insert",
+    "rotation_retry",
+];
+
 #[test]
 fn replay_is_atomic_and_preserves_later_input() {
     let root =
@@ -72,26 +139,35 @@ fn replay_is_atomic_and_preserves_later_input() {
             Ok(())
         })
         .unwrap();
-    db.execute_batch(
-        "INSERT INTO devices VALUES ('old', 'old', X'01', 1, 2, 3, NULL, NULL, NULL);
-         INSERT INTO invitations VALUES (X'02', 1, 2, 1, 'old');
-         INSERT INTO hub_secret VALUES (1, zeroblob(32));
-         INSERT INTO day_geometry VALUES ('1970-01-01', 0, 'stale', 1);
-         INSERT INTO day_line_boxes VALUES ('1970-01-01', 0, X'01');
-         INSERT INTO day_summary VALUES ('1970-01-01', 1, 10, 1, 1, 99);
-         INSERT INTO tiles (z, x, y, etag, payload) VALUES (2, 0, 0, 'stale', X'01');
-         UPDATE day_index SET point_count=99;
-         INSERT INTO day_bounds VALUES (123, 100, 101, 50, 51, '1970-01-01');",
+    // Enrolment needs the current schema. Replace the enrolled file, at the path the witness is
+    // bound to, with a database built by migrations 1 to 11 only that holds the same history and
+    // marker, so the same witness verifies it.
+    drop(db);
+    let enrolled = root_path.join("enrolled.sqlite");
+    fs::rename(journal_dir.join("db.sqlite"), &enrolled).unwrap();
+    let mut db = Connection::open(journal_dir.join("db.sqlite")).unwrap();
+    migrations::migrate_to(&mut db, 11).unwrap();
+    db.execute(
+        "ATTACH DATABASE ?1 AS enrolled",
+        [enrolled.to_str().unwrap()],
     )
     .unwrap();
-    // Recreate a v11 snapshot in this private fixture after enrolling with the current binary. The empty
-    // migration leaves its journal binding unchanged, so the same witness can verify the historical copy.
     db.execute_batch(
-        "DROP VIEW watch_gap_successor; DROP TABLE watch_privacy_gap; PRAGMA user_version=11;",
+        "INSERT INTO main.points SELECT * FROM enrolled.points;
+         INSERT INTO main.recovery_state SELECT * FROM enrolled.recovery_state;
+         DETACH DATABASE enrolled;",
     )
     .unwrap();
+    seed_caches(&db);
+    assert_eq!(migrations::version(&db).unwrap(), 11);
+    assert_eq!(schema(&db), schema_at(11));
     let package = backup::recovery::snapshot(&mut db, &witness, &out, "base").unwrap();
     let before = fs::read(package.join("snapshot.sqlite")).unwrap();
+    let packaged_schema = schema(&Connection::open(package.join("snapshot.sqlite")).unwrap());
+    assert_eq!(packaged_schema, schema_at(11));
+    for name in ADDED_AFTER_11 {
+        assert!(!packaged_schema.iter().any(|o| o.1 == name), "{name}");
+    }
     let applied = usize::try_from(migrations::LATEST - 11).unwrap();
     assert_eq!(migrations::migrate(&mut db).unwrap(), applied);
     witness
@@ -105,7 +181,9 @@ fn replay_is_atomic_and_preserves_later_input() {
             Ok(())
         })
         .unwrap();
-    // Valid at the ingest boundary. Its UTC year is earlier than its four-digit local year.
+    // Historical input, no longer admitted: its UTC year is zero although its local year is 0001,
+    // so ingest now refuses it (`geo::is_before_first_date`). The parser still reads it, and a
+    // history an older hub stored must still replay.
     let (later_timestamp, later_offset) = parse_timestamp("0001-01-01T00:00:00+14:00").unwrap();
     let mut later = point(later_timestamp);
     later.utc_offset_min = later_offset;
@@ -197,33 +275,19 @@ fn replay_is_atomic_and_preserves_later_input() {
         .unwrap(),
         2
     );
-    for table in [
-        "invitations",
-        "devices",
-        "hub_secret",
-        "day_geometry",
-        "day_line_boxes",
-        "day_summary",
-        "tiles",
-    ] {
-        let count: i64 = copy
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0, "{table}");
+    assert_eq!(migrations::version(&copy).unwrap(), migrations::LATEST);
+    let staged_schema = schema(&copy);
+    assert_eq!(staged_schema, schema_at(migrations::LATEST));
+    for name in ADDED_AFTER_11 {
+        assert!(staged_schema.iter().any(|o| o.1 == name), "{name}");
     }
+    assert_eq!(seeded_rows(&copy), [0; 11]);
     assert_eq!(
         copy.query_row("SELECT sum(point_count) FROM day_index", [], |r| r
             .get::<_, i64>(0))
             .unwrap(),
         2
     );
-    assert_eq!(
-        copy.query_row("SELECT count(*) FROM day_bounds WHERE id=123", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
-    assert_eq!(hub::store::tiles::cache_size(&copy).unwrap(), (0, 0));
     assert!(
         !hub::store::tiles::day_boxes(&copy, "1970-01-01")
             .unwrap()
@@ -256,6 +320,37 @@ fn replay_is_atomic_and_preserves_later_input() {
     assert_eq!(
         fs::read(journal_dir.join("journal.json")).unwrap(),
         journal_before
+    );
+}
+
+/// The upgrade of an older package empties some caches by itself. A package at the current schema
+/// runs no migration, so here only the stage's own purge can remove them.
+#[test]
+fn replay_removes_every_cache_of_a_current_package() {
+    let root = Temp(std::env::temp_dir().join(format!(
+        "trackex-cache-replay-{}",
+        hub::auth::token::new_uuid()
+    )));
+    let (mut db, witness, _, out, deltas, _) = packaged(&root, &[point(1), point(10)]);
+    seed_caches(&db);
+    let package = backup::recovery::snapshot(&mut db, &witness, &out, "cached").unwrap();
+    let base = Connection::open(package.join("snapshot.sqlite")).unwrap();
+    assert_eq!(migrations::version(&base).unwrap(), migrations::LATEST);
+    assert_eq!(
+        seeded_rows(&base),
+        [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+        "the control"
+    );
+    drop(base);
+    let (head, journal) = witness.proof(&mut db).unwrap();
+    let staged = replay::stage_witnessed(&package, &head, &journal, &deltas, &out, "good").unwrap();
+    let copy = Connection::open(staged.join("staged.sqlite")).unwrap();
+    assert_eq!(seeded_rows(&copy), [0; 11]);
+    assert_eq!(
+        copy.query_row("SELECT sum(point_count) FROM day_index", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
     );
 }
 

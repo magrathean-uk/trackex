@@ -1,6 +1,6 @@
 use hub::recovery::*;
 use hub::store::migrations;
-use rusqlite::Connection;
+use rusqlite::{Connection, types::Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -232,20 +232,37 @@ fn matching_prepare_and_commit_admit_but_mismatch_cannot_settle() {
     assert_eq!(f.check(), Err(Held::InvalidChain));
 }
 
+/// Every stored column of every point, typed, in key order.
+fn stored_points(db: &Connection) -> Vec<Vec<Value>> {
+    let mut statement = db
+        .prepare("SELECT * FROM points ORDER BY device_id, ts_ms, source")
+        .unwrap();
+    let columns = statement.column_count();
+    statement
+        .query_map([], |row| {
+            (0..columns).map(|i| row.get::<_, Value>(i)).collect()
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
 #[test]
 fn legacy_rows_survive_migration_without_enrolment() {
     let mut db = Connection::open_in_memory().unwrap();
-    for sql in &migrations::MIGRATIONS[..10] {
-        db.execute_batch(sql).unwrap();
-    }
-    db.pragma_update(None, "user_version", 10).unwrap();
-    db.execute("INSERT INTO points (device_id,ts_ms,utc_offset_min,day,lat,lon,horizontal_accuracy,speed,course,source,synthetic,break_before,keep) VALUES ('legacy',1,0,'2026-01-01',1.0,2.0,1.0,0.0,0.0,'phone',0,0,0)", []).unwrap();
+    migrations::migrate_to(&mut db, 10).unwrap();
+    // Two synthetic rows with opposite flags. Each day is the local date of its time and offset.
+    db.execute_batch(
+        "INSERT INTO points (device_id,ts_ms,utc_offset_min,day,lat,lon,altitude,horizontal_accuracy,speed,course,source,event,synthetic,break_before,keep,import_run)
+         VALUES ('legacy',1,0,'1970-01-01',1.0,2.0,NULL,1.0,0.0,0.0,'phone',NULL,0,0,0,NULL),
+                ('import',86399000,60,'1970-01-02',3.0,4.0,5.0,6.0,7.0,8.0,'gpx','arrived',1,1,1,'run-1');",
+    )
+    .unwrap();
+    let before = stored_points(&db);
+    assert_eq!(before.len(), 2);
     migrations::migrate(&mut db).unwrap();
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM points", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
+    assert_eq!(migrations::version(&db).unwrap(), migrations::LATEST);
+    assert_eq!(stored_points(&db), before);
     assert_eq!(
         db.query_row("SELECT count(*) FROM recovery_state", [], |r| r
             .get::<_, i64>(0))
