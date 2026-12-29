@@ -51,6 +51,22 @@ private actor Maker {
     var revision: Int64 = 1
     var writes = 0
     var exportAllowed = true
+    var exportBlocked = false
+    var reads = 0
+    /// Runs inside each rules read, after it is counted.
+    var duringRead: (_ read: Int) -> Void = { _ in }
+
+    func read() -> GPXExportRules {
+        reads += 1
+        duringRead(reads)
+        return rules
+    }
+
+    /// A deletion allows no export, and no reload will.
+    func delete() {
+        exportAllowed = false
+        exportBlocked = true
+    }
 
     func save(_ circles: [ZoneCircle]) {
         revision += 1
@@ -84,8 +100,8 @@ private actor Maker {
 
     private func start(_ job: GPXExportJob, _ store: Store) {
         job.start(
-            day: day, points: [], rules: { await MainActor.run { store.rules } }, revisionNow: { store.revision },
-            allowed: { store.exportAllowed })
+            day: day, points: [], rules: { await store.read() }, revisionNow: { store.revision },
+            allowed: { store.exportAllowed }, blocked: { store.exportBlocked })
     }
 
     private func contents(_ file: GPXTempFile?) throws -> String {
@@ -192,21 +208,43 @@ private actor Maker {
         start(job, store)
         await job.finished()
         #expect(try contents(job.file) == "call 2")
+        #expect(maker.circles == [[], [zone]] && store.reads == 2)
         #expect(store.writes == 1 && !job.failed)
         job.close()
     }
 
-    @Test func aDeletionStartedDuringAnEmptyResultGivesNeitherAFileNorAMessage() async {
+    /// The first result is made under old rules, empty or not, and a deletion starts while it is made.
+    @Test(arguments: [nil, Data("old rules".utf8)])
+    func aDeletionStartedDuringAResultUnderOldRulesReadsAndMakesNothingMore(first: Data?) async {
         let maker = ScriptedMaker()
         let store = Store()
-        maker.result = { call in
-            if call == 1 { store.save([zone]) }
-            store.exportAllowed = false
-            return call == 1 ? nil : Data("x".utf8)
+        maker.result = { _ in
+            store.save([zone])
+            store.delete()
+            return first
         }
         let job = job(maker, store)
         start(job, store)
         await job.finished()
+        #expect(maker.circles.count == 1 && store.reads == 1)
+        #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
+    }
+
+    @Test(arguments: [nil, Data("old rules".utf8)])
+    func aDeletionStartedDuringTheNextReadStartsNoFurtherMaker(first: Data?) async {
+        let maker = ScriptedMaker()
+        let store = Store()
+        maker.result = { _ in
+            store.save([zone])
+            return first
+        }
+        store.duringRead = { read in
+            if read == 2 { store.delete() }
+        }
+        let job = job(maker, store)
+        start(job, store)
+        await job.finished()
+        #expect(maker.circles.count == 1 && store.reads == 2)
         #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
     }
 

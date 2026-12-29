@@ -71,7 +71,8 @@ public struct GPXExportRules: Sendable, Hashable {
 /// under the new rules (round 3 blocker 5). A zone or deletion written after publication reaches the screen as a
 /// revision notification, and `rulesChanged(to:)` closes the share and deletes the file. A file finished after
 /// `cancel()` (the screen went away or changed day) or after `allowed` turned false (a deletion started) is never
-/// written.
+/// written. `allowed` is also false while the day reloads after a rule change, which a retry outlasts; `blocked` says
+/// that no reload will allow the export again, and then nothing more is read or made.
 @MainActor @Observable
 public final class GPXExportJob {
     public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> Data?
@@ -118,9 +119,10 @@ public final class GPXExportJob {
     }
 
     /// An export under the rules `rules` reads, published only while `revisionNow` still gives their revision.
+    /// Once `blocked` is true around a read, no further read or maker starts.
     public func start(
         day: LocalDay, points: [Point], rules: @escaping Rules, revisionNow: @escaping RevisionNow,
-        allowed: @escaping @MainActor () -> Bool
+        allowed: @escaping @MainActor () -> Bool, blocked: @escaping @MainActor () -> Bool = { false }
     ) {
         guard allowed(), !busy else { return }
         busy = true
@@ -132,7 +134,8 @@ public final class GPXExportJob {
             var published: (file: GPXTempFile, revision: Int64?)?
             var why = Failure.couldNotMake
             for _ in 0..<Self.maxAttempts {
-                guard let read = try? await rules(), generation == mine else { break }
+                // Both sides of the read: a deletion may have started during the last maker, or during this read.
+                guard !blocked(), let read = try? await rules(), generation == mine, !blocked() else { break }
                 let made = await maker(day, points, read.clipCircles, read.purgedAreas)
                 guard generation == mine else { return }
                 // From here to the end of the task nothing awaits: a rule written after this check reaches the
