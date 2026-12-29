@@ -1,5 +1,12 @@
 #![cfg(unix)]
-use hub::recovery::{Journal, Record, RecordState, logical_digest, record_hash, witness::Witness};
+
+mod both;
+
+use axum::http::StatusCode;
+use both::Served;
+use hub::recovery::{
+    Journal, Record, RecordState, TrustedHead, logical_digest, record_hash, witness::Witness,
+};
 use hub::store::migrations;
 use rusqlite::Connection;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
@@ -49,6 +56,59 @@ impl Drop for Fixture {
 fn write(path: PathBuf, value: &impl serde::Serialize) {
     fs::write(&path, serde_json::to_vec(value).unwrap()).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn prepared_after(head: &TrustedHead, digest: &str) -> Record {
+    Record {
+        identity: head.identity.clone(),
+        generation: head.generation,
+        revision: 1,
+        predecessor: Some(head.committed_hash.clone()),
+        digest: digest.to_owned(),
+        state: RecordState::Prepared,
+        receipt: None,
+        deletion_receipt: None,
+        input_receipt: None,
+        migration_receipt: None,
+    }
+}
+
+/// Publish an authority that still holds `head` with `prepare` pending.
+fn hold_prepare(f: &Fixture, mut head: TrustedHead, prepare: &Record) {
+    head.journal_tip = record_hash(prepare);
+    write(
+        f.authority.join("authority.json"),
+        &serde_json::json!({"version":1,"head":head,"pending":prepare,"enrolling":false}),
+    );
+}
+
+/// Put back the durable boundary after the SQLite commit and before the commit publication: drop
+/// the commit from the journal, then hold its prepare in the authority.
+fn reopen_last_prepare(f: &Fixture) {
+    let journal_path = f.journal.join("journal.json");
+    let mut journal: Journal = serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+    journal.records.pop().unwrap();
+    let prepare = journal.records.last().unwrap().clone();
+    let predecessor = &journal.records[journal.records.len() - 2];
+    let authority_path = f.authority.join("authority.json");
+    let mut authority: serde_json::Value =
+        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
+    authority["head"]["revision"] = predecessor.revision.into();
+    authority["head"]["committed_hash"] = record_hash(predecessor).into();
+    authority["head"]["journal_tip"] = record_hash(&prepare).into();
+    authority["pending"] = serde_json::to_value(&prepare).unwrap();
+    write(journal_path, &journal);
+    write(authority_path, &authority);
+}
+
+/// A history enrolled before genesis records were replicated has none, and the hub still serves
+/// it. [`Served::start`] asserts the replicas of an ordinary enrolment.
+#[tokio::test]
+async fn a_served_history_without_a_genesis_replica_is_accepted() {
+    let hub = Served::start_legacy("legacy").await;
+    let reply = hub.call("GET", "/v1/history/status", &[], "").await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert!(!hub.records().exists());
 }
 
 fn staged_copy(f: &Fixture) -> PathBuf {
@@ -268,27 +328,7 @@ fn a_refused_stage_named_like_an_abandoned_copy_is_preserved() {
 #[test]
 fn interrupted_activation_resumes_without_a_working_journal() {
     let mut f = Fixture::new();
-    let deltas = f.root.join("deltas");
-    fs::create_dir(&deltas).unwrap();
-    fs::set_permissions(&deltas, fs::Permissions::from_mode(0o700)).unwrap();
-    let mut witness = f.lock().with_records(&deltas).unwrap();
-    witness.enrol_fresh(&mut f.db, true).unwrap();
-    witness
-        .issue(&mut f.db, |tx| {
-            tx.execute(
-                "INSERT INTO deleted_keys VALUES ('synthetic',11,'phone')",
-                [],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    let staged = staged_copy(&f);
-    let _ticket = witness.prepare_activation(&mut f.db, &staged).unwrap();
-    let old_db = std::mem::replace(&mut f.db, Connection::open_in_memory().unwrap());
-    drop(old_db);
-    drop(witness);
-    let live = f.journal.join("db.sqlite");
-    let journal = f.journal.join("journal.json");
+    let (deltas, live, journal) = interrupted_activation(&mut f);
     let saved_journal = fs::read(&journal).unwrap();
     fs::remove_file(&journal).unwrap();
 
@@ -297,19 +337,7 @@ fn interrupted_activation_resumes_without_a_working_journal() {
     let records = deltas.join("records");
     let parked = f.root.join("records-parked");
     fs::rename(&records, &parked).unwrap();
-    let before = fs::read(&live).unwrap();
-    let reopened = Connection::open(&live).unwrap();
-    let mut resumed = Witness::lock(&f.authority, &f.journal, &reopened)
-        .unwrap()
-        .with_records(&deltas)
-        .unwrap();
-    assert!(resumed.resume_activation(reopened).is_err());
-    drop(resumed);
-    assert_eq!(
-        fs::read(&live).unwrap(),
-        before,
-        "the active database was replaced"
-    );
+    resume_leaves_the_database(&f, &deltas, &live);
     assert!(!journal.exists());
 
     // With the record store back, resume rebuilds the journal and settles the activation.
@@ -380,25 +408,8 @@ fn pending_requires_prepare_and_exact_committed_state() {
     )
     .unwrap();
     let digest = logical_digest(&f.db).unwrap();
-    let p = Record {
-        identity: old.identity.clone(),
-        generation: old.generation,
-        revision: 1,
-        predecessor: Some(old.committed_hash.clone()),
-        digest: digest.clone(),
-        state: RecordState::Prepared,
-        receipt: None,
-        deletion_receipt: None,
-        input_receipt: None,
-        migration_receipt: None,
-    };
-    let mut held = old.clone();
-    held.journal_tip = record_hash(&p);
-    let authority = f.authority.join("authority.json");
-    write(
-        authority.clone(),
-        &serde_json::json!({"version":1,"head":held,"pending":p,"enrolling":false}),
-    );
+    let p = prepared_after(&old, &digest);
+    hold_prepare(&f, old, &p);
     assert!(w.read(&mut f.db).is_err());
     assert!(w.resume(&mut f.db).is_err());
     journal.records.push(p.clone());
@@ -452,18 +463,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
     )
     .unwrap();
     let digest = logical_digest(&f.db).unwrap();
-    let p = Record {
-        identity: old.identity.clone(),
-        generation: old.generation,
-        revision: 1,
-        predecessor: Some(old.committed_hash.clone()),
-        digest: digest.clone(),
-        state: RecordState::Prepared,
-        receipt: None,
-        deletion_receipt: None,
-        input_receipt: None,
-        migration_receipt: None,
-    };
+    let p = prepared_after(&old, &digest);
     let c = Record {
         identity: p.identity.clone(),
         generation: p.generation,
@@ -476,12 +476,7 @@ fn committed_journal_with_held_authority_finishes_only_exact_chain() {
         input_receipt: None,
         migration_receipt: None,
     };
-    let mut held = old;
-    held.journal_tip = record_hash(&p);
-    write(
-        f.authority.join("authority.json"),
-        &serde_json::json!({"version":1,"head":held,"pending":p,"enrolling":false}),
-    );
+    hold_prepare(&f, old, &p);
     f.db.execute("UPDATE recovery_state SET revision=1,digest=?1", [&digest])
         .unwrap();
     journal.records.push(p);
@@ -618,19 +613,7 @@ fn import_undo_receipt_retry_and_interrupted_settlement() {
     assert!(w.import_undo(&mut f.db, "operation-1", &different).is_err());
     // Reconstruct the durable boundary after SQLite commit and prepare publication using the
     // actual records emitted by the production path. The authority remains independently held.
-    let mut journal: Journal = serde_json::from_slice(&bytes).unwrap();
-    journal.records.pop().unwrap();
-    let prepare = journal.records.last().unwrap().clone();
-    write(path.clone(), &journal);
-    let authority_path = f.authority.join("authority.json");
-    let mut authority: serde_json::Value =
-        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
-    let predecessor = &journal.records[journal.records.len() - 2];
-    authority["head"]["revision"] = predecessor.revision.into();
-    authority["head"]["committed_hash"] = record_hash(predecessor).into();
-    authority["head"]["journal_tip"] = record_hash(&prepare).into();
-    authority["pending"] = serde_json::to_value(&prepare).unwrap();
-    write(authority_path, &authority);
+    reopen_last_prepare(&f);
     assert!(w.import_undo(&mut f.db, "other-op", &request).is_err());
     assert_eq!(
         w.import_undo(&mut f.db, "operation-1", &request).unwrap(),
@@ -687,19 +670,7 @@ fn day_and_area_deletion_receipts_capture_exact_effects_and_retry() {
     // Restore the independently held post-commit boundary and settle the same reservation.
     let path = f.journal.join("journal.json");
     let bytes = fs::read(&path).unwrap();
-    let mut journal: Journal = serde_json::from_slice(&bytes).unwrap();
-    journal.records.pop().unwrap();
-    let prepare = journal.records.last().unwrap().clone();
-    write(path.clone(), &journal);
-    let authority_path = f.authority.join("authority.json");
-    let mut authority: serde_json::Value =
-        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
-    let predecessor = &journal.records[journal.records.len() - 2];
-    authority["head"]["revision"] = predecessor.revision.into();
-    authority["head"]["committed_hash"] = record_hash(predecessor).into();
-    authority["head"]["journal_tip"] = record_hash(&prepare).into();
-    authority["pending"] = serde_json::to_value(&prepare).unwrap();
-    write(authority_path, &authority);
+    reopen_last_prepare(&f);
     assert!(w.delete_day(&mut f.db, "another", "1970-01-01").is_err());
     assert_eq!(w.delete_area(&mut f.db, "area-1", &circle).unwrap(), area);
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -853,19 +824,7 @@ fn accepted_input_delta_is_linked_private_and_retried() {
     // Recreate a held prepare after the SQL commit, then require the exact delta to settle it.
     let journal_path = f.journal.join("journal.json");
     let original_journal = fs::read(&journal_path).unwrap();
-    let mut chain: Journal = serde_json::from_slice(&original_journal).unwrap();
-    chain.records.pop().unwrap();
-    let prepare = chain.records.last().unwrap().clone();
-    let predecessor = &chain.records[chain.records.len() - 2];
-    let authority_path = f.authority.join("authority.json");
-    let mut authority: serde_json::Value =
-        serde_json::from_slice(&fs::read(&authority_path).unwrap()).unwrap();
-    authority["head"]["revision"] = predecessor.revision.into();
-    authority["head"]["committed_hash"] = record_hash(predecessor).into();
-    authority["head"]["journal_tip"] = record_hash(&prepare).into();
-    authority["pending"] = serde_json::to_value(&prepare).unwrap();
-    write(journal_path.clone(), &chain);
-    write(authority_path, &authority);
+    reopen_last_prepare(&f);
     let artifact_bytes = fs::read(&artifact).unwrap();
     fs::remove_file(&artifact).unwrap();
     assert!(w.resume(&mut f.db).is_err());

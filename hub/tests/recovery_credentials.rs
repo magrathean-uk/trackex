@@ -5,8 +5,8 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -139,7 +139,9 @@ async fn pair(app: &axum::Router, code: &str) -> (StatusCode, Value) {
 }
 
 fn set_hook(hook: Option<fn() -> Result<(), String>>) {
-    *credentials::BEFORE_WRITE.lock().unwrap() = hook;
+    *credentials::BEFORE_WRITE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = hook;
 }
 
 fn failing() -> Result<(), String> {
@@ -149,12 +151,71 @@ fn failing() -> Result<(), String> {
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static RELEASED: AtomicBool = AtomicBool::new(false);
 
+/// Parks the record write until it is released. The wait is bounded, so that a release which
+/// never comes fails the write rather than leave a blocking thread that holds up runtime shutdown.
 fn paused() -> Result<(), String> {
     PAUSED.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !RELEASED.load(Ordering::SeqCst) {
+        if Instant::now() >= deadline {
+            return Err("the paused record write was never released".into());
+        }
         std::thread::sleep(Duration::from_millis(5));
     }
     Ok(())
+}
+
+/// The installed pausing hook. Dropping it, also while a failed assertion unwinds, releases the
+/// paused write and clears the hook.
+struct Pause;
+
+impl Pause {
+    fn install() -> Self {
+        PAUSED.store(false, Ordering::SeqCst);
+        RELEASED.store(false, Ordering::SeqCst);
+        set_hook(Some(paused));
+        Self
+    }
+
+    fn release(&self) {
+        RELEASED.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Pause {
+    fn drop(&mut self) {
+        self.release();
+        set_hook(None);
+    }
+}
+
+/// A failure between the pause and the release ends promptly: the unwinding test releases the
+/// parked write, so its runtime can shut down well inside the pause's own bound.
+fn a_failure_while_paused_releases_the_write() {
+    let (ended, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let failed = std::panic::catch_unwind(|| {
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            runtime.block_on(async {
+                let _pause = Pause::install();
+                let hook = credentials::BEFORE_WRITE.lock().unwrap().unwrap();
+                let (started, parked) = tokio::sync::oneshot::channel();
+                tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    hook()
+                });
+                parked.await.unwrap();
+                panic!("forced failure while the record write is paused");
+            })
+        });
+        ended.send(failed.is_err()).unwrap();
+    });
+    assert_eq!(
+        outcome.recv_timeout(Duration::from_secs(20)),
+        Ok(true),
+        "a failure while the write was paused did not end promptly"
+    );
+    assert!(credentials::BEFORE_WRITE.lock().unwrap().is_none());
 }
 
 fn retired(fixture: &Fixture) -> i64 {
@@ -166,6 +227,8 @@ fn retired(fixture: &Fixture) -> i64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn credential_record_failures_and_cancellation() {
+    // Run first and in this test, because the write hook is process-wide.
+    a_failure_while_paused_releases_the_write();
     let fixture = fixture();
     let hub = app(&fixture);
     let (status, body) = pair(&hub, &fixture.invitations[0]).await;
@@ -212,7 +275,7 @@ async fn credential_record_failures_and_cancellation() {
 
     // A revocation cancelled while its record write is pending keeps the witness lock until
     // that write ends, so no other writer runs beside it.
-    set_hook(Some(paused));
+    let pause = Pause::install();
     let request = tokio::spawn({
         let hub = hub.clone();
         let first = first.clone();
@@ -235,7 +298,7 @@ async fn credential_record_failures_and_cancellation() {
         .is_err(),
         "the witness lock was released before the credential record was written"
     );
-    RELEASED.store(true, Ordering::SeqCst);
+    pause.release();
     let deadline = Instant::now() + Duration::from_secs(20);
     let witness = loop {
         if let Ok(witness) = Witness::lock(
@@ -248,7 +311,7 @@ async fn credential_record_failures_and_cancellation() {
         assert!(Instant::now() < deadline, "the witness lock stayed held");
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
-    set_hook(None);
+    drop(pause);
     assert_eq!(retired(&fixture), 5);
     drop(witness);
 
@@ -272,9 +335,7 @@ async fn credential_record_failures_and_cancellation() {
         RecoveryGate::new(fixture.database.clone(), fixture.recovery.clone())
             .with_credential_write_limit(Duration::from_millis(300)),
     );
-    PAUSED.store(false, Ordering::SeqCst);
-    RELEASED.store(false, Ordering::SeqCst);
-    set_hook(Some(paused));
+    let pause = Pause::install();
     let (status, body) = tokio::time::timeout(
         Duration::from_secs(20),
         send(&bounded, "POST", "/v1/device/revoke", auth(&sixth), ""),
@@ -299,9 +360,9 @@ async fn credential_record_failures_and_cancellation() {
         )
         .unwrap(),
     );
-    RELEASED.store(true, Ordering::SeqCst);
+    pause.release();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    set_hook(None);
+    drop(pause);
     assert_eq!(retired(&fixture), before, "an abandoned write landed");
     // The next admission raises the record the abandoned write would have.
     let (status, _) = send(&bounded, "GET", "/v1/history/status", auth(&seventh), "").await;
