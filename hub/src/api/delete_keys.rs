@@ -68,10 +68,12 @@ pub struct KeysReply {
     suppressed: Option<usize>,
 }
 
-/// `POST /v1/points/delete-keys` with `{"source","run","timestamps"}`.
+/// `POST /v1/points/delete-keys` with `{"source","run","timestamps"}`, on a hub with managed
+/// recovery: a request without its admission is refused before the body is read. A plain hub
+/// routes to `delete::legacy_keys`, which checks the grant inside the delete transaction.
 pub async fn keys(
     State(state): State<ApiState>,
-    admission: Option<Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>>,
+    Extension(admission): Extension<std::sync::Arc<recovery_gate::ManagedAdmission>>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<KeysReply>, ApiError> {
@@ -83,56 +85,34 @@ pub async fn keys(
         )
     })?;
     let set = parse_keys(&bytes)?;
-    let (deleted, kept, receipt_fields) = if let Some(Extension(admission)) = admission {
-        let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "history_unavailable",
-                "a stable operation ID is required for this mutation",
-            )
-        })?;
-        let receipt = state
-            .with_recovery_store(admission, move |store, witness, head| {
-                let receipt = witness
-                    .import_undo(store.conn_mut(), &operation_id, &set)
-                    .map_err(ApiError::recovery)?;
-                *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
-                crate::store::truncate_wal(store.conn());
-                Ok(receipt)
-            })
-            .await?;
-        (
-            receipt.removed.len(),
-            receipt.kept.len(),
-            Some((
-                receipt.operation_id,
-                receipt.revision,
-                receipt.suppressed.len(),
-            )),
+    let operation_id = recovery_gate::operation_id(&headers).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "history_unavailable",
+            "a stable operation ID is required for this mutation",
         )
-    } else {
-        let (deleted, kept) = state
-            .with_store(move |store| {
-                let counts = delete_keys(store.conn_mut(), &set)?;
-                crate::store::truncate_wal(store.conn());
-                Ok(counts)
-            })
-            .await?;
-        (deleted, kept, None)
-    };
+    })?;
+    let receipt = state
+        .with_recovery_store(admission, move |store, witness, head| {
+            let receipt = witness
+                .import_undo(store.conn_mut(), &operation_id, &set)
+                .map_err(ApiError::recovery)?;
+            *head = witness.read(store.conn_mut()).map_err(ApiError::recovery)?;
+            crate::store::truncate_wal(store.conn());
+            Ok(receipt)
+        })
+        .await?;
+    let (deleted, kept) = (receipt.removed.len(), receipt.kept.len());
     state.nudge_warmer(Vec::new());
     log_stderr(&format!(
         "trackex-hub: delete keys deleted={deleted} kept={kept}"
     ));
-    let (receipt_id, applied_revision, suppressed) = receipt_fields
-        .map(|(id, revision, count)| (Some(id), Some(revision), Some(count)))
-        .unwrap_or((None, None, None));
     Ok(Json(KeysReply {
         deleted,
         kept,
-        receipt_id,
-        applied_revision,
-        suppressed,
+        receipt_id: Some(receipt.operation_id),
+        applied_revision: Some(receipt.revision),
+        suppressed: Some(receipt.suppressed.len()),
     }))
 }
 
@@ -434,6 +414,64 @@ mod tests {
             many.join(",")
         );
         assert_eq!(code(body.as_bytes()), "invalid_body");
+    }
+
+    /// Issue #131: `keys` has no unmanaged branch. Mounted without the managed gate it refuses
+    /// the request and leaves the named point and the tombstones alone.
+    #[tokio::test]
+    async fn delete_keys_handler_refuses_a_request_without_managed_admission() {
+        use tower::ServiceExt;
+
+        let dir =
+            std::env::temp_dir().join(format!("trackex-undo-unadmitted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hub.sqlite");
+        let mut store = crate::store::Store::open(&path).unwrap();
+        let tx = store.conn_mut().transaction().unwrap();
+        let point = crate::store::points::NewPoint {
+            device_id: IMPORT_DEVICE_ID.into(),
+            ts_ms: 1_781_420_400_000,
+            utc_offset_min: 0,
+            lat: 50.0,
+            lon: 10.0,
+            altitude: None,
+            horizontal_accuracy: 5.0,
+            speed: 1.0,
+            course: -1.0,
+            source: Source::Gpx,
+            event: None,
+            synthetic: false,
+            break_before: false,
+            keep: false,
+            import_run: Some("R1".into()),
+        };
+        crate::store::points::insert_point(&tx, &point).unwrap();
+        tx.commit().unwrap();
+
+        let app = axum::Router::new()
+            .route("/", axum::routing::post(keys))
+            .with_state(ApiState::with_clock(
+                path.clone(),
+                std::sync::Arc::new(|| 0),
+            ));
+        let request = axum::http::Request::post("/")
+            .header("Trackex-Operation-Id", "undo-1")
+            .body(Body::from(
+                r#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00Z"]}"#,
+            ))
+            .unwrap();
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let rows = |table: &str| -> i64 {
+            store
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!((rows("points"), rows("deleted_keys")), (1, 0));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Issue #116: two undone keys a year apart with a long history of the source between them.

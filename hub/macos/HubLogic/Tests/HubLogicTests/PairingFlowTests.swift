@@ -54,6 +54,9 @@ import Testing
         let r5 = poll.map { flow.pollFinished(generation: $0, devices: 3) }
         #expect(r5 == false, "said once")
         #expect(!PairingFlow.countRoseNote.contains("Phone paired"))
+        #expect(
+            PairingFlow.countRoseNote
+                == "A device was added to the hub. If your phone says it is paired, choose Done.")
     }
 
     @Test func aSlowPollForAnOldCodeNeverTouchesTheReplacement() {
