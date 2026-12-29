@@ -44,9 +44,18 @@ import TrackexCore
 
     @Test func aSourceOrVisitChangeIsAChangedArea() throws {
         let a = line([(10, 10), (10.02, 10.02)])
-        var b = a
-        b.source = .watch
-        #expect(try #require(content([b], revision: 2).changedAreas(from: content([a], revision: 1))).count == 2)
+        var source = a
+        source.source = .watch
+        var visits = a
+        visits.visits = 2
+        let before = content([a], revision: 1)
+        for changed in [source, visits] {
+            let after = content([changed], revision: 2)
+            let areas = try #require(after.changedAreas(from: before))
+            try #require(areas.count == 2, "old and new ink both repaint")
+            #expect(MKMapRectEqualToRect(areas[0], after.entries[0].bounds))
+            #expect(MKMapRectEqualToRect(areas[1], before.entries[0].bounds))
+        }
     }
 
     /// The lines gone since are looked for only while a previous line has no match; the checks for cancellation, one a

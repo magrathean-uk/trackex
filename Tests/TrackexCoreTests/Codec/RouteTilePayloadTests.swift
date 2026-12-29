@@ -118,9 +118,16 @@ import Testing
             }
         }
         #expect(!west.isEmpty)
-        // The v1 segments are all there, in v1's order among the rest.
-        let all = (0..<tile.segmentCount).map { tile.segment($0) }
-        #expect((0..<v1.segmentCount).allSatisfy { all.contains(v1.segment($0)) })
+        // The v1 segments are all there, once each and in v1's order among the rest.
+        let shared: [[Int16]] = [
+            [341, 202, 341, 198], [341, 206, 341, 202], [341, 210, 341, 206],
+            [341, 210, 361, 210], [361, 210, 381, 199], [381, 199, 401, 199]
+        ]
+        let projected = (0..<tile.segmentCount).map { index in
+            let s = tile.segment(index)
+            return [s.x1, s.y1, s.x2, s.y2]
+        }.filter { shared.contains($0) }
+        #expect(projected == shared)
         // Layout: 24-byte head, three 10-byte days, the u32 count, 12 bytes a segment.
         #expect(data.count == 24 + 30 + 4 + tile.segmentCount * 12)
         // A v1 tile has neither days nor speeds, and every segment weighs one visit.
