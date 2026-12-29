@@ -229,7 +229,8 @@ final class ShellLauncher {
         if case .failed = reset, eraser == nil { retryReset(); return }
         build()
         model?.sceneBecameActive()
-        TrackexTelemetry.sceneBecameActive()
+        // Not while a reset erases the usage counts: this would write new ones.
+        if reset == nil { TrackexTelemetry.sceneBecameActive() }
         setup.sceneBecameActive()
         recordSetupIfDue()
     }
