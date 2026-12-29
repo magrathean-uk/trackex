@@ -462,7 +462,7 @@ run_ui_tests() {
     -derivedDataPath "$BUILD/xcode" "$@" ${shots_args[@]+"${shots_args[@]}"} \
     -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
     -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
-    -maximum-test-execution-time-allowance 300 || status=$?
+    -maximum-test-execution-time-allowance 300 -collect-test-diagnostics never || status=$?
 }
 # require_tests <log>: fails when the test call before it failed, else names the last results.
 require_tests() {
@@ -529,12 +529,14 @@ def get(path):
     return json.loads(urllib.request.urlopen(req, context=ctx, timeout=20).read())
 
 for attempt in range(12):  # an upload the app handed to the system can land after the test
+    on_route = set()  # timestamps across every day of this poll: a drive can span midnight
     for day in get("/v1/days?from=2026-01-01&to=9999-12-31")["days"]:
         points = get("/v1/days/" + day["date"])["points"]
-        on_route = [p for p in points if 51.49 < p["lat"] < 51.63 and -0.15 < p["lon"] < -0.01]
-        if len(on_route) >= 2:
-            print("ui-test: hub holds", len(on_route), "points the app recorded")
-            sys.exit(0)
+        on_route.update(p["timestamp"] for p in points
+                        if p["source"] == "phone" and 51.49 < p["lat"] < 51.63 and -0.15 < p["lon"] < -0.01)
+    if len(on_route) >= 2:
+        print("ui-test: hub holds", len(on_route), "points the app recorded")
+        sys.exit(0)
     time.sleep(5)
 sys.exit("ui-test: the hub holds no points of the route")
 PY

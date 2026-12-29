@@ -42,6 +42,8 @@ for flag in "-test-timeouts-enabled YES" "-default-test-execution-time-allowance
   expect "test call passes $flag" \
     "awk '/test-without-building/,/\|\| status=/' \"\$SCRIPT\" | grep -qF -- \"$flag\""
 done
+expect "the test call collects no diagnostics, and the build call is left as it was" \
+  "awk '/test-without-building/,/\|\| status=/' \"\$SCRIPT\" | grep -qF -- '-collect-test-diagnostics never' && [ \"\$(count '-collect-test-diagnostics')\" -eq 1 ]"
 expect "build-for-testing carries no test timeouts" \
   "! awk '/build-for-testing \\\\/,/-quiet/' \"\$SCRIPT\" | grep -qF -- '-test-timeouts-enabled'"
 expect "defaults: timeout 1500, max load 30, start load 12" \
@@ -483,6 +485,38 @@ expect "the second call gets a second invitation" \
   '[ "$(count " invite)\"")" -eq 3 ] && grep -qF "TEST_RUNNER_TRACKEX_INVITE_AFTER_RESET=\"\$after_invite\"" "$SCRIPT"'
 expect "the test it starts exists and reads that invitation" \
   'grep -qF "func $(sed -n "s/^after_reset=.*TrackexAppUITests\/\(test[A-Za-z]*\))$/\1/p" "$SCRIPT")()" "$ROOT/AppUITests/AfterResetUITests.swift" && grep -qF "TRACKEX_INVITE_AFTER_RESET" "$ROOT/AppUITests/AfterResetUITests.swift"'
+# The hub check after the reset on its own, against days held in memory. DAYS is {date: [[time, lat, source], ...]}.
+awk '/<<.PY. \|\| fail "the app.s own recording/ { on = 1; next } on && /^PY$/ { exit } on' "$SCRIPT" >"$base/recorded.py"
+recorded() {
+  out="$(TOKEN=t HUB_URL=https://hub.invalid DAYS="$1" python3 -I -B - "$base/recorded.py" 2>&1 <<'PY'
+import io, json, os, sys, time, urllib.request
+days = json.loads(os.environ["DAYS"])
+def urlopen(request, **_):
+    last = request.full_url.split("/v1/days", 1)[1]
+    if last.startswith("?"):
+        reply = {"days": [{"date": date} for date in days]}
+    else:
+        reply = {"points": [{"timestamp": t, "lat": lat, "lon": -0.1, "source": source} for t, lat, source in days[last[1:]]]}
+    return io.BytesIO(json.dumps(reply).encode())
+urllib.request.urlopen = urlopen
+time.sleep = lambda _: None
+exec(compile(open(sys.argv[1]).read(), "recorded", "exec"))
+PY
+)"
+  status=$?
+}
+p1='["2026-06-01T23:59:55Z",51.5,"phone"]' p2='["2026-06-02T00:00:05Z",51.5,"phone"]'
+recorded "{\"2026-06-01\":[$p1,$p2]}"
+expect "two points of the drive on one day pass" '[ "$status" -eq 0 ] && said "hub holds 2 points"'
+recorded "{\"2026-06-01\":[$p1],\"2026-06-02\":[$p2]}"
+expect "a drive over midnight passes" '[ "$status" -eq 0 ] && said "hub holds 2 points"'
+recorded "{\"2026-06-01\":[$p1],\"2026-06-02\":[$p1]}"
+expect "one point returned twice fails" '[ "$status" -ne 0 ] && said "no points of the route"'
+recorded "{\"2026-06-01\":[$p1],\"2026-06-02\":[[\"2026-06-02T00:00:05Z\",10.0,\"phone\"]]}"
+expect "a second point off the route fails" '[ "$status" -ne 0 ] && said "no points of the route"'
+recorded "{\"2026-06-01\":[$p1],\"2026-06-02\":[[\"2026-06-02T00:00:05Z\",51.5,\"overland\"]]}"
+expect "a second point that is not the phone's fails" '[ "$status" -ne 0 ] && said "no points of the route"'
+
 if out="$(python3 -I -B "$ROOT/tools/e2e/tests/test_reset_check.py" 2>&1)"; then
   pass "the reset check tells a clean container from one with something left"
 else

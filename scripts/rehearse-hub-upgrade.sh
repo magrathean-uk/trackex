@@ -15,6 +15,9 @@
 #
 #   scripts/rehearse-hub-upgrade.sh <work-dir> <hub-1.0.0> <hub-1.0.2> <hub-1.1.0> <candidate-hub>
 #
+# Each command that must refuse the newer database has REHEARSE_REFUSAL_DEADLINE seconds (default 60) to exit;
+# after that it is stopped and the check fails.
+#
 # The work directory must not exist yet. The last lines are the aggregate; the exit status is 0 only when
 # every check passed.
 set -u
@@ -24,6 +27,8 @@ if [ "$#" -ne 5 ]; then
   echo "usage: $0 <work-dir> <hub-1.0.0> <hub-1.0.2> <hub-1.1.0> <candidate-hub>" >&2
   exit 2
 fi
+REFUSAL_DEADLINE=${REHEARSE_REFUSAL_DEADLINE:-60}
+[[ "$REFUSAL_DEADLINE" =~ ^[1-9][0-9]*$ ]] || { echo "REHEARSE_REFUSAL_DEADLINE must be whole seconds" >&2; exit 2; }
 WORK=$1; H100=$2; H102=$3; H110=$4; CAND=$5
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MIG=$ROOT/hub/migrations
@@ -74,6 +79,27 @@ apply_sql() { # database, first, last: apply migration files first..last and set
   { echo "BEGIN;"
     for n in $(seq "$first" "$last"); do cat "$MIG/$(printf '%04d' "$n")_"*.sql; done
     echo "PRAGMA user_version = $last;"; echo "COMMIT;"; } | sqlite3 "$db"
+}
+
+REFUSAL_PID=""
+stop_refusal() { # stops the command run_refusal started, if it is still there
+  [ -n "$REFUSAL_PID" ] || return 0
+  kill -TERM "$REFUSAL_PID" 2>/dev/null
+  local i; for i in $(seq 1 20); do kill -0 "$REFUSAL_PID" 2>/dev/null || break; sleep 0.25; done
+  kill -KILL "$REFUSAL_PID" 2>/dev/null
+  wait "$REFUSAL_PID" 2>/dev/null
+  REFUSAL_PID=""
+}
+trap stop_refusal EXIT
+run_refusal() { # binary, dir, command: sets REFUSAL_EXIT, which is "timeout" when it did not exit in time
+  "$1" --config "$2/config.toml" "$3" >"$2/out.txt" 2>"$2/err.txt" & REFUSAL_PID=$!
+  local until=$((SECONDS + REFUSAL_DEADLINE))
+  while kill -0 "$REFUSAL_PID" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$until" ]; then stop_refusal; REFUSAL_EXIT=timeout; return; fi
+    sleep 0.1
+  done
+  wait "$REFUSAL_PID"; REFUSAL_EXIT=$?
+  REFUSAL_PID=""
 }
 
 # ---- fixtures -------------------------------------------------------------------------------------
@@ -172,8 +198,8 @@ sum=$(shasum -a 256 "$newer/trackex.sqlite" | cut -c1-16)
 for spec in "1.0.2:$H102" "1.1.0:$H110"; do
   label=${spec%%:*}; bin=${spec#*:}
   for cmd in migrate serve; do
-    "$bin" --config "$newer/config.toml" $cmd >"$newer/out.txt" 2>"$newer/err.txt"; code=$?
-    check "$label $cmd refuses the newer schema (exit $code)" test "$code" -ne 0
+    run_refusal "$bin" "$newer" "$cmd"; code=$REFUSAL_EXIT
+    check "$label $cmd refuses the newer schema (exit $code)" test "$code" != 0 -a "$code" != timeout
     check "$label $cmd names the newer schema" grep -q "newer than this hub supports" "$newer/err.txt"
     check "$label $cmd leaves the database byte-identical" eq "$(shasum -a 256 "$newer/trackex.sqlite" | cut -c1-16)" "$sum"
     echo "$label $cmd on the newer schema: exit $code, $(tr '\n' ' ' < "$newer/err.txt" | cut -c1-140)"

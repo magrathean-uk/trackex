@@ -220,8 +220,12 @@ echo "watch-shots: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 rm -f -- "$OUT"/design-watch.png "$OUT"/design-watch-location-off.png "$OUT"/design-watch-tracking.png \
   "$OUT"/design-complication-{circular,corner,rectangular,inline}.png
 xcrun simctl install "$udid" "$app" || fail "could not install $app"
-old_data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data 2>/dev/null || true)"
-[ -z "$old_data" ] || rm -f -- "$old_data"/Documents/design-complication-*.png
+# A reused device can hold an earlier run's images: find the folder and see them gone before anything is rendered.
+data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data)" && [ -n "$data" ] || fail "could not find the app data folder"
+rm -f -- "$data"/Documents/design-complication-*.png || fail "could not remove the old complication images"
+for family in circular corner rectangular inline; do
+  [ ! -e "$data/Documents/design-complication-$family.png" ] || fail "the old $family complication image is still there"
+done
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts >/dev/null \
   || fail "could not launch $WATCH_ID"
 pause 10
@@ -247,7 +251,6 @@ xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-render-complications >/dev/null \
   || fail "could not launch $WATCH_ID to render the complications"
 pause 10
-data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data)" || fail "could not find the app data folder"
 for family in circular corner rectangular inline; do
   f="$data/Documents/design-complication-$family.png"
   [ -s "$f" ] || fail "the app did not render the $family complication"

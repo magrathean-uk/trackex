@@ -13,11 +13,14 @@ import sys
 
 
 def version_key(runtime):
-    """Orders by version; of two variants of one version the plain identifier wins, then the later build."""
+    """Orders by version, then build, both by their numbers; the identifier only breaks a tie, the plain one first."""
     parts = runtime["identifier"].split(".")[-1].split("-")[1:]
     numbers = [int(part) for part in itertools.takewhile(str.isdecimal, parts)]
+    extra = len(parts) - len(numbers)  # suffixes such as -Internal
+    # `version` can carry a patch number that the identifier leaves out.
+    numbers = [int(part) for part in re.findall(r"\d+", runtime.get("version") or "")] or numbers
     build = [(int(number), text) for number, text in re.findall(r"(\d+)(\D*)", runtime.get("buildversion") or "")]
-    return numbers, len(numbers) - len(parts), build, runtime["identifier"]
+    return numbers, build, -extra, runtime["identifier"]
 
 
 def newest(runtimes, platform):

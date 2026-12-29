@@ -57,6 +57,22 @@ class NewestRuntimeTests(unittest.TestCase):
         for listed in (builds, builds[::-1]):
             self.assertEqual(select(listed, "watchOS"), "watchOS-26-10-A")
 
+    def test_the_build_wins_before_the_identifier_breaks_a_tie(self):
+        """Each pair lists the newer build under the identifier that the name alone would put last."""
+        for older, newer in (
+                (("iOS-26-10", "23R9"), ("iOS-26-10-Internal", "23R10")),
+                (("iOS-26-10-B", "23R9"), ("iOS-26-10-A", "23R9a")),
+                (("iOS-26-10-Z", "23A900"), ("iOS-26-10-Internal-A", "23B1"))):
+            builds = [runtime(name, buildversion=build) for name, build in (older, newer)]
+            for listed in (builds, builds[::-1]):
+                self.assertEqual(select(listed, "iOS"), newer[0], (older, newer))
+
+    def test_the_version_field_carries_the_patch(self):
+        builds = [runtime("iOS-26-4", ["iPhone-A"], version="26.4", buildversion="23Z900"),
+                  runtime("iOS-26-4", ["iPhone-B"], version="26.4.1", buildversion="23E1")]
+        for listed in (builds, builds[::-1]):
+            self.assertEqual(select(listed, "iOS", "--device-type"), "iOS-26-4 iPhone-B")
+
     def test_nothing_fits(self):
         self.assertEqual(select([], "iOS"), "")
         self.assertEqual(select([runtime("iOS-26-9")], "watchOS", "--device-type"), "")
