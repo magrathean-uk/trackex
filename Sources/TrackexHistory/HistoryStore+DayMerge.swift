@@ -81,7 +81,9 @@ extension HistoryStore {
         func key(_ p: Point) -> Key { Key(ms: Int64((p.timestamp.timeIntervalSince1970 * 1000).rounded()), source: p.source) }
         let known = Set(hubPoints.map(key))
         let extra = pending.filter { $0.source == .watch || !known.contains(key($0)) }
-        guard !extra.isEmpty else { return hubPoints }
+        // Hub points alone keep their reply order; ties among them are handled the same way, so a point pending
+        // elsewhere in the day never changes what an earlier instant draws.
+        guard !extra.isEmpty else { return breakingTies(hubPoints) }
         let sorted = (hubPoints + extra).enumerated().sorted { a, b in
             if a.element.timestamp != b.element.timestamp { return a.element.timestamp < b.element.timestamp }
             if a.element.source.priority != b.element.source.priority { return a.element.source.priority < b.element.source.priority }
@@ -94,7 +96,7 @@ extension HistoryStore {
         return breakingTies(sorted)
     }
 
-    /// Points of one source at one instant (a pending fix and a hub fix, possibly from different Watch installs,
+    /// Points of one source at one instant (fixes possibly from different Watch installs,
     /// which hub detail cannot tell apart) are reached together: the line into that instant starts at whichever
     /// comes first. A break any of them carries is copied to the first, so ordering never loses it.
     private static func breakingTies(_ points: [Point]) -> [Point] {

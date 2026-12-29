@@ -11,6 +11,12 @@ extension RouteTileStore {
     /// the next one (pending points, today's tracks), and the map reloads at most about once a minute.
     public static let defaultRevalidateInterval: TimeInterval = 60
 
+    /// What a summary request started under.
+    struct SummaryBoundary {
+        var epoch: Int
+        var fingerprint: String?
+    }
+
     struct SummaryState {
         /// The summary in memory with its `ETag`; read from disk once (`didRead`).
         var stored: (value: RouteTileSummary, tag: String?)?
@@ -34,6 +40,7 @@ extension RouteTileStore {
     func readSummary() async -> RouteTileSummary? {
         let stored = storedSummary()
         let recovery = state.withLock { $0.recovery }
+        let started = SummaryBoundary(epoch: state.withLock { $0.boundaryEpoch }, fingerprint: knownFingerprint())
         do {
             let summary: RouteTileSummary?
             let validator = stored?.tag
@@ -46,17 +53,12 @@ extension RouteTileStore {
             }
             switch try await stored == nil ? request() : inTime(request) {
             case .notModified:
+                guard await stillStands(started) else { return nil }
                 // Read again after the wait: what was saved before it may have been replaced meanwhile.
                 summary = storedSummary()?.summary
                 if let summary { await noteHubSummary(summary) }
             case let .fresh(body, tag):
-                guard let decoded = try? RouteTileSummary.decode(body) else {
-                    dropSummary()
-                    return nil
-                }
-                await noteHubSummary(decoded)
-                keepSummary(decoded, body: body, tag: tag)
-                summary = decoded
+                summary = await acceptSummary(body, tag: tag, from: started)
             }
             return summary
         } catch let HubError.rejected(status, _, _) where status == 404 || status == 400 {
@@ -72,6 +74,26 @@ extension RouteTileStore {
         } catch {
             return await checkedStored()
         }
+    }
+
+    /// A fresh summary, checked and saved. Nil for one that does not decode (the saved one goes too) or that was
+    /// asked for before a deletion or recovery boundary.
+    private func acceptSummary(_ body: Data, tag: String?, from started: SummaryBoundary) async -> RouteTileSummary? {
+        guard let decoded = try? RouteTileSummary.decode(body) else {
+            dropSummary()
+            return nil
+        }
+        guard await stillStands(started) else { return nil }
+        await noteHubSummary(decoded)
+        keepSummary(decoded, body: body, tag: tag, from: started)
+        return decoded
+    }
+
+    /// Whether no deletion or recovery boundary was crossed since `started`. The deletions are read afresh: one the
+    /// store has and the cache has not seen yet counts too.
+    private func stillStands(_ started: SummaryBoundary) async -> Bool {
+        guard let now = await readDeletions(), now.fingerprint == started.fingerprint else { return false }
+        return state.withLock { $0.boundaryEpoch == started.epoch }
     }
 
     /// The saved summary (read again: a wait may have replaced it), after checking it against the tile cache.
@@ -153,15 +175,17 @@ extension RouteTileStore {
     private func storedSummary() -> (summary: RouteTileSummary, tag: String?)? {
         let cached = state.withLock { state in state.summary.didRead ? Optional(state.summary.stored) : nil }
         if let cached { return cached.map { ($0.value, $0.tag) } }
-        try? FileManager.default.removeItem(at: legacySummaryFile)
+        // Not remembered as read: a later call may manage to remove it.
+        if let doubt = diskDoubt, doubt >= .summary, !settleDisk() { return nil }
+        try? disk.remove(legacySummaryFile)
         var read: (RouteTileSummary, String?)?
-        if let data = try? Data(contentsOf: summaryFile) {
+        if let data = try? disk.read(summaryFile) {
             var rest = data[...]
             if let tag = Self.takeField(&rest), let fingerprint = Self.takeField(&rest),
                fingerprint == knownFingerprint(), let summary = try? RouteTileSummary.decode(Data(rest)) {
                 read = (summary, tag.isEmpty ? nil : tag)
             } else {
-                try? FileManager.default.removeItem(at: summaryFile)
+                try? disk.remove(summaryFile)
             }
         }
         state.withLock { state in
@@ -187,24 +211,25 @@ extension RouteTileStore {
     }
 
     /// Keeps a fresh summary in memory and, when it came with an `ETag`, on disk with the deletion fingerprint.
-    private func keepSummary(_ summary: RouteTileSummary, body: Data, tag: String?) {
+    private func keepSummary(_ summary: RouteTileSummary, body: Data, tag: String?, from started: SummaryBoundary) {
         diskWrites.withLock {
-            guard !state.withLock({ $0.stopped }) else { return }
-            keepActiveSummary(summary, body: body, tag: tag)
+            guard !state.withLock({ $0.stopped || $0.boundaryEpoch != started.epoch }) else { return }
+            keepActiveSummary(summary, body: body, tag: tag, fingerprint: started.fingerprint)
         }
     }
 
-    private func keepActiveSummary(_ summary: RouteTileSummary, body: Data, tag: String?) {
+    private func keepActiveSummary(_ summary: RouteTileSummary, body: Data, tag: String?, fingerprint: String?) {
         state.withLock { state in
             state.summary.stored = (summary, tag)
             state.summary.didRead = true
         }
-        guard state.withLock({ $0.recovery.position == nil }), let tag, let fingerprint = knownFingerprint() else {
-            try? FileManager.default.removeItem(at: summaryFile)
+        if let doubt = diskDoubt, doubt >= .summary, !settleDiskLocked() { return }
+        guard state.withLock({ $0.recovery.position == nil }), let tag, let fingerprint else {
+            try? disk.remove(summaryFile)
             return
         }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? (Self.field(tag) + Self.field(fingerprint) + body).write(to: summaryFile, options: .atomic)
+        try? disk.write(Self.field(tag) + Self.field(fingerprint) + body, summaryFile, .atomic)
     }
 
     func dropSummary() {
@@ -212,6 +237,6 @@ extension RouteTileStore {
             state.summary.stored = nil
             state.summary.didRead = true
         }
-        try? FileManager.default.removeItem(at: summaryFile)
+        try? disk.remove(summaryFile)
     }
 }

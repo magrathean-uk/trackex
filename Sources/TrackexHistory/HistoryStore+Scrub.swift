@@ -31,28 +31,36 @@ extension HistoryStore {
         savedScrubDue = false
         guard !fresh.isEmpty || !undone.isEmpty else { return }
         savedScrubs += 1
-        let undoneDays = Set(undone.map(\.day))
-        for key in cache.keys() where fresh.contains(where: key.canHold) || undoneDays.contains(where: { key.isAffected(by: .day($0)) }) {
-            var keys: [HistoryUndoneKey] = []
-            if case let .day(day) = key, undoneDays.contains(day) {
-                guard let read = try? await store.historyUndoneKeys(on: day) else {
-                    savedScrubDue = true
-                    return
-                }
-                keys = read
-            }
-            guard !stopped else { return }
-            guard rewrite(key, with: TombstoneScrub(tombstones: tombstones, undone: keys, undoneDays: undone)) else {
-                savedScrubDue = true
-                return
-            }
-            // Many files can hold a deleted area; reads the screen waits for go in between.
-            await Task.yield()
+        guard await scrubFiles(fresh: fresh, tombstones: tombstones, undone: undone) else {
+            savedScrubDue = true
+            return
         }
         guard !stopped else { return }
         mark.deletions = Dictionary(tombstones.map { ($0.sequence, deletedMs($0)) }, uniquingKeysWith: max)
         mark.lastUndo = max(mark.lastUndo, undone.map(\.operation).max() ?? 0)
-        cache.saveScrubMark(mark)
+        if !cache.saveScrubMark(mark) { savedScrubDue = true }
+    }
+
+    /// Scrubs every saved file the `fresh` deletions and the `undone` days can have touched. True only when each is
+    /// then clean or gone, so the mark may advance.
+    private func scrubFiles(
+        fresh: [HistoryTombstone], tombstones: [HistoryTombstone], undone: [HistoryUndoneDay]
+    ) async -> Bool {
+        guard let saved = try? cache.listedKeys() else { return false }
+        let undoneDays = Set(undone.map(\.day))
+        var clean = true
+        for key in saved where fresh.contains(where: key.canHold) || undoneDays.contains(where: { key.isAffected(by: .day($0)) }) {
+            var keys: [HistoryUndoneKey] = []
+            if case let .day(day) = key, undoneDays.contains(day) {
+                guard let read = try? await store.historyUndoneKeys(on: day) else { return false }
+                keys = read
+            }
+            guard !stopped else { return false }
+            if !rewrite(key, with: TombstoneScrub(tombstones: tombstones, undone: keys, undoneDays: undone)) { clean = false }
+            // Many files can hold a deleted area; reads the screen waits for go in between.
+            await Task.yield()
+        }
+        return clean
     }
 
     private func rewrite(_ key: CacheKey, with scrub: TombstoneScrub) -> Bool {

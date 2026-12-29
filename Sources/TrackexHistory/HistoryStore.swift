@@ -54,12 +54,22 @@ public actor HistoryStore: HistoryReading {
         hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
         cacheDeadline: Duration = .seconds(8), outbox: (any Outbox)? = nil, diagnostics: (any DiagnosticsLog)? = nil
     ) {
+        self.init(
+            hub: hub, store: store, cacheDirectory: cacheDirectory, disk: CacheDisk(), clock: clock,
+            cacheDeadline: cacheDeadline, outbox: outbox, diagnostics: diagnostics)
+    }
+
+    init(
+        hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, disk: CacheDisk,
+        clock: @escaping @Sendable () -> Date = { Date() }, cacheDeadline: Duration = .seconds(8),
+        outbox: (any Outbox)? = nil, diagnostics: (any DiagnosticsLog)? = nil
+    ) {
         self.diagnostics = diagnostics
         self.outbox = outbox
         self.cacheDeadline = cacheDeadline
         self.hub = hub
         self.store = store
-        cache = HistoryDiskCache(directory: cacheDirectory)
+        cache = HistoryDiskCache(directory: cacheDirectory, disk: disk)
         self.clock = clock
         let follower = DeletionFollower()
         self.follower = follower
@@ -217,7 +227,7 @@ public actor HistoryStore: HistoryReading {
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
         -> HubResult<Fetched<Item>>
 
-    private func read<Item>(
+    private func read<Item: Equatable>(
         _ key: CacheKey, scrub: @escaping (TombstoneScrub, PageRecord<Item>) -> PageRecord<Item>,
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
@@ -276,7 +286,7 @@ public actor HistoryStore: HistoryReading {
         return LegacyFetch(entry: entry, origin: origin, cause: cause, incomplete: incomplete)
     }
 
-    private func readLegacy<Item>(
+    private func readLegacy<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>], fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         let readSequence = readOrder.begin(key)
@@ -318,7 +328,7 @@ public actor HistoryStore: HistoryReading {
 }
 
 extension HistoryStore {
-    private func read<Item>(
+    private func read<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>], fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         if !(await hub.managedHistoryKnown()) {
@@ -331,7 +341,7 @@ extension HistoryStore {
         return try await readManaged(key, scrubAll: scrubAll, fetch: fetch)
     }
 
-    private func readManaged<Item>(
+    private func readManaged<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>, mayRetry: Bool = true
     ) async throws -> (CacheEntry<Item>, Served) {
@@ -353,13 +363,15 @@ extension HistoryStore {
             }
             let fetched = try await fetchAll(cached: [], fetch: bound, continuationRestarts: Self.maxContinuationRestarts)
             var entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
-            let scrub = try await self.scrub(for: key, readSince: entry.readSince)
             // Every page was served at one head (a cursor is valid only there). A revision landing after it may be
             // another phone's deletion, which this reply would still draw as fresh: only an unmoved head publishes,
             // anything else re-reads (and, still moving after the retry, is busy rather than held).
             guard case let .managed(after) = try await hub.historyStatus(), after == head.position ?? position else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
+            // Read after the last wait on the hub: an undo or a deletion made during it leaves the hub's revision
+            // unchanged until it is uploaded.
+            let scrub = try await self.scrub(for: key, readSince: entry.readSince)
             entry.pages = scrubAll(scrub, entry.pages)
             let served = Served(origin: .hub, deletionSequence: scrub.sequence, incomplete: fetched.partial, managed: true)
             (lastCacheCause, lastHeldKind) = (nil, nil)

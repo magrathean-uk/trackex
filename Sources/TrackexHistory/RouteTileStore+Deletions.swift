@@ -12,11 +12,12 @@ extension RouteTileStore {
     /// The deletion state, after dropping the cache when its fingerprint moved; nil when unreadable.
     func readDeletions() async -> RouteTileDeletionState? {
         guard let deletions = try? await deletionState() else { return nil }
+        settleDisk()
         if knownFingerprint() != deletions.fingerprint {
             // The summary first: its days and box may hold the deleted day (it was saved under the old print).
             dropSummary()
-            clear()
-            writeFingerprint(deletions.fingerprint)
+            // The marker moves only once the old files are gone, so a failed removal is tried again.
+            if invalidate(.summary) { writeFingerprint(deletions.fingerprint) }
         }
         return deletions
     }
@@ -30,7 +31,7 @@ extension RouteTileStore {
     func noteHubSummary(_ summary: RouteTileSummary) async {
         let known = knownHubDeletions()
         let filled = state.withLock { !$0.memory.isEmpty } || countedDiskBytes() > 0
-        if known != summary.deletions, known != nil || filled { clear() }
+        if known != summary.deletions, known != nil || filled, !invalidate(.tiles) { return }
         if known != summary.deletions { writeHubDeletions(summary.deletions) }
         guard summary.cold == 0 else {
             // Nothing is known of the tiles' days yet: from here the deletion sequence alone vouches for them, until
@@ -57,7 +58,7 @@ extension RouteTileStore {
     private func writeHubDeletions(_ sequence: Int64) {
         if state.withLock({ $0.recovery.position == nil }) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? Data(String(sequence).utf8).write(to: hubDeletionsFile, options: .atomic)
+            try? disk.write(Data(String(sequence).utf8), hubDeletionsFile, .atomic)
         }
         state.withLock { state in
             state.hubDeletions = sequence
@@ -68,14 +69,15 @@ extension RouteTileStore {
     public func noteHubDays(_ days: Set<LocalDay>) async {
         let known = knownDays()
         let filled = state.withLock { !$0.memory.isEmpty } || countedDiskBytes() > 0
+        var dropped = true
         if let known {
             // New days only make tiles stale, which revalidation fixes; a missing day makes them wrong.
-            if !known.isSubset(of: days) { clear() }
+            if !known.isSubset(of: days) { dropped = invalidate(.tiles) }
         } else if filled {
             // A cache from before the day list was kept: nothing says which days it holds.
-            clear()
+            dropped = invalidate(.tiles)
         }
-        if known != days { writeKnownDays(days) }
+        if dropped, known != days { writeKnownDays(days) }
     }
 
     private var fingerprintFile: URL { directory.appendingPathComponent("deletions.txt") }
@@ -89,7 +91,7 @@ extension RouteTileStore {
 
     func writeFingerprint(_ fingerprint: String) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? Data(fingerprint.utf8).write(to: fingerprintFile, options: .atomic)
+        try? disk.write(Data(fingerprint.utf8), fingerprintFile, .atomic)
         state.withLock { $0.fingerprint = fingerprint }
     }
 
@@ -110,7 +112,7 @@ extension RouteTileStore {
         if state.withLock({ $0.recovery.position == nil }) {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let text = days.sorted().map(\.description).joined(separator: "\n")
-            try? Data(text.utf8).write(to: daysFile, options: .atomic)
+            try? disk.write(Data(text.utf8), daysFile, .atomic)
         }
         state.withLock { state in
             state.knownDays = days

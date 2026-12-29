@@ -47,6 +47,7 @@ struct TombstoneScrub: Sendable {
     // MARK: Days list
 
     func days(_ original: PageRecord<DaySummaryRecord>) -> PageRecord<DaySummaryRecord> {
+        guard !tombstones.isEmpty else { return original }
         var page = original
         page.items.removeAll { hidesDay($0.date, requestedAt: page.requestedAt) }
         return Self.untaggedIfChanged(page, from: original)
@@ -55,6 +56,7 @@ struct TombstoneScrub: Sendable {
     // MARK: Track pages
 
     func tracks(_ original: PageRecord<DayTrackRecord>) -> PageRecord<DayTrackRecord> {
+        guard !tombstones.isEmpty || !undoneDays.isEmpty else { return original }
         var page = original
         page.items = page.items.compactMap { track in
             guard !hidesDay(track.date, requestedAt: page.requestedAt),
@@ -130,6 +132,8 @@ struct TombstoneScrub: Sendable {
     /// Points an import undo removed go the same way, and a page that loses one gives up its `ETag`: it is fetched
     /// whole next time, so a point the hub kept for another import shows again once the undo is confirmed.
     func detail(_ pages: [PageRecord<Point>]) -> [PageRecord<Point>] {
+        // Nothing to drop or flag: the pages as they are, not rebuilt point by point.
+        guard !tombstones.isEmpty || !undone.isEmpty else { return pages }
         let kept = cut(pages) { point, _ in tombstones.contains { $0.covers(point) } }
         guard !undone.isEmpty else { return kept }
         return zip(cut(kept, dropping: isUndone), kept).map { Self.untaggedIfChanged($0, from: $1) }
