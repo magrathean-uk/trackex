@@ -56,6 +56,8 @@ public struct PointSinkReceipt: Sendable, Hashable {
     /// A previously uploaded safe Watch point was requeued to carry a newly recorded privacy gap, or a repeated batch
     /// brought a break for a stored point.
     public var queuedGapCarrier: Bool
+    /// Points left out because their instant or local date lies outside years 1 to 9999.
+    public var droppedWithoutDate = 0
 
     public init(
         stored: Int = 0, droppedInZone: Int = 0, droppedByTombstone: Int = 0, duplicates: Int = 0,

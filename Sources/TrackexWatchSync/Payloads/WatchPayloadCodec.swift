@@ -202,6 +202,7 @@ private struct WirePoint: Codable {
         let stamp = try c.decode(String.self, forKey: AnyKey("timestamp"))
         try check(UTCTimestamp.parse(stamp) != nil, "timestamp \(stamp) is not UTC with at most milliseconds")
         let point = try Point(from: decoder)
+        try check(point.hasDay, "local date of \(stamp) is outside years 1 to 9999")
         try check(point.horizontalAccuracy >= -1, "horizontal_accuracy below -1")
         try check(point.speed >= -1, "speed below -1")
         try check(point.course >= -1 && point.course < 360, "course out of range")

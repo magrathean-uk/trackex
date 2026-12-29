@@ -58,6 +58,7 @@ extension PointSinkReceipt {
         result.droppedInZone += released.droppedInZone
         result.droppedByTombstone += released.droppedByTombstone
         result.duplicates += released.duplicates
+        result.droppedWithoutDate += released.droppedWithoutDate
         result.queuedGapCarrier = queuedGapCarrier || released.queuedGapCarrier
         return result
     }

@@ -69,6 +69,12 @@ public struct ZoneFilter: ZoneFiltering {
         func emit(_ point: Point) {
             var point = point
             if breakPending { point.breakBefore = true }
+            // A rim point has the time of the edge and the offset of one end, so at the first or last day of the
+            // calendar it can have no date although both ends do. It is left out, and its break passes on too.
+            guard point.hasDay else {
+                breakPending = point.breakBefore
+                return
+            }
             // Sinks key a point by millisecond and source and keep the first: a rim point that shares the key of
             // the point before it would be dropped with the break it carries, so the break passes to the next
             // point emitted instead (#93).

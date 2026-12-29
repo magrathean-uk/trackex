@@ -51,7 +51,9 @@ public enum FixAdmission {
 
     /// How an admitted point is kept: the exit fix of a held takeover is the outing's anchor, kept even where
     /// spacing would drop it (its accuracy is already bounded by `admits`); any other point passes `PointSpacing`.
+    /// A fix without a calendar date is never kept: the phone would refuse the whole batch that carried it.
     public static func keep(_ point: Point, exitTakeover: Bool, spacing: inout PointSpacing) -> PointSpacing.Keep? {
-        exitTakeover ? spacing.anchor(point) : spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
+        guard point.hasDay else { return nil }
+        return exitTakeover ? spacing.anchor(point) : spacing.keep(point, holdAfter: PointSpacing.watchHoldSeconds)
     }
 }

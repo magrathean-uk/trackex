@@ -200,6 +200,7 @@ public enum OverlandCodec {
             event: try props.choice("trackex_event", allowsNull: true),
             synthetic: try props.flag("trackex_synthetic"), breakBefore: try props.flag("trackex_break"),
             keep: try props.flag("trackex_keep"), importRun: source.isImport ? run : nil)
+        guard point.hasDay else { throw OverlandCodecError.invalid("timestamp is outside years 1 to 9999") }
         let deviceID = try props.string("device_id") ?? ""
         guard deviceID.unicodeScalars.count <= maxDeviceIDLength else {
             throw OverlandCodecError.invalid("device_id longer than \(maxDeviceIDLength) characters")
