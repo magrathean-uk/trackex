@@ -5,7 +5,8 @@
 //!
 //! `PROPTEST_CASES` raises every case count (default modest so `cargo test` stays quick).
 
-use std::sync::{Arc, OnceLock};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -16,6 +17,7 @@ use hub::api::ingest::{MAX_FEATURES, WATCH_GAPS_PATH, parse_batch, parse_timesta
 use hub::auth::{iso_utc_ms, token};
 use hub::store::{Store, invitations};
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
 
@@ -530,22 +532,35 @@ proptest! {
 
 // ---- route properties (the Watch privacy-gap decoder is private to the route) ----
 
-struct Fixture {
-    runtime: tokio::runtime::Runtime,
-    app: axum::Router,
-    bearer: String,
+/// A directory removed, with all in it, when dropped.
+struct Directory(PathBuf);
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let removed = std::fs::remove_dir_all(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
+    }
 }
 
-fn fixture() -> &'static Fixture {
-    static FIXTURE: OnceLock<Fixture> = OnceLock::new();
-    FIXTURE.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!(
+/// Fields drop in this order: the hub closes its database before the directory goes.
+struct Fixture {
+    app: axum::Router,
+    runtime: tokio::runtime::Runtime,
+    bearer: String,
+    dir: Directory,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = Directory(std::env::temp_dir().join(format!(
             "trackex-prop-decode-{}-{}",
             std::process::id(),
             token::new_uuid()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = dir.join("hub.sqlite");
+        )));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let db = dir.0.join("hub.sqlite");
         let conn = Store::open(&db).unwrap();
         let code = token::new_secret();
         invitations::insert_invitation(
@@ -566,12 +581,57 @@ fn fixture() -> &'static Fixture {
         let (status, reply) = runtime.block_on(send(&app, "/v1/pair", None, body.into_bytes()));
         assert_eq!(status, StatusCode::OK, "{reply}");
         let bearer = reply["token"].as_str().unwrap().to_owned();
-        Fixture {
-            runtime,
+        Self {
             app,
+            runtime,
             bearer,
+            dir,
         }
-    })
+    }
+
+    fn post(&self, path: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        self.runtime
+            .block_on(send(&self.app, path, Some(&self.bearer), body))
+    }
+}
+
+/// Runs one property on a fixture of its own, which is gone, directory and all, before a failure
+/// is reported. Returns where the directory was and the outcome.
+fn try_route_property<S: Strategy>(
+    cases: u32,
+    strategy: S,
+    property: impl Fn(&Fixture, S::Value) -> Result<(), TestCaseError>,
+) -> (PathBuf, Result<(), String>) {
+    let fixture = Fixture::new();
+    let dir = fixture.dir.0.clone();
+    let outcome = TestRunner::new(config(cases))
+        .run(&strategy, |value| property(&fixture, value))
+        .map_err(|e| e.to_string());
+    drop(fixture);
+    (dir, outcome)
+}
+
+fn route_property<S: Strategy>(
+    strategy: S,
+    property: impl Fn(&Fixture, S::Value) -> Result<(), TestCaseError>,
+) {
+    let (_, outcome) = try_route_property(64, strategy, property);
+    if let Err(e) = outcome {
+        panic!("{e}");
+    }
+}
+
+#[test]
+fn route_fixtures_leave_no_directory_behind() {
+    for fails in [false, true] {
+        let (dir, outcome) = try_route_property(1, Just(()), |fixture, ()| {
+            assert!(fixture.dir.0.join("hub.sqlite").is_file());
+            prop_assert!(!fails);
+            Ok(())
+        });
+        assert_eq!(outcome.is_err(), fails);
+        assert!(!dir.exists(), "{}", dir.display());
+    }
 }
 
 async fn send(
@@ -595,12 +655,6 @@ async fn send(
         .unwrap();
     let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, value)
-}
-
-fn post(path: &str, body: Vec<u8>) -> (StatusCode, Value) {
-    let f = fixture();
-    f.runtime
-        .block_on(send(&f.app, path, Some(&f.bearer), body))
 }
 
 fn assert_route_outcome(status: StatusCode, reply: &Value) -> Result<(), TestCaseError> {
@@ -664,14 +718,20 @@ impl GapCase {
             })
     }
 
-    fn body(&self, gap_device: impl Fn(usize) -> String) -> Vec<u8> {
+    /// The body, naming install `i` as `point_device(i)` on its points and `gap_device(i)` on its
+    /// markers.
+    fn body(
+        &self,
+        point_device: impl Fn(usize) -> String,
+        gap_device: impl Fn(usize) -> String,
+    ) -> Vec<u8> {
         let base = Self::base_ms();
         let locations: Vec<Value> = self
             .points
             .iter()
             .map(|&(i, s)| {
                 let mut p = Map::new();
-                p.insert("device_id".into(), json!(INSTALLS[i]));
+                p.insert("device_id".into(), json!(point_device(i)));
                 p.insert("trackex_source".into(), json!("watch"));
                 feature(-0.1, 51.5, &format!("{BASE}{s:02}Z"), p)
             })
@@ -689,42 +749,89 @@ impl GapCase {
     }
 }
 
-proptest! {
-    #![proptest_config(config(64))]
+fn install(i: usize) -> String {
+    INSTALLS[i].to_owned()
+}
 
-    #[test]
-    fn ingest_routes_answer_ok_or_agreed_400_for_any_body(
-        bytes in jsonish_bytes(),
-        gaps_route in any::<bool>(),
-    ) {
-        let path = if gaps_route { WATCH_GAPS_PATH } else { "/v1/ingest/overland" };
-        let (status, reply) = post(path, bytes);
-        assert_route_outcome(status, &reply)?;
-    }
+/// An install name that is no run token but that a point's `device_id` may still carry.
+fn malformed_install() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just(String::new()),
+        "[a-z]{65,70}",
+        "[a-z]{1,4}[ /_.:é][a-z]{1,4}"
+    ]
+}
 
-    #[test]
-    fn watch_gap_route_follows_the_carrier_rule(case in gap_case()) {
-        let body = case.body(|i| INSTALLS[i].to_owned());
-        let (status, reply) = post(WATCH_GAPS_PATH, body.clone());
+#[test]
+fn ingest_routes_answer_ok_or_agreed_400_for_any_body() {
+    route_property(
+        (jsonish_bytes(), any::<bool>()),
+        |f, (bytes, gaps_route)| {
+            let path = if gaps_route {
+                WATCH_GAPS_PATH
+            } else {
+                "/v1/ingest/overland"
+            };
+            let (status, reply) = f.post(path, bytes);
+            assert_route_outcome(status, &reply)
+        },
+    );
+}
+
+#[test]
+fn watch_gap_route_follows_the_carrier_rule() {
+    route_property(gap_case(), |f, case| {
+        let body = case.body(install, install);
+        let (status, reply) = f.post(WATCH_GAPS_PATH, body.clone());
         assert_route_outcome(status, &reply)?;
         prop_assert_eq!(status == StatusCode::OK, case.acceptable(), "{}", reply);
         // The Overland route never takes a marker-bearing body; without markers it takes the
         // points and the gap route refuses them.
-        let (status, reply) = post("/v1/ingest/overland", body);
+        let (status, reply) = f.post("/v1/ingest/overland", body);
         assert_route_outcome(status, &reply)?;
         prop_assert_eq!(status == StatusCode::OK, case.gaps.is_empty(), "{}", reply);
-    }
+        Ok(())
+    });
+}
 
-    #[test]
-    fn watch_gap_with_a_malformed_install_is_refused(
-        case in gap_case().prop_filter("has markers", |c| !c.gaps.is_empty()),
-        bad in prop_oneof![Just(String::new()), "[a-z]{65,70}", "[a-z]{1,4}[ /_.:é][a-z]{1,4}"],
-    ) {
+/// The marker alone is renamed, so no point carries it.
+#[test]
+fn watch_gap_with_an_unmatched_malformed_install_is_refused() {
+    let case = gap_case().prop_filter("has markers", |c| !c.gaps.is_empty());
+    route_property((case, malformed_install()), |f, (case, bad)| {
         let first = case.gaps[0].0;
-        let body = case.body(|i| if i == first { bad.clone() } else { INSTALLS[i].to_owned() });
-        let (status, reply) = post(WATCH_GAPS_PATH, body);
+        let body = case.body(
+            install,
+            |i| if i == first { bad.clone() } else { install(i) },
+        );
+        let (status, reply) = f.post(WATCH_GAPS_PATH, body);
         prop_assert_eq!(status, StatusCode::BAD_REQUEST, "{}", reply);
-    }
+        Ok(())
+    });
+}
+
+/// Marker and carrier name the same install, so only the name's form can refuse the batch.
+#[test]
+fn watch_gap_with_a_malformed_install_is_refused() {
+    let marked = (gap_case(), 0..INSTALLS.len(), 0i64..19, 0i64..1000).prop_map(
+        |(mut case, i, second, sub)| {
+            case.points.push((i, second + 1));
+            case.gaps = vec![(i, second, sub)];
+            case
+        },
+    );
+    route_property((marked, malformed_install()), |f, (case, bad)| {
+        let marked = case.gaps[0].0;
+        let renamed = |i: usize| {
+            if i == marked { bad.clone() } else { install(i) }
+        };
+        let (status, reply) = f.post(WATCH_GAPS_PATH, case.body(install, install));
+        prop_assert_eq!(status, StatusCode::OK, "{}", reply);
+        let (status, reply) = f.post(WATCH_GAPS_PATH, case.body(renamed, renamed));
+        prop_assert_eq!(status, StatusCode::BAD_REQUEST, "{}", reply);
+        prop_assert_eq!(&reply["error"]["code"], "invalid_body");
+        Ok(())
+    });
 }
 
 /// Regression for HUB-FUZZ-1 (low on its own): the ingest decoder rounds some coordinates one ULP

@@ -242,7 +242,7 @@ struct DayMapScreen: View {
         } actions: {
             Button(origin.backTitle) { dismiss() }
                 .trackexPrimaryAction()
-            // Only a day the hub refused to delete: the question is asked again, and a yes makes a new deletion.
+            // Only a day whose deletion is not confirmed: the question is asked again, and a yes makes a new deletion.
             if model.canDelete {
                 Button("Delete Again", role: .destructive) { model.askToDelete() }
                     .trackexSecondaryAction()

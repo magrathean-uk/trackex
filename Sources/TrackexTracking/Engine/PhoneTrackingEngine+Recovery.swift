@@ -56,7 +56,8 @@ extension PhoneTrackingEngine {
     /// snapshot.
     /// Streaming: the producer ended on its own (an open stream always has a relay subscriber), so the
     /// stream reopens after its tail, unless the event was observed before this stream subscribed (its
-    /// epoch is older), when it says nothing about it. Draining towards or asleep in zones: nothing was
+    /// epoch is older), when it says nothing about it; its position still counts against a probed sleep
+    /// (`heedLateExit`). Draining towards or asleep in zones: nothing was
     /// subscribed to hear it, so the engine stands in for the sleep's fallback (`standInForFallback`).
     public func recover(unheard event: UnheardLocationEvent) {
         guard !stopBlocked else { return blockedStart() }
@@ -66,11 +67,23 @@ extension PhoneTrackingEngine {
             // The new stream does not replay the event that woke the engine: its first run handles it.
             if let woke = event.event, case .streaming(let run) = phase { run.recoveryEvent = woke }
         case .streaming(let run):
-            guard run.subscription.epoch <= event.epoch else { return }
+            guard run.subscription.epoch <= event.epoch else {
+                if let sample = event.sample { heedLateExit(sample, in: run) }
+                return
+            }
             requestReopen(cause: RecoveryTrigger.unheardEvent.rawValue)
         case .draining, .sleeping:
             if let sample = event.sample { standInForFallback(sample) }
         }
+    }
+
+    /// A fix observed before `run` subscribed but delivered after the drain ended, so the drain could not retain it.
+    /// Newer than the inside fix a probe would restore, and confidently outside its zones, it rules that sleep out.
+    private func heedLateExit(_ sample: LocationSample, in run: StreamRun) {
+        guard let probe = probing, probe.run === run, let candidate = probe.candidate,
+              sample.timestamp > candidate.fixTime, Self.isConfidentlyOutside(sample, candidate.circles) else { return }
+        recordUnheardExit()
+        noteOutsideEvidence(at: sample.timestamp)
     }
 
     /// A fix nobody heard, newer than any evidence the recording has. Asleep: one confidently outside the
@@ -99,11 +112,11 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// Outside every circle by more than the fix's accuracy. A drain uses it to decide against a sleep it has
-    /// not entered yet (erring towards recording); waking a sleep takes the exit margin as well.
+    /// Clear of every circle by the fix's accuracy (`ZoneSet.withholds`, so an unknown accuracy is not clear). A drain
+    /// uses it to decide against a sleep it has not entered yet (erring towards recording); waking a sleep takes the
+    /// exit margin as well.
     static func isConfidentlyOutside(_ sample: LocationSample, _ circles: [ZoneCircle]) -> Bool {
-        guard let gap = ZoneSet(circles: circles).distanceToEdge(TrackingPipeline.point(from: sample)) else { return false }
-        return gap > sample.horizontalAccuracy
+        !circles.isEmpty && !ZoneSet(circles: circles).withholds(TrackingPipeline.point(from: sample))
     }
 
     func recordUnheardExit() {

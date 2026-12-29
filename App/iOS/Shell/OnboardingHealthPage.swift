@@ -1,5 +1,6 @@
 import SwiftUI
 import TrackexCore
+import TrackexStore
 import TrackexUI
 
 /// Which part of page 7 shows (docs/design/DESIGN.md, "First run", page 7). The zones come first: a fresh
@@ -26,6 +27,7 @@ struct OnboardingHealthPage: View {
     @State private var showZones = false
     @State private var zoneList: [Zone] = []
     @State private var startNote: String?
+    @State private var backupStatus = ZoneRestore.backup?.status
 
     init(model: AppModel, zonesOnly: Bool = false, onContinue: @escaping @MainActor () async -> Void) {
         self.model = model
@@ -37,6 +39,11 @@ struct OnboardingHealthPage: View {
         OnboardingHealthStep.step(
             zonesSettled: model.zonesSettled, healthAvailable: model.healthAvailable && !zonesOnly,
             reviewingZones: reviewingZones)
+    }
+
+    /// Why the backup was not restored, said on every part of the page; nil while no merge is refused.
+    private var refusalNote: String? {
+        backupStatus?.refusal.map { ZoneRestoreText.refusalDetail($0, settled: model.zonesSettled) }
     }
 
     var body: some View {
@@ -56,6 +63,7 @@ struct OnboardingHealthPage: View {
         .task {
             for await list in model.environment.zones.updates() { zoneList = list }
         }
+        .watchingZoneBackup($backupStatus)
         .navigationDestination(isPresented: $showZones) { FeatureHost.entry(ZonesFeature.self, model.environment) }
     }
 
@@ -67,7 +75,7 @@ struct OnboardingHealthPage: View {
     private var places: some View {
         OnboardingPage(
             symbol: "circle.dashed", title: "Places to leave out",
-            message: "Nothing inside a zone, such as home or work, is recorded or imported.",
+            message: refusalNote ?? "Nothing inside a zone, such as home or work, is recorded or imported.",
             primary: OnboardingAction(ZoneRestoreText.choosePlaces) { reviewingZones = true },
             secondary: OnboardingAction(ZoneRestoreText.startWithoutZones) {
                 model.chooseWithoutZones(startWithoutZones: true)
@@ -78,7 +86,7 @@ struct OnboardingHealthPage: View {
     /// alone never settles (N22 fix 3), so Done is offered once at least one zone exists.
     private var zoneReview: some View {
         OnboardingPage(
-            symbol: "circle.dashed", title: "Zones",
+            symbol: "circle.dashed", title: "Zones", message: refusalNote,
             primary: zoneList.isEmpty
                 ? OnboardingAction(ZoneRestoreText.addZone, identifier: "zones.restoring.add") { showZones = true }
                 : OnboardingAction(ZoneRestoreText.doneAddingZones, identifier: "zones.restoring.done") {
@@ -114,6 +122,9 @@ struct OnboardingHealthPage: View {
                 if importer.healthRunning { await onContinue() } else { await allow(importer) }
             },
             secondary: OnboardingAction("Skip for Now", perform: onContinue)) {
+                if let refusalNote {
+                    Text(refusalNote).font(MagraType.footnote).foregroundStyle(MagraColor.warning)
+                }
                 HealthOfferContent(model: importer, compact: true)
                 if !running {
                     Text(HealthImportStart.explanation).font(MagraType.footnote).foregroundStyle(MagraColor.text2)

@@ -35,13 +35,13 @@ public final class DayRouteIndex: Sendable {
     public static let empty = DayRouteIndex(revision: Revision(day: nil, rules: nil, generation: 0), lines: [])
 
     public let revision: Revision
-    /// The vertex count of every line it was built from: the cheap check that it belongs to the lines drawn.
-    let vertexCounts: [Int]
+    /// The lines it was built from, to tell whether it belongs to the lines drawn. It shares the caller's storage.
+    private let lines: [TrackLine]
     let pieces: [[Piece]]
 
     public init(revision: Revision, lines: [TrackLine]) {
         self.revision = revision
-        vertexCounts = lines.map(\.coordinates.count)
+        self.lines = lines
         pieces = lines.map { line in
             guard line.coordinates.count >= 2 else { return [] }
             return GlowRenderCore.seamPieces(line.coordinates).filter { $0.count >= 2 }.map {
@@ -50,8 +50,8 @@ public final class DayRouteIndex: Sendable {
         }
     }
 
-    /// True when `lines` are the lines this was built from (same count and vertex counts); a stale index is ignored.
-    public func matches(_ lines: [TrackLine]) -> Bool {
-        lines.count == vertexCounts.count && zip(lines, vertexCounts).allSatisfy { $0.coordinates.count == $1 }
-    }
+    /// True when `lines` are the lines this was built from, every vertex included; an index of other lines is ignored.
+    /// Arrays that share their storage compare equal without a look at their elements, so the Day map, which draws the
+    /// array it built the index from, does not compare vertices on a draw.
+    public func matches(_ lines: [TrackLine]) -> Bool { self.lines == lines }
 }

@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
 use crate::store::StoreError;
 use crate::store::geometry;
@@ -179,9 +179,16 @@ struct Slot {
 
 impl VisitCache {
     /// The index for the points `conn` sees, re-indexing only the days that changed, however many.
+    /// The day list and the points are read in one snapshot: the caller's transaction, or one of
+    /// its own when `conn` has none open.
     pub fn index(&self, conn: &Connection) -> Result<Arc<VisitIndex>, StoreError> {
-        for (day, _) in self.stale(&geometry::day_generations(conn)?) {
-            self.take_day(conn, &day)?;
+        // Only reads, so dropping it (which rolls back) loses nothing.
+        let _snapshot = conn
+            .is_autocommit()
+            .then(|| conn.unchecked_transaction())
+            .transpose()?;
+        for (day, generation, count) in self.stale(&geometry::day_generations(conn)?) {
+            self.take_day(conn, &day, generation, count)?;
         }
         Ok(self.current())
     }
@@ -195,12 +202,12 @@ impl VisitCache {
         budget: i64,
     ) -> Result<Option<Arc<VisitIndex>>, StoreError> {
         let stale = self.stale(&geometry::day_generations(conn)?);
-        let points = stale.iter().fold(0i64, |n, d| n.saturating_add(d.1));
+        let points = stale.iter().fold(0i64, |n, d| n.saturating_add(d.2));
         if points > budget {
             return Ok(None);
         }
-        for (day, _) in stale {
-            self.take_day(conn, &day)?;
+        for (day, generation, count) in stale {
+            self.take_day(conn, &day, generation, count)?;
         }
         Ok(Some(self.current()))
     }
@@ -210,18 +217,31 @@ impl VisitCache {
     pub fn index_some(&self, conn: &Connection, points: i64) -> Result<bool, StoreError> {
         let mut read = 0i64;
         let stale = self.stale(&geometry::day_generations(conn)?);
-        for (day, count) in stale.into_iter().rev() {
+        for (day, generation, count) in stale.into_iter().rev() {
             if read >= points {
                 return Ok(false);
             }
-            self.take_day(conn, &day)?;
+            self.take_day(conn, &day, generation, count)?;
             read = read.saturating_add(count.max(1));
         }
         Ok(true)
     }
 
-    fn take_day(&self, conn: &Connection, day: &str) -> Result<(), StoreError> {
-        let (generation, points) = read_day(conn, day)?;
+    /// Indexes `day` with the `generation` and point `count` its row in the day list gave. That
+    /// generation is never newer than the points read after it, so outside a transaction a commit
+    /// in between only makes the next refresh read the day again.
+    fn take_day(
+        &self,
+        conn: &Connection,
+        day: &str,
+        generation: i64,
+        count: i64,
+    ) -> Result<(), StoreError> {
+        let points = if count > 0 {
+            geometry::day_points(conn, day)?
+        } else {
+            Vec::new()
+        };
         self.apply(day, generation, &points);
         #[cfg(test)]
         if let Some(hook) = self
@@ -253,10 +273,10 @@ impl VisitCache {
     }
 
     /// Given every day row with its generation and point count ([`geometry::day_generations`]),
-    /// takes out the days no longer listed and returns the days whose generation moved since
-    /// they were indexed, with their point counts. A row whose text is no calendar date is never
+    /// takes out the days no longer listed and returns the rows of the days whose generation moved
+    /// since they were indexed. A row whose text is no calendar date is never
     /// indexed ([`VisitCache::apply`]), so it is not returned either: it would stay changed.
-    fn stale(&self, days: &[(String, i64, i64)]) -> Vec<(String, i64)> {
+    fn stale(&self, days: &[(String, i64, i64)]) -> Vec<(String, i64, i64)> {
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = &mut *slot;
         let listed: HashSet<&str> = days.iter().map(|(d, _, _)| d.as_str()).collect();
@@ -275,18 +295,17 @@ impl VisitCache {
         days.iter()
             .filter(|(day, generation, _)| slot.generations.get(day) != Some(generation))
             .filter(|(day, _, _)| parse_date(day).is_some())
-            .map(|(day, _, count)| (day.clone(), *count))
+            .cloned()
             .collect()
     }
 
-    /// Indexes `day` as read at `generation` (`None`: its row is gone) with its `points`, in
-    /// interface 3 rule 2 order, all read in one read transaction.
-    fn apply(&self, day: &str, generation: Option<i64>, points: &[NewPoint]) {
+    /// Indexes `day` as listed at `generation` with its `points`, in interface 3 rule 2 order.
+    fn apply(&self, day: &str, generation: i64, points: &[NewPoint]) {
         // The schema checks the date's shape. The parser also checks calendar validity.
         let Some(n) = parse_date(day) else { return };
         let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
         let slot = &mut *slot;
-        if generation.is_some() && slot.generations.get(day) == generation.as_ref() {
+        if slot.generations.get(day) == Some(&generation) {
             return;
         }
         let index = Arc::make_mut(&mut slot.index);
@@ -294,25 +313,13 @@ impl VisitCache {
         if !points.is_empty() {
             index.add_day(points, n);
         }
-        match generation {
-            Some(g) => slot.generations.insert(day.to_owned(), g),
-            None => slot.generations.remove(day),
-        };
+        slot.generations.insert(day.to_owned(), generation);
     }
 }
 
-/// The generation of `day` and its points, read together: what [`VisitCache::apply`] takes.
-fn read_day(conn: &Connection, day: &str) -> Result<(Option<i64>, Vec<NewPoint>), StoreError> {
-    let row: Option<(i64, i64)> = conn
-        .prepare_cached("SELECT generation, point_count FROM day_index WHERE day = ?1")?
-        .query_row([day], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()?;
-    let points = match row {
-        Some((_, count)) if count > 0 => geometry::day_points(conn, day)?,
-        _ => Vec::new(),
-    };
-    Ok((row.map(|(generation, _)| generation), points))
-}
+#[cfg(test)]
+#[path = "visit_tests.rs"]
+mod reuse_tests;
 
 #[cfg(test)]
 mod tests {

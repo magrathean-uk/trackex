@@ -27,10 +27,10 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     let diagnostics: TransferDiagnostics
     private let configuration: URLSessionConfiguration
     let credentials: HubCredentialStore
-    private let directory: URL
-    private let lock = NSLock()
+    let directory: URL
+    let lock = NSLock()
     private var session: URLSession?
-    private var stopped = false
+    private(set) var stopped = false
     private var invalidated: CheckedContinuation<Void, Never>?
     private var received: [Int: Data] = [:]
     /// What each task's own server-trust challenge matched; removed when a challenge fails.
@@ -41,7 +41,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     private var systemCompletion: (@Sendable () -> Void)?
     private var settling = 0
     /// Batches whose task completed and whose outcome the outbox is still settling.
-    private var completing: [Int64: Int] = [:]
+    private(set) var completing: [Int64: Int] = [:]
     /// Set when the session reported its events finished; kept until a system completion handler
     /// consumes it, whichever of the two arrives first.
     private var eventsDelivered = false
@@ -82,21 +82,22 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     var afterInventory: (@Sendable () async -> Void)?
 
     /// Installs the completion handler and opens the session, which reconnects to the tasks of an
-    /// earlier launch and delivers their outstanding events. Request bodies no task uses any more are
-    /// removed.
-    func attach(_ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async {
+    /// earlier launch and delivers their outstanding events. Then sweeps (`sweep`).
+    @discardableResult
+    func attach(keeping: Set<Int64>?, _ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async -> Bool {
         lock.withLock { if !stopped { self.finish = finish } }
-        guard let session = openSession() else { return }
+        return await sweep(keeping: keeping)
+    }
+
+    /// Sweeps the request bodies no task uses any more (`sweepBodies`); false when that has to be done again.
+    /// The files are listed before the session is asked, so one created meanwhile is never touched.
+    func sweep(keeping: Set<Int64>?) async -> Bool {
+        guard let session = openSession() else { return false }
+        let files = lock.withLock { listedBodies() }
         let tasks = await session.allTasks
         let live = Set(tasks.compactMap { Self.parse($0.taskDescription)?.file })
         await afterInventory?()
-        lock.withLock {
-            guard !stopped else { return }
-            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-            for file in files where file.lastPathComponent.hasPrefix("batch-") && !live.contains(file.lastPathComponent) {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
+        return sweepBodies(files, live: live, keeping: keeping)
     }
 
     /// True while a task for this batch is running or waiting in the session, or its completion is
@@ -110,7 +111,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         return running || isCompleting(operation)
     }
 
-    private func isCompleting(_ operation: Int64) -> Bool {
+    func isCompleting(_ operation: Int64) -> Bool {
         lock.withLock { completing[operation] != nil }
     }
 
@@ -155,14 +156,6 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
             completion?()
             session.invalidateAndCancel()
         }
-    }
-
-    /// Writes the batch's body to a file and starts its upload task. Throws `HubError.notPaired` or
-    /// `HubError.unauthorized` without uploading when there is no usable pairing, and
-    /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
-    func upload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
-        let prepared = try await prepare(operation)
-        try start(prepared, operation: operation, points: points, identity: identity)
     }
 
     /// Keeps the system's completion handler until the session finished delivering its events. A
@@ -220,7 +213,9 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         }
         guard let parsed else { return }
         let operation = parsed.operation
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(parsed.file))
+        let file = directory.appendingPathComponent(parsed.file)
+        // The transfer is over, so the points go now. The empty file stays until the outbox has settled the result.
+        Self.emptyBody(file)
         let current = (try? credentials.load()).flatMap(PinnedPairing.init)
         let pinned = challenged != nil && challenged == current && challenged?.matches(task.originalRequest) == true
             && Self.reachedOriginalURL(original: task.originalRequest?.url, final: task.currentRequest?.url ?? task.response?.url)
@@ -233,9 +228,14 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
             fields["duration"] = .double(max(0, now().timeIntervalSince(started)))
         }
         diagnostics.record("task_completed", operation: operation, fields: fields)
-        guard let finish else { return }
+        guard let finish else {
+            try? FileManager.default.removeItem(at: file)
+            return
+        }
         Task {
             await finish(operation, outcome)
+            // Removed only now: a process that ends while the result is being settled leaves the evidence.
+            try? FileManager.default.removeItem(at: file)
             self.settled(operation)
         }
     }
@@ -322,6 +322,7 @@ extension BackgroundBatchUploader {
 
     /// Everything of an upload that waits: the pairing, the request and a flushed session. The points are
     /// handed to `start` only afterwards, so the caller reads them after the last suspension (DEC-060).
+    /// Throws `HubError.notPaired` or `HubError.unauthorized` when there is no usable pairing.
     func prepare(_ operation: Int64) async throws -> PreparedUpload {
         guard let stored = try credentials.load() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
@@ -338,7 +339,8 @@ extension BackgroundBatchUploader {
     }
 
     /// Encodes `points`, writes the body file and starts the upload task, without suspending, so the
-    /// caller can run it while it holds the store's write lock over the batch's current points.
+    /// caller can run it while it holds the store's write lock over the batch's current points. Throws
+    /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
     func start(_ prepared: PreparedUpload, operation: Int64, points: [Point], identity: UploadIdentity) throws {
         try lock.withLock {
             guard !stopped else { throw CancellationError() }

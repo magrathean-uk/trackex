@@ -21,13 +21,13 @@ You need macOS 13 or later on Apple silicon or Intel, and a Mac that stays on wh
 
 ## The menu
 
-- The status line says whether the hub itself answers. If another program holds its port, or the hub stopped with an error, the line says that and the last line of the hub's log stands below it. While it says **Hub updating its database**, do not stop the hub. The next lines show the hub's address, how many phones are paired and when the hub was [last backed up](#back-up-every-night).
+- The status line says whether the hub itself answers. If another program holds its port, or the hub stopped with an error, the line says that and the last line of the hub's log stands below it. While it says **Hub updating its database**, do not stop the hub: the menu turns off Stop Hub, Keep Mac Awake, Remove Hub Service and Delete Hub and Data until the update is done. The next lines show the hub's address, how many phones are paired and when the hub was [last backed up](#back-up-every-night).
 - **Pair a Phone** shows a new one-time QR code. **New Code** and closing the window cancel the code before it, and any other invitation that has not been used. If the hub cannot cancel it, the code still ends by itself after 15 minutes.
 - **Stop Hub** and **Start Hub**. A stopped hub stays stopped at login until you start it again.
 - **Keep Mac Awake While Hub Runs** stops idle sleep while the hub runs, so uploads are not missed. A closed MacBook lid still sleeps.
 - **Show Hub Data** opens the data folder.
 - **Remove Hub Service** and **Delete Hub and Data**: see [maintenance.md](maintenance.md).
-- **Quit** closes the menu-bar app only; the hub keeps running. While the app starts, stops or restarts the hub, the menu says so and Quit waits until it is done.
+- **Quit** closes the menu-bar app only and does not change the hub. The line above it says whether the hub keeps running, when the app knows. While the app starts, stops or restarts the hub, the menu says so and Quit waits until it is done.
 
 ## Using the hub from Terminal
 

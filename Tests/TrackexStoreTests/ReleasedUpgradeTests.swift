@@ -69,6 +69,30 @@ import TrackexCore
         }
     }
 
+    /// An upgraded store marks no old delete as meant to have no cutoff, and keeps a removed clock-ahead fix out.
+    @Test(arguments: ReleasedSchema.all)
+    func anUpgradedStoreKeepsNewEvidence(release: ReleasedSchema) async throws {
+        let database = try TempDatabase()
+        try release.makeStore(at: database.path)
+        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 30 * 86_400))
+        let store = try database.open(clock: clock)
+        let (marked, keys) = try await store.writer.read { db in
+            (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM outbox_operation WHERE no_cutoff != 0"),
+             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM deleted_fix"))
+        }
+        #expect(marked == 0)
+        #expect(keys == 0)
+
+        let fix = makePoint(30 * 86_400 + 90, metresNorth: 500_000, source: .watch)
+        let before = try #require(UUID(uuidString: "2C3D4E5F-6A7B-4C8D-9E0F-1A2B3C4D5E6F"))
+        let first = try await store.pointSink.commit([fix], origin: watchOrigin(1, install: before), endOfStream: true)
+        #expect(first.stored == 1)
+        #expect(try await store.deleteLocally(.day(fix.day)).localDeleted == 1)
+        let install = try #require(UUID(uuidString: "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"))
+        let replay = try await store.pointSink.commit([fix], origin: watchOrigin(1, install: install), endOfStream: true)
+        #expect(replay.stored == 0)
+    }
+
     private func verify(_ store: PhoneStore, holds before: [String: [String]], columns: [String: [String]]) throws {
         try store.writer.read { db in
             let after = try StoreContents.rows(db, columns: columns)

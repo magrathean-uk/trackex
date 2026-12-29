@@ -7,11 +7,11 @@ import TrackexCore
 @testable import TrackexUI
 
 /// v1.1 map-at-scale benchmark, route tiles (B3.1): decodes the payload v2 tiles the hub benchmark dumped
-/// (`<dir>/<size>/tiles/<set>-<z>-<x>-<y>.bin`) and draws each whole tile as `RouteTileOverlayRenderer`
-/// does (butt caps, bevel joins, a halo and a core stroke per speed band and visits, additive blending)
+/// (`<dir>/<size>/tiles/<set>-<z>-<x>-<y>.bin`) and draws each whole tile with `RouteTileOverlayRenderer`
 /// into a bitmap of 1024 pixels a side, the tile at two device pixels per tile pixel. It reports the
-/// slowest and mean tile draw (macOS CoreGraphics: it ranks, a device run settles) and the footprint with
-/// every tile decoded. Off unless TRACKEX_V11_DIR and TRACKEX_V11_TILES (the size folder) are set.
+/// slowest and mean tile draw (macOS CoreGraphics: it ranks, a device run settles), the footprint with
+/// every tile decoded and the sampled peak. Off unless TRACKEX_V11_DIR and TRACKEX_V11_TILES (the size
+/// folder) are set.
 @Suite(
     "v1.1 route tile draw benchmark",
     .enabled(if: ProcessInfo.processInfo.environment["TRACKEX_V11_TILES"] != nil
@@ -26,7 +26,8 @@ struct V11TileBenchTests {
         let files = try FileManager.default.contentsOfDirectory(at: tilesDirectory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "bin" }.sorted { $0.path < $1.path }
         try #require(!files.isEmpty, "no tiles under \(tilesDirectory.path)")
-        let baseline = footprintBytes()
+        let meter = FootprintMeter()
+        defer { meter.sampler.stop() }
         var tiles: [(String, RouteTile)] = []
         for file in files {
             let parts = file.deletingPathExtension().lastPathComponent.split(separator: "-")
@@ -35,13 +36,12 @@ struct V11TileBenchTests {
             let tile = try RouteTilePayload.decode(Data(contentsOf: file), for: key)
             tiles.append((parts.dropLast(3).joined(separator: "-"), tile))
         }
-        let heldMiB = mebibytes(footprintBytes() &- baseline)
-        var row: [String: Double] = ["held_mib": heldMiB, "tiles": Double(tiles.count)]
+        var row: [String: Double] = ["held_mib": meter.heldMiB(), "tiles": Double(tiles.count)]
         var bySet: [String: [Double]] = [:]
         var segments: [String: Int] = [:]
         for (set, tile) in tiles {
             // Fastest of two draws (the machine is shared).
-            let seconds = min(try draw(tile), try draw(tile))
+            let seconds = min(try BenchTileDraw.seconds(tile), try BenchTileDraw.seconds(tile))
             bySet[set, default: []].append(seconds)
             segments[set] = max(segments[set] ?? 0, tile.segmentCount)
         }
@@ -50,42 +50,46 @@ struct V11TileBenchTests {
             row["\(set)_mean_draw_ms"] = times.reduce(0, +) / Double(times.count) * 1_000
             row["\(set)_max_segments"] = Double(segments[set] ?? 0)
         }
-        row["peak_mib"] = mebibytes(footprintBytes() &- baseline)
+        row["peak_mib"] = meter.peakMiB()
         let data = try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])
         print("V11-TILES \(folder) \(String(bytes: data, encoding: .utf8) ?? "")")
     }
+}
 
-    /// One whole-tile draw as the renderer strokes it; the seconds it took.
-    private func draw(_ tile: RouteTile) throws -> Double {
-        let side = 1_024
+/// One whole tile drawn by the production renderer, so the stroke order, widths, alpha, halo, v1 fallback and
+/// segment budget are those of the map. The tile is shown at its own data zoom, two device pixels a point.
+enum BenchTileDraw {
+    static let side = 1_024
+
+    /// Holds the one tile in memory and never loads another.
+    private final class Source: RouteTileProviding {
+        let tile: RouteTile
+        init(_ tile: RouteTile) { self.tile = tile }
+        func cachedTile(_ key: RouteTileKey) -> RouteTile? { key == tile.key ? tile : nil }
+        func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
+        func refresh() async -> RouteTileRefresh { RouteTileRefresh(tilesAllowed: true, pending: []) }
+        func trimMemory() {}
+    }
+
+    /// Draws `tile` into a fresh bitmap; the bitmap and the seconds the draw took.
+    static func draw(_ tile: RouteTile) throws -> (context: CGContext, seconds: Double) {
         let context = try #require(CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: Source(tile))
+        defer { renderer.stopLoading() }
+        renderer.invalidationHook.withLock { $0 = { _ in } }
+        renderer.show(enabled: true, clipCircles: [], revision: 1)
         let rect = RouteTileGeometry.mapRect(tile.key)
-        let zoomScale = CGFloat(Double(side) / rect.width)
-        context.scaleBy(x: zoomScale, y: zoomScale)
+        let pixelsPerMapPoint = CGFloat(Double(side) / rect.width)
+        context.scaleBy(x: pixelsPerMapPoint, y: pixelsPerMapPoint)
+        context.translateBy(x: -rect.minX, y: -rect.minY)
         let started = Date()
-        let lineWidth = GlowOverlayContent.lineWidthPoints * 2 / zoomScale
-        context.setBlendMode(.plusLighter)
-        context.setLineCap(.butt)
-        context.setLineJoin(.bevel)
-        var budget = RouteTileGeometry.maxSegmentsPerDraw
-        let paths = RouteTileGeometry.paths(
-            of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
-        for (stroke, batches) in paths {
-            let colour = RouteTileGeometry.colour(band: stroke.band)
-            let alpha = stroke.alpha
-            for path in batches {
-                for (width, a) in [(lineWidth * TrackexRoute.haloWidthFactor, alpha * TrackexRoute.haloAlpha), (lineWidth, alpha)] {
-                    context.setLineWidth(width)
-                    context.setStrokeColor(colour.copy(alpha: a) ?? colour)
-                    context.addPath(path)
-                    context.strokePath()
-                }
-            }
-        }
+        renderer.draw(rect, zoomScale: MKZoomScale(RouteTileGeometry.tilePixels / rect.width), in: context)
         _ = context.makeImage()
-        return Date().timeIntervalSince(started)
+        return (context, Date().timeIntervalSince(started))
     }
+
+    static func seconds(_ tile: RouteTile) throws -> Double { try draw(tile).seconds }
 }
 #endif

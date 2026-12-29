@@ -295,7 +295,7 @@ struct AppServices {
         // `switched` wraps the deletions in `BroadcastingDeletions` and turns route tiles off while sample data is on.
         let routeTiles = RouteTileStore(tiles: hub, hub: hub, store: store, directory: RouteTileStore.defaultDirectory())
         let environment = switched(by: sampleData, AppEnvironment(
-            build: identity, installID: installID, location: location, pointSink: sink, zoneFilter: ZoneFilter(), zones: zones,
+            build: identity, installID: installID, location: location, pointSink: sink, zones: zones,
             outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox), hub: hub, history: history,
             watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log, plainPointSink: managedSink,
             routeTiles: routeTiles))

@@ -28,6 +28,23 @@ extension PhoneStore {
         }
     }
 
+    /// Which of these routes are recorded as imported, in one read. Each is a bound value, so the caller keeps a
+    /// call to a few hundred.
+    public func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
+        guard !uuids.isEmpty else { return [] }
+        return try await writer.read { db in
+            let marks = databaseQuestionMarks(count: uuids.count)
+            let known = try String.fetchCursor(
+                db, sql: "SELECT uuid FROM imported_route WHERE uuid IN (\(marks))",
+                arguments: StatementArguments(uuids.map(\.uuidString)))
+            var imported: Set<UUID> = []
+            while let text = try known.next() {
+                if let uuid = UUID(uuidString: text) { imported.insert(uuid) }
+            }
+            return imported
+        }
+    }
+
     /// Records a route as imported; a repeat keeps the first record.
     public func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
         let nowMs = clock().storeMilliseconds
@@ -62,6 +79,10 @@ extension GRDBPointSink {
     public func setHealthAnchor(_ anchor: Data) async throws { try await store.setHealthAnchor(anchor) }
 
     public func isRouteImported(_ uuid: UUID) async throws -> Bool { try await store.isRouteImported(uuid) }
+
+    public func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
+        try await store.importedRoutes(among: uuids)
+    }
 
     public func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
         try await store.markRouteImported(uuid, source: source)

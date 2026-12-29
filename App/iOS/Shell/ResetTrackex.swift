@@ -182,6 +182,7 @@ extension ResetTrackex {
             case .stopTracking:
                 if let detached = WatchFeature.detachForErase() { watch = detached }
                 model?.stopTrackingForReset()
+                PurgeOfferKeeper.replaceShared()
                 if services == nil { CoreLocationWatchdogRegionMonitor().stop() }
             case .cancelUploads: await stopBackgroundWork(model: model, hub: hub)
             case .cancelImports:

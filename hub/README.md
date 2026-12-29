@@ -37,7 +37,7 @@ In `hub/`, rustup uses the version in `rust-toolchain.toml`. With `--manifest-pa
 | Script | Builds |
 | --- | --- |
 | `scripts/build-macos.sh` | `Trackex Hub.app` (universal, hardened, ad hoc signed by default) and its DMG |
-| `scripts/release-macos.sh` | the Developer ID signed, notarised and stapled app and DMG |
+| `scripts/release-macos.sh` | the Developer ID signed, notarised and stapled app and DMG, with its `.sha256` written only after every check passed (`build-macos.sh` writes one for an ad hoc build only) |
 | `scripts/build-linux.sh amd64\|arm64` | a static musl binary in a container, at `$CLEAN_DEV_BUILDS/trackex/hub-linux/<arch>/trackex-hub` |
 | `scripts/build-deb.sh amd64\|arm64` | `trackex-hub_<version>_<arch>.deb` |
 | `scripts/build-wheels.sh [macos] [linux-x86_64] [linux-aarch64]` | the PyPI wheels (macOS universal2; Linux static musl, tagged manylinux2014 and musllinux_1_1, cross-compiled with zig) and the sdist, at `$CLEAN_DEV_BUILDS/trackex/hub-wheels/<version>/` |
@@ -45,7 +45,7 @@ In `hub/`, rustup uses the version in `rust-toolchain.toml`. With `--manifest-pa
 
 The Mac app's menu and pairing logic has its own tests: `swift test --package-path hub/macos/HubLogic --scratch-path "$CLEAN_DEV_BUILDS/trackex/hub-logic"`.
 
-Package tests: `scripts/tests/wheels.sh` (static; `wheels.sh <wheel dir>` checks built wheels and pipx-installs each one this computer can run into a fresh home), `scripts/tests/release.sh`, `deb.sh`, `docker.sh` (static by default, `--live` builds and runs; exits 77 when its compose checks could not run because `docker compose` is missing) and `macos-package.sh` (builds; `TRACKEX_MACOS_LIVE=0` skips the LaunchAgent run). `scripts/gate.sh` runs the hub tests, Clippy, the Mac logic tests, the static modes and `macos-package.sh` without the LaunchAgent run.
+Package tests: `scripts/tests/wheels.sh` (static; `wheels.sh <wheel dir>` checks built wheels and pipx-installs each one this computer can run into a fresh home), `scripts/tests/release.sh` (also runs `release-macos.sh` and `pypi-version.py` from that folder, all with stubs; `wheels.sh` runs `platforms.sh`), `deb.sh`, `docker.sh` (static by default, `--live` builds and runs; exits 77 when its compose checks could not run because `docker compose` is missing) and `macos-package.sh` (builds; `TRACKEX_MACOS_LIVE=0` skips the LaunchAgent run and every launchd change). `scripts/gate.sh` runs the hub tests, Clippy, the Mac logic tests, the static modes and `macos-package.sh` without the LaunchAgent run.
 
 ## Release
 
@@ -55,7 +55,7 @@ hub/scripts/release-hub.sh
 
 One command builds the notarised Mac DMG, both Debian packages, the PyPI wheels and sdist, the Docker kit (build context, compose file and guides) and an image for this machine's architecture, then adds `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `third-party-sbom.json`, `RELEASE.txt` (version and commit) and `SHA256SUMS`, all in `$CLEAN_DEV_BUILDS/trackex/hub-release/<version>/`. It ends by printing the command that signs `SHA256SUMS`; run it before anything is uploaded ([what the signature proves](../docs/releases/verification.md)). The Mac app and the `.deb` carry `NOTICE` and the third-party notices too.
 
-The workflow below publishes to PyPI only. The Mac app, the Debian packages, the Docker kit and the tag need this script and a release on GitHub, or their users never get the version: follow every step in [Versioning](../docs/releases/versioning.md#steps-of-a-release). The wheels and sdist this script builds are not the bytes the workflow uploaded, so for a published version put the files from PyPI in their place and write the checksums again before you sign:
+The workflow below publishes to PyPI only. The Mac app, the Debian packages, the Docker kit and the tag need this script and a release on GitHub, or their users never get the version: follow every step in [Versioning](../docs/releases/versioning.md#steps-of-a-release). The wheels and sdist this script builds are not the bytes the workflow uploaded and are never published, so for a published version put the files from PyPI in their place and write the checksums again before you sign:
 
 ```sh
 sums="$(shasum -a 256 $(ls | grep -v '^SHA256SUMS'))" && printf '%s\n' "$sums" > SHA256SUMS
@@ -76,4 +76,4 @@ One job runs the hub's tests on Linux; the macOS job builds and checks the three
 
 Once PyPI lists the new version, finish the [steps of a release](../docs/releases/versioning.md#steps-of-a-release): mark it as published in [Versioning](../docs/releases/versioning.md), its release notes and [CHANGELOG.md](../CHANGELOG.md), and add its row and hashes to [Channel evidence](../docs/releases/channel-evidence.md).
 
-An unchanged or fully published version is skipped. A downgrade or incomplete release stops the workflow. If publication fails before any upload, rerun the failed job. For a partial upload, compare PyPI hashes against the build summary and recover only missing files from the original artifact with `uv publish`. Never replace an existing file or use a fresh build to complete a partial release.
+An unchanged version is skipped, as is a published one that holds exactly the universal2 Mac wheel, the Linux x86_64 and aarch64 wheels and the source distribution. A downgrade or incomplete release stops the workflow. If publication fails before any upload, rerun the failed job. For a partial upload, compare PyPI hashes against the build summary and recover only missing files from the original artifact with `uv publish`. Never replace an existing file or use a fresh build to complete a partial release.

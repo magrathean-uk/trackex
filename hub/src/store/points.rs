@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::StoreError;
+use crate::civil::civil_from_days;
 
 const MS_PER_DAY: i64 = 86_400_000;
 
@@ -91,23 +92,19 @@ pub fn day_key(ts_ms: i64, utc_offset_min: i32) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Proleptic Gregorian date of a day count from 1970-01-01 (Howard Hinnant's algorithm).
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
-}
-
 /// Inserts a point unless its idempotency key is already stored (the first write wins and
 /// nothing is updated; see [`set_break`]). Returns whether a row was added.
 pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError> {
+    Ok(insert_point_day(conn, p)?.is_some())
+}
+
+/// As [`insert_point`]; returns the `day` of the row it added, `None` when the key was stored already.
+/// A stored row may have another day than `p`.
+pub(crate) fn insert_point_day(
+    conn: &Connection,
+    p: &NewPoint,
+) -> Result<Option<String>, StoreError> {
+    let day = day_key(p.ts_ms, p.utc_offset_min);
     // Cached: a batch inserts up to a thousand points under the store lock, one statement.
     let added = conn
         .prepare_cached(
@@ -121,7 +118,7 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
             p.device_id,
             p.ts_ms,
             p.utc_offset_min,
-            day_key(p.ts_ms, p.utc_offset_min),
+            day,
             p.lat,
             p.lon,
             p.altitude,
@@ -135,25 +132,37 @@ pub fn insert_point(conn: &Connection, p: &NewPoint) -> Result<bool, StoreError>
             p.keep,
             p.import_run,
         ])?;
-    Ok(added == 1)
+    Ok((added == 1).then_some(day))
+}
+
+/// What [`set_break`] found in the row it changed; the duplicate that brought the break may carry others.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BreakSet {
+    /// The key the row's cached geometry lives under.
+    pub day: String,
+    pub keep: bool,
 }
 
 /// Sets `break_before` on the stored point with this key, so a duplicate carrying a break never
-/// leaves a line across a deleted area. Returns the stored row's `day` (the key its cached
-/// geometry lives under) when the flag changed, else `None`.
+/// leaves a line across a deleted area. Returns the stored row's values when the flag changed, else `None`.
 pub fn set_break(
     conn: &Connection,
     device_id: &str,
     ts_ms: i64,
     source: Source,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<BreakSet>, StoreError> {
     Ok(conn
         .prepare_cached(
             "UPDATE points SET break_before = 1
              WHERE device_id = ?1 AND ts_ms = ?2 AND source = ?3 AND break_before = 0
-             RETURNING day",
+             RETURNING day, keep",
         )?
-        .query_row(params![device_id, ts_ms, source.as_str()], |row| row.get(0))
+        .query_row(params![device_id, ts_ms, source.as_str()], |row| {
+            Ok(BreakSet {
+                day: row.get(0)?,
+                keep: row.get(1)?,
+            })
+        })
         .optional()?)
 }
 

@@ -7,6 +7,7 @@ import io
 import json
 import math
 import os
+import random
 import shutil
 import sqlite3
 import stat
@@ -101,6 +102,29 @@ def run(argv):
     return code, out.getvalue() + err.getvalue()
 
 
+def phase_sections(out):
+    """The summary's output by phase number, each section ending where the next begins."""
+    return {section.split()[1]: section for section in out.split("\n\n")[1:]}
+
+
+def exported(lines):
+    """The lines as the app's export writes them: location fields gone, keys sorted, whole doubles without a point."""
+    location = {"lat", "lon", "phone_lat", "phone_lon", "zone_lat", "zone_lon", "zone_radius_m", "zone_edge_m",
+                "radius_m", "distance_m"}
+
+    def plain(value):
+        return int(value) if isinstance(value, float) and value.is_integer() else value
+
+    return [json.dumps(dict(line, fields={k: plain(v) for k, v in line["fields"].items() if k not in location}),
+                       sort_keys=True, separators=(",", ":")) for line in lines]
+
+
+def write_lines(path, lines):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines),
+                    encoding="utf-8")
+
+
 class LogDirTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -146,6 +170,50 @@ class CandidateTests(LogDirTest):
         self.assertEqual(receipt["receipt"], "incomplete")
         self.assertIn("watch", receipt["missing"])
         self.assertIsNone(receipt["observed"]["alert"])
+
+    def health_receipt(self, *runs):
+        """The receipt of a log that is complete apart from its Health runs, each given as its import line's fields."""
+        with tempfile.TemporaryDirectory() as directory:
+            log = Log()
+            log.fix(0.5, PHONE)
+            log.deliver(1, [1])
+            for i, fields in enumerate(runs):
+                log.add(2 + i, "phone", "import", feature="health-import", **fields)
+            log.write(directory)
+            code, output = run(["candidate", "--logs", directory, "--mode", "synthetic", "--outstanding-batches", "0",
+                                "--alert", "shown", "--map", "updated", "--health-progress", "counted",
+                                "--foreground-response", "responsive"])
+        return code, json.loads(output)
+
+    def test_a_health_total_that_was_not_measured_leaves_the_receipt_incomplete(self):
+        good = {"workouts": 3, "stored": 48, "seconds": 2.5}
+        for field, shown in (("workouts", "routes"), ("stored", "stored")):
+            for value in ("absent", None, -1, 0.5, 3.0, True, False, "3"):
+                with self.subTest(field=field, value=value):
+                    fields = {k: v for k, v in good.items() if k != field}
+                    if value != "absent":
+                        fields[field] = value
+                    code, receipt = self.health_receipt(fields)
+                    self.assertEqual((code, receipt["receipt"]), (1, "incomplete"))
+                    self.assertEqual(receipt["missing"], ["health import totals"])
+                    self.assertEqual(receipt["health_runs"], [{"routes": 3, "stored": 48, "seconds": 2.5, shown: None}])
+
+    def test_a_recorded_zero_is_a_measured_health_total(self):
+        code, receipt = self.health_receipt({"workouts": 1, "stored": 0, "seconds": 0})
+        self.assertEqual((code, receipt["receipt"], receipt["missing"]), (0, "recorded", []))
+        self.assertEqual(receipt["health_runs"], [{"routes": 1, "stored": 0, "seconds": 0}])
+
+    def test_one_incomplete_health_run_among_several_leaves_the_receipt_incomplete(self):
+        runs = [{"workouts": 3, "stored": 48, "seconds": 2.5}, {"workouts": 2, "seconds": 1.5, "reason": "private detail"},
+                {"workouts": 1, "stored": 7, "seconds": 0.5}]
+        code, receipt = self.health_receipt(*runs)
+        self.assertEqual((code, receipt["receipt"], receipt["missing"]), (1, "incomplete", ["health import totals"]))
+        self.assertEqual(receipt["health_runs"], [{"routes": 3, "stored": 48, "seconds": 2.5},
+                                                  {"routes": 2, "stored": None, "seconds": 1.5},
+                                                  {"routes": 1, "stored": 7, "seconds": 0.5}])
+        self.assertNotIn("private detail", json.dumps(receipt))
+        code, receipt = self.health_receipt(runs[0], runs[2])
+        self.assertEqual((code, receipt["receipt"]), (0, "recorded"))
 
 
 class OutingTests(LogDirTest):
@@ -728,6 +796,39 @@ class HubDbOutingTests(LogDirTest):
         self.assertFalse(os.path.exists(marker))
 
 
+class DaysAroundTests(unittest.TestCase):
+    def points(self, *times):
+        return [report.Event(t, "watch", "7", "abc1234", "fix", {"ts": round(t * 1000)}, "test") for t in times]
+
+    def at(self, text):
+        return report.parse_time(text)
+
+    def test_dates_on_either_side_of_every_point(self):
+        cases = {
+            "empty": ([], set()),
+            "one day, repeated points": (["2026-06-14T07:00:00Z", "2026-06-14T07:00:00Z", "2026-06-14T07:00:01Z"],
+                                         {"2026-06-13", "2026-06-14", "2026-06-15"}),
+            "midnight": (["2026-06-14T23:59:59.999Z", "2026-06-15T00:00:00Z"],
+                         {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-16"}),
+            "epoch": (["1969-12-31T23:59:59.999Z", "1970-01-01T00:00:00Z"],
+                      {"1969-12-30", "1969-12-31", "1970-01-01", "1970-01-02"}),
+            "leap day": (["2028-02-29T12:00:00Z"], {"2028-02-28", "2028-02-29", "2028-03-01"}),
+            "no leap day": (["2026-02-28T12:00:00Z"], {"2026-02-27", "2026-02-28", "2026-03-01"}),
+            "unsorted outings": (["2026-06-20T08:00:00Z", "2026-06-14T08:00:00Z", "2026-06-20T09:00:00Z"],
+                                 {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-19", "2026-06-20", "2026-06-21"}),
+        }
+        for name, (times, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(report.days_around(self.points(*map(self.at, times))), expected)
+
+    def test_consecutive_fixes_on_one_day_expand_its_dates_once(self):
+        points = self.points(*(T0 + i for i in range(1000)), *(T0 + 86400 + i for i in range(1000)))
+        with mock.patch.object(report.dt, "timedelta", wraps=dt.timedelta) as built:
+            dates = report.days_around(points)
+        self.assertEqual(dates, {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-16"})
+        self.assertLessEqual(built.call_count, 6)
+
+
 class ZoneSleepTests(LogDirTest):
     def stay(self, log, start, *, second_fix=False, exit_m=100.0, leave=True, after=True, placing_after=False):
         inside = north(PHONE, 50)
@@ -960,6 +1061,8 @@ class SummaryLineZoneSleepTests(LogDirTest):
         log.fix(T0 + 30, PHONE)
         log.add(T0 + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
         log.fix(T0 + 110, north(PHONE, 300))
+        for line in log.lines:
+            line["build"] = "6"
         self.stay(log, T0 + 1000)
         code, out = self.check(log, "zone-sleep")
         self.assertEqual(code, 1, out)
@@ -1020,6 +1123,46 @@ class NewVocabularySummaryTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("Q5: watch fixes by source: gps 3, phone 1", out)
 
+    def test_q5_counts_a_fix_once_when_its_summary_falls_in_the_next_phase(self):
+        log = Log()
+        log.add(T0, "watch", "session", event="phase", phase=1)
+        log.fix(T0 + 59.999, PHONE)  # kept by a build whose first summary is in phase 2
+        log.add(T0 + 60, "watch", "session", event="phase", phase=2)
+        log.summary(T0 + 60, gps=1)  # a line at the marker's time belongs to the new phase
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        sections = phase_sections(out)
+        self.assertIn("Q5: no data\n", sections["1"])
+        self.assertIn("Q5: watch fixes by source: gps 1\n", sections["2"])
+
+    def test_q5_keeps_legacy_fixes_in_their_own_phase_beside_a_summarising_build(self):
+        log = Log()
+
+        def legacy(t, build, commit):
+            log.fix(t, PHONE, source="phone")
+            log.lines[-1].update(build=build, commit=commit)
+
+        log.add(T0, "watch", "session", event="phase", phase=1)
+        log.summary(T0 + 10, gps=2)
+        legacy(T0 + 20, "6", "abc1234")
+        log.fix(T0 + 59, PHONE)
+        log.add(T0 + 60, "watch", "session", event="phase", phase=2)
+        log.summary(T0 + 61, gps=1)
+        legacy(T0 + 70, "7", "def5678")  # the same build number from another commit is another build
+        log.add(T0 + 120, "watch", "session", event="phase", phase=3)
+        log.fix(T0 + 121, PHONE)  # no later summary: a raw line of a summarising build is still not counted
+        legacy(T0 + 122, "6", "abc1234")
+        for name, lines in (("full", log.lines), ("exported", exported(log.lines))):
+            with self.subTest(name):
+                write_lines(Path(self.dir) / "watch.jsonl", lines)
+                code, out = run(["summary", self.dir])
+                self.assertEqual(code, 0, out)
+                sections = phase_sections(out)
+                self.assertIn("Q5: watch fixes by source: gps 2, phone 1\n", sections["1"])
+                self.assertIn("Q5: watch fixes by source: gps 1, phone 1\n", sections["2"])
+                self.assertIn("Q5: watch fixes by source: phone 1\n", sections["3"])
+
     def test_q2_and_q6_use_presence_lines(self):
         log = Log()
         log.add(T0, "watch", "session", event="tracking_start", trigger="auto", touches=0, mechanism="A")
@@ -1031,7 +1174,50 @@ class NewVocabularySummaryTests(LogDirTest):
         log.write(self.dir)
         _, out = run(["summary", self.dir])
         self.assertIn("Q2: 1 automatic tracking starts; presence waits: phone_nearby 1, takeover 1", out)
-        self.assertIn("1 presence pings answered, 1 woke a not-running app", out)
+        # A line without `answered`, as older builds wrote it, proves the ping arrived, not that it was answered.
+        self.assertIn("Q6: 1 transfers, 0 woke a not-running app; 0 of 0 kept points delivered exactly once; "
+                      "1 presence pings received, 1 woke a not-running app; answers: 0 queued, 0 failed, 1 unknown", out)
+
+    def test_q6_counts_an_answer_only_when_the_phone_queued_one(self):
+        cases = {
+            "answered": ([True], "1 queued, 0 failed, 0 unknown"),
+            "failed": ([False], "0 queued, 1 failed, 0 unknown"),
+            "no field": ([None], "0 queued, 0 failed, 1 unknown"),
+            "not a boolean": (["true"], "0 queued, 0 failed, 1 unknown"),
+            "mixed": ([True, False, None, True], "2 queued, 1 failed, 1 unknown"),
+        }
+        for name, (answers, expected) in cases.items():
+            for transfer in (False, True):
+                with self.subTest(name, transfer=transfer), tempfile.TemporaryDirectory() as directory:
+                    log = Log()
+                    for i, answer in enumerate(answers):
+                        fields = {} if answer is None else {"answered": answer}
+                        log.add(T0 + i, "phone", "heartbeat", direction="presence_ping", id=f"ping-{i}", age_s=2.0,
+                                app_state="background" if i else "not_running", **fields)
+                    if transfer:
+                        log.fix(T0 + 10, PHONE)
+                        log.deliver(T0 + 11, [T0 + 10])
+                    log.write(directory)
+                    code, out = run(["summary", directory])
+                    self.assertEqual(code, 0, out)
+                    delivered = ("1 transfers, 1 woke a not-running app; 1 of 1 kept points delivered exactly once; "
+                                 if transfer else "")
+                    self.assertIn(f"Q6: {delivered}{len(answers)} presence pings received, 1 woke a not-running app; "
+                                  f"answers: {expected}\n", out)
+                    self.assertNotIn("ping-0", out)
+
+    def test_q6_answer_does_not_depend_on_the_heartbeat_sent_with_it(self):
+        # The phone answers, then publishes its heartbeat, and either can fail alone.
+        for answered, heartbeat, expected in ((False, {}, "0 queued, 1 failed, 0 unknown"),
+                                              (True, {"failed": True, "error": "stub"}, "1 queued, 0 failed, 0 unknown")):
+            with self.subTest(answered=answered), tempfile.TemporaryDirectory() as directory:
+                log = Log()
+                log.add(T0, "phone", "heartbeat", direction="presence_ping", id="p1", app_state="background",
+                        answered=answered, **heartbeat)
+                log.add(T0 + 1, "phone", "heartbeat", direction="sent", **heartbeat)
+                log.write(directory)
+                _, out = run(["summary", directory])
+                self.assertIn(f"Q6: 1 presence pings received, 0 woke a not-running app; answers: {expected}\n", out)
 
     def test_outing_check_reads_new_events_and_ignores_summary_lines(self):
         log = Log()
@@ -1056,19 +1242,41 @@ class SummaryTests(LogDirTest):
         log.add(T0 + 500, "watch", "session", event="phase", phase=6)
         log.add(T0 + 510, "phone", "session", event="exit_in_background", lat=PHONE[0], lon=PHONE[1])
         log.add(T0 + 900, "phone", "launch", reason="location", lat=north(PHONE, 420)[0], lon=PHONE[1])
+        log.add(T0 + 1000, "watch", "session", event="phase", phase=7)
         log.write(self.dir)
         code, out = run(["summary", self.dir])
         self.assertEqual(code, 0, out)
-        phase1, phase2, phase6 = out.split("\nphase 1")[1], out.split("\nphase 2")[1], out.split("\nphase 6")[1]
-        self.assertIn("Q1: 1 dormant sessions started; ended: none ended", phase1)
-        self.assertIn("Q5: watch fixes by source: phone 1", phase1)
-        self.assertIn("Q2: no data", phase1)
-        self.assertIn("Q1: 0 dormant sessions started; ended: phone_absent 1", phase2)
-        self.assertIn("worst first point 250.0 m, bar 300 m: pass", phase2)
-        self.assertIn("Q3: 1 of 1 refresh tasks obtained a fix", phase2)
-        self.assertIn("Q6: 1 transfers, 1 woke a not-running app; 2 of 2 kept points delivered exactly once", phase2)
-        self.assertIn("Q9: moved before relaunch: 420.0 m", phase6)
+        self.assert_phase_values(out)
         self.assertIn("watch: build 7 commit abc1234", out)
+        # Each assertion must be bound to its own section: the same text in the following phase does not count.
+        following = {"1": "2", "2": "6", "6": "7"}
+        for phase, expected in self.PHASE_VALUES:
+            with self.subTest(phase=phase, expected=expected):
+                head, *sections = out.split("\n\n")
+                by_phase = {section.split()[1]: section.rstrip("\n").split("\n") for section in sections}
+                line = next(line for line in by_phase[phase] if expected in line)
+                by_phase[phase].remove(line)
+                by_phase[following[phase]].append(line)
+                moved = "\n\n".join([head, *("\n".join(lines) for lines in by_phase.values())])
+                self.assertIn(expected, moved)
+                with self.assertRaises(AssertionError):
+                    self.assert_phase_values(moved)
+
+    PHASE_VALUES = (
+        ("1", "Q1: 1 dormant sessions started; ended: none ended"),
+        ("1", "Q5: watch fixes by source: phone 1"),
+        ("1", "Q2: no data"),
+        ("2", "Q1: 0 dormant sessions started; ended: phone_absent 1"),
+        ("2", "worst first point 250.0 m, bar 300 m: pass"),
+        ("2", "Q3: 1 of 1 refresh tasks obtained a fix"),
+        ("2", "Q6: 1 transfers, 1 woke a not-running app; 2 of 2 kept points delivered exactly once"),
+        ("6", "Q9: moved before relaunch: 420.0 m"),
+    )
+
+    def assert_phase_values(self, out):
+        sections = phase_sections(out)
+        for phase, expected in self.PHASE_VALUES:
+            self.assertIn(expected, sections[phase])
 
     def test_relaunch_without_a_logged_position_is_not_reported_as_missing(self):
         log = Log()
@@ -1079,6 +1287,290 @@ class SummaryTests(LogDirTest):
         code, out = run(["summary", self.dir])
         self.assertEqual(code, 0, out)
         self.assertIn("Q9: moved before relaunch: relaunched, distance not collected, no relaunch", out)
+
+
+class ExportDedupTests(LogDirTest):
+    def logs(self):
+        log = Log()
+        log.outing("o1", T0, [T0 + 10 + i * 20 for i in range(6)])
+        watch = [line for line in log.lines if line["device"] == "watch"]
+        phone = [line for line in log.lines if line["device"] == "phone"]
+        return watch, phone
+
+    def test_direct_logs_and_both_exports_count_once_in_either_order(self):
+        watch, phone = self.logs()
+        results = []
+        for direct, export in (("a", "b"), ("b", "a")):
+            with self.subTest(direct=direct), tempfile.TemporaryDirectory() as directory:
+                write_lines(Path(directory, direct, "watch.jsonl"), watch)
+                write_lines(Path(directory, direct, "phone.jsonl"), phone)
+                write_lines(Path(directory, export, "watch-export.jsonl"), exported(watch))
+                write_lines(Path(directory, export, "phone-export.jsonl"), exported(phone))
+                code, out = run(["outing", "--logs", directory])
+                self.assertEqual(code, 0, out)
+                self.assertIn("PASS outing o1: 0 touches, 6 kept points, first point 100.0 m", out)
+                self.assertIn("1 of 1 outings pass", out)
+                events = report.load_events([directory])
+                self.assertEqual(len(events), len(watch) + len(phone))
+                results.append(run(["summary", directory]))
+        self.assertEqual(results[0], results[1])
+
+    def test_a_real_committed_duplicate_still_fails_beside_exports(self):
+        watch, phone = self.logs()
+        again = dict(phone[0], t=iso(T0 + 500))
+        for name, repeat in (("later", again), ("identical line", phone[0])):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                write_lines(Path(directory, "watch.jsonl"), watch)
+                write_lines(Path(directory, "phone.jsonl"), phone + [repeat])
+                write_lines(Path(directory, "export.jsonl"), exported(watch + phone))
+                code, out = run(["outing", "--logs", directory])
+                self.assertEqual(code, 1, out)
+                self.assertIn("6 kept point(s) reached the phone twice", out)
+
+    def test_lines_with_different_positions_or_value_types_stay_apart(self):
+        log = Log()
+        log.add(T0, "phone", "launch", lat=50.0)
+        log.add(T0, "phone", "launch", lat=51.0)
+        log.add(T0, "phone", "alert", flag=True)
+        log.add(T0, "phone", "alert", flag=1)
+        write_lines(Path(self.dir, "a.jsonl"), log.lines[::2])
+        write_lines(Path(self.dir, "b.jsonl"), log.lines[1::2])
+        write_lines(Path(self.dir, "c.jsonl"), exported(log.lines[:1]))
+        self.assertEqual(len(report.load_events([self.dir])), 4)
+
+
+class RecoveryBoundTests(LogDirTest):
+    def lines(self, log, start, *, recover):
+        log.add(start, "watch", "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        log.add(start + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        if recover is not None:
+            log.fix(start + recover, north(PHONE, 300))
+
+    def test_a_later_stay_does_not_supply_an_earlier_recovery(self):
+        log = Log()
+        self.lines(log, T0, recover=None)
+        self.lines(log, T0 + 1000, recover=110)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAIL stay 1: recovery: no kept point after leaving", out)
+        self.assertIn("PASS stay 2", out)
+
+    def test_a_fix_at_the_exit_time_counts_even_when_the_next_entry_shares_it(self):
+        log = Log()
+        self.lines(log, T0, recover=100)
+        self.lines(log, T0 + 100, recover=110)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+        self.assertIn("2 of 2 stays pass", out)
+
+
+class BuildEvidenceTests(LogDirTest):
+    def lines(self, log, start, build, *, summary=False, raw=0, exit_build=None):
+        def add(t, kind, by=build, **fields):
+            log.add(t, "watch", kind, **fields)
+            log.lines[-1]["build"] = by
+
+        add(start + 1, "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
+        for i in range(raw):
+            add(start + 2 + i, "fix", lat=PHONE[0], lon=PHONE[1], full_accuracy=True, kept=False)
+        if summary:
+            add(start + 60, "session", event="fix_summary", full_in_zone=0, window_s=59.0)
+        add(start + 100, "zone", by=exit_build or build, transition="exit")
+        add(start + 110, "fix", by=exit_build or build, ts=round((start + 110) * 1000), kept=True,
+            zone_edge_m=10.0)
+
+    def verdicts(self, *stays):
+        log = Log()
+        for i, (build, kwargs) in enumerate(stays):
+            self.lines(log, T0 + i * 1000, build, **kwargs)
+        with tempfile.TemporaryDirectory() as directory:
+            log.write(directory)
+            return run(["zone-sleep", "--logs", directory])
+
+    def test_upgrade_and_rollback_keep_each_builds_own_evidence(self):
+        old, new = ("6", {"raw": 1}), ("7", {"summary": True})
+        for name, stays in (("upgrade", (old, new)), ("rollback", (new, old)), ("mixed", (old, new, old, new))):
+            with self.subTest(name):
+                code, out = self.verdicts(*stays)
+                self.assertEqual(code, 0, out)
+
+    def test_an_unrelated_summary_does_not_change_another_builds_verdict(self):
+        for name, stays in (("before", (("7", {"summary": True}), ("6", {"raw": 2}))),
+                            ("after", (("6", {"raw": 2}), ("7", {"summary": True})))):
+            with self.subTest(name):
+                code, out = self.verdicts(*stays)
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 full-accuracy fix(es) inside the zone", out)
+                self.assertNotIn("no fix_summary line", out)
+
+    def test_the_same_build_with_another_commit_is_another_build(self):
+        log = Log()
+        self.lines(log, T0, "7", raw=1)
+        for line in log.lines:
+            line["commit"] = "0000000"
+        self.lines(log, T0 + 1000, "7", summary=True)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 0, out)
+
+    def test_a_same_build_gap_fails_before_and_after_the_first_summary(self):
+        gap, covered = ("7", {}), ("7", {"summary": True})
+        for name, stays, failed in (("before", (gap, covered), 1), ("after", (covered, gap), 2)):
+            with self.subTest(name):
+                code, out = self.verdicts(*stays)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"FAIL stay {failed}: GPS sleep: no fix_summary line covers the stay", out)
+                self.assertIn("1 of 2 stays pass", out)
+
+    def test_a_stay_spanning_an_upgrade_counts_the_older_fix_lines(self):
+        log = Log()
+        self.lines(log, T0, "6", raw=2, exit_build="7")
+        log.add(T0 + 60, "watch", "session", event="fix_summary", full_in_zone=0, window_s=30.0)
+        code, out = self.check(log, "zone-sleep")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 full-accuracy fix(es) inside the zone", out)
+        self.assertNotIn("no fix_summary line", out)
+
+
+class PreparedEvidenceTests(LogDirTest):
+    def history(self):
+        log = Log()
+        zone = {"lat": PHONE[0], "lon": PHONE[1], "radius_m": 200.0}
+        for i in range(8):
+            start = T0 + i * 1000
+            log.add(start, "watch", "zone", transition="enter", **zone)
+            log.summary(start + 60, full_in_zone=1 if i == 2 else 0, window_s=59.0)
+            if i != 4:  # stay 5 has no exit
+                log.add(start + 100, "watch", "zone", transition="exit", **zone)
+            if i != 6:  # stay 7 has no recovery
+                log.fix(start + 110, north(PHONE, 250))
+        return log
+
+    EXPECTED = ["PASS stay 1: first point after leaving 50.0 m from the edge",
+                "PASS stay 2: first point after leaving 50.0 m from the edge",
+                "FAIL stay 3: GPS sleep: 1 full-accuracy fix(es) inside the zone after the one that placed the "
+                "watch inside (from fix_summary lines)",
+                "PASS stay 4: first point after leaving 50.0 m from the edge",
+                "FAIL stay 5: recovery: no zone exit line",
+                "PASS stay 6: first point after leaving 50.0 m from the edge",
+                "FAIL stay 7: recovery: no kept point after leaving",
+                "PASS stay 8: first point after leaving 50.0 m from the edge",
+                "5 of 8 stays pass"]
+
+    def test_the_lists_are_built_once_for_each_command(self):
+        self.history().write(self.dir)
+        # The summary also lists the one phase's own summary lines (Q5) and kept points (Q6).
+        for command, argv, builds in (("zone-sleep", ["zone-sleep", "--logs", self.dir], 1),
+                                      ("summary", ["summary", self.dir], 2)):
+            with self.subTest(command), \
+                    mock.patch.object(report, "fix_summaries", wraps=report.fix_summaries) as summaries, \
+                    mock.patch.object(report, "kept_points", wraps=report.kept_points) as points:
+                run(argv)
+                self.assertEqual((summaries.call_count, points.call_count), (builds, builds))
+
+    def test_unsorted_and_repeated_input_gives_the_same_full_results(self):
+        lines = self.history().lines
+        shuffled = list(lines)
+        random.Random(1).shuffle(shuffled)
+        for name, content in (("sorted", lines), ("reversed", lines[::-1]), ("shuffled", shuffled)):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                write_lines(Path(directory, "a.jsonl"), content)
+                write_lines(Path(directory, "b.jsonl"), lines)  # every event a second time
+                code, out = run(["zone-sleep", "--logs", directory])
+                self.assertEqual((code, out.splitlines()), (1, self.EXPECTED))
+
+    def test_appended_events_appear_on_the_next_run(self):
+        self.history().write(self.dir)
+        self.assertIn("5 of 8 stays pass", run(["zone-sleep", "--logs", self.dir])[1])
+        more = Log()
+        more.fix(T0 + 6110, north(PHONE, 250))
+        more.write(self.dir)
+        self.assertIn("6 of 8 stays pass", run(["zone-sleep", "--logs", self.dir])[1])
+
+
+class FalseStartSummaryTests(LogDirTest):
+    home_start = OutingTests.home_start
+
+    def both(self, walk=True, **kwargs):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Log()
+            self.home_start(log, "home", T0, **kwargs)
+            if walk:
+                log.outing("walk", T0 + 5000, [T0 + 5010 + i * 20 for i in range(6)])
+            log.write(directory)
+            return run(["outing", "--logs", directory]), run(["summary", directory])[1]
+
+    def test_both_commands_agree_on_each_kind_of_proximity_evidence(self):
+        cases = {"proven": ({}, True), "proven without distance": ({"distance": None, "proven": True}, True),
+                 "unproven": ({"distance": None, "proven": False}, False),
+                 "stale": ({"ages": (75.0, 75.0)}, False), "absent": ({"distance": None}, False)}
+        for name, (kwargs, false) in cases.items():
+            with self.subTest(name):
+                (code, outing), summary = self.both(**kwargs)
+                self.assertEqual((code, "FALSE START outing home" in outing), (0 if false else 1, false), outing)
+                bar = ("A outings 1, worst first point 100.0 m, bar 300 m: pass; 1 false start(s) left out"
+                       if false else "A outings 2, worst first point 100.0 m, bar 300 m: fail")
+                self.assertIn(bar, summary)
+
+    def test_a_genuine_outing_without_its_first_point_still_fails_the_bar(self):
+        log = Log()
+        log.outing("lost", T0, [])
+        code, out = self.check(log, "outing")
+        self.assertEqual(code, 1, out)
+        self.assertIn("bar 300 m: fail", run(["summary", self.dir])[1])
+
+
+class PhaseDeliveryTests(LogDirTest):
+    def test_a_delivery_in_a_later_phase_counts_for_the_phase_that_recorded_the_point(self):
+        log = Log()
+        log.add(T0 - 10, "watch", "session", event="phase", phase=1)
+        times = [T0 + 10, T0 + 30]
+        log.outing("o1", T0, times, deliver=False)
+        log.add(T0 + 100, "watch", "session", event="phase", phase=2)
+        log.deliver(T0 + 110, times)
+        log.write(self.dir)
+        sections = phase_sections(run(["summary", self.dir])[1])
+        self.assertIn("Q6: 0 transfers, 0 woke a not-running app; 2 of 2 kept points delivered exactly once",
+                      sections["1"])
+        self.assertIn("Q6: 1 transfers, 1 woke a not-running app; 0 of 0 kept points", sections["2"])
+
+
+class HubCursorTests(unittest.TestCase):
+    def read(self, days):
+        """`hub_watch_counts` against canned pages: `days` maps a date to its cursors, one per page."""
+        requests = []
+
+        class Connection:
+            def request(self, method, path, headers):
+                requests.append(path)
+                self.date = path.split("/")[-1].split("?")[0]
+
+            def getresponse(self):
+                page = sum(r.split("/")[-1].split("?")[0] == self.date for r in requests) - 1
+                if page >= len(days[self.date]):
+                    raise AssertionError("the reader asked for a page past the end of the chain")
+                body = json.dumps({"points": [{"source": "watch", "timestamp": iso(T0)}],
+                                   "cursor": days[self.date][page]}).encode()
+                return mock.Mock(status=200, read=lambda: body)
+
+            def close(self):
+                pass
+
+        with mock.patch.object(report, "hub_connection", lambda *_: Connection()):
+            return report.hub_watch_counts("http://127.0.0.1", TOKEN, None, set(days)), requests
+
+    def test_valid_chains_empty_days_and_a_cursor_reused_on_another_day(self):
+        counts, requests = self.read({"2026-06-13": [None], "2026-06-14": ["a", "b", None],
+                                      "2026-06-15": ["a", None]})
+        self.assertEqual(counts[round(T0 * 1000)], 6)  # the same timestamp on distinct pages counts each time
+        self.assertEqual(len(requests), 6)
+
+    def test_repeated_cursors_and_bad_types_are_unusable_input(self):
+        for name, cursors, message in (("repeat", ["a", "a"], "repeated a page cursor"),
+                                       ("cycle", ["a", "b", "a"], "repeated a page cursor"),
+                                       *((repr(bad), [bad], "unreadable page")
+                                         for bad in (True, False, 0, 5, 1.5, "", ["a"], {"a": 1}, "\ud800"))):
+            with self.subTest(name), self.assertRaisesRegex(report.InputError, message):
+                self.read({"2026-06-14": cursors})
 
 
 GOOD_REPORT = """# M01 watch handover report

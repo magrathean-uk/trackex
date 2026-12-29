@@ -156,14 +156,16 @@ public final class DemoRouteBook: Sendable {
         }
     }
 
-    /// A line the sample may draw: at least two points, none further than `maximumGapMetres` from the one
+    /// A line the sample may draw: at least two points with some distance between them (repeated vertices and
+    /// closed loops are fine, but a line with no length yields no sample points), none further than `maximumGapMetres` from the one
     /// before, and every point within `DemoHistory.maximumReachMetres` of the town's centre.
     public static func accepts(_ line: [Coordinate]) -> Bool {
         guard line.count >= 2 else { return false }
         let centre = DemoHistory.centre
         guard line.allSatisfy({ ZoneGeometry.distance(from: centre, to: $0) <= DemoHistory.maximumReachMetres })
         else { return false }
-        return zip(line, line.dropFirst()).allSatisfy { ZoneGeometry.distance(from: $0, to: $1) <= maximumGapMetres }
+        let gaps = zip(line, line.dropFirst()).map { ZoneGeometry.distance(from: $0, to: $1) }
+        return gaps.contains { $0 > 0 } && gaps.allSatisfy { $0 <= maximumGapMetres }
     }
 }
 

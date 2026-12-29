@@ -143,3 +143,75 @@ final class Gate: Sendable {
         }
     }
 }
+
+/// `GET /v1/days` answered from synthetic pages, with no network; every other request is refused.
+private struct ReplayHub: HubAPI {
+    let pages: [[DaySummary]]
+
+    func days(from start: LocalDay, to end: LocalDay, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<DaysPage> {
+        let index = cursor.flatMap(Int.init) ?? 0
+        let next = index + 1 < pages.count ? String(index + 1) : nil
+        return .fresh(DaysPage(days: index < pages.count ? pages[index] : [], cursor: next), etag: nil)
+    }
+
+    func pairingState() async -> PairingState { .unpaired }
+    func pair(_ invitation: HubInvitation, deviceName: String) async throws -> HubCredential { throw HubError.notPaired }
+    func rotate() async throws -> HubCredential { throw HubError.notPaired }
+    func revoke() async throws { throw HubError.notPaired }
+    func ingest(_ points: [Point], identity: UploadIdentity) async throws { throw HubError.notPaired }
+    func day(_ date: LocalDay, cursor: String?, ifNoneMatch: String?) async throws -> HubResult<DayDetailPage> {
+        throw HubError.notPaired
+    }
+    func tracks(period: TrackPeriod, level: Int, cursor: String?, ifNoneMatch: String?) async throws
+        -> HubResult<TracksPage> {
+        throw HubError.notPaired
+    }
+    func deleteDay(_ date: LocalDay) async throws -> Int { throw HubError.notPaired }
+    func deleteArea(_ circle: ZoneCircle) async throws -> Int { throw HubError.notPaired }
+    func deleteKeys(source: PointSource, run: String, timestamps: [Date]) async throws -> DeleteKeysReply {
+        throw HubError.notPaired
+    }
+}
+
+/// Runs `hubDayCounts` over the pages of a file, `[[{"date","point_count"}]]`, and prints `date count` lines.
+func replayDays(_ file: URL) async throws {
+    struct Entry: Decodable {
+        let date: String
+        let pointCount: Int
+        enum CodingKeys: String, CodingKey { case date, pointCount = "point_count" }
+    }
+    let pages = try JSONDecoder().decode([[Entry]].self, from: Data(contentsOf: file)).map { page in
+        try page.map { entry in
+            guard let date = LocalDay(entry.date) else { throw UsageError("invalid date in the pages file") }
+            return DaySummary(date: date, distanceMetres: 0, durationSeconds: 0, maxSpeed: nil,
+                              pointCount: entry.pointCount)
+        }
+    }
+    for (day, count) in try await hubDayCounts(ReplayHub(pages: pages)).sorted(by: { $0.key < $1.key }) {
+        print("\(day) \(count)")
+    }
+}
+
+/// Runs `dayVerdict` over synthetic geometry, `{"points":[[lat,lon]],"lines":[[[lat,lon]]]}`, with the same lines
+/// at every level.
+func replayVerdict(zonesFile: URL, input: URL) throws {
+    struct Geometry: Decodable {
+        let points: [[Double]]
+        let lines: [[[Double]]]
+    }
+    let zones = try loadZones(zonesFile)
+    let geometry = try JSONDecoder().decode(Geometry.self, from: Data(contentsOf: input))
+    func coordinate(_ pair: [Double]) throws -> Coordinate {
+        guard pair.count == 2 else { throw UsageError("a position is [lat, lon]") }
+        return Coordinate(latitude: pair[0], longitude: pair[1])
+    }
+    let points = try geometry.points.enumerated().map { index, pair in
+        Track.point(day: 0, index: index, step: 30, at: try coordinate(pair))
+    }
+    let lines = try geometry.lines.map {
+        TrackLine(coordinates: try $0.map(coordinate), source: .phone, meanSpeed: 1, visits: 1)
+    }
+    let levels: [(level: Int, lines: [TrackLine]?)] = (0...3).map { ($0, lines) }
+    print(try dayVerdict(day: LocalDay("2026-06-01")!, points: points, zones: zones, levels: levels))
+}

@@ -79,16 +79,21 @@ impl Witness {
         }
         let names = records::names(root).map_err(err)?;
         let pruned = pruned_through(root, &head.identity)?;
-        let lost: Vec<u64> = journal
+        // Several inputs can share one content-addressed file: count each missing file once.
+        let mut lost = HashSet::new();
+        let last_lost = journal
             .journal
             .records
             .iter()
             .filter(|record| matches!(record.state, RecordState::Committed))
             .filter_map(|record| record.input_receipt.as_ref())
             .filter(|receipt| receipt.revision > pruned && !names.contains(&receipt.delta_digest))
-            .map(|receipt| receipt.revision)
-            .collect();
-        if let Some(last) = lost.iter().max() {
+            .map(|receipt| {
+                lost.insert(receipt.delta_digest.as_str());
+                receipt.revision
+            })
+            .max();
+        if let Some(last) = last_lost {
             warnings.push(format!(
                 "{} accepted input files are missing from {}, so a package from before revision \
                  {last} can no longer be staged. Keep one from that revision or later: run \

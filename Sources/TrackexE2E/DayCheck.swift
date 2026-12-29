@@ -61,23 +61,64 @@ struct UsageError: Error, CustomStringConvertible {
 }
 
 /// A zones file: a JSON array of `{"lat","lon","radius_m"}` (the watch context's zone shape), or an
-/// object with such an array under `zones`. An empty list is a usage error.
+/// object with such an array under `zones`. An empty list is a usage error, and so are a member named twice and a
+/// value that is not a number: either could make the check use a circle the file does not plainly say.
 func loadZones(_ file: URL) throws -> [ZoneCircle] {
     guard let data = try? Data(contentsOf: file) else { throw UsageError("cannot read the zones file") }
+    // A raw zero byte means UTF-16 or UTF-32, which JSONSerialization reads but the member scan below cannot.
+    guard !data.contains(0) else { throw UsageError("the zones file must be UTF-8") }
     let json = try? JSONSerialization.jsonObject(with: data)
+    if json != nil, repeatsMember(data) { throw UsageError("the zones file names a member twice") }
     guard let list = (json as? [[String: Any]]) ?? ((json as? [String: Any])?["zones"] as? [[String: Any]]) else {
         throw UsageError("zones file must be a JSON array of {lat, lon, radius_m}")
     }
     // With no zone every check below passes without looking at anything, which must not read as a clean day.
     guard !list.isEmpty else { throw UsageError("the zones file holds no zone, so there is nothing to check") }
     return try list.map { entry in
-        guard let lat = (entry["lat"] as? NSNumber)?.doubleValue, let lon = (entry["lon"] as? NSNumber)?.doubleValue,
-              let radius = (entry["radius_m"] as? NSNumber)?.doubleValue, (-90...90).contains(lat),
+        guard let lat = number(entry["lat"]), let lon = number(entry["lon"]),
+              let radius = number(entry["radius_m"]), (-90...90).contains(lat),
               (-180...180).contains(lon), Contract.circleRadiusRange.contains(radius) else {
             throw UsageError("invalid zone entry in \(file.lastPathComponent)")
         }
         return ZoneCircle(centre: Coordinate(latitude: lat, longitude: lon), radiusMetres: radius)
     }
+}
+
+/// A JSON number; `true` and `false` also arrive as `NSNumber` and are refused.
+private func number(_ value: Any?) -> Double? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    return number.doubleValue
+}
+
+/// Whether any object in `data`, already known to be UTF-8 JSON, names a member twice (compared after
+/// unescaping). `JSONSerialization` would keep only one of the values.
+private func repeatsMember(_ data: Data) -> Bool {
+    let bytes = [UInt8](data)
+    var open: [Set<String>] = []  // one per unclosed object
+    var index = 0
+    while index < bytes.count {
+        if bytes[index] == UInt8(ascii: "{") {
+            open.append([])
+        } else if bytes[index] == UInt8(ascii: "}") {
+            _ = open.popLast()
+        } else if bytes[index] == UInt8(ascii: "\"") {
+            var end = index + 1
+            while end < bytes.count, bytes[end] != UInt8(ascii: "\"") { end += bytes[end] == UInt8(ascii: "\\") ? 2 : 1 }
+            guard end < bytes.count else { return false }
+            var next = end + 1
+            while next < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[next]) { next += 1 }
+            // Only a member name is followed by a colon.
+            if next < bytes.count, bytes[next] == UInt8(ascii: ":"), !open.isEmpty,
+               let name = (try? JSONSerialization.jsonObject(
+                   with: Data(bytes[index...end]), options: .fragmentsAllowed)) as? String,
+               !open[open.count - 1].insert(name).inserted {
+                return true
+            }
+            index = end
+        }
+        index += 1
+    }
+    return false
 }
 
 /// The day-check fixture for `tools/e2e/tests`: pairs with a running scratch hub, uploads one known day

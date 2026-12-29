@@ -292,6 +292,14 @@ import TrackexStore
 
 /// Lets a fault hook reach the rig it belongs to.
 final class RigBox: @unchecked Sendable {
-    // Written once before the first flush, then only read.
+    // Written once before the first flush, then only read; cleared once the body has ended.
     var rig: OutboxRig?
+}
+
+/// The rig's outbox keeps the fault closure, which keeps the box: clearing the box breaks that cycle, also when
+/// the body throws.
+func withRigBox(_ body: (RigBox) async throws -> Void) async throws {
+    let box = RigBox()
+    defer { box.rig = nil }
+    try await body(box)
 }

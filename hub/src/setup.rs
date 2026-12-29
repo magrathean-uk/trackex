@@ -33,6 +33,8 @@ use crate::cli::{self, CliError, LockAttempt};
 use crate::config::{self, Config};
 use crate::tls;
 
+pub mod output;
+
 /// The launchd label, shared with the Mac app (`HubEnvironment.defaultLabel`).
 pub const LAUNCHD_LABEL: &str = "com.magrathean.trackex.hub";
 
@@ -191,8 +193,16 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Files fingerprinted on this thread.
+    static FINGERPRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The first 16 hex digits of the SHA-256 of `path`'s bytes, or `none` when it cannot be read.
 fn file_fingerprint(path: &Path) -> String {
+    #[cfg(test)]
+    FINGERPRINTS.set(FINGERPRINTS.get() + 1);
     std::fs::read(path).map_or_else(
         |_| "none".to_owned(),
         |bytes| token::hex(&token::sha256(&bytes))[..16].to_owned(),
@@ -533,8 +543,9 @@ pub enum Installed {
     /// A system unit installed earlier with that sudo command runs the hub, and it is current.
     SystemService,
     /// The installed system unit is older than this program and config (an upgrade, a rebuilt
-    /// binary, an edited port): the new unit was written to `unit` and `command` is the one sudo
-    /// command that installs it and restarts the hub.
+    /// binary, an edited port), or the sudo command has not yet finished restarting the hub on it:
+    /// the unit was written to `unit` and `command` is the one sudo command that installs it and
+    /// restarts the hub.
     SystemServiceOutdated { unit: PathBuf, command: String },
 }
 
@@ -551,14 +562,34 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// A unit name as one shell word: as it is when the shell reads it literally, else quoted, because
+/// it holds the user's name.
+fn sh_word(text: &str) -> String {
+    if text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._@-".contains(c))
+    {
+        text.to_owned()
+    } else {
+        sh_quote(text)
+    }
+}
+
+/// The marker in the data directory for a service update whose restart has not succeeded yet.
+const SERVICE_UPDATE_PENDING: &str = "service-update-pending";
+
 /// The one sudo command that installs (or updates) the system unit written to `unit` and
-/// (re)starts the hub: `restart` also replaces a running old process.
-pub fn system_unit_command(unit: &Path, name: &str, unit_dir: &Path) -> String {
+/// (re)starts the hub: `restart` also replaces a running old process. Only after a successful
+/// restart does it remove the `pending` marker, so an interrupted run is asked for again.
+pub fn system_unit_command(unit: &Path, name: &str, unit_dir: &Path, pending: &Path) -> String {
+    let quoted = |path: &Path| sh_quote(&path.display().to_string()).replace('\'', r"'\''");
+    let name = sh_word(name).replace('\'', r"'\''");
     format!(
         "sudo sh -c 'install -m 0644 -o root -g root {} {}/ && systemctl daemon-reload && \
-         systemctl enable {name} && systemctl restart {name}'",
-        sh_quote(&unit.display().to_string()).replace('\'', r"'\''"),
-        sh_quote(&unit_dir.display().to_string()).replace('\'', r"'\''"),
+         systemctl enable {name} && systemctl restart {name} && rm -f {}'",
+        quoted(unit),
+        quoted(unit_dir),
+        quoted(pending),
     )
 }
 
@@ -792,7 +823,7 @@ pub(crate) fn write_if_changed(path: &Path, text: &str) -> Result<bool, CliError
 }
 
 fn write_service_update(layout: &Layout, definition: &str) -> Result<(PathBuf, bool), CliError> {
-    let pending = layout.data_dir.join("service-update-pending");
+    let pending = layout.data_dir.join(SERVICE_UPDATE_PENDING);
     if !std::fs::read_to_string(&layout.service_file).is_ok_and(|old| old == definition) {
         write_if_changed(&pending, "")?;
     }
@@ -844,15 +875,16 @@ fn bootstrap(sys: &mut dyn System, domain: &str, plist: &str) -> Result<(), CliE
     }
 }
 
-/// An installed per-user unit, looked for where this session says it lives and where a session
-/// without `XDG_CONFIG_HOME` puts it.
+/// Where a session without `XDG_CONFIG_HOME` puts the user unit.
+fn default_user_unit(host: &Host) -> PathBuf {
+    host.home.join(".config/systemd/user").join(SYSTEMD_UNIT)
+}
+
+/// An installed per-user unit, looked for where this session says it lives and at the default.
 fn existing_user_unit(host: &Host, layout: &Layout) -> Option<PathBuf> {
-    [
-        layout.service_file.clone(),
-        host.home.join(".config/systemd/user").join(SYSTEMD_UNIT),
-    ]
-    .into_iter()
-    .find(|unit| unit.symlink_metadata().is_ok())
+    [layout.service_file.clone(), default_user_unit(host)]
+        .into_iter()
+        .find(|unit| unit.symlink_metadata().is_ok())
 }
 
 fn install_systemd(
@@ -864,17 +896,30 @@ fn install_systemd(
     let system_name = system_unit_name(&host.user);
     let installed_system_unit = layout.system_unit_dir.join(&system_name);
     let unit = layout.data_dir.join(&system_name);
-    let system_definition = systemd_unit(exe, layout, Some(&host.user));
+    // Built only where it is used: each one fingerprints the binary and the config.
+    let system_definition = || systemd_unit(exe, layout, Some(&host.user));
+    let system_pending = layout.data_dir.join(SERVICE_UPDATE_PENDING);
+    let prepare_system_unit = |definition: &str| -> Result<String, CliError> {
+        write_if_changed(&unit, definition)?;
+        write_if_changed(&system_pending, "")?;
+        Ok(system_unit_command(
+            &unit,
+            &system_name,
+            &layout.system_unit_dir,
+            &system_pending,
+        ))
+    };
     // A system unit from the sudo fallback owns the hub whether or not the user manager is
     // reachable now: a user unit beside it would fight it for the port.
     if installed_system_unit.exists() {
+        let definition = system_definition();
         if std::fs::read_to_string(&installed_system_unit)
-            .is_ok_and(|installed| installed == system_definition)
+            .is_ok_and(|installed| installed == definition)
+            && !system_pending.try_exists()?
         {
             return Ok(Installed::SystemService);
         }
-        write_if_changed(&unit, &system_definition)?;
-        let command = system_unit_command(&unit, &system_name, &layout.system_unit_dir);
+        let command = prepare_system_unit(&definition)?;
         return Ok(Installed::SystemServiceOutdated { unit, command });
     }
     let user_manager = sys
@@ -892,8 +937,7 @@ fn install_systemd(
                 existing.display()
             )));
         }
-        write_if_changed(&unit, &system_definition)?;
-        let command = system_unit_command(&unit, &system_name, &layout.system_unit_dir);
+        let command = prepare_system_unit(&system_definition())?;
         return Ok(Installed::NeedsSudo { unit, command });
     }
     let (pending, changed) = write_service_update(layout, &systemd_unit(exe, layout, None))?;
@@ -916,17 +960,27 @@ pub const LINGER_MARKER: &str = "setup-enabled-linger";
 /// A user service stops when its user logs out unless lingering is on. `loginctl enable-linger`
 /// for oneself is allowed without sudo on most distributions; when it is not, the one sudo
 /// command is printed and the hub still runs while the user is logged in.
+/// Only a confirmed `Linger=no` before a successful enable makes lingering `setup`'s to turn off:
+/// after a failed or unclear query it may have been on already, for the user's other services.
 fn ensure_linger(host: &Host, layout: &Layout, sys: &mut dyn System) {
-    let lingering = sys
+    let state = sys
         .run("loginctl", &["show-user", &host.user, "--property=Linger"])
-        .is_ok_and(|r| r.success && r.stdout.trim() == "Linger=yes");
-    if lingering {
+        .ok()
+        .filter(|r| r.success);
+    let state = state.as_ref().map(|r| r.stdout.trim());
+    if state == Some("Linger=yes") {
         return;
     }
+    let was_off = state == Some("Linger=no");
     let enabled = sys
         .run("loginctl", &["enable-linger", &host.user])
         .is_ok_and(|r| r.success);
-    if enabled {
+    if enabled && !was_off {
+        eprintln!(
+            "trackex-hub: lingering is on; setup could not tell whether it was on before, so \
+             setup --uninstall leaves it on"
+        );
+    } else if enabled {
         if let Err(e) = std::fs::write(layout.data_dir.join(LINGER_MARKER), "") {
             eprintln!(
                 "trackex-hub: lingering is on; setup --uninstall cannot turn it off again ({e})"
@@ -1133,7 +1187,9 @@ fn lock_data(
 
 /// Stops and removes the per-user service, then (with `delete_data`) deletes the data while
 /// holding the hub's own database lock. It refuses, removing nothing more, when the service
-/// belongs to another copy of the hub, when it cannot confirm the hub stopped, or when a hub
+/// belongs to another copy of the hub, when a user unit is also (or only) at the default location
+/// while this session's `XDG_CONFIG_HOME` points elsewhere, when it cannot confirm the hub stopped,
+/// or when a hub
 /// still holds the data. With `delete_data` it first refuses, before touching the service, a config
 /// that keeps data elsewhere (see [`refuse_data_elsewhere`]) and a
 /// directory that is not the hub's own, that sits behind a redirect below home, or that is not
@@ -1145,6 +1201,9 @@ pub fn uninstall(
     delete_data: bool,
     sys: &mut dyn System,
 ) -> Result<Uninstalled, CliError> {
+    if host.os == Os::Linux {
+        refuse_default_user_unit(host, layout)?;
+    }
     if let Some((program, by_app)) = other_owner(layout, exe) {
         let how = if by_app {
             "the Trackex Hub app runs it: choose Remove Hub Service (or Delete Hub and Data) in the app"
@@ -1177,6 +1236,7 @@ pub fn uninstall(
     }
     let name = system_unit_name(&host.user);
     let system_unit = layout.system_unit_dir.join(&name);
+    let name = sh_word(&name).replace('\'', r"'\''");
     let system_unit_command = (host.os == Os::Linux && system_unit.exists()).then(|| {
         format!(
             "sudo sh -c 'systemctl disable --now {name} && rm {} && systemctl daemon-reload'",
@@ -1208,6 +1268,31 @@ pub fn uninstall(
         system_unit_command,
         deleted_data: delete_data,
     })
+}
+
+/// Refuses to uninstall while a user unit sits at the default location and this session's
+/// `XDG_CONFIG_HOME` points elsewhere: which unit the user manager runs is then not known, and
+/// reporting no service would leave that one enabled.
+fn refuse_default_user_unit(host: &Host, layout: &Layout) -> Result<(), CliError> {
+    let default = default_user_unit(host);
+    if let (Some(a), Some(b)) = (default.parent(), layout.service_file.parent())
+        && same_file(a, b)
+    {
+        return Ok(());
+    }
+    match default.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(CliError(format!(
+            "cannot inspect {} ({e}), so nothing was removed",
+            default.display()
+        ))),
+        Ok(_) => Err(CliError(format!(
+            "a hub service is installed at {}, but XDG_CONFIG_HOME points this session elsewhere, \
+             so nothing was removed; run env -u XDG_CONFIG_HOME trackex-hub setup --uninstall \
+             (add --delete-data if you meant to delete the data)",
+            default.display()
+        ))),
+    }
 }
 
 /// Refuses `--delete-data` when it would leave history behind while the config that names it goes: a
@@ -1633,6 +1718,19 @@ const READYZ_MAX_BYTES: u64 = 64 * 1024;
 /// The status line of `GET /readyz` from `addr`, trusting only the certificate pinned by `pin`;
 /// the connection, handshake and every read end by `deadline`.
 pub fn readyz_status(addr: SocketAddr, pin: &str, deadline: Instant) -> std::io::Result<String> {
+    readyz_over(addr, pin, deadline, |left| {
+        TcpStream::connect_timeout(&addr, left.min(Duration::from_secs(2)))
+    })
+}
+
+/// [`readyz_status`] over the connection `connect` gives, which it is asked for, with the time
+/// left, only while the deadline has not passed.
+pub(crate) fn readyz_over(
+    addr: SocketAddr,
+    pin: &str,
+    deadline: Instant,
+    connect: impl FnOnce(Duration) -> std::io::Result<TcpStream>,
+) -> std::io::Result<String> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Arc::new(Pin {
         pin: pin.to_owned(),
@@ -1653,7 +1751,7 @@ pub fn readyz_status(addr: SocketAddr, pin: &str, deadline: Instant) -> std::io:
             "the readiness deadline passed",
         ));
     }
-    let tcp = TcpStream::connect_timeout(&addr, left.min(Duration::from_secs(2)))?;
+    let tcp = connect(left)?;
     let stream = DeadlineStream {
         tcp,
         deadline,
@@ -1705,7 +1803,7 @@ pub fn log_hint(host: &Host, layout: &Layout, installed: &Installed) -> String {
         Some(logs) => format!("its log is {}", logs.join("hub.err.log").display()),
         None if *installed == Installed::SystemService => format!(
             "its log: sudo journalctl -u {} -e",
-            system_unit_name(&host.user)
+            sh_word(&system_unit_name(&host.user))
         ),
         None => format!("its log: journalctl --user -u {SYSTEMD_UNIT} -e"),
     }
@@ -1719,47 +1817,12 @@ pub fn run_setup(options: &SetupOptions, sys: &mut dyn System) -> Result<(), Cli
         .and_then(|p| p.canonicalize())
         .map_err(|e| CliError(format!("cannot find this program's path: {e}")))?;
     let installed = install(&host, &layout, &exe, options, sys)?;
-    match &installed {
-        Installed::NeedsSudo { unit, command } => {
-            println!(
-                "This session cannot reach your systemd user manager, so the hub needs a system \
-                 service that runs as {}. The unit is written to {}; install and start it with \
-                 this one command, then run trackex-hub setup again for the pairing code:\n\n  \
-                 {command}\n",
-                host.user,
-                unit.display()
-            );
-            return Ok(());
-        }
-        Installed::SystemService => {
-            println!(
-                "the hub runs as the system service {}",
-                system_unit_name(&host.user)
-            );
-        }
-        Installed::SystemServiceOutdated { unit, command } => {
-            println!(
-                "The hub runs as the system service {}, which still runs an older binary or \
-                 config. The new unit is written to {}; install it and restart the hub with this \
-                 one command, then run trackex-hub setup again for the pairing code:\n\n  \
-                 {command}\n",
-                system_unit_name(&host.user),
-                unit.display()
-            );
-            return Ok(());
-        }
-        Installed::Service { changed: true } => {
-            println!(
-                "installed and started the hub service ({})",
-                layout.service_file.display()
-            );
-        }
-        Installed::Service { changed: false } => {
-            println!(
-                "the hub service is already installed ({})",
-                layout.service_file.display()
-            );
-        }
+    if output::write_outcome(
+        &installed,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    )? {
+        return Ok(());
     }
     let config = Config::load(&layout.config)
         .map_err(|e| CliError(format!("{}: {e}", layout.config.display())))?;
@@ -1804,3 +1867,7 @@ pub fn run_uninstall(delete_data: bool, sys: &mut dyn System) -> Result<(), CliE
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "setup_tests.rs"]
+mod setup_tests;

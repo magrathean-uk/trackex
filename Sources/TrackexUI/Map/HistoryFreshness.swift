@@ -18,7 +18,8 @@ public struct HistoryFreshness: Equatable, Sendable {
     public enum Uncertainty: Equatable, Sendable {
         /// The saved copy shows instead of the hub's answer.
         case savedCopy(HistoryCacheCause?)
-        /// The hub answered, but some of it came from the saved copy or the hub left days out.
+        /// The hub answered, but some of it came from the saved copy, the hub left days out, or the older routes are
+        /// held back with the tiles.
         case partialReply
         /// A refresh failed and the lines on screen are from an earlier read.
         case refreshFailed
@@ -30,7 +31,8 @@ public struct HistoryFreshness: Equatable, Sendable {
     public var fetchedAt: Date
     /// Why the saved copy is showing; nil while the hub's answer is.
     public var cause: HistoryCacheCause?
-    /// The hub's reply was mixed with saved days or left days out (`HistoryValue.incomplete`).
+    /// The hub's reply was mixed with saved days or left days out (`HistoryValue.incomplete`), or the map holds the
+    /// older routes back.
     public var partialReply: Bool
     /// The last refresh failed over geometry already on screen.
     public var refreshFailed: Bool

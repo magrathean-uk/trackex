@@ -1,6 +1,7 @@
 """Tests for scripts/generate-third-party-legal.py. Run: python3 -m unittest discover -s scripts/tests -p 'test_*.py'"""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,23 @@ def write_resolved(root: Path, pins):
     (root / "Package.resolved").write_text(json.dumps({"pins": pins, "version": 3}))
 
 
+def write_project(root: Path, version="9.0.0"):
+    (root / "project.yml").write_text(
+        "name: T\npackages:\n  Local:\n    path: .\n  # pinned\n  sentry-cocoa:\n"
+        f"    url: https://github.com/acme/sentry-cocoa.git\n    exactVersion: {version}\nsettings:\n  base: {{}}\n")
+
+
+def write_state(root: Path, pins):
+    """Xcode's workspace-state.json for `pins`, plus a local package, which is not listed."""
+    dependencies = [{"packageRef": {"identity": p["identity"], "kind": p["kind"], "location": p["location"]},
+                     "state": {"checkoutState": p["state"], "name": "sourceControlCheckout"}} for p in pins]
+    dependencies.append({"packageRef": {"identity": "local", "kind": "fileSystem", "location": "/synthetic"},
+                         "state": {"name": "fileSystem"}})
+    path = root / "trackex" / legal.XCODE_PACKAGE_STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"object": {"dependencies": dependencies}, "version": 7}))
+
+
 def pin(identity, name, revision, version="1.0.0"):
     return {"identity": identity, "kind": "remoteSourceControl", "location": f"https://github.com/acme/{name}",
             "state": {"revision": revision, "version": version}}
@@ -44,26 +62,32 @@ def pin(identity, name, revision, version="1.0.0"):
 class AppInventoryTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.spm = self.root / "spm"
-        # The Xcode-only packages come from the machine's build folder; these cases use only their own pins.
-        patcher = mock.patch.object(legal, "xcode_pins", return_value=[])
+        patcher = mock.patch.dict(os.environ, {"CLEAN_DEV_BUILDS": str(self.root)})
         patcher.start()
         self.addCleanup(patcher.stop)
+        revision = make_checkout(self.spm, "sentry-cocoa", {"LICENSE": MIT})
+        self.sentry = pin("sentry-cocoa", "sentry-cocoa", revision, "9.0.0")
+        write_project(self.root)
+        write_state(self.root, [self.sentry])
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    def grdb(self, licence=MIT, version="7.9.0"):
+        revision = make_checkout(self.spm, "GRDB.swift", {"LICENSE": licence, "README.md": "x"})
+        return pin("grdb.swift", "GRDB.swift", revision, version)
 
     def test_reads_licence_at_the_pinned_revision(self):
-        rev = make_checkout(self.spm, "GRDB.swift", {"LICENSE": MIT, "README.md": "x"})
+        grdb = self.grdb()
         # A later working-tree edit must not leak into the inventory.
         (self.spm / "checkouts" / "GRDB.swift" / "LICENSE").write_text("edited")
-        write_resolved(self.root, [pin("grdb.swift", "GRDB.swift", rev, "7.9.0")])
-        [component] = legal.app_components(self.root, [self.spm])
+        write_resolved(self.root, [grdb])
+        component, sentry = legal.app_components(self.root, [self.spm])
         self.assertEqual((component.name, component.version, component.licence), ("GRDB.swift", "7.9.0", "MIT"))
         self.assertEqual([n.label for n in component.notices], ["LICENSE"])
         self.assertEqual(component.notices[0].text, MIT)
         self.assertEqual(component.purl, "pkg:swift/github.com/acme/GRDB.swift@7.9.0")
+        self.assertEqual((sentry.name, sentry.version), ("sentry-cocoa", "9.0.0"))
 
     def test_missing_checkout_fails_closed(self):
         write_resolved(self.root, [pin("grdb.swift", "GRDB.swift", "a" * 40)])
@@ -72,15 +96,69 @@ class AppInventoryTests(unittest.TestCase):
 
     def test_unknown_package_licence_fails_closed(self):
         rev = make_checkout(self.spm, "Mystery", {"LICENSE": MIT})
-        write_resolved(self.root, [pin("mystery", "Mystery", rev)])
+        write_resolved(self.root, [self.grdb(), pin("mystery", "Mystery", rev)])
         with self.assertRaisesRegex(legal.LegalGenerationError, "no licence recorded"):
             legal.app_components(self.root, [self.spm])
 
     def test_text_that_does_not_match_the_recorded_licence_fails(self):
-        rev = make_checkout(self.spm, "GRDB.swift", {"LICENSE": "All rights reserved.\n"})
-        write_resolved(self.root, [pin("grdb.swift", "GRDB.swift", rev)])
+        write_resolved(self.root, [self.grdb("All rights reserved.\n")])
         with self.assertRaisesRegex(legal.LegalGenerationError, "do not read as MIT"):
             legal.app_components(self.root, [self.spm])
+
+    def test_inconsistent_package_state_fails_before_writing(self):
+        grdb, sentry = self.grdb(), self.sentry
+        other = {**grdb, "state": {**grdb["state"], "version": "7.8.0"}}
+        newer = {**sentry, "state": {**sentry["state"], "version": "9.1.0"}}
+        forked = {**grdb, "location": "https://github.com/fork/GRDB.swift"}
+        cases = (
+            ("lists no dependencies", [grdb], None),
+            ("lacks sentry-cocoa", [grdb], [grdb]),
+            ("grdb.swift differs", [grdb], [sentry, other]),
+            ("grdb.swift differs", [grdb], [sentry, forked]),
+            ("project.yml pins 9.0.0", [grdb], [newer]),
+            ("sentry-cocoa twice", [grdb], [sentry, sentry]),
+            ("sentry-cocoa twice", [grdb], [sentry, newer]),
+            ("grdb.swift twice", [grdb, other], [sentry]),
+            ("missing: grdb.swift", [{**grdb, "identity": "magrathean-telemetry"}], [sentry]),
+        )
+        for message, resolved, state in cases:
+            with self.subTest(message=message):
+                write_resolved(self.root, resolved)
+                write_state(self.root, state or [])
+                if state is None:
+                    path = self.root / "trackex" / legal.XCODE_PACKAGE_STATE
+                    path.write_text(json.dumps({"object": {"dependencies": []}}))
+                with mock.patch.object(legal, "write_atomically") as write, mock.patch("sys.stderr") as stderr:
+                    with mock.patch.object(legal, "spm_roots", return_value=[self.spm]):
+                        self.assertEqual(legal.main(["--write", "--root", str(self.root)]), 1)
+                write.assert_not_called()
+                self.assertIn(message, "".join(c.args[0] for c in stderr.write.call_args_list))
+
+    def test_malformed_state_and_project_pin_fail(self):
+        write_resolved(self.root, [self.grdb()])
+        path = self.root / "trackex" / legal.XCODE_PACKAGE_STATE
+        for text in ("[]", '{"object": []}', '{"object": {"dependencies": [null]}}'):
+            with self.subTest(text=text):
+                path.write_text(text)
+                with self.assertRaises(legal.LegalGenerationError):
+                    legal.app_components(self.root, [self.spm])
+        write_state(self.root, [self.sentry])
+        (self.root / "project.yml").write_text("name: T\n")
+        with self.assertRaisesRegex(legal.LegalGenerationError, "no packages section"):
+            legal.app_components(self.root, [self.spm])
+
+    def test_reordered_valid_input_gives_identical_output(self):
+        grdb = self.grdb()
+        write_resolved(self.root, [grdb])
+        (self.root / "hub").mkdir()
+        (self.root / legal.HUB_LOCK).write_text("lock\n")
+        documents = []
+        with mock.patch.object(legal, "hub_components", return_value=[]):
+            for state in ([grdb, self.sentry], [self.sentry, grdb]):
+                write_state(self.root, state)
+                documents.append(legal.generated_documents(self.root, [self.spm]))
+        self.assertEqual(documents[0], documents[1])
+        self.assertEqual(len(json.loads(documents[0][legal.APP_SBOM])["components"]), 2)
 
 
 def node(pid, *deps):

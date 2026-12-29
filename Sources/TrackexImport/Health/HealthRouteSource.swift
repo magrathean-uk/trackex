@@ -33,10 +33,18 @@ public struct HealthRoutePoint: Sendable, Hashable {
 public struct HealthRouteBatch: Sendable, Hashable {
     public var routeIDs: [UUID]
     public var newAnchor: Data
+    /// Keeps what the source needs to read these routes, for as long as the batch or a plan made from it lives.
+    /// Nil for a source that keeps nothing.
+    var lease: HealthRouteLease?
 
     public init(routeIDs: [UUID], newAnchor: Data) {
         self.routeIDs = routeIDs
         self.newAnchor = newAnchor
+    }
+
+    init(routeIDs: [UUID], newAnchor: Data, lease: HealthRouteLease?) {
+        self.init(routeIDs: routeIDs, newAnchor: newAnchor)
+        self.lease = lease
     }
 }
 
@@ -82,7 +90,11 @@ public protocol HealthImportStateStoring: Sendable {
     func healthAnchor() async throws -> Data?
     func setHealthAnchor(_ anchor: Data) async throws
     func isRouteImported(_ uuid: UUID) async throws -> Bool
+    /// Which of these routes are recorded as imported. A state that cannot look up several at once asks for each.
+    func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID>
     func markRouteImported(_ uuid: UUID, source: PointSource) async throws
+    /// Records a route given up as unreadable: it is skipped from now on, but it is no proof that Health can be read.
+    func markRouteExhausted(_ uuid: UUID) async throws
     /// Counts a failed read of the route and returns how many count so far. A state that keeps no count answers 1,
     /// so the route is tried again at every run.
     func routeReadFailed(_ uuid: UUID) async throws -> Int
@@ -92,6 +104,19 @@ public protocol HealthImportStateStoring: Sendable {
 
 extension HealthImportStateStoring {
     public func routeReadFailed(_ uuid: UUID) async throws -> Int { 1 }
+
+    public func markRouteExhausted(_ uuid: UUID) async throws {
+        try await markRouteImported(uuid, source: .health)
+    }
+
+    public func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
+        var imported: Set<UUID> = []
+        for uuid in uuids {
+            try Task.checkCancellation()
+            if try await isRouteImported(uuid) { imported.insert(uuid) }
+        }
+        return imported
+    }
 
     public func adoptHealthState(anchor: Data?, routes: [UUID]) async throws {
         for route in routes { try await markRouteImported(route, source: .health) }

@@ -12,6 +12,7 @@ import TrackexUI
 struct ZoneEditorView: View {
     @State var model: ZoneEditorModel
     @State var position: MapCameraPosition
+    @State private var question = PurgeQuestion()
     /// The point under the cross, as last converted after the camera stopped.
     @State private var mapCentre: Coordinate?
     /// The fallback start (last recorded point or region) has answered and moved the camera, so the map no
@@ -115,14 +116,18 @@ struct ZoneEditorView: View {
             await moveToFallbackStart()
         }
         .onDisappear { model.stop() }
+        .onChange(of: model.openQuestion, initial: true) {
+            if question.follow(model.openQuestion) { askOnceClosed() }
+        }
         .onChange(of: panelHeight) {
             // The panel grew or shrank under an open zone: keep its ring centred in the visible map.
             if let draft = model.draft { centre(on: draft.circle.centre, metres: visibleMetres) }
         }
         // Hiding and deleting are told apart in the words: Keep hides the points, Delete Points removes them.
-        .alert("Delete or keep the points inside this zone?", isPresented: offerBinding, presenting: model.offer) { _ in
-            Button("Delete Points", role: .destructive) { model.acceptPurge() }
-            Button("Keep Points", role: .cancel) { model.declinePurge() }
+        // A button answers the offer it was shown with, never one that took its place meanwhile.
+        .alert("Delete or keep the points inside this zone?", isPresented: offerBinding, presenting: question.shown) { offer in
+            Button("Delete Points", role: .destructive) { model.acceptPurge(offer) }
+            Button("Keep Points", role: .cancel) { model.declinePurge(offer) }
         } message: { offer in
             Text(offer.summary)
         }
@@ -269,13 +274,6 @@ struct ZoneEditorView: View {
     /// fits well inside this.
     static let maximumCameraDistance: Double = 60000
 
-    private var offerBinding: Binding<Bool> {
-        Binding(
-            get: { model.offer?.outcome == .offered },
-            set: { _ in }
-        )
-    }
-
     private func mapView(_ proxy: MapProxy) -> some View {
         Map(position: $position, bounds: MapCameraBounds(maximumDistance: Self.maximumCameraDistance)) {
             // The veil first, so it sits under the rings and the user's position.
@@ -330,6 +328,30 @@ struct ZoneEditorView: View {
         MapCircle(center: centre, radius: zone.circle.radiusMetres)
             .foregroundStyle(Color.trackexAccent.opacity(emphasised ? MagraOpacity.medium : TrackexOpacity.light))
             .stroke(Color.trackexAccent, lineWidth: emphasised ? TrackexLayout.zoneStrokeSelected : TrackexLayout.zoneStroke)
+    }
+}
+
+extension ZoneEditorView {
+    // MARK: The purge question
+
+    private var offerBinding: Binding<Bool> {
+        Binding(
+            get: { question.shown != nil },
+            set: { shown in
+                guard !shown else { return }
+                question.closed()
+                // Asked again while a question is still open: this one was replaced, or another zone's waits.
+                askOnceClosed()
+            }
+        )
+    }
+
+    /// The system does not put up an alert while the last one is still leaving the screen.
+    private func askOnceClosed() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            question.ask(model.openQuestion)
+        }
     }
 }
 

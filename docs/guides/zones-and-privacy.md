@@ -5,6 +5,8 @@ A zone is a circle on the map that Trackex never records: your home, your work, 
 ## What a zone does
 
 - Points inside a zone are dropped on the iPhone before anything is uploaded. The hub never receives them.
+- A position is also dropped when its accuracy leaves open whether it is inside: a fix 1 m outside the edge with an accuracy of 5 m could be inside, so it is not kept. The route has a break there. Expect some points just outside a zone to be missing.
+- GPX, Timeline and Overland positions that carry no accuracy are judged by where they are. A position from the iPhone, the Watch or Health whose accuracy is unknown is dropped whenever you have a zone.
 - The Apple Watch sleeps inside a zone and records nothing there ([apple-watch.md](apple-watch.md)).
 - Zones apply to imports too: points inside a zone are left out of a Health or GPX import, and the preview says how many ([import-and-export.md](import-and-export.md)).
 - The Map and Days draw your history with your zones cut out.
@@ -41,6 +43,16 @@ If the app closes before you answer, Trackex asks again the next time you open *
 When Trackex is installed again, it waits for your zones from iCloud Keychain before it records anything at all, inside or outside them. Settings shows **Recording on hold** and a **Restoring zones** card, with a badge on the tab, and the map says **Recording is on hold until your zones are set up.** If they do not arrive, the card offers **Add Zones**, **Done Adding Zones** (once you have added one) and **Start Without Zones**. If there is no zone in your iCloud Keychain, the card is called **Places to leave out** and offers the same choices. Recording starts when the zones are back or you choose one of the last two; the time before that is not recorded. If your zone backup is kept but cannot be read, the app says to check that iCloud Keychain is syncing, then reopen Trackex.
 
 To erase all zones and their iCloud Keychain copy along with other app data, use [Reset Trackex](import-and-export.md#reset-trackex).
+
+### If the backup holds too many zones
+
+Trackex restores the backup only if this iPhone and the backup together have 100 zones or fewer. Otherwise it restores nothing from the backup, leaves the backup as it is and keeps the zones already on the iPhone. Changes you make to zones meanwhile stay on the iPhone and are not backed up.
+
+**Zones**, **Import** and, during first run, **Places to leave out** say so and, when deleting here is enough, how many zones to delete. Delete them in **Settings > Zones**. The restore happens as soon as the two lists fit, and the deleted zones are removed from the backup too.
+
+- On a new installation, recording still waits. **Start Without Zones** or **Done Adding Zones** starts it with only the zones on the iPhone.
+- On an iPhone that was already recording, it goes on with only the zones on that iPhone. Zones that are only in the backup are not left out, of recording or of imports, until the restore succeeds.
+- If the backup alone has more than 100 zones that are not on this iPhone, deleting here is not enough. If another iPhone still has those zones, delete some there until 100 or fewer remain. Trackex tries again when you return to it and every few minutes.
 
 ## Permissions
 

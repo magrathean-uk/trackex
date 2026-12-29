@@ -8,17 +8,6 @@ import TrackexCore
 
 /// The tile renderer's stroke grouping, draw budget, placeholders and prefetch (9C, 9F).
 @Suite struct RouteTileOverlayTests {
-    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, speed bin, weight]` (bin 255 none).
-    private func detailTile(_ key: RouteTileKey, _ segments: [[Int]]) -> RouteTile {
-        var data = Data()
-        for s in segments {
-            for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), UInt8(s[6])])
-        }
-        return RouteTile(key: key, segments: data, days: [LocalDay("2026-06-14")!], stride: 12)
-    }
-
     private func plainTile(_ key: RouteTileKey, _ segments: [[Int16]]) -> RouteTile {
         RouteTile(key: key, segments: RouteTileSegment.bytes(segments.map { RouteTileSegment(x1: $0[0], y1: $0[1], x2: $0[2], y2: $0[3]) }))
     }
@@ -50,7 +39,7 @@ import TrackexCore
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let walk = RouteTilePayload.speedBin(metresPerSecond: 1.4)!
         let drive = RouteTilePayload.speedBin(metresPerSecond: 20)!
-        let tile = detailTile(key, [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], [
             [10, 10, 20, 20, 0, walk, 1], [30, 30, 40, 40, 0, walk, 2], [50, 50, 60, 60, 0, drive, 200],
             [70, 70, 80, 80, 0, 255, 3], [90, 90, 95, 95, 0, walk, 3], [96, 96, 99, 99, 0, walk, 5]
         ])
@@ -85,6 +74,11 @@ import TrackexCore
         #expect(limited.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 4)
         let (all, rest) = paths(tile, budget: 100)
         #expect(rest == 90)
+        // A share that is exactly the tile's segments is a complete draw, and one of nothing strokes nothing.
+        let (exact, none) = paths(tile, budget: 10)
+        #expect(none == 0)
+        #expect(exact.values.first!.flatMap(elements) == all.values.first!.flatMap(elements))
+        #expect(paths(tile, budget: 0).0.isEmpty)
         #expect(all.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 10)
         #expect(RouteTileGeometry.maxSegmentsPerDraw >= RouteTilePayload.segmentBudget)
     }
@@ -137,46 +131,54 @@ import TrackexCore
     }
 
     @Test func aDenseTileStrokesWithinTheDrawBudgetTime() throws {
-        // A tile at the hub's whole segment budget, short segments over the tile, stroked as the renderer
-        // does (butt caps, bevel joins, halo and core): bounded on the Mac; the device figure is in
+        // A tile at the hub's whole segment budget, short segments inside the tile, drawn by the renderer itself
+        // (butt caps, bevel joins, halo layer and cores): bounded on the Mac; the device figure is in
         // docs/perf/v11-bench.md.
         let key = RouteTileKey(z: 13, x: 4_096, y: 2_048)!
         var seed: UInt64 = 7
-        func next() -> Int {
+        func next(below limit: Int) -> Int {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1
-            return Int(seed >> 55)
+            return Int(seed >> 40) % limit
         }
         var segments: [[Int]] = []
         for _ in 0..<RouteTilePayload.segmentBudget {
-            let x = next() + next(), y = next() + next()
-            segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next() % 4])
+            // Both ends inside 0..<512.
+            let x = next(below: 509), y = next(below: 510)
+            segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next(below: 4)])
         }
-        let tile = detailTile(key, segments)
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], segments)
         let rect = RouteTileGeometry.mapRect(key)
+        var budget = RouteTileGeometry.maxSegmentsPerDraw
+        let drawn = RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
+        let lines = drawn.values.joined().reduce(0) { $0 + elements($1).filter { $0 == .addLineToPoint }.count }
+        try #require(lines == RouteTilePayload.segmentBudget, "every segment reaches the paths")
         let side = 512
         let context = try #require(CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.scaleBy(x: CGFloat(Double(side) / rect.width), y: CGFloat(Double(side) / rect.height))
-        context.setBlendMode(.plusLighter)
-        context.setLineCap(.butt)
-        context.setLineJoin(.bevel)
+        let zoomScale = Double(side) / rect.width
+        context.scaleBy(x: CGFloat(zoomScale), y: CGFloat(zoomScale))
+        context.translateBy(x: -rect.minX, y: -rect.minY)
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: OneTile(tile: tile))
+        defer { renderer.stopLoading() }
+        renderer.invalidationHook.withLock { $0 = { _ in } }
+        renderer.show(enabled: true, clipCircles: [], revision: 1)
         let started = Date()
-        var budget = RouteTileGeometry.maxSegmentsPerDraw
-        let width = CGFloat(rect.width / Double(side)) * 2.5
-        for (stroke, batches) in RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget) {
-            context.setStrokeColor(RouteTileGeometry.colour(band: stroke.band))
-            for path in batches {
-                for w in [width * TrackexRoute.haloWidthFactor, width] {
-                    context.setLineWidth(w)
-                    context.addPath(path)
-                    context.strokePath()
-                }
-            }
-        }
+        renderer.draw(rect, zoomScale: MKZoomScale(zoomScale), in: context)
+        _ = context.makeImage()
         let seconds = Date().timeIntervalSince(started)
         // Generous on a shared, loaded Mac: the point is the order of magnitude, not the device figure.
         #expect(seconds < 2, "\(seconds) s")
     }
+}
+
+/// Holds one tile in memory and never loads another.
+private final class OneTile: RouteTileProviding {
+    let tile: RouteTile
+    init(tile: RouteTile) { self.tile = tile }
+    func cachedTile(_ key: RouteTileKey) -> RouteTile? { key == tile.key ? tile : nil }
+    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
+    func refresh() async -> RouteTileRefresh { RouteTileRefresh(tilesAllowed: true, pending: []) }
+    func trimMemory() {}
 }
 #endif

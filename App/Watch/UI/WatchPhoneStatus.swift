@@ -83,6 +83,24 @@ struct WatchPhoneStatus: Equatable {
         return lastHeard.addingTimeInterval(Self.staleAfter)
     }
 
+    /// Keeps a row that shows this report truthful while nothing new arrives: `show` gets the time now, and the
+    /// time again just after the report becomes a last known one. It waits for that moment in one piece, so
+    /// nothing polls, and says nothing more once its task is cancelled, by leaving the screen or a newer report.
+    @MainActor
+    func follow(
+        now: @MainActor () -> Date = { Date() },
+        wait: @MainActor (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        show: @MainActor (Date) -> Void
+    ) async {
+        show(now())
+        // Again if the clock was set back meanwhile and the moment is still ahead.
+        while let staleAt, !isStale(now: now()) {
+            do { try await wait(staleAt.timeIntervalSince(now()) + 1) } catch { return }
+            guard !Task.isCancelled else { return }
+            show(now())
+        }
+    }
+
     /// The Settings row value: the same words as the detail's State row, so the two never disagree about
     /// whether the state is current. The times live on the Watch page.
     func rowText(now: Date = Date()) -> String { stateText(now: now) }

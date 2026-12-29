@@ -12,17 +12,34 @@ import TrackexStore
 struct TombstoneScrub: Sendable {
     let tombstones: [HistoryTombstone]
     /// Keys an import undo removed (DEC-060), by timestamp and source; only day detail carries keys.
-    let undone: [UndoneID: HistoryUndoneKey]
+    private(set) var undone: [UndoneID: HistoryUndoneKey]
     /// The days import undos removed points from, for day totals and track lines, which carry no keys.
     let undoneDays: [LocalDay: [HistoryUndoneDay]]
+
+    /// The area tombstones, each with the last day it can reach, converted once for this snapshot.
+    private let areas: [Area]
+
+    private struct Area {
+        let tombstone: HistoryTombstone
+        let circle: ZoneCircle
+        let lastDay: LocalDay
+    }
 
     struct UndoneID: Hashable {
         let milliseconds: Int64
         let source: PointSource
     }
 
-    init(tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = [], undoneDays: [HistoryUndoneDay] = []) {
-        self.tombstones = Self.standing(tombstones)
+    init(
+        tombstones: [HistoryTombstone], undone: [HistoryUndoneKey] = [], undoneDays: [HistoryUndoneDay] = [],
+        latestDay: (Date) -> LocalDay = PurgedArea.latestDay(of:)
+    ) {
+        let standing = Self.standing(tombstones)
+        self.tombstones = standing
+        areas = standing.compactMap { tombstone in
+            guard case let .area(circle) = tombstone.target else { return nil }
+            return Area(tombstone: tombstone, circle: circle, lastDay: latestDay(tombstone.deletedAt))
+        }
         self.undoneDays = Dictionary(grouping: undoneDays, by: \.day)
         self.undone = Dictionary(
             undone.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
@@ -47,6 +64,7 @@ struct TombstoneScrub: Sendable {
     // MARK: Days list
 
     func days(_ original: PageRecord<DaySummaryRecord>) -> PageRecord<DaySummaryRecord> {
+        guard !tombstones.isEmpty else { return original }
         var page = original
         page.items.removeAll { hidesDay($0.date, requestedAt: page.requestedAt) }
         return Self.untaggedIfChanged(page, from: original)
@@ -55,6 +73,7 @@ struct TombstoneScrub: Sendable {
     // MARK: Track pages
 
     func tracks(_ original: PageRecord<DayTrackRecord>) -> PageRecord<DayTrackRecord> {
+        guard !tombstones.isEmpty || !undoneDays.isEmpty else { return original }
         var page = original
         page.items = page.items.compactMap { track in
             guard !hidesDay(track.date, requestedAt: page.requestedAt),
@@ -85,13 +104,17 @@ struct TombstoneScrub: Sendable {
     /// (it starts before `deleted_at` at the latest possible offset, UTC+14) and the hub had not
     /// confirmed the deletion when the request was sent.
     func areaClips(for day: LocalDay, requestedAt: Date) -> [ZoneCircle] {
-        tombstones.compactMap { tombstone in
-            guard case let .area(circle) = tombstone.target,
-                  tombstone.applies(toReplyRequestedAt: requestedAt),
-                  day <= Self.latestDay(of: tombstone.deletedAt)
-            else { return nil }
-            return circle
+        areas.compactMap { area in
+            day <= area.lastDay && area.tombstone.applies(toReplyRequestedAt: requestedAt) ? area.circle : nil
         }
+    }
+
+    /// This snapshot with the keys undone on one day, without converting the cut-offs again.
+    func withUndone(_ keys: [HistoryUndoneKey]) -> TombstoneScrub {
+        var copy = self
+        copy.undone = Dictionary(
+            keys.map { (UndoneID(milliseconds: $0.milliseconds, source: $0.source), $0) }, uniquingKeysWith: { a, _ in a })
+        return copy
     }
 
     /// The import sources with points on `day` that an undo removed and that the reply can still hold.
@@ -130,6 +153,8 @@ struct TombstoneScrub: Sendable {
     /// Points an import undo removed go the same way, and a page that loses one gives up its `ETag`: it is fetched
     /// whole next time, so a point the hub kept for another import shows again once the undo is confirmed.
     func detail(_ pages: [PageRecord<Point>]) -> [PageRecord<Point>] {
+        // Nothing to drop or flag: the pages as they are, not rebuilt point by point.
+        guard !tombstones.isEmpty || !undone.isEmpty else { return pages }
         let kept = cut(pages) { point, _ in tombstones.contains { $0.covers(point) } }
         guard !undone.isEmpty else { return kept }
         return zip(cut(kept, dropping: isUndone), kept).map { Self.untaggedIfChanged($0, from: $1) }

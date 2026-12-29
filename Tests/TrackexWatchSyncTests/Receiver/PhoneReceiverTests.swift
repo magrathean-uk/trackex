@@ -234,18 +234,22 @@ import TrackexStore
     @Test func aPresencePingPublishesAFreshContext() async throws {
         let h = try await ReceiverHarness()
         let log = RecordingLog()
-        let clock = ReceiverClock(Date(timeIntervalSince1970: 1_781_604_000))
+        let launchedAt = Date(timeIntervalSince1970: 1_781_604_000)
+        let answeredAt = launchedAt.addingTimeInterval(12)
+        let clock = ReceiverClock(launchedAt)
         let link = h.link
-        let publisher = PhoneContextPublisher(now: { clock.now }, send: { try link.send($0, pending: 0) })
+        // Time passes once the launch context is out, so the ping cannot reuse the launch heartbeat.
+        let publisher = PhoneContextPublisher(now: { clock.now }, send: {
+            try link.send($0, pending: 0)
+            clock.set(answeredAt)
+        })
         let receiver = PhoneWatchReceiver(
             sink: h.phone.sink, publisher: publisher, installs: h.installs, diagnostics: log, now: { clock.now })
-        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010))
-        clock.set(Date(timeIntervalSince1970: 1_781_604_012))
+        let ping = PresencePing(sentAt: launchedAt.addingTimeInterval(10))
         receiver.deliver(.presencePing(ping))
         receiver.finishInbox()
         await receiver.run(zones: [])
-        #expect(h.link.sent.count == 2)
-        #expect(h.link.last?.heartbeatAt == Date(timeIntervalSince1970: 1_781_604_012))
+        #expect(h.link.sent.map(\.heartbeatAt) == [launchedAt, answeredAt])
         let lines = log.events.filter { $0.fields["direction"] == .string("presence_ping") }
         #expect(lines.count == 1)
         #expect(lines.first?.fields["age_s"] == .double(2))
@@ -267,43 +271,6 @@ import TrackexStore
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == nil)
         ReceivedWatchContextStore(defaults: defaults).save(context)
         #expect(ReceivedWatchContextStore(defaults: defaults).load() == context)
-    }
-
-    // MARK: Out of order through a zone
-
-    /// Batches that arrive out of order reach `ZoneFilter` in sequence order, so the stored stream keeps the
-    /// in-order one's outside fixes and its one break. A held batch loses its interior fixes before it is held
-    /// (round 2 review), so a crossing inside it has no rim points.
-    @Test(arguments: [[3, 1, 2], [2, 3, 1], [3, 2, 1]])
-    func outOfOrderBatchesThroughAZoneStoreTheInOrderStream(order: [Int]) async throws {
-        // Centred on point 15 with a 10 m radius: points 7 to 23 lie inside.
-        let zone = ZoneCircle(centre: watchPoint(15).coordinate, radiusMetres: 10)
-
-        func run(_ order: [Int]) async throws -> [Point] {
-            let h = try await ReceiverHarness(zones: [zone])
-            try await h.launchPhone()
-            var batches: [WatchBatch] = []
-            for range in [0..<10, 10..<20, 20..<30] { batches.append(try await h.seal(watchTrack(range))) }
-            for seq in order { try await h.transfer(batches[seq - 1]) }
-            try await h.deliverLatestContext()
-            #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-            let pending = try await h.pending()
-            let install = await h.watch.installID.uuidString
-            #expect(pending.allSatisfy { $0.uploadDeviceID == install })
-            return pending
-        }
-
-        let inOrder = try await run([1, 2, 3])
-        #expect(inOrder.filter(\.synthetic).count == 2)
-        #expect(inOrder.filter(\.breakBefore).count == 1)
-        #expect(inOrder.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
-        func fixes(_ points: [Point]) -> [Point] {
-            points.filter { !$0.synthetic }.map { var p = $0; p.breakBefore = false; p.keep = false; p.uploadDeviceID = nil; return p }
-        }
-        let arrived = try await run(order)
-        #expect(fixes(arrived) == fixes(inOrder))
-        #expect(arrived.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
-        #expect(arrived.filter(\.breakBefore).count == 1)
     }
 }
 

@@ -130,9 +130,9 @@ private struct MainTabs: View {
             .accessibilityIdentifier("tab.settings")
         }
         .magraTabBarBehaviour()
-        .onAppear { readLocation() }
+        .onAppear { readLocation(.tabsShown) }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { readLocation() }
+            if phase == .active { readLocation(.tabsActivated) }
         }
         // A stop notification tap: Settings at the tracking card, ahead of the restored tab and stack.
         .onChange(of: model.settingsFocusPending, initial: true) { _, pending in
@@ -151,9 +151,10 @@ private struct MainTabs: View {
 
     /// Tracking runs only with Location set to Always and precise, and stops at a confirmed runtime stop; the
     /// badge and the card read the same values.
-    private func readLocation() {
+    private func readLocation(_ event: PermissionRefresh) {
         location = PermissionRequester.currentLocationSetting()
         model.refreshRuntimeStop()
-        Task { await model.refreshRuntimeStopChecked() }
+        let model = model
+        Task { await event.run(checkStop: { await model.refreshRuntimeStopChecked() }) }
     }
 }

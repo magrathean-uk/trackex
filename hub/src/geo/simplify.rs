@@ -59,8 +59,20 @@ pub fn simplify(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> Vec<usi
     simplify_counted(points, seg, tolerance_m).0
 }
 
-/// As [`simplify`], with the number of point-to-chord distances it measured.
-fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Vec<usize>, u64) {
+/// What one simplification measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+struct Work {
+    /// Point-to-chord distances.
+    distances: u64,
+    /// Turns weighed by the curve guard.
+    turns: u64,
+    /// Chord lengths weighed by the hop guard.
+    chords: u64,
+}
+
+/// As [`simplify`], with what it measured.
+fn simplify_counted(points: &[NewPoint], seg: &[usize], tolerance_m: f64) -> (Vec<usize>, Work) {
     let guards = Guards {
         max_hop_m: MAX_CHORD_M,
         max_turn_rad: std::f64::consts::PI,
@@ -85,12 +97,14 @@ fn simplify_guarded(
     seg: &[usize],
     tolerance_m: f64,
     guards: Guards,
-) -> (Vec<usize>, u64) {
+) -> (Vec<usize>, Work) {
     let n = seg.len();
+    let mut work = Work::default();
     if n <= 2 {
-        return (seg.to_vec(), 0);
+        return (seg.to_vec(), work);
     }
-    let mut checks = 0_u64;
+    // No turn exceeds half a circle, so a guard that allows that much never keeps a corner.
+    let guards_turns = guards.max_turn_rad < std::f64::consts::PI;
     let mut kept = vec![false; n];
     kept[0] = true;
     kept[n - 1] = true;
@@ -123,30 +137,37 @@ fn simplify_guarded(
         let mut corner = -1.0;
         let mut corner_k = None;
         for (k, &p) in xy.iter().enumerate().take(xy.len() - 1).skip(1) {
-            checks += 1;
+            work.distances += 1;
             let d = point_segment_distance(p, a, b);
             if d > best {
                 best = d;
                 best_k = Some(lo + k);
             }
-            if d > corner
+            // Once a point is over the tolerance it decides the split, and no corner can.
+            if guards_turns
+                && best <= tolerance_m
+                && d > corner
                 && d > tolerance_m * CURVE_GUARD_FLOOR
-                && turn_at(a, p, b) > guards.max_turn_rad
             {
-                corner = d;
-                corner_k = Some(lo + k);
+                work.turns += 1;
+                if turn_at(a, p, b) > guards.max_turn_rad {
+                    corner = d;
+                    corner_k = Some(lo + k);
+                }
             }
         }
-        let (first, last) = (&points[window[0]], &points[window[window.len() - 1]]);
-        let chord = haversine_m(first.lat, first.lon, last.lat, last.lon);
         let split = match best_k {
             Some(k) if best > tolerance_m => Some(k),
             // A sharp corner within the tolerance stays (the coarse levels' curve guard).
             _ if corner_k.is_some() => corner_k,
             // A chord the tiles would not draw, or longer than the level's hop, splits at the
             // stretch's middle point, so a continuous route never turns into one.
-            _ if chord > MAX_CHORD_M || chord > guards.max_hop_m => Some((lo + hi) / 2),
-            _ => None,
+            _ => {
+                work.chords += 1;
+                let (first, last) = (&points[window[0]], &points[window[window.len() - 1]]);
+                let chord = haversine_m(first.lat, first.lon, last.lat, last.lon);
+                (chord > MAX_CHORD_M || chord > guards.max_hop_m).then_some((lo + hi) / 2)
+            }
         };
         if let Some(k) = split {
             kept[k] = true;
@@ -155,7 +176,7 @@ fn simplify_guarded(
         }
     }
     let out = (0..n).filter(|&k| kept[k]).map(|k| seg[k]).collect();
-    (out, checks)
+    (out, work)
 }
 
 /// Whether the raw edge `a`-`b` crosses the antimeridian: its stored longitudes lie more than half
@@ -339,7 +360,8 @@ mod tests {
             })
             .collect();
         let seg: Vec<usize> = (0..n).collect();
-        let (kept, checks) = simplify_counted(&pts, &seg, 2.0);
+        let (kept, work) = simplify_counted(&pts, &seg, 2.0);
+        let checks = work.distances;
         assert!(
             checks <= (n * MAX_STRETCH_POINTS) as u64,
             "{checks} distance checks"
@@ -464,5 +486,160 @@ mod tests {
             p(-179.997),
         ];
         assert_eq!(simplify(&pts, &[0, 1, 2, 3, 4, 5], 2.0), [0, 2, 3, 5]);
+    }
+
+    /// The simplification as it was, every turn weighed and every chord measured: the reference
+    /// for the indices kept.
+    fn reference(points: &[NewPoint], seg: &[usize], tolerance: f64, g: Guards) -> Vec<usize> {
+        let n = seg.len();
+        if n <= 2 {
+            return seg.to_vec();
+        }
+        let mut kept: Vec<bool> = (0..n)
+            .map(|k| k == n - 1 || points[seg[k]].keep || k % MAX_STRETCH_POINTS == 0)
+            .collect();
+        for k in 0..n - 1 {
+            if crosses_antimeridian(&points[seg[k]], &points[seg[k + 1]]) {
+                kept[k] = true;
+                kept[k + 1] = true;
+            }
+        }
+        let forced: Vec<usize> = (0..n).filter(|&k| kept[k]).collect();
+        let mut stack: Vec<(usize, usize)> = forced.windows(2).map(|w| (w[0], w[1])).collect();
+        while let Some((lo, hi)) = stack.pop() {
+            if hi - lo < 2 {
+                continue;
+            }
+            let xy = window_projection(points, &seg[lo..=hi]);
+            let (a, b) = (xy[0], xy[xy.len() - 1]);
+            let (mut best, mut best_k) = (-1.0, None);
+            let (mut corner, mut corner_k) = (-1.0, None);
+            for (k, &p) in xy.iter().enumerate().take(xy.len() - 1).skip(1) {
+                let d = point_segment_distance(p, a, b);
+                if d > best {
+                    (best, best_k) = (d, Some(lo + k));
+                }
+                if d > corner
+                    && d > tolerance * CURVE_GUARD_FLOOR
+                    && turn_at(a, p, b) > g.max_turn_rad
+                {
+                    (corner, corner_k) = (d, Some(lo + k));
+                }
+            }
+            let (first, last) = (&points[seg[lo]], &points[seg[hi]]);
+            let chord = haversine_m(first.lat, first.lon, last.lat, last.lon);
+            let split = match best_k {
+                Some(k) if best > tolerance => Some(k),
+                _ if corner_k.is_some() => corner_k,
+                _ if chord > MAX_CHORD_M || chord > g.max_hop_m => Some((lo + hi) / 2),
+                _ => None,
+            };
+            if let Some(k) = split {
+                kept[k] = true;
+                stack.push((lo, k));
+                stack.push((k, hi));
+            }
+        }
+        (0..n).filter(|&k| kept[k]).map(|k| seg[k]).collect()
+    }
+
+    /// Issue #138: skipping guards that cannot affect a split keeps the very same indices at every
+    /// level, over forced points, ties, long hops, the antimeridian and sharp corners.
+    #[test]
+    fn history_simplify_skipped_guards_keep_the_same_indices() {
+        let track = |xy: &[(f64, f64)]| -> Vec<NewPoint> {
+            xy.iter().map(|&(x, y)| at(x, y, false)).collect()
+        };
+        let mut forced: Vec<NewPoint> = (0..1_025)
+            .map(|i| {
+                let f = f64::from(i);
+                at(
+                    f * 12.0,
+                    90.0 * (f / 30.0).sin() + 3.0 * (f * 1.7).sin(),
+                    false,
+                )
+            })
+            .collect();
+        forced[7].keep = true;
+        forced[600].keep = true;
+        let straight: Vec<NewPoint> = (0..400)
+            .map(|i| at(f64::from(i) * 50.0, 0.0, false))
+            .collect();
+        let ties = track(&[(0.0, 0.0), (100.0, 10.0), (200.0, 10.0), (300.0, 0.0)]);
+        let hops = track(&[
+            (0.0, 0.0),
+            (900.0, 0.0),
+            (1_800.0, 1.0),
+            (4_500.0, 0.0),
+            (9_000.0, 0.0),
+        ]);
+        let corner = track(&[(0.0, 0.0), (200.0, 55.0), (380.0, 40.0), (400.0, 0.0)]);
+        // Over the tolerance early, with sharp corners both before and after that point.
+        let zigzag: Vec<NewPoint> = (0..600)
+            .map(|i| {
+                let side = [0.0, 6.0, -20.0, 45.0, -70.0][i % 5];
+                at(i as f64 * 15.0, side, false)
+            })
+            .collect();
+        let seam: Vec<NewPoint> = [179.997, 179.998, 179.999, -179.999, -179.998, -179.997]
+            .into_iter()
+            .map(|lon| NewPoint {
+                lat: 0.0,
+                lon,
+                ..at(0.0, 0.0, false)
+            })
+            .collect();
+        for (name, pts) in [
+            ("forced", forced),
+            ("straight", straight),
+            ("ties", ties),
+            ("hops", hops),
+            ("corner", corner),
+            ("zigzag", zigzag),
+            ("seam", seam),
+        ] {
+            let seg: Vec<usize> = (0..pts.len()).collect();
+            for l in 0..4 {
+                let guards = Guards {
+                    max_hop_m: MAX_HOP_M[l],
+                    max_turn_rad: MAX_DROPPED_TURN_DEG[l].to_radians(),
+                };
+                let (kept, work) = simplify_guarded(&pts, &seg, TOLERANCES_M[l], guards);
+                assert_eq!(
+                    kept,
+                    reference(&pts, &seg, TOLERANCES_M[l], guards),
+                    "{name}, level {l}"
+                );
+                if l == 0 {
+                    assert_eq!(work.turns, 0, "{name}: level 0 guards no corner");
+                }
+            }
+        }
+    }
+
+    /// A chord is measured only for a stretch that no point splits, and a turn only while no
+    /// point is over the tolerance.
+    #[test]
+    fn history_simplify_measures_only_what_can_split() {
+        // The one inner point is far over every tolerance: its stretch needs neither guard.
+        let pts = [
+            at(0.0, 0.0, false),
+            at(100.0, 200.0, false),
+            at(200.0, 0.0, false),
+        ];
+        let guards = Guards {
+            max_hop_m: MAX_HOP_M[3],
+            max_turn_rad: MAX_DROPPED_TURN_DEG[3].to_radians(),
+        };
+        let (kept, work) = simplify_guarded(&pts, &[0, 1, 2], TOLERANCES_M[3], guards);
+        assert_eq!(kept, [0, 1, 2]);
+        assert_eq!(
+            work,
+            Work {
+                distances: 1,
+                turns: 0,
+                chords: 0
+            }
+        );
     }
 }

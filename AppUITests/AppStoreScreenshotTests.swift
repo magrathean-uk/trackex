@@ -124,8 +124,11 @@ final class TrackexAppStoreScreenshotTests: XCTestCase {
         app.buttons["onboarding.primary"].tap()
         let back = app.buttons["onboarding.back"]
         XCTAssertTrue(back.waitForExistence(timeout: 10), "Get Started opens the next first-run page")
+        let heading = app.staticTexts.matching(identifier: "onboarding.title").firstMatch
+        let privacy = expectation(for: NSPredicate(format: "label == %@", "Privacy"), evaluatedWith: heading)
+        XCTAssertEqual(XCTWaiter().wait(for: [privacy], timeout: 10), .completed, "the page after Welcome is Privacy")
         sleep(2)
-        shot(app, "appstore-review-onboarding-tracking")
+        shot(app, "appstore-review-onboarding-privacy")
         back.tap()
         XCTAssertTrue(welcome.waitForExistence(timeout: 10), "Back returns to Welcome")
         sleep(1)

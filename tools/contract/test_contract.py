@@ -3,7 +3,9 @@ import json
 from datetime import datetime
 import math
 import os
+import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -57,14 +59,50 @@ class CheckerTests(CopiedRepo):
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("valid/overland-batch--latitude-out-of-range.json: invalid against overland-batch", problems[0])
 
-    def test_every_invalid_fixture_fails_when_moved_to_valid(self):
-        for area in ("overland", "watch", "hub"):
+    def move_invalid_to_valid(self):
+        """Move every invalid fixture into its area's valid folder; return the new relative paths."""
+        moved = set()
+        for area in ("overland", "watch", "hub", "geometry"):
             folder = self.path("fixtures", area, "invalid")
-            for name in sorted(os.listdir(folder)):
-                with self.subTest(name=name):
-                    shutil.move(os.path.join(folder, name), self.path("fixtures", area, "valid", name))
-                    self.assertTrue(any(name in p for p in self.problems()))
-                    shutil.move(self.path("fixtures", area, "valid", name), os.path.join(folder, name))
+            for name in os.listdir(folder):
+                rel = os.path.join("fixtures", area, "valid", name)
+                self.assertFalse(os.path.exists(self.path(rel)), rel)
+                shutil.move(os.path.join(folder, name), self.path(rel))
+                moved.add(rel)
+        return moved
+
+    def rejected_paths(self):
+        return {p.split(": ", 1)[0] for p in self.problems()}
+
+    def test_every_invalid_fixture_fails_when_moved_to_valid(self):
+        moved = self.move_invalid_to_valid()
+        self.assertGreater(len(moved), 0)
+        self.assertEqual(self.rejected_paths(), moved)
+
+    def test_a_valid_body_among_the_invalid_ones_is_noticed(self):
+        substitute = os.path.join("fixtures", "hub", "invalid", "delete-keys--year-zero-bad-date.json")
+        shutil.copy(self.path("fixtures", "hub", "valid", "delete-keys--year-zero.json"), self.path(substitute))
+        moved = self.move_invalid_to_valid()
+        self.assertEqual(moved - self.rejected_paths(), {substitute.replace("invalid", "valid", 1)})
+
+    def test_a_schema_that_cannot_be_loaded_is_a_diagnostic(self):
+        schema = self.path("docs", "api", "schemas", "health.schema.json")
+        for text, reason in (
+            ('{"properties": {}, "properties": {"x": {"patternProperties": {}}}}', "duplicate key 'properties'"),
+            ('{"properties": {"x": {"patternProperties": {}}}, "properties": {}}', "duplicate key 'properties'"),
+            ('{"type": ', "cannot load health.schema.json"),
+            ('{"$ref": "absent.schema.json#/$defs/x"}', "cannot load absent.schema.json"),
+            ('{"$ref": "defs.schema.json#/$defs/absent"}', "unresolvable $ref"),
+        ):
+            with self.subTest(text=text):
+                with open(schema, "w") as f:
+                    f.write(text)
+                run = subprocess.run(
+                    [sys.executable, "-I", "-B", os.path.join(HERE, "check.py"), self.tmp],
+                    capture_output=True, text=True, check=False)
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertIn(reason, run.stdout)
+                self.assertNotIn("Traceback", run.stdout + run.stderr)
 
     def test_valid_fixture_in_invalid_folder_fails(self):
         shutil.move(
@@ -87,9 +125,11 @@ class CheckerTests(CopiedRepo):
 
     def test_unsupported_keyword_fails(self):
         p = self.path("docs", "api", "schemas", "health.schema.json")
-        doc = json.load(open(p))
+        with open(p) as f:
+            doc = json.load(f)
         doc["patternProperties"] = {"^x": {}}
-        json.dump(doc, open(p, "w"))
+        with open(p, "w") as f:
+            json.dump(doc, f)
         self.assertIn("unsupported keyword 'patternProperties'", " ".join(self.problems()))
 
     def test_schema_without_valid_fixture_fails(self):
@@ -125,6 +165,95 @@ class ValidatorTests(unittest.TestCase):
         for v in ["2026-06-14T07:00:00+14:01", "2026-06-14T07:00:00-14:30", "2026-06-14T07:00:00+18:00",
                   "2026-06-14T07:00:00+1801"]:
             self.assertIsNotNone(check_format("date-time", v), v)
+
+    def test_date_time_matches_the_whole_string_and_any_fraction(self):
+        self.assertIsNone(check_format("date-time", "2026-06-14T07:00:00.1234567890Z"))
+        for v in ["2026-06-14T07:00:00Z\n", "2026-06-14T07:00:00+01:00\n"]:
+            self.assertIsNotNone(check_format("date-time", v), repr(v))
+        self.assertIsNotNone(check_format("date", "2026-06-14\n"))
+        self.assertIsNotNone(check_format("uuid", "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43\n"))
+
+    def test_both_the_local_date_and_the_utc_instant_stay_in_years_1_to_9999(self):
+        for v in ["0001-01-01T00:00:00Z", "0001-01-01T14:00:00+14:00", "0001-01-01T00:00:00-14:00",
+                  "9999-12-31T23:59:59.999Z", "9999-12-31T09:59:59.999-14:00", "9999-12-31T23:59:59.999+14:00"]:
+            self.assertIsNone(check_format("date-time", v), v)
+        for v in ["0000-12-31T23:00:00-05:00", "0001-01-01T13:59:59+14:00", "9999-12-31T10:00:00-14:00",
+                  "10000-01-01T00:30:00+01:00", "0000-06-14T00:00:00Z"]:
+            self.assertIsNotNone(check_format("date-time", v), v)
+
+    def test_only_deletion_keys_may_lie_in_year_zero(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        keys = load("hub", "valid", "delete-keys--year-zero.json")
+        self.assertEqual(v.errors(keys, "delete-keys.schema.json"), [])
+        self.assertTrue(v.errors(load("hub", "invalid", "delete-keys--year-zero-bad-date.json"),
+                                 "delete-keys.schema.json"))
+        # The same instant as a new point, checked by the same validator afterwards, is refused.
+        point = dict(load("watch", "valid", "point--watch-fix.json"), timestamp=keys["timestamps"][0])
+        self.assertTrue(v.errors(point, "point.schema.json"))
+        for schema_name in ("point.schema.json", "overland-batch.schema.json"):
+            batch = point if schema_name.startswith("point") else load(
+                "overland", "valid", "overland-batch--timestamp-long-fraction.json")
+            if schema_name.startswith("overland"):
+                batch["locations"][0]["properties"]["timestamp"] = keys["timestamps"][0]
+            self.assertTrue(v.errors(batch, schema_name), schema_name)
+
+    def test_legacy_key_dates_follow_the_integer_civil_rule(self):
+        for v in ["0000-01-01T00:00:00Z", "0000-02-29T12:00:00Z", "0000-12-31T23:59:59.999Z", "2000-02-29T00:00:00.5Z",
+                  "9999-12-31T23:59:59.999Z"]:
+            self.assertIsNone(check_format("legacy-key-date-time", v), v)
+        for v in ["0000-02-30T12:00:00Z", "0000-04-31T00:00:00Z", "0000-00-01T00:00:00Z", "0000-13-01T00:00:00Z",
+                  "0000-01-00T00:00:00Z", "1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "0000-01-01T24:00:00Z",
+                  "0000-01-01T00:60:00Z", "0000-01-01T00:00:60Z", "0000-01-01T00:00:00+00:00",
+                  "0000-01-01T00:00:00.1234Z", "0000-01-01t00:00:00z", "0000-01-01T00:00:00Z\n",
+                  "10000-01-01T00:00:00Z"]:
+            self.assertIsNotNone(check_format("legacy-key-date-time", v), repr(v))
+
+    def test_the_definition_not_the_file_name_allows_year_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(ROOT, "docs", "api", "schemas", "defs.schema.json"), tmp)
+            for name, definition in (("other.schema.json", "legacy_key_timestamp"),
+                                     ("delete-keys.schema.json", "utc_timestamp")):
+                with open(os.path.join(tmp, name), "w") as f:
+                    json.dump({"$ref": f"defs.schema.json#/$defs/{definition}"}, f)
+            v = Validator(tmp)
+            v.check_schema("other.schema.json")
+            self.assertEqual(v.errors("0000-02-29T12:00:00Z", "other.schema.json"), [])
+            self.assertTrue(v.errors("0000-02-29T12:00:00Z", "delete-keys.schema.json"))
+
+    def test_paired_fixtures_hold_the_fourteen_hour_offsets(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        accepted = load("overland", "valid", "overland-batch--accepted-offsets.json")
+        self.assertEqual(v.errors(accepted, "overland-batch.schema.json"), [])
+        stamps = [f["properties"]["timestamp"] for f in accepted["locations"]]
+        self.assertEqual(
+            [ref.format_utc(ref.parse_utc(t)) for t in stamps],
+            ["2026-06-14T07:00:00Z", "2026-06-14T07:00:01Z", "2026-06-14T07:00:02Z", "2026-06-14T07:00:03.999Z"])
+        self.assertEqual([t[-6:] for t in stamps[:2]], ["+14:00", "-14:00"])
+        late = load("overland", "invalid", "overland-batch--late-offset.json")
+        self.assertTrue(late["locations"][0]["properties"]["timestamp"].endswith("+14:01"))
+        errors = v.errors(late, "overland-batch.schema.json")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("offset out of range", errors[0])
+
+    def test_forms_only_the_hub_takes_stay_outside_the_contract(self):
+        for v in ["2026-06-14t07:00:00Z", "2026-06-14T07:00:00z", "2026-06-14T08:00:00+01"]:
+            self.assertIsNotNone(check_format("date-time", v), v)
+
+    def test_utc_timestamps_keep_their_own_form(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        keys = load("hub", "valid", "delete-keys--year-zero.json")
+        for ts in ("2026-06-14T07:00:00.1234Z", "2026-06-14T07:00:00+00:00", "2026-06-14T07:00:00Z\n"):
+            self.assertTrue(v.errors(dict(keys, timestamps=[ts]), "delete-keys.schema.json"), repr(ts))
+
+    def test_uniqueness_compares_numbers_by_value(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "x.schema.json"), "w") as f:
+                json.dump({"type": "array", "uniqueItems": True}, f)
+            v = Validator(tmp)
+            for same in ([1, 1.0], [0, -0.0], [{"a": "d", "t": 1}, {"t": 1.0, "a": "d"}], [[0], [-0.0]]):
+                self.assertTrue(v.errors(same, "x.schema.json"), same)
+            for distinct in ([1, True], [0, False], [1, "1"], [{"t": 1}, {"t": 2}], [[1, 2], [2, 1]], [None, 0]):
+                self.assertEqual(v.errors(distinct, "x.schema.json"), [], distinct)
 
     def test_date_and_uuid(self):
         self.assertIsNone(check_format("date", "2026-06-14"))
@@ -179,6 +308,55 @@ class FractionTests(unittest.TestCase):
         self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.0009Z"}), whole)
         self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.5Z"}), whole + 500)
         self.assertEqual(ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.123456789+01:00"}), whole - 3_600_000 + 123)
+
+
+class CalendarTests(unittest.TestCase):
+    def test_the_long_fraction_fixture_truncates(self):
+        batch = load("overland", "valid", "overland-batch--timestamp-long-fraction.json")
+        stamps = [f["properties"]["timestamp"] for f in batch["locations"]]
+        self.assertEqual(
+            [ref.format_utc(ref.parse_utc(t)) for t in stamps],
+            ["0001-01-01T00:00:00Z", "0001-01-01T14:00:00.001Z", "2026-06-14T07:00:00.123Z",
+             "9999-12-31T23:59:59.999Z", "9999-12-31T09:59:59.999Z"])
+
+    def test_early_years_are_written_with_four_digits(self):
+        for year in ("0001", "0999", "1000"):
+            ts = f"{year}-06-14T07:00:00.250Z"
+            self.assertEqual(ref.format_utc(ref.parse_utc(ts)), ts)
+            self.assertEqual(ref.day_key({"timestamp": ts, "utc_offset_min": 0}), f"{year}-06-14")
+
+    def test_a_year_zero_key_removes_the_point_an_older_hub_stored(self):
+        keys = load("hub", "valid", "delete-keys--year-zero.json")
+        stored = {"timestamp": keys["timestamps"][0], "source": "gpx", "device_id": ref.IMPORT_DEVICE_ID,
+                  "import_run": keys["run"], "break_before": False}
+        remaining, deleted, kept, tombstones = ref.delete_keys([stored], "gpx", keys["run"], keys["timestamps"])
+        self.assertEqual((remaining, deleted, kept), ([], 1, 0))
+        self.assertEqual(tombstones, {(ref.IMPORT_DEVICE_ID, ref.legacy_key_ms("0000-02-29T12:00:00Z"), "gpx")})
+        # 0000-03-01 is the day after the leap day, 306 days before 0001-01-01.
+        self.assertEqual(ref.legacy_key_ms("0000-03-01T00:00:00Z"), ref.MIN_INSTANT_MS - 306 * 86_400_000)
+        self.assertEqual(ref.legacy_key_ms("2026-06-14T07:00:00.5Z"),
+                         ref.epoch_ms({"timestamp": "2026-06-14T07:00:00.5Z"}))
+        bad = load("hub", "invalid", "delete-keys--year-zero-bad-date.json")
+        with self.assertRaises(ValueError):
+            ref.delete_keys([], "gpx", bad["run"], bad["timestamps"])
+
+    def test_generation_parses_each_timestamp_once(self):
+        ref.parse_utc.cache_clear()
+        built = make_history.build()
+        info = ref.parse_utc.cache_info()
+        self.assertGreater(info.hits, 10 * info.misses)
+        self.assertLessEqual(info.currsize, info.maxsize)
+        self.assertIsNotNone(info.maxsize)
+        self.assertEqual(make_history.build(), built)
+
+    def test_body_deadlines_match_the_hub_and_the_document(self):
+        with open(os.path.join(ROOT, "hub", "src", "api", "mod.rs"), encoding="utf-8") as f:
+            found = re.search(r"idle: Duration::from_secs\((\d+)\),\s*total: Duration::from_secs\((\d+)\)", f.read())
+        self.assertIsNotNone(found)
+        deadlines = (ref.BODY_IDLE_DEADLINE_S, ref.BODY_TOTAL_DEADLINE_S)
+        self.assertEqual(tuple(int(g) for g in found.groups()), deadlines)
+        with open(os.path.join(ROOT, "docs", "api", "hub-v1.md"), encoding="utf-8") as f:
+            self.assertIn("| Body read deadline | %d s without a new byte, %d s in all |" % deadlines, f.read())
 
 
 class HistoryFixtureTests(unittest.TestCase):
@@ -463,10 +641,37 @@ class DeleteAreaTests(unittest.TestCase):
         points = [before, successor, same_day]
         self.assertEqual([ref.day_key(p) for p in points], ["2026-06-14", "2026-06-15", "2026-06-14"])
         gap = ("watch-a", ref.epoch_ms(before) + 1)
-        marked = ref.watch_gap_breaks(points, [gap])
-        self.assertEqual([p["break_before"] for p in points], [False, True, True])
-        self.assertEqual(len(marked), 2)
-        self.assertEqual(len(ref.segments(ref.by_day(points)["2026-06-14"])), 2)
+        broken = ref.watch_gap_breaks(points, [gap, gap])
+        self.assertEqual([p["break_before"] for p in broken], [False, True, True])
+        self.assertEqual([p["break_before"] for p in points], [False, False, False])
+        self.assertEqual(len(ref.segments(ref.by_day(broken)["2026-06-14"])), 2)
+
+    def test_watch_gap_breaks_do_not_depend_on_arrival_order(self):
+        """A nearer successor that arrives later takes the break from the one that had it."""
+        def watch(ts, device, x, **fields):
+            return dict(self.fix(ts, 0, x, 0), source="watch", device_id=device, speed=1.0, **fields)
+
+        points = [watch(f"2026-06-{day}T10:0{minute}:00Z", device, 10 * minute)
+                  for device in ("watch-a", "watch-b") for day in (14, 15) for minute in (0, 1, 2)]
+        points.append(watch("2026-06-15T10:03:00Z", "watch-a", 30, break_before=True))
+        gaps = [(d, ref.epoch_ms({"timestamp": "2026-06-14T10:00:30Z"})) for d in ("watch-a", "watch-b")]
+
+        def result(broken):
+            ordered = sorted(broken, key=ref.sort_key)
+            days = ref.by_day(ordered)
+            return ([(p["device_id"], p["timestamp"], p["break_before"]) for p in ordered],
+                    {day: ref.day_summary(day, pts) for day, pts in days.items()})
+
+        fresh = result(ref.watch_gap_breaks(points, gaps))
+        self.assertEqual([(d, t[8:16]) for d, t, b in fresh[0] if b],
+                         [("watch-a", "14T10:01"), ("watch-b", "14T10:01"), ("watch-a", "15T10:03")])
+        self.assertEqual(result(ref.watch_gap_breaks(points[::-1], gaps)), fresh)
+        # The farthest points arrive first; every derivation reads the stored points again.
+        stored = []
+        for p in sorted(points, key=ref.sort_key, reverse=True):
+            stored.append(p)
+            broken = ref.watch_gap_breaks(stored, gaps)
+        self.assertEqual(result(broken), fresh)
 
     def test_timestamps_outside_years_0001_to_9999_are_refused(self):
         self.assertTrue(ref.instant_in_range(ref.MIN_INSTANT_MS))
@@ -580,6 +785,46 @@ class AntimeridianTests(unittest.TestCase):
         lons = (179.997, 179.998, 179.999, -179.999, -179.998, -179.997)
         seg = [{"lat": 0.0, "lon": lon, "keep": False} for lon in lons]
         self.assertEqual([p["lon"] for p in ref.simplify(seg, 0)], [179.997, 179.999, -179.999, -179.997])
+
+
+class ZoneFilterFixtureTests(unittest.TestCase):
+    """The test-only zone filter fixture is held to its schema as strictly as a body."""
+
+    def errors(self, instance):
+        return Validator(os.path.join(ROOT, "docs", "api", "schemas")).errors(instance, "zone-filter.schema.json")
+
+    def test_the_negative_fixture_lacks_only_one_stored_break(self):
+        bad = load("geometry", "invalid", "zone-filter--missing-break.json")
+        self.assertEqual(self.errors(bad), ["$.cases[0].stored[2]: missing 'break_before'"])
+
+    def test_every_stored_field_is_required_and_typed(self):
+        for field in ("ms", "east_m", "synthetic", "break_before", "keep"):
+            for change in ("missing", "mistyped"):
+                with self.subTest(field=field, change=change):
+                    data = load("geometry", "valid", "zone-filter--cases.json")
+                    if change == "missing":
+                        del data["cases"][0]["stored"][0][field]
+                    else:
+                        data["cases"][0]["stored"][0][field] = "false"
+                    self.assertEqual(len(self.errors(data)), 1)
+
+    def test_unknown_fields_and_values_out_of_range_fail(self):
+        for where, key, value in (
+            ((), "extra", 0),
+            (("centre",), "lat", 91),
+            (("point",), "course", 360),
+            (("cases", 0), "radii_m", []),
+            (("cases", 0), "lines", -1),
+            (("cases", 0, "raw", 0), "keep", True),
+            (("cases", 0, "stored", 0), "ms", -1),
+        ):
+            with self.subTest(where=where, key=key):
+                data = load("geometry", "valid", "zone-filter--cases.json")
+                node = data
+                for step in where:
+                    node = node[step]
+                node[key] = value
+                self.assertEqual(len(self.errors(data)), 1)
 
 
 class WatchFixtureTests(unittest.TestCase):

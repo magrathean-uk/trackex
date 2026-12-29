@@ -5,19 +5,34 @@ import TrackexCore
 extension StoreOutbox {
     func attachUploader() async {
         guard let uploader, !stopped else { return }
-        // An overlapping flush waits for the session inventory and the sweep that follows it: a body it
-        // created in between would not be in the inventory and the sweep would remove it.
+        // An overlapping flush waits for the session inventory and the sweep that follows it, so nothing is
+        // sent while bodies are being sorted.
         if let attachment {
             await attachment.value
             return
         }
-        let task = Task {
-            await uploader.attach { [weak self] operation, outcome in
+        let task = Task { [weak self, store] in
+            // A refused batch still in flight keeps an empty body file: its task's result has not been settled.
+            let refused = try? await store.refusedBatchesInFlight()
+            let swept = await uploader.attach(keeping: refused.map(Set.init)) { [weak self] operation, outcome in
                 await self?.finishBackgroundUpload(operation, outcome)
             }
+            await self?.noteSweep(swept)
         }
         attachment = task
         await task.value
+    }
+
+    private func noteSweep(_ done: Bool) {
+        sweepOwed = !done
+    }
+
+    /// Repeats a sweep that did not finish, with the refused batches read again. Only the drain calls this,
+    /// between passes: nothing is sent, and no refusal kept, while it runs.
+    func retryOwedSweep() async {
+        guard sweepOwed, let uploader, !stopped else { return }
+        let refused = try? await store.refusedBatchesInFlight()
+        noteSweep(await uploader.sweep(keeping: refused.map(Set.init)))
     }
 
     /// Settles a batch whose background upload task completed, then continues the flush. Completions
@@ -37,16 +52,29 @@ extension StoreOutbox {
     }
 
     func settle(_ operation: Int64, _ outcome: BackgroundUploadOutcome) async {
+        // A failure that a running flush meets and backs off for while this settles is not counted again here.
+        let mark = backoffs
+        // Owed before anything that can fail, so a store failure does not lose the refusal.
+        if outcome == .unverifiedRefusal { owedRefusals[operation, default: 0] += 1 }
         // A completion can come before the first pass; the marks are settled before it hands anything off again.
-        await settledHandoffs()
+        do {
+            try await settledHandoffs()
+        } catch {
+            // An unverified reply sends the batch again at once, which has to wait: it stays in flight, and the retry
+            // finds its task gone. Every other outcome hands nothing off and is recorded all the same.
+            guard outcome != .unverified else {
+                if !(error is OutboxWaiting) { failed(unlessSince: mark) }
+                return
+            }
+        }
         if let running { await running.value }
         guard !stopped else { return }
         do {
-            guard try await apply(outcome, to: operation) else { return }
+            guard try await apply(outcome, to: operation, mark: mark) else { return }
         } catch is OutboxAbort {
             return
         } catch {
-            failed()
+            failed(unlessSince: mark)
             return
         }
         signals.send()
@@ -54,14 +82,18 @@ extension StoreOutbox {
     }
 
     /// Settles the batch by the completion's outcome; true when the flush may continue.
-    private func apply(_ outcome: BackgroundUploadOutcome, to operation: Int64) async throws -> Bool {
+    private func apply(_ outcome: BackgroundUploadOutcome, to operation: Int64, mark: UInt64) async throws -> Bool {
         // The task that was rescued (or refused a rescue) is gone: a later task starts afresh.
         rescueAttempts[operation] = nil
-        guard let batch = try await store.operation(operation), batch.state == .inFlight else { return false }
+        guard let batch = try await store.operation(operation), batch.state == .inFlight else {
+            owedRefusals[operation] = nil
+            return false
+        }
         // A 401 here leaves the pairing flagged; the hub may only be waiting for the end of a lost rotation. Asked
         // first, since a flagged pairing cannot tell how the hub takes uploads.
         if outcome == .failed, let client = hub as? HubClient { await client.renewFlaggedPairing() }
         if try await requiresManagedInput(operation) {
+            owedRefusals[operation] = nil
             // The managed boundary requires a witnessed receipt to settle this operation.
             try await store.releaseHandoff(operation, mayLand: outcome != .acknowledged)
             // This completion still counts as uploading until `finish` returns, so a flush now would only
@@ -79,21 +111,21 @@ extension StoreOutbox {
             try await store.acknowledgeBatch(operation)
             diagnostics.record("acknowledged", operation: operation)
         case .rejected(let code):
-            try await refused(operation, code: code)
+            try await refused(operation, code: code, submitted: true)
         case .unverified:
             try await sendUnverified(operation)
         case .unverifiedRefusal:
             if let refusedInProcess {
-                try await refused(operation, code: refusedInProcess)
-            } else if try await store.countUnverifiedRefusal(operation) >= Self.maxUnverifiedRefusals {
-                try await refused(operation, code: Self.unverifiedRefusalCode)
-            } else {
+                owedRefusals[operation] = nil
+                try await refused(operation, code: refusedInProcess, submitted: true)
+            } else if try await !countOwedRefusals(operation) {
                 try? await store.releaseHandoff(operation, mayLand: false)
-                failed()
+                failed(unlessSince: mark)
                 return false
             }
         case .failed, .lost:
-            return try await settleUnlanded(operation, lost: outcome == .lost, refusedInProcess: refusedInProcess)
+            return try await settleUnlanded(
+                operation, lost: outcome == .lost, refusedInProcess: refusedInProcess, mark: mark)
         }
         return true
     }
@@ -102,11 +134,13 @@ extension StoreOutbox {
     /// it (the hub refused this exact body in process); no reply settles nothing, since the hub may still
     /// finish the task's request, so the batch and everything behind it wait until a relaunch finds the
     /// task gone (`sendBatch`).
-    private func settleUnlanded(_ operation: Int64, lost: Bool, refusedInProcess: String?) async throws -> Bool {
+    private func settleUnlanded(
+        _ operation: Int64, lost: Bool, refusedInProcess: String?, mark: UInt64
+    ) async throws -> Bool {
         guard let refusedInProcess else {
             // The task is over and the hub confirmed nothing: no transport holds the batch until the retry's handoff.
             try? await store.releaseHandoff(operation)
-            failed()
+            failed(unlessSince: mark)
             return false
         }
         guard !lost else {
@@ -114,7 +148,7 @@ extension StoreOutbox {
             diagnostics.record("refused_task_lost", operation: operation)
             return false
         }
-        try await refused(operation, code: refusedInProcess)
+        try await refused(operation, code: refusedInProcess, submitted: true)
         return true
     }
 
@@ -129,6 +163,7 @@ extension StoreOutbox {
     /// off; a refusal quarantines, since the background task has already finished.
     func sendUnverified(_ operation: Int64) async throws {
         diagnostics.record("unverified_reply", operation: operation)
+        refusedSubmissions.remove(operation)
         do {
             try await runWithBackgroundTime { [self] in
                 // Read and submitted as one step with zone writes, as every handoff is (round 4 blocker 1).
@@ -187,8 +222,8 @@ extension StoreOutbox {
     /// code is kept on the batch (`PhoneStore.holdRefusal`), the task is left running and nothing
     /// behind the batch is released: the task's completion settles it (an acknowledgement stands; any
     /// other reply goes through `refused` with the kept code). A task that ends with no reply settles
-    /// nothing, since the hub may still finish its request; the first pass of a later process that finds
-    /// the task gone applies the kept code. Anything else leaves the batch with its task, as before the rescue existed: no body
+    /// nothing, since the hub may still finish its request; a later process that finds the task gone applies
+    /// the kept code (`settleKeptRefusal`). Anything else leaves the batch with its task, as before the rescue existed: no body
     /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
     /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
@@ -229,14 +264,20 @@ extension StoreOutbox {
             throw OutboxWaiting()
         }
         rescueAttempts[operation] = nil
-        try await acknowledgeLegacyInput(operation, watchPrivacyGaps: [])
+        // One transaction acknowledges the batch and records that its task is still to be cancelled.
+        try await acknowledgeLegacyInput(operation, watchPrivacyGaps: [], cancellingUpload: true)
+        try await step(.rescueAcknowledged(operation))
         await uploader.cancelUploads(operation)
+        try await step(.rescueCancelled(operation))
         // The cancelled task's request may already be at the hub (#91).
         try await store.cancelledHandoff(operation)
     }
 
+    /// `prepared`, when given, is the body already encoded from the other arguments; the concrete client sends it as
+    /// it is, and any other `HubAPI` takes the points.
     func foregroundUpload(
-        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = []
+        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = [],
+        prepared: PreparedUpload? = nil
     ) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
@@ -244,7 +285,11 @@ extension StoreOutbox {
         let cause = HubFailureCause()
         do {
             try await HubFailureCause.$current.withValue(cause) {
-                try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+                if let prepared, let client = hub as? HubClient {
+                    try await client.ingest(prepared)
+                } else {
+                    try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+                }
             }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)
@@ -252,6 +297,7 @@ extension StoreOutbox {
             noteReach(nil)
         } catch {
             noteReach(error)
+            if case HubError.rejected = error { refusedSubmissions.insert(operation) }
             var fields = diagnostics.failure(error)
             if case HubError.unreachable = error { fields.merge(cause.fields) { _, real in real } }
             fields["duration"] = .double(start.duration(to: .now).timeInterval)

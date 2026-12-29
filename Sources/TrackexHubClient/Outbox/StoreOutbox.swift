@@ -14,6 +14,7 @@ import TrackexStore
 /// `HubError.rejected` of a batch of several points splits it in halves that keep its place in the
 /// FIFO (`PhoneStore.maxSplitsPerBatch` bounds that) and quarantines a refused single point, delete or
 /// unsplittable batch with the hub's code; `sendQuarantinedAgain` moves quarantined batches back once.
+/// Only a refusal of the submitted batch splits or quarantines it: a refused status or receipt read backs off.
 /// 408, 425 and 429 and any other failure stops the flush and backs off, so a later operation never
 /// overtakes an earlier one. An operation still in flight after a relaunch is
 /// sent again; ingest and deletion are idempotent on the hub.
@@ -30,10 +31,13 @@ import TrackexStore
 /// which the flush continues. Deletions always go through `HubAPI`.
 /// A flush that finds the head batch with a task sends the exact body that task submitted, when that
 /// file can be read and decoded, once through `HubAPI.ingest` (inside `runWithBackgroundTime`),
-/// acknowledges it and only then cancels the task: at once while `sendsInProcess` holds, else once the
+/// acknowledges it (storing that the task is still to be cancelled, which holds later deletes also across a
+/// relaunch) and only then cancels the task: at once while `sendsInProcess` holds, else once the
 /// task is older than `staleUploadAge`. A refused rescue keeps the batch, and every
 /// operation behind it, waiting until that task reports with a reply, since the task may still land;
-/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A rescue that
+/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A task that is
+/// gone without any completion, its body file still there, is given `PhoneStore.landingWindow` to report
+/// before the refusal applies. A rescue that
 /// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
 /// `staleUploadAge` later.
 /// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
@@ -68,6 +72,10 @@ public actor StoreOutbox: Outbox {
     /// Batches whose in-process rescue was refused and whose task then ended with no reply: they wait
     /// for a relaunch (a new outbox), since the hub may still finish that request.
     var lostAfterRefusal: Set<Int64> = []
+    /// Batches whose submitted body the hub refused in this attempt (`refused`).
+    var refusedSubmissions: Set<Int64> = []
+    /// Refusals without pin proof that the store has still to count.
+    var owedRefusals: [Int64: Int] = [:]
     /// The coalesced in-process check for a background task reaching `staleUploadAge`.
     var staleCheckAt: Date?
     var staleCheck: Task<Void, Never>?
@@ -80,10 +88,12 @@ public actor StoreOutbox: Outbox {
     static let staleUploadAge: TimeInterval = 30
     /// The one attachment of the uploader: its session inventory and sweep of unused bodies. Every flush waits for it.
     var attachment: Task<Void, Never>?
+    /// True when that sweep did not finish: each drain tries it again until it does (`retryOwedSweep`).
+    var sweepOwed = false
     var stopped = false
     /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
     /// and background completion waits for it before handing anything off.
-    var handoffSettlement: Task<Void, Never>?
+    var handoffSettlement: Task<Void, any Error>?
 
     var running: Task<Void, Never>?
     var rerun = false
@@ -91,12 +101,14 @@ public actor StoreOutbox: Outbox {
     /// is tried again at once (R1-ALERTS: the open after WireGuard came back was swallowed).
     var rerunClearsBackoff = false
     var failures = 0
+    /// Counts every scheduled backoff, so that one failure seen twice backs off once (`failed(unlessSince:)`).
+    var backoffs: UInt64 = 0
     /// Since when every send has failed as unreachable; nil once one reached the hub (`noteReach`).
     var unreachableSince: Date?
     var retryAt: Date?
     var retryTask: Task<Void, Never>?
     /// Which timer is current; UInt64, never Int (arm64_32 watch). A timer that wakes after a newer one replaced it does nothing.
-    private var retryGeneration: UInt64 = 0
+    var retryGeneration: UInt64 = 0
 
     /// - Parameters:
     ///   - deviceID: the app install's stable identifier (`AppEnvironment.installID`), part of the
@@ -185,14 +197,16 @@ public actor StoreOutbox: Outbox {
     }
 
     public func status() async throws -> OutboxStatus {
-        try await Self.status(of: store)
+        var status = try await Self.status(of: store)
+        status.unreachableSince = unreachableSince
+        return status
     }
 
     // MARK: Flush
     private func drain() async {
-        await settledHandoffs()
         repeat {
             rerun = false
+            await retryOwedSweep()
             if await !pass(), !takeRerunAfterFailure() { break }
         } while rerun
         rerunClearsBackoff = false
@@ -202,9 +216,10 @@ public actor StoreOutbox: Outbox {
     /// Sends operations until the queue is empty (true) or a send failed (false).
     private func pass() async -> Bool {
         do {
+            try await settledHandoffs()
             while true {
                 try Task.checkCancellation()
-                if let head = try await store.operations().first(where: { $0.state != .quarantined }) {
+                if let head = try await store.nextSendableOperation() {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {
                     signals.send()
@@ -216,6 +231,8 @@ public actor StoreOutbox: Outbox {
                 }
             }
         } catch is CancellationError {
+            // A send cut off by expiry with nothing holding the batch afterwards. After `stop()` this does nothing.
+            failed()
             return false
         } catch is OutboxAbort {
             return false
@@ -241,7 +258,7 @@ public actor StoreOutbox: Outbox {
         do {
             switch operation.kind {
             case .batch:
-                try await sendBatch(operation)
+                try await sendBatchOnceCounted(operation)
             case .delete(let target):
                 try await sendDelete(operation.id, target: target)
             case .undoImport:
@@ -255,18 +272,22 @@ public actor StoreOutbox: Outbox {
         signals.send()
     }
 
+    /// A batch is not sent again until the store has counted the refusals it already had. While a task or its
+    /// completion is out, the completion counts its own.
+    private func sendBatchOnceCounted(_ operation: OutboxOperation) async throws {
+        refusedSubmissions.remove(operation.id)
+        if await uploader?.isUploading(operation.id) != true, try await countOwedRefusals(operation.id) { return }
+        try await sendBatch(operation)
+    }
+
     private func sendBatch(_ operation: OutboxOperation) async throws {
         if try await requiresManagedInput(operation.id) {
             if let uploader, await uploader.isUploading(operation.id) { throw OutboxWaiting() }
             try await sendManagedInput(operation.id)
             return
         }
-        // A refused rescue waits for the original task's own report; once a later process finds that
-        // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
-        if let uploader, operation.state == .inFlight, let code = operation.errorCode {
-            if lostAfterRefusal.contains(operation.id) { throw OutboxWaiting() }
-            if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
-            try await refused(operation.id, code: code)
+        if let uploader, operation.state == .inFlight, operation.errorCode != nil {
+            try await settleKeptRefusal(operation.id, uploader: uploader)
             return
         }
         // A running upload already holds the batch's points in its body file, even when a
@@ -297,70 +318,12 @@ public actor StoreOutbox: Outbox {
         }
     }
 
-    /// A permanent refusal of an operation, from every send path (foreground, background completion,
-    /// unverified resend, stale rescue). A batch of several points is split in halves, so the good
-    /// points are sent and only the refused ones stay held (`PhoneStore.splitRefusedBatch` bounds the
-    /// splitting); a batch a deletion has emptied meanwhile is retired, since the hub accepted none of
-    /// it and nothing is left to hold; anything else is quarantined with the hub's code.
-    func refused(_ operation: Int64, code: String) async throws {
-        if try await store.splitRefusedBatch(operation) {
-            diagnostics.record("batch_split", operation: operation)
-        } else if case .batch? = try await store.operation(operation)?.kind,
-                  try await store.batchPoints(operation).isEmpty {
-            try await store.acknowledgeEmptyBatch(operation)
-            diagnostics.record("acknowledged", operation: operation)
-        } else {
-            try await store.quarantine(operation, errorCode: code)
-            diagnostics.record("quarantined", operation: operation)
-        }
-    }
-
     func step(_ step: OutboxStep) async throws {
         do {
             try await fault?(step)
         } catch {
             throw OutboxAbort()
         }
-    }
-
-    // MARK: Backoff
-    private func succeeded() {
-        clearBackoff()
-    }
-
-    func clearBackoff() {
-        failures = 0
-        retryAt = nil
-        retryGeneration &+= 1
-        retryTask?.cancel()
-        retryTask = nil
-    }
-
-    func failed() {
-        guard !stopped else { return }
-        failures += 1
-        let delay = backoff.delay(afterFailures: failures)
-        var fields = diagnostics.failure()
-        fields["seconds"] = .double(delay)
-        diagnostics.record("backoff_scheduled", fields: fields)
-        retryAt = now().addingTimeInterval(delay)
-        retryTask?.cancel()
-        retryGeneration &+= 1
-        let generation = retryGeneration
-        let sleep = sleep
-        retryTask = Task { [weak self] in
-            do { try await sleep(delay) } catch { return }
-            await self?.retryDue(generation)
-        }
-    }
-
-    /// The automatic retry waited its delay on the continuous clock; a wall clock that stepped back
-    /// meanwhile must not make it return early, so it drops `retryAt` before flushing.
-    /// A timer that finished sleeping after it was replaced or cleared must not drop the new deadline.
-    private func retryDue(_ generation: UInt64) async {
-        guard generation == retryGeneration else { return }
-        retryAt = nil
-        await flush()
     }
 }
 
@@ -369,10 +332,12 @@ extension StoreOutbox {
         let ticks = signals.subscribe()
         let store = store
         return AsyncStream { continuation in
-            let task = Task {
+            let task = Task { [weak self] in
                 var last: OutboxStatus?
                 for await _ in ticks {
-                    guard let current = try? await Self.status(of: store), current != last else { continue }
+                    guard var current = try? await Self.status(of: store) else { continue }
+                    current.unreachableSince = await self?.unreachableSince
+                    guard current != last else { continue }
                     last = current
                     continuation.yield(current)
                 }

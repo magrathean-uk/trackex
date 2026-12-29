@@ -63,16 +63,36 @@ extension PhoneStore {
     }
 
     /// The cutoff a delete carries (`before_ms`): when the owner asked for it (`hubCutoff`), or for one sent again after a
-    /// restore the time of the first deletion. Only while a store mark is held: that mark is proof the hub sends the
-    /// header and so takes the member (an older hub would refuse it). Nil for an import undo and for a delete an
-    /// earlier build queued.
+    /// restore the time of the first deletion, or none for a day still to begin (`no_cutoff`). A request without one
+    /// that is still to be sent once the day has begun takes its deletion time (`begunDayCutoff`). Only while
+    /// a store mark is held: that mark is proof the hub sends the header and so takes the member
+    /// (an older hub would refuse it). Nil for an import undo and for a delete an earlier build queued.
     public func resendCutoff(of operation: Int64) async throws -> Date? {
-        try await writer.read { db in
-            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true else { return nil }
-            let ms = try Int64.fetchOne(db, sql: "SELECT resend_before_ms FROM outbox_operation WHERE id = ?",
-                                        arguments: [operation])
+        let nowMs = clock().storeMilliseconds
+        return try await writer.read { db in
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true,
+                  let row = try Row.fetchOne(db, sql: """
+                      SELECT resend_before_ms, no_cutoff, delete_day,
+                             (SELECT MAX(deleted_ms) FROM tombstone WHERE operation_id = o.id) AS deleted_ms
+                      FROM outbox_operation o WHERE id = ?
+                      """, arguments: [operation])
+            else { return nil }
+            var ms: Int64? = row["resend_before_ms"]
+            if ms == nil, row["no_cutoff"] as Bool, let day: String = row["delete_day"], let deleted: Int64 = row["deleted_ms"] {
+                ms = Self.begunDayCutoff(day, deletedMs: deleted, nowMs: nowMs)
+            }
             return ms.map(Date.init(storeMilliseconds:))
         }
+    }
+
+    /// The cutoff of a day that was deleted before it began, once it has: the deletion time. Nil until it begins.
+    /// Unlike a new delete (`hubCutoff`) it never reaches past a removed fix dated ahead: history recorded on the
+    /// day before that time is genuine. The phone still refuses the removed fix by its key (`deleted_fix`); a copy
+    /// the hub holds stays there.
+    private static func begunDayCutoff(_ day: String, deletedMs: Int64, nowMs: Int64) -> Int64? {
+        let latestDay = PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs))
+        guard let local = LocalDay(day), local <= latestDay else { return nil }
+        return deletedMs
     }
 
     /// The stored mark, for tests and diagnostics.
@@ -88,7 +108,7 @@ extension PhoneStore {
         // One request for each target, also when it was deleted more than once: the latest cutoff covers the others.
         let confirmed = try Row.fetchAll(db, sql: """
             SELECT MAX(MAX(tombstone.deleted_ms, COALESCE(o.resend_before_ms, 0))) AS cutoff_ms,
-                   o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
+                   MAX(o.no_cutoff) AS no_cutoff, o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
             FROM tombstone JOIN outbox_operation o ON o.id = tombstone.operation_id
             WHERE o.kind = 'delete' AND o.state = 'acknowledged'
             GROUP BY o.delete_day, o.delete_lat, o.delete_lon, o.delete_radius_m
@@ -97,12 +117,20 @@ extension PhoneStore {
         for row in confirmed {
             // Sent again with the first deletion's cutoff, so it removes only what the hub held when
             // the phone deleted: points recorded and uploaded since stay (the phone's own copy covers the same).
+            // A day deleted before it began stays without one until it begins; from then on the cutoff keeps what was
+            // recorded on it. A delete an earlier build queued has no mark and takes the deletion time.
+            let noCutoff: Bool = row["no_cutoff"]
+            let dayText: String? = row["delete_day"]
+            var cutoffMs: Int64? = row["cutoff_ms"]
+            if noCutoff, let dayText {
+                cutoffMs = begunDayCutoff(dayText, deletedMs: row["cutoff_ms"], nowMs: nowMs)
+            }
             try db.execute(sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
-                                              delete_radius_m, local_deleted, resend_before_ms)
-                VALUES ('delete', 'queued', ?, ?, ?, ?, ?, 0, ?)
+                                              delete_radius_m, local_deleted, resend_before_ms, no_cutoff)
+                VALUES ('delete', 'queued', ?, ?, ?, ?, ?, 0, ?, ?)
                 """, arguments: [nowMs, row["delete_day"], row["delete_lat"], row["delete_lon"], row["delete_radius_m"],
-                                 row["cutoff_ms"] as Int64])
+                                 cutoffMs, noCutoff])
             try db.execute(sql: """
                 UPDATE tombstone SET operation_id = ? WHERE operation_id IN (
                     SELECT id FROM outbox_operation WHERE kind = 'delete' AND state = 'acknowledged'

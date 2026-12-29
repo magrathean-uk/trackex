@@ -5,7 +5,7 @@ import TrackexCore
 @testable import TrackexHistory
 
 /// A hub that holds every tile request until released, counting how many are open at once.
-private actor HoldingTileHub: HubTileFetching {
+actor HoldingTileHub: HubTileFetching {
     private var waiting: [(key: RouteTileKey, resume: CheckedContinuation<Void, Never>)] = []
     private var released = false
     private(set) var open = 0
@@ -39,12 +39,12 @@ private actor HoldingTileHub: HubTileFetching {
 }
 
 /// Waits, by time, until `condition` holds or five seconds pass.
-private func waitFor(_ condition: () async -> Bool) async {
+func waitFor(_ condition: () async -> Bool) async {
     let deadline = Date().addingTimeInterval(5)
     while await !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
-private func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
+func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
     (0..<Int32(count)).map { RouteTileKey(z: 10, x: x + $0, y: 483)! }
 }
 

@@ -9,6 +9,9 @@ enum RunReduction {
     /// Pixel columns to reduce to: one a point of plot width keeps every shape the eye can tell apart.
     static func columns(plotWidth: CGFloat, scale: CGFloat = 1) -> Int { max(1, Int((plotWidth * scale).rounded(.up))) }
 
+    /// Whether a run of `count` samples has more than four a column, so that reducing it saves enough to be worth it.
+    static func isDense(count: Int, columns: Int) -> Bool { columns > 0 && count > 2 && count > 4 * columns }
+
     /// Indices into `run` to draw, ascending, always including the first and last. `tags[i]` belongs to the segment
     /// from sample `i` to `i + 1`; samples where it changes are kept. Returns every index when the run is not
     /// denser than four samples a column, because then reducing would save nothing worth the shape risk.
@@ -18,7 +21,7 @@ enum RunReduction {
         let count = run.count
         let all = Array(0..<count)
         let span = domain.upperBound - domain.lowerBound
-        guard count > 4 * columns, count > 2, span > 0, columns > 0 else { return all }
+        guard isDense(count: count, columns: columns), span > 0 else { return all }
         func column(_ i: Int) -> Int {
             let fraction = (Double(run[i].x) - domain.lowerBound) / span
             return min(columns - 1, max(0, Int((fraction * Double(columns)).rounded(.down))))

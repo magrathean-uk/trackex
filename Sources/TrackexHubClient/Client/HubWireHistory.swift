@@ -33,7 +33,7 @@ extension HubWire {
     static func point(_ any: Any, _ context: String) throws -> Point {
         let object = try WireObject(any, context, required: pointMembers)
         let event: PointEvent? = object.isNull("event") ? nil : try object.choice("event", as: PointEvent.self)
-        return Point(
+        let point = Point(
             timestamp: try object.utcDate("timestamp"), utcOffsetMinutes: try object.integer("utc_offset_min", in: -840...840),
             latitude: try object.number("lat", in: -90...90), longitude: try object.number("lon", in: -180...180),
             altitude: try object.nullableNumber("altitude"),
@@ -41,6 +41,8 @@ extension HubWire {
             speed: try object.number("speed", in: -1...WireObject.nonNegative.upperBound),
             course: try course(object), source: try object.choice("source", as: PointSource.self), event: event,
             synthetic: try object.bool("synthetic"), breakBefore: try object.bool("break_before"), keep: try object.bool("keep"))
+        guard point.hasDay else { throw HubWireError("\(context) has a local date outside years 1 to 9999") }
+        return point
     }
 
     private static func course(_ object: WireObject) throws -> Double {

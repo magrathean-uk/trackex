@@ -6,12 +6,13 @@
 //! routes of straight legs with turns, so repeated trips overlap as real commutes do. Drives run
 //! at 8 to 33 m/s sampled every 5 s, walks at 1.4 m/s every 10 s (every 2 s when a day needs
 //! filling), with 3 to 4 m of position noise and gaps of over 600 s between trips. Saturdays hold
-//! a watch hike. Three zones are applied with the phone's own zone filter (synthetic rim points,
-//! breaks), and three areas are meant to be deleted through the hub afterwards.
+//! a watch hike. Three zones are applied with the test support's synthetic zone cut (rim points and
+//! breaks like the phone's, not a reference for them), and three areas are meant to be deleted
+//! through the hub afterwards.
 
 use std::collections::HashMap;
 
-use crate::synth::{Circle, Point, Rng, phone_point, unproject, zone_filter};
+use crate::synth::{Circle, Point, Rng, phone_point, synthetic_zone_cut, unproject};
 use hub::geo::format_utc_ms;
 
 pub const ORIGIN: (f64, f64) = (45.0, -30.0);
@@ -53,8 +54,11 @@ fn circle(m: Metres, radius_m: f64) -> Circle {
     Circle { lat, lon, radius_m }
 }
 
-fn rng_for(salt: u64) -> Rng {
-    let mut rng = Rng::new(SEED ^ salt.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+/// The generator of one numbered stream of the synthetic fixture: each part of the history (the
+/// places, a route, a day) draws from its own, so it repeats whatever else was drawn. Not for
+/// secrets.
+fn rng_for(stream: u64) -> Rng {
+    let mut rng = Rng::new(SEED ^ stream.wrapping_add(1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     for _ in 0..8 {
         rng.next_u64();
     }
@@ -245,11 +249,11 @@ impl World {
         tracks
     }
 
-    /// The phone's zone filter over both sources' tracks.
+    /// The synthetic zone cut over both sources' tracks.
     pub fn filtered(&self, raw: DayTracks) -> (Vec<Point>, Vec<Point>) {
         (
-            zone_filter(&raw.phone, &self.zones),
-            zone_filter(&raw.watch, &self.zones),
+            synthetic_zone_cut(&raw.phone, &self.zones),
+            synthetic_zone_cut(&raw.watch, &self.zones),
         )
     }
 

@@ -12,7 +12,10 @@ final class HistoryCheck {
     private(set) var own: HistoryFreshness?
     /// Why Settings' own read ended with nothing to show, not even a saved copy.
     private(set) var ownFailure: HistoryCacheCause?
-    @ObservationIgnored private var reading = false
+    /// Moves on each time the map takes or withdraws the history status; a read started before that says nothing now.
+    @ObservationIgnored private var ownership = 0
+    /// The ownership the running read of our own started in; nil with none running.
+    @ObservationIgnored private var reading: Int?
 
     var freshness: HistoryFreshness? { fromMap ?? own }
     var failure: HistoryCacheCause? { freshness == nil ? ownFailure : nil }
@@ -23,17 +26,20 @@ final class HistoryCheck {
             own = nil
             ownFailure = nil
         }
+        // Not for a map that has nothing yet and had nothing: it has not taken anything over.
+        if value != nil || fromMap != nil { ownership += 1 }
         fromMap = value
     }
 
-    /// Does nothing once the map reports, or while a read runs.
+    /// Does nothing once the map reports, or while a read that can still answer runs.
     func read(_ history: any HistoryReading) async {
-        guard fromMap == nil, !reading else { return }
-        reading = true
-        defer { reading = false }
+        let started = ownership
+        guard fromMap == nil, reading != started else { return }
+        reading = started
+        defer { if reading == started { reading = nil } }
         let read = await DaysIndexReader(history: history, today: { DaysSummary.today() }).read()
         // Settings went away while the read was out, which ends it: that says nothing about the hub.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, started == ownership else { return }
         own = read.value.map(Self.freshness)
         if own != nil {
             ownFailure = nil

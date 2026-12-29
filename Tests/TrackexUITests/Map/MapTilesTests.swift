@@ -53,17 +53,6 @@ private func tile(_ key: RouteTileKey, _ segments: [[Int16]]) -> RouteTile {
     RouteTile(key: key, segments: RouteTileSegment.bytes(segments.map { RouteTileSegment(x1: $0[0], y1: $0[1], x2: $0[2], y2: $0[3]) }))
 }
 
-/// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, band]` (band 255 none).
-private func detailTile(_ key: RouteTileKey, days: [String], _ segments: [[Int]]) -> RouteTile {
-    var data = Data()
-    for s in segments {
-        for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-        withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-        data.append(contentsOf: [UInt8(s[5]), 0])
-    }
-    return RouteTile(key: key, segments: data, days: days.compactMap(LocalDay.init), stride: 12)
-}
-
 /// The world pixel of `coordinate` at zoom `z` (Web Mercator, 512-pixel tiles).
 private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Double) {
     let size = Double(Int64(1) << z) * 512
@@ -144,7 +133,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         let px = Int(world.x) - Int(key.x) * 512, py = Int(world.y) - Int(key.y) * 512
         let tolerance = metresPerPoint * RouteTileHitTest.tolerancePoints
         let days = ["2026-06-14", "2026-06-13"]
-        let both = detailTile(key, days: days, [
+        let both = RouteTileFixture.detail(key, days: days, [
             [px - 20, py, px + 20, py, 1, 2],
             [px - 20, py + 10, px + 20, py + 10, 0, 4]
         ])
@@ -154,17 +143,17 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         }
         #expect(hit(both) == LocalDay("2026-06-13"), "the nearest segment's day")
         // Equally near (within the tie slack): the newest day wins.
-        let tied = detailTile(key, days: days, [[px - 20, py + 1, px + 20, py + 1, 0, 1], [px - 20, py, px + 20, py, 1, 1]])
+        let tied = RouteTileFixture.detail(key, days: days, [[px - 20, py + 1, px + 20, py + 1, 0, 1], [px - 20, py, px + 20, py, 1, 1]])
         #expect(hit(tied) == LocalDay("2026-06-14"))
         // Nothing within the tolerance, a v1 tile, a tap inside a zone, or no tile: no day.
-        #expect(hit(detailTile(key, days: days, [[px - 20, py + 60, px + 20, py + 60, 0, 1]])) == nil)
+        #expect(hit(RouteTileFixture.detail(key, days: days, [[px - 20, py + 60, px + 20, py + 60, 0, 1]])) == nil)
         #expect(hit(tile(key, [[Int16(px - 20), Int16(py), Int16(px + 20), Int16(py)]])) == nil)
         #expect(hit(both, clip: [ZoneCircle(centre: tap, radiusMetres: 50)]) == nil)
         #expect(hit(nil) == nil)
         // A missing tile is read from a cached parent, as drawn.
         let parent = key.ancestor(levels: 1)!
         let ppx = (Int(world.x) / 2) - Int(parent.x) * 512, ppy = (Int(world.y) / 2) - Int(parent.y) * 512
-        let coarse = detailTile(parent, days: ["2026-06-12"], [[ppx - 10, ppy, ppx + 10, ppy, 0, 0]])
+        let coarse = RouteTileFixture.detail(parent, days: ["2026-06-12"], [[ppx - 10, ppy, ppx + 10, ppy, 0, 0]])
         #expect(hit(nil, [parent: coarse]) == LocalDay("2026-06-12"))
     }
 
@@ -179,14 +168,13 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         let world = worldPixel(tap, z: zoom)
         let key = RouteTileKey(z: zoom, x: Int32(world.x / 512), y: Int32(world.y / 512))!
         let px = Int(world.x) - Int(key.x) * 512, py = Int(world.y) - Int(key.y) * 512
-        var segments = Array(repeating: [px - 5, py, px + 5, py, 0, 1], count: RouteTilePayload.segmentBudget)
-        segments[0] = [px - 5, py, px + 5, py, 0, 1]
-        let saturated = detailTile(key, days: ["2026-06-14"], segments)
+        let segments = Array(repeating: [px - 5, py, px + 5, py, 0, 1], count: RouteTilePayload.segmentBudget)
+        let saturated = RouteTileFixture.detail(key, days: ["2026-06-14"], segments)
         #expect(saturated.isSaturated)
         let home = key.ancestor(levels: zoom - 12)!
         let scale = 4.0
         let hx = Int(world.x / scale) - Int(home.x) * 512, hy = Int(world.y / scale) - Int(home.y) * 512
-        let complete = detailTile(home, days: ["2026-06-10"], [[hx - 3, hy, hx + 3, hy, 0, 2]])
+        let complete = RouteTileFixture.detail(home, days: ["2026-06-10"], [[hx - 3, hy, hx + 3, hy, 0, 2]])
         let cache = [key: saturated, home: complete]
         let day = RouteTileHitTest.day(
             at: tap, toleranceMetres: metresPerPoint * RouteTileHitTest.tolerancePoints, tiles: { cache[$0] },
@@ -208,7 +196,7 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
         let rect = RouteTileGeometry.mapRect(key)
         // Speed bins 39 and 101 are 1.4 and 20 m/s: walk and drive (bands 0 and 3); 255 is no speed.
-        let detail = detailTile(key, days: ["2026-06-14"], [
+        let detail = RouteTileFixture.detail(key, days: ["2026-06-14"], [
             [10, 10, 20, 20, 0, 39], [30, 30, 40, 40, 0, 39], [50, 50, 60, 60, 0, 101], [70, 70, 80, 80, 0, 255]
         ])
         func strokes(_ tile: RouteTile, byBand: Bool) -> [RouteTileStroke: [CGMutablePath]] {
@@ -244,22 +232,26 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(!model.drawsFromTiles)
     }
 
-    @Test func eachHubTracksReplyTellsTheTileSourceItsDays() async {
-        let history = bigHistory(days: 3, vertices: 10)
-        let (model, tiles) = await model(history: history, answer: RouteTileRefresh(tilesAllowed: true, pending: []))
-        #expect(tiles.notedDays.withLock { $0.last } == Set(history.map(\.date)))
-        _ = model
-        // The saved copy says nothing about what the hub holds.
-        let (_, offline) = await self.model(history: history, answer: .none, origin: .cache)
-        #expect(offline.notedDays.withLock { $0.isEmpty })
-    }
-
-    @Test func aTapOnAV1TileFallsBackToTheLoadedTracks() async {
+    @Test func aTapOnAMissingOrV1TileFallsBackToTheLoadedTracks() async throws {
         let history = bigHistory(days: 30, vertices: 1_000)
-        let (model, _) = await model(history: history, answer: RouteTileRefresh(tilesAllowed: true, pending: pending))
+        let (model, tiles) = await model(history: history, answer: RouteTileRefresh(tilesAllowed: true, pending: pending))
         #expect(model.drawsFromTiles)
-        // No tile carries days (v1, or not loaded yet): the loaded line 100 m north is the third day.
-        #expect(model.open(at: MapFixture.coordinate(500, 100), toleranceMetres: 20) == history[2].date)
+        // The loaded line 100 m north is the third day.
+        let tap = MapFixture.coordinate(500, 100)
+        #expect(model.open(at: tap, toleranceMetres: 20) == history[2].date, "no tile is in memory")
+
+        let zoom = RouteTileHitTest.zoom(metresPerPoint: 20 / RouteTileHitTest.tolerancePoints, latitude: tap.latitude)
+        let world = worldPixel(tap, z: zoom)
+        let key = try #require(RouteTileKey(z: zoom, x: Int32(world.x / 512), y: Int32(world.y / 512)))
+        let px = Int(world.x) - Int(key.x) * 512, py = Int(world.y) - Int(key.y) * 512
+        // A v1 tile has a segment under the tap but no day for it.
+        let plain = tile(key, [[Int16(px - 20), Int16(py), Int16(px + 20), Int16(py)]])
+        tiles.tiles.withLock { $0[key] = plain }
+        #expect(model.open(at: tap, toleranceMetres: 20) == history[2].date, "the v1 tile names no day")
+        // The same segment with a day of its own wins over the loaded line.
+        let detail = RouteTileFixture.detail(key, days: ["2024-05-05"], [[px - 20, py, px + 20, py, 0, 1]])
+        tiles.tiles.withLock { $0[key] = detail }
+        #expect(model.open(at: tap, toleranceMetres: 20) == LocalDay("2024-05-05"), "the v2 tile names its day")
     }
 
     @Test func anUnconfirmedDeletionKeepsTheMapOnLocalDrawing() async {

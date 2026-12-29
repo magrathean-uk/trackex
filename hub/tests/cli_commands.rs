@@ -1,10 +1,14 @@
 //! `trackex-hub` subcommands, run through the built binary, and `GET /readyz`.
 
+#[path = "support/cli_process.rs"]
+mod cli_process;
+
 use std::ffi::OsString;
 use std::future::IntoFuture;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use cli_process::ServeChild;
 use hub::cli::{self, Command as Cmd, Invocation};
 use hub::store::Store;
 use rusqlite::{Connection, params};
@@ -465,6 +469,71 @@ fn cli_invite_is_refused_until_serve_created_the_certificate() {
     assert!(text(&out.stderr).contains("start the hub once"));
 }
 
+/// A hub with the database and certificate `invite` needs, without a running `serve`.
+fn invitable(tag: &str) -> Hub {
+    let hub = Hub::new(tag);
+    drop(Store::open(&hub.db()).unwrap());
+    let (cert, key) = hub::tls::paths_for(&hub.db());
+    hub::tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
+    hub
+}
+
+// The assertions here name no output: it holds a pairing code.
+#[test]
+fn cli_invite_puts_the_result_on_stdout_and_only_diagnostics_on_stderr() {
+    let hub = invitable("invite-streams");
+    for qr in [false, true] {
+        let args: &[&str] = if qr { &["invite", "--qr"] } else { &["invite"] };
+        let out = hub.run(args);
+        assert!(out.status.success(), "invite failed, qr: {qr}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let line = stdout.lines().last().unwrap();
+        let expected = if qr {
+            format!("{}\n{line}\n", cli::qr_text(line, false).unwrap())
+        } else {
+            format!("{line}\n")
+        };
+        assert!(stdout == expected, "stdout is not the result, qr: {qr}");
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            panic!("the line is not JSON, qr: {qr}");
+        };
+        let code = value["code"].as_str().expect("the line has no code");
+        let stderr = text(&out.stderr);
+        assert!(!stderr.contains(code), "the code is on stderr, qr: {qr}");
+        assert!(
+            stderr.contains("certificate fingerprint"),
+            "no fingerprint on stderr, qr: {qr}"
+        );
+    }
+}
+
+/// A reader that went away is an ordinary error, not a panic.
+#[cfg(unix)]
+#[test]
+fn cli_invite_reports_a_closed_stdout_without_the_result() {
+    let hub = invitable("invite-closed");
+    for args in [&["invite"][..], &["invite", "--qr"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let out = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(hub.dir.join("hub.toml"))
+            .args(args)
+            .stdout(writer)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.contains("cannot write the invitation to standard output (BrokenPipe)"),
+            "no safe error, {args:?}"
+        );
+        for part in ["panicked", "hub_url", "\"code\"", "\u{2588}"] {
+            assert!(!stderr.contains(part), "{part} on stderr, {args:?}");
+        }
+    }
+}
+
 async fn get(addr: std::net::SocketAddr, path: &str) -> String {
     let mut stream = TcpStream::connect(addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -528,16 +597,16 @@ impl Hub {
     }
 
     /// Starts `serve` and waits (up to 30 s) for a stderr line containing `wanted`.
-    fn spawn_serve_until(&self, wanted: &str) -> std::process::Child {
+    fn spawn_serve_until(&self, wanted: &str) -> ServeChild {
         use std::io::{BufRead, BufReader};
-        let mut child = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
-            .arg("--config")
-            .arg(self.dir.join("hub.toml"))
-            .arg("serve")
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let mut child = ServeChild::spawn(
+            Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+                .arg("--config")
+                .arg(self.dir.join("hub.toml"))
+                .arg("serve")
+                .stderr(std::process::Stdio::piped()),
+        );
+        let stderr = child.take_stderr().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
@@ -550,10 +619,7 @@ impl Hub {
             match rx.recv_timeout(left) {
                 Ok(line) if line.contains(wanted) => return child,
                 Ok(_) => {}
-                Err(_) => {
-                    let _ = child.kill();
-                    panic!("serve never printed {wanted:?}: {:?}", child.wait());
-                }
+                Err(_) => panic!("serve never printed {wanted:?}: {:?}", child.stop()),
             }
         }
     }
@@ -630,8 +696,7 @@ fn cli_migrate_and_a_second_serve_are_refused_while_serve_owns_the_database() {
     let mut serving = hub.spawn_serve_until("listening on");
     let migrate = hub.run(&["migrate"]);
     let second = hub.run(&["serve"]);
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
     assert_eq!(migrate.status.code(), Some(1), "{}", text(&migrate.stdout));
     assert!(
         text(&migrate.stderr).contains("in use by another trackex-hub process"),
@@ -654,8 +719,7 @@ fn cli_remove_data_is_refused_while_a_hub_holds_the_database() {
     let mut serving = hub.spawn_serve_until("listening on");
     let refused = hub.run(&["remove-data", "--yes"]);
     let still_there = hub.db().exists() && hub.dir.join("hub.toml").exists();
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
     assert!(
         text(&refused.stderr).contains("in use by a running hub"),
@@ -744,8 +808,7 @@ fn cli_remove_data_never_recurses_into_pre_upgrade() {
     let mut serving = recovery.spawn_serve_until("listening on");
     let refused = hub.run(&["remove-data", "--yes"]);
     let kept = recovery.db().exists() && snapshot.exists() && hub.db().exists();
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
     assert!(
         text(&refused.stderr).contains("recovery"),
@@ -859,8 +922,7 @@ fn cli_a_read_only_lock_sidecar_stops_neither_migrate_nor_serve() {
     assert!(migrate.status.success(), "{}", text(&migrate.stderr));
     let mut serving = hub.spawn_serve_until("listening on");
     let second = hub.run(&["migrate"]);
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
     assert_eq!(second.status.code(), Some(1));
     assert!(
         text(&second.stderr).contains("in use by another trackex-hub process"),
@@ -909,8 +971,7 @@ fn cli_serve_waits_for_a_late_bind_address() {
     let mut waiting = hub.spawn_serve_until("not available yet");
     std::thread::sleep(hub::cli::BIND_RETRY + std::time::Duration::from_millis(500));
     let still_running = waiting.try_wait().unwrap().is_none();
-    let _ = waiting.kill();
-    let _ = waiting.wait();
+    let _ = waiting.stop();
     assert!(still_running);
     assert!(!hub.db().exists());
 }
@@ -1149,15 +1210,35 @@ fn cli_status_runs_for_a_managed_hub_without_opening_its_database() {
         roots[2]
     );
     std::fs::write(hub.dir.join("hub.toml"), config).unwrap();
-    let out = hub.run(&["status"]);
-    assert!(out.status.success(), "{}", text(&out.stderr));
-    let value: serde_json::Value = serde_json::from_str(&text(&out.stdout)).unwrap();
-    // The port is open, but nothing there has shown that it is the hub.
-    assert_eq!(value["running"], false);
-    assert_eq!(value["state"], "no_answer");
-    assert_eq!(value["schema_version"], serde_json::Value::Null);
-    assert_eq!(value["devices_active"], serde_json::Value::Null);
+    let status = || {
+        let value = status_json(&hub);
+        // The port is open, but nothing there has shown that it is the hub.
+        assert_eq!(value["running"], false, "{value}");
+        assert_eq!(value["state"], "no_answer", "{value}");
+        // Present and null: a member left out would read as null through indexing.
+        for member in ["schema_version", "devices_active"] {
+            assert_eq!(
+                value.get(member),
+                Some(&serde_json::Value::Null),
+                "{member}: {value}"
+            );
+        }
+    };
+
+    status();
     assert!(!hub.db().exists(), "status created the database");
+
+    // A database that would show if it were read: an older schema, which would also make the
+    // state "migrating", and three paired devices.
+    let mut conn = Connection::open(hub.db()).unwrap();
+    hub::store::migrations::migrate_to(&mut conn, 16).unwrap();
+    drop(conn);
+    for id in ["phone-1", "phone-2", "phone-3"] {
+        add_device(&hub.db(), id);
+    }
+    let before = std::fs::read(hub.db()).unwrap();
+    status();
+    assert_eq!(std::fs::read(hub.db()).unwrap(), before);
     drop(listener);
 }
 
@@ -1586,13 +1667,14 @@ fn status_is_not_ready_while_serve_migrates_and_a_stop_there_reopens() {
     }
     old.execute_batch("BEGIN IMMEDIATE").unwrap();
 
-    let mut serve = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
-        .arg("--config")
-        .arg(hub.dir.join("hub.toml"))
-        .arg("serve")
-        .stderr(std::fs::File::create(hub.dir.join("serve.err")).unwrap())
-        .spawn()
-        .unwrap();
+    // Declared after `old`, so a failed assertion stops `serve` before the lock is let go.
+    let mut serve = ServeChild::spawn(
+        Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
+            .arg("--config")
+            .arg(hub.dir.join("hub.toml"))
+            .arg("serve")
+            .stderr(std::fs::File::create(hub.dir.join("serve.err")).unwrap()),
+    );
     // The write lock stays held until status has seen `migrating`; serve waits for it.
     let mut seen = None;
     for _ in 0..600 {
@@ -1614,8 +1696,7 @@ fn status_is_not_ready_while_serve_migrates_and_a_stop_there_reopens() {
     assert_eq!(seen["schema_version"], 16, "{seen}");
 
     // Stopped mid-migration: still at 16, reported as stopped, and a reopen finishes the job.
-    serve.kill().unwrap();
-    serve.wait().unwrap();
+    serve.stop().unwrap();
     old.execute_batch("ROLLBACK").unwrap();
     drop(old);
     let stopped = status_json(&hub);
@@ -1634,13 +1715,44 @@ fn status_says_running_only_while_the_hub_itself_answers() {
     let hub = Hub::new("status-ready");
     let mut serving = hub.spawn_serve_until("listening on");
     let ready = status_json(&hub);
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
     assert_eq!(ready["running"], true, "{ready}");
     assert_eq!(ready["state"], "running", "{ready}");
     let stopped = status_json(&hub);
     assert_eq!(stopped["running"], false, "{stopped}");
     assert_eq!(stopped["state"], "stopped", "{stopped}");
+}
+
+/// A status check that fails while `serve` runs unwinds past the explicit stop: the process, its
+/// listener and its hold on the database must all go with it.
+#[cfg(unix)]
+#[test]
+fn a_failed_status_check_leaves_no_serve_child_or_listener() {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], free_port()));
+    let hub = Hub::with_bind("status-unwind", &address.to_string());
+    let mut pid = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let serving = hub.spawn_serve_until("listening on");
+        pid = Some(libc::pid_t::try_from(serving.id()).unwrap());
+        assert!(
+            std::net::TcpListener::bind(address).is_err(),
+            "serve does not hold its port"
+        );
+        // `status` now exits with an error, which fails the assertion in `status_json`.
+        std::fs::write(hub.dir.join("hub.toml"), "not toml [").unwrap();
+        status_json(&hub);
+    }));
+    assert!(failed.is_err(), "the status check did not fail");
+    let pid = pid.expect("serve did not start");
+    // SAFETY: with WNOHANG and a null status pointer the call only asks about this child.
+    let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+    // No such child: it was killed and already waited for.
+    assert_eq!(waited, -1, "the serve child was left behind");
+    assert!(
+        std::net::TcpListener::bind(address).is_ok(),
+        "the listener is still open"
+    );
+    assert!(hub::cli::lock_database(&hub.db()).is_ok());
 }
 
 /// Under launchd the hub's stderr is a plain file that nobody dates or limits: `serve` puts the time
@@ -1694,8 +1806,7 @@ fn serve_refuses_a_lost_certificate_once_a_phone_is_paired() {
     let hub = Hub::new("lost-certificate");
     let (cert, key) = hub::tls::paths_for(&hub.db());
     let mut first = hub.spawn_serve_until("made a new certificate");
-    let _ = first.kill();
-    let _ = first.wait();
+    let _ = first.stop();
     let old_key = std::fs::read(&key).unwrap();
     std::fs::remove_file(&cert).unwrap();
 
@@ -1716,8 +1827,7 @@ fn serve_refuses_a_lost_certificate_once_a_phone_is_paired() {
     let aside = hub.dir.join(format!("{}.old-1", hub::tls::KEY_FILE));
     assert_eq!(std::fs::read(aside).unwrap(), old_key);
     let mut serving = hub.spawn_serve_until("listening on");
-    let _ = serving.kill();
-    let _ = serving.wait();
+    let _ = serving.stop();
 
     // With both files there is nothing to accept.
     let again = hub.run(&["new-identity", "--yes"]);

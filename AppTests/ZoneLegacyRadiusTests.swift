@@ -22,7 +22,7 @@ import TrackexStore
         _ = try await phone.pointSink.commit([fix(metresNorth: 20)], origin: .phone, endOfStream: true)
         #expect(try await phone.pendingPoints().count == 1)
 
-        let model = ZoneEditorModel(store: phone.zoneStore, deletions: NoDeletionsHere())
+        let model = ZoneEditorModel(store: phone.zoneStore, deletions: NoDeletions())
         model.beginEdit(legacy)
         model.setName("Back gate")
         await model.saveDraft()
@@ -37,17 +37,18 @@ import TrackexStore
         let phone = try PhoneStore.inMemory()
         let legacy = Zone(id: UUID(), name: "Gate", circle: ZoneCircle(centre: centre, radiusMetres: 10))
         try await phone.zoneStore.save(legacy)
-        let model = ZoneEditorModel(store: phone.zoneStore, deletions: NoDeletionsHere())
+        let model = ZoneEditorModel(store: phone.zoneStore, deletions: NoDeletions())
         model.beginEdit(legacy)
         model.setRadius(15)
         await model.saveDraft()
         #expect(try await phone.zoneStore.zones().first?.circle.radiusMetres == 25)
-    }
-}
 
-private struct NoDeletionsHere: DeletionCoordinator {
-    func delete(_ target: DeletionTarget) async throws -> DeletionTicket { throw HubError.notPaired }
-    func state(of id: DeletionID) async throws -> DeletionState { throw HubError.notPaired }
-    func updates(for id: DeletionID) -> AsyncStream<DeletionState> { AsyncStream { $0.finish() } }
-    func pending() async throws -> [DeletionTicket] { [] }
+        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
+        let started = try #require(model.draft)
+        #expect(started.id != legacy.id)
+        #expect(started.circle.radiusMetres == 150)
+        await model.saveDraft()
+        let added = try await phone.zoneStore.zones().first { $0.id == started.id }
+        #expect(added?.circle.radiusMetres == 150)
+    }
 }

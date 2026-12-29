@@ -87,7 +87,7 @@ struct NoGlowRenderer: GlowRendering {
 }
 
 /// The engine's sink: commits through the store and reports every phone fix the engine hands over. What
-/// was actually inserted reaches the watchdog, the last-point record and the map through the engine's
+/// was actually inserted reaches the watchdog, the recency record and the map through the engine's
 /// `onRecorded` (`AppServices.make`), only for the recording that made it where the watchdog is concerned.
 struct RecordingPointSink: PointSink {
     let base: any PointSink
@@ -109,14 +109,12 @@ struct RecordingPointSink: PointSink {
 }
 
 /// Breaks the engine/sink/watchdog construction cycle and keeps only the last phone point's time
-/// across relaunches. Coordinates remain in the store and Core Location's monitored region; the last
-/// recorded phone point itself is kept in memory only (`lastPoint`, nil until this process records one).
+/// across relaunches. Coordinates remain in the store and Core Location's monitored region.
 @MainActor
 final class WatchdogTrackingState {
     private static let key = "trackex.watchdog.lastRecordedAt"
     private let defaults: UserDefaults
     weak var engine: PhoneTrackingEngine?
-    private(set) var lastPoint: Point?
     /// Where the phone last was, stored or not; in memory only, and never written anywhere.
     private(set) var lastFix: Point?
 
@@ -130,7 +128,6 @@ final class WatchdogTrackingState {
     var engineState: WatchdogEngineState { engine?.watchdogState ?? WatchdogEngineState(phase: .idle) }
 
     func didRecord(_ point: Point) {
-        if lastPoint.map({ point.timestamp > $0.timestamp }) ?? true { lastPoint = point }
         guard lastRecordedAt.map({ point.timestamp > $0 }) ?? true else { return }
         defaults.set(point.timestamp, forKey: Self.key)
     }

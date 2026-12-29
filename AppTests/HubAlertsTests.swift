@@ -27,6 +27,28 @@ final class StandingAlerts: WatchdogNotificationCentre {
     }
 }
 
+/// A system that does not accept the first alert it is handed.
+private final class RefusingAlerts: WatchdogNotificationCentre {
+    let kept = StandingAlerts()
+    private let refused = Mutex(false)
+
+    func schedule(_ notification: WatchdogNotification) async { _ = await scheduleReporting(notification) }
+
+    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
+        let first = refused.withLock { refused in
+            defer { refused = true }
+            return !refused
+        }
+        if first { return .failed("test 1") }
+        await kept.schedule(notification)
+        return .scheduled(alertSetting: nil)
+    }
+
+    func remove(identifiers: [String]) async { await kept.remove(identifiers: identifiers) }
+}
+
+enum AlertCause: CaseIterable { case uploads, pairingEnds, pairingEnded }
+
 /// The alerts about the hub: one for each cause, kept across relaunches, taken back when the cause ends.
 @Suite @MainActor struct HubAlertsTests {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
@@ -87,8 +109,10 @@ final class StandingAlerts: WatchdogNotificationCentre {
         let model = alerts(now: start)
         model.noteUploads(OutboxStatus(pendingPoints: 1), unreachableSince: start, now: start)
         model.notePairing(refused, now: start)
-        alerts(now: start).notePairing(refused, now: start)
         await model.settled()
+        let relaunched = alerts(now: start)
+        relaunched.notePairing(refused, now: start)
+        await relaunched.settled()
         #expect(centre.standing(HubAlerts.Identifier.pairingEnded)?.trigger == .immediate)
         #expect(centre.standing(HubAlerts.Identifier.uploads) == nil)
         #expect(centre.scheduled == 2, "one for the uploads, one for the pairing, none after the relaunch")
@@ -96,6 +120,72 @@ final class StandingAlerts: WatchdogNotificationCentre {
         model.notePairing(.unpaired, now: start)
         await model.settled()
         #expect(centre.standing(HubAlerts.Identifier.pairingEnded) == nil)
+    }
+
+    private func identifier(_ cause: AlertCause) -> String {
+        switch cause {
+        case .uploads: HubAlerts.Identifier.uploads
+        case .pairingEnds: HubAlerts.Identifier.pairingEnds
+        case .pairingEnded: HubAlerts.Identifier.pairingEnded
+        }
+    }
+
+    private func begin(_ cause: AlertCause, in alerts: HubAlerts) {
+        let last = credential(expiresAt: start.addingTimeInterval(20 * day), atMaxLifetime: true)
+        switch cause {
+        case .uploads: alerts.noteUploads(OutboxStatus(pendingPoints: 1), unreachableSince: start, now: start)
+        case .pairingEnds: alerts.notePairing(.paired(last), now: start)
+        case .pairingEnded: alerts.notePairing(.rePairRequired(last), now: start)
+        }
+    }
+
+    private func resolve(_ cause: AlertCause, in alerts: HubAlerts) {
+        let renewed = credential(expiresAt: start.addingTimeInterval(90 * day), atMaxLifetime: false)
+        switch cause {
+        case .uploads: alerts.noteUploads(OutboxStatus(pendingPoints: 0), unreachableSince: nil, now: start)
+        case .pairingEnds, .pairingEnded: alerts.notePairing(.paired(renewed), now: start)
+        }
+    }
+
+    @Test(arguments: AlertCause.allCases) func anAlertThatWasNotAcceptedComesOnceAfterARelaunch(cause: AlertCause) async {
+        let centre = RefusingAlerts()
+        let first = HubAlerts(defaults: defaults, centre: centre, now: start)
+        begin(cause, in: first)
+        await first.settled()
+        #expect(centre.kept.standing(identifier(cause)) == nil)
+
+        let second = HubAlerts(defaults: defaults, centre: centre, now: start)
+        second.reconcile(now: start.addingTimeInterval(60))
+        second.reconcile(now: start.addingTimeInterval(60))
+        await second.settled()
+        begin(cause, in: second)
+        second.reconcile(now: start.addingTimeInterval(120))
+        await second.settled()
+        #expect(centre.kept.standing(identifier(cause)) != nil)
+        #expect(centre.kept.scheduled == 1, "once accepted it is not handed over again")
+        if cause == .uploads {
+            #expect(centre.kept.standing(identifier(cause))?.trigger == .after(seconds: day - 60), "still due a day in")
+        }
+
+        resolve(cause, in: second)
+        second.reconcile(now: start)
+        await second.settled()
+        #expect(centre.kept.standing(identifier(cause)) == nil && centre.kept.scheduled == 1)
+    }
+
+    @Test(arguments: AlertCause.allCases) func anAlertWhoseCauseEndedIsNotTriedAgain(cause: AlertCause) async {
+        let centre = RefusingAlerts()
+        let first = HubAlerts(defaults: defaults, centre: centre, now: start)
+        begin(cause, in: first)
+        await first.settled()
+        resolve(cause, in: first)
+
+        let second = HubAlerts(defaults: defaults, centre: centre, now: start)
+        second.reconcile(now: start)
+        await first.settled()
+        await second.settled()
+        #expect(centre.kept.scheduled == 0)
+        #expect(defaults.stringArray(forKey: HubAlerts.pendingKey) == nil)
     }
 
     @Test func theComingEndShowsOnlyInItsLastTwoWeeks() {

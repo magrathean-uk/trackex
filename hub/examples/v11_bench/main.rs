@@ -6,7 +6,8 @@
 //! the phone does: GET /v1/tracks?period=all&level=L at every level, following every cursor page,
 //! GET /v1/days and route tiles (GET /v1/tiles, v1.1: see `tile_passes`). It reports reply size, wall time (request sent to last byte read, loopback)
 //! and the peak resident size of this process (hub, client and generator share it; sampled with
-//! ps every 50 ms). The first level 3 read is cold: it builds the cached geometry of every day.
+//! ps every 50 ms). The first level 3 read is cold and may be partial. Every day is then warmed
+//! before any other read, with dumps on or off, and a partial warm read fails the run.
 //! Every reply page is dumped under the output directory, for the phone-side benchmark to decode.
 //!
 //! Run (from the repository root, on an idle machine):
@@ -170,8 +171,15 @@ fn tracks_passes(reps: usize) -> [(&'static str, u8, bool, usize); 5] {
 }
 
 /// Reads every page of `path` (a query without cursor), dumping each page as `<stem>-p<k>.json`.
-/// A dump is the phone benchmark's whole-history input, so a partial page fails the run there.
-async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8]) -> Pass {
+/// Only the `cold` read may answer partial: a partial page fails the run anywhere else, since the
+/// pass would time, and dump, less than the whole history.
+async fn read_all(
+    hub: &Hub,
+    path: &str,
+    cold: bool,
+    dump: Option<(&Path, &str)>,
+    item: &[u8],
+) -> Pass {
     let mut pass = Pass::default();
     let mut cursor: Option<String> = None;
     loop {
@@ -183,6 +191,11 @@ async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8
         let reply = http(hub.addr, &hub.bearer, "GET", &url, &[], b"").await;
         let secs = started.elapsed().as_secs_f64();
         assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            cold || !reply.partial,
+            "{path}: page {} of a warm read is partial",
+            pass.pages
+        );
         pass.pages += 1;
         pass.bytes += reply.body.len();
         pass.secs += secs;
@@ -200,11 +213,6 @@ async fn read_all(hub: &Hub, path: &str, dump: Option<(&Path, &str)>, item: &[u8
             pass.partial_pages += 1;
         }
         if let Some((dir, stem)) = dump {
-            assert!(
-                !reply.partial,
-                "{path}: page {} is partial; the phone dump must hold the whole history",
-                pass.pages - 1
-            );
             std::fs::write(
                 dir.join(format!("{stem}-p{}.json", pass.pages - 1)),
                 &reply.body,
@@ -223,6 +231,80 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
         .windows(needle.len())
         .filter(|w| *w == needle)
         .count()
+}
+
+/// The all-time tracks passes of `levels` (a comma list), each with the fastest of its reads and
+/// that read's peak resident size. The cold read finds the history as it is; every day is warmed
+/// before the first other read, and on return in any case, whatever was filtered out or dumped.
+async fn tracks_reads(
+    hub: &Hub,
+    levels: &str,
+    dump_dir: Option<&Path>,
+    reps: usize,
+) -> Vec<(&'static str, Pass, f64)> {
+    let mut passes = Vec::new();
+    let mut warmed = false;
+    for (name, level, keep, reps) in tracks_passes(reps)
+        .into_iter()
+        .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
+    {
+        let cold = name == "l3_cold";
+        if !cold && !warmed {
+            warm_every_day(hub);
+            warmed = true;
+        }
+        let path = format!("/v1/tracks?period=all&level={level}");
+        let stem = format!("tracks-L{level}");
+        let mut best: Option<(Pass, f64)> = None;
+        for rep in 0..reps {
+            let sampler = Sampler::start();
+            let dump = (keep && rep == 0)
+                .then(|| dump_dir.map(|d| (d, stem.as_str())))
+                .flatten();
+            let item = b"\"type\":\"Feature\",\"geometry\"";
+            let pass = read_all(hub, &path, cold, dump, item).await;
+            let peak = sampler.stop();
+            if best.as_ref().is_none_or(|(b, _)| pass.secs < b.secs) {
+                best = Some((pass, peak));
+            }
+        }
+        let (pass, peak) = best.unwrap();
+        eprintln!(
+            "  {name}: {} pages, {:.1} MiB, {:.2} s, peak {peak:.0} MiB",
+            pass.pages,
+            mib(pass.bytes),
+            pass.secs
+        );
+        passes.push((name, pass, peak));
+    }
+    if !warmed {
+        warm_every_day(hub);
+    }
+    passes
+}
+
+/// A read does not build a cold history (it answers partial, no-store); the warmer does. Warms
+/// every day in one go, as the background warmer would over its steps.
+fn warm_every_day(hub: &Hub) {
+    let started = Instant::now();
+    hub.warm();
+    eprintln!(
+        "  warmed every day: {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+/// The `z/x/y` tile that holds `(lat, lon)`.
+fn tile_at(z: u8, lat: f64, lon: f64) -> (u8, u32, u32) {
+    let (nx, ny) = hub::geo::tiles::normalised(lat, lon).unwrap();
+    let n = f64::from(1u32 << z);
+    (z, (nx * n) as u32, (ny * n) as u32)
+}
+
+/// The home tile at z16: the densest draw tile the phone asks for at street level. Home is the
+/// generator's origin, which need not lie in the middle of its z13 parent.
+fn street_tile() -> (u8, u32, u32) {
+    tile_at(16, generator::ORIGIN.0, generator::ORIGIN.1)
 }
 
 fn db_bytes(hub: &Hub) -> u64 {
@@ -350,82 +432,16 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     // TRACKEX_BENCH_TRACKS_LEVELS=3 reads only level 3 (the 20M rerun: levels 2 to 0 were measured
     // before, and level 0 alone dumps about 470 MiB).
     let levels = std::env::var("TRACKEX_BENCH_TRACKS_LEVELS").unwrap_or_else(|_| "3,2,1,0".into());
-    let mut passes = Vec::new();
-    let mut warmed = false;
-    for (name, level, keep, reps) in tracks_passes(reps)
+    let passes: Vec<(&str, String)> = tracks_reads(&hub, &levels, dump_dir, reps)
+        .await
         .into_iter()
-        .filter(|(_, level, _, _)| levels.split(',').any(|l| l == level.to_string()))
-    {
-        // A dumped read is the phone's whole-history input: warm first when the cold level 3
-        // read was filtered out (TRACKEX_BENCH_TRACKS_LEVELS), so the read cannot be partial.
-        if keep && dump_dir.is_some() && !warmed {
-            hub.warm();
-            warmed = true;
-        }
-        let stem = format!("tracks-L{level}");
-        let mut best: Option<(Pass, f64)> = None;
-        for rep in 0..reps {
-            let sampler = Sampler::start();
-            let dump = (keep && rep == 0)
-                .then(|| dump_dir.map(|d| (d, stem.as_str())))
-                .flatten();
-            let pass = read_all(
-                &hub,
-                &tracks(level),
-                dump,
-                b"\"type\":\"Feature\",\"geometry\"",
-            )
-            .await;
-            let peak = sampler.stop();
-            if best.as_ref().is_none_or(|(b, _)| pass.secs < b.secs) {
-                best = Some((pass, peak));
-            }
-        }
-        let (pass, peak) = best.unwrap();
-        eprintln!(
-            "  {name}: {} pages, {:.1} MiB, {:.2} s, peak {peak:.0} MiB",
-            pass.pages,
-            mib(pass.bytes),
-            pass.secs
-        );
-        passes.push((name, pass_json(&pass, peak)));
-        if name == "l3_cold" {
-            // A read no longer builds a cold history (it answers partial, no-store); the warmer does.
-            // Warm every day in one go, as the background warmer would over its steps.
-            let started = Instant::now();
-            hub.warm();
-            warmed = true;
-            eprintln!(
-                "  warmed every day after the cold read: {:.1} s",
-                started.elapsed().as_secs_f64()
-            );
-        }
-    }
+        .map(|(name, pass, peak)| (name, pass_json(&pass, peak)))
+        .collect();
 
     // A revalidation with the current tag: the hub still builds and hashes the whole page.
-    let first_page = http(hub.addr, &hub.bearer, "GET", &tracks(3), &[], b"").await;
-    drop(first_page);
-    let tag = {
-        let mut stream = TcpStream::connect(hub.addr).await.unwrap();
-        let head = format!(
-            "GET {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAuthorization: Bearer {}\r\n\r\n",
-            tracks(3),
-            hub.bearer
-        );
-        stream.write_all(head.as_bytes()).await.unwrap();
-        let mut raw = Vec::new();
-        stream.read_to_end(&mut raw).await.unwrap();
-        let text =
-            String::from_utf8_lossy(&raw[..raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap()])
-                .into_owned();
-        text.lines()
-            .find_map(|l| {
-                l.to_ascii_lowercase()
-                    .starts_with("etag:")
-                    .then(|| l[5..].trim().to_owned())
-            })
-            .unwrap()
-    };
+    let (status, tag, _) = http_tagged(&hub, &tracks(3), &[]).await;
+    assert_eq!(status, 200);
+    assert!(!tag.is_empty(), "the warm level 3 read is partial: no ETag");
     let mut revalidate_secs = f64::MAX;
     for _ in 0..reps {
         let started = Instant::now();
@@ -450,6 +466,7 @@ async fn run_size(target: usize, out: &Path, dump: bool, reps: usize, wide: bool
     let days_pass = read_all(
         &hub,
         &format!("/v1/days?from={first}&to={last}"),
+        false,
         dump_dir.map(|d| (d, "days")),
         b"\"date\":",
     )
@@ -683,8 +700,7 @@ async fn tile_passes(hub: &Hub, reps: usize, dump_dir: Option<&Path>) -> String 
     let mut out = format!(
         r#"{{{cold_start},"first_read_secs":{first_secs:.3},"overview_zoom":{overview_zoom}"#
     );
-    // The home tile at z16 too: the densest draw tile the phone asks for at street level.
-    let street: Vec<(u8, u32, u32)> = vec![(16u8, cx * 8 + 4, cy * 8 + 4)];
+    let street: Vec<(u8, u32, u32)> = vec![street_tile()];
     for (name, set) in [
         ("overview", &overview),
         ("city_z13_3x3", &city),
@@ -798,6 +814,45 @@ mod tests {
         }
         // The cold read comes first, so the dumped level 3 read follows the warming.
         assert_eq!(passes[0].0, "l3_cold");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bench_warms_every_read_but_the_cold_one_with_dumps_on_or_off() {
+        let hub = Hub::start("v11-warming").await;
+        // One day over the build budget of a request: only warming can build it.
+        let points = usize::try_from(hub::api::history::SYNC_BUILD_POINTS).unwrap() + 1;
+        synth::write_synthetic_history(&mut hub.db(), 1, points);
+        let dumps = hub.dir.join("dumps");
+        std::fs::create_dir_all(&dumps).unwrap();
+        let mut level_2 = Vec::new();
+        // Level 3 filtered out, then in; each with dumps off and on.
+        for levels in ["2", "3,2"] {
+            for dump_dir in [None, Some(dumps.as_path())] {
+                hub.db().execute("DELETE FROM day_geometry", []).unwrap();
+                for (name, pass, _) in tracks_reads(&hub, levels, dump_dir, 1).await {
+                    let cold = name == "l3_cold";
+                    assert_eq!(pass.partial_pages, usize::from(cold), "{name} of {levels}");
+                    assert_eq!(pass.items, usize::from(!cold), "{name} of {levels}");
+                    if name == "l2" {
+                        level_2.push(pass.bytes);
+                    }
+                }
+            }
+        }
+        assert_eq!(level_2.len(), 4);
+        assert!(level_2.iter().all(|&bytes| bytes == level_2[0]));
+    }
+
+    #[test]
+    fn bench_street_tile_holds_the_home_anchor() {
+        let (z, x, y) = street_tile();
+        let tile = hub::store::tiles::Bounds::of_tile(z, x, y);
+        let (lat, lon) = generator::ORIGIN;
+        assert_eq!(z, 16);
+        assert!((tile.min_lon..tile.max_lon).contains(&lon), "{tile:?}");
+        assert!((tile.min_lat..tile.max_lat).contains(&lat), "{tile:?}");
+        // The anchor is off centre in its z13 parent, so a fixed middle child misses it.
+        assert_eq!((x % 8, y % 8), (2, 6));
     }
 
     #[test]

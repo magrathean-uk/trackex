@@ -53,21 +53,36 @@ extension StoreOutbox {
         }
     }
 
-    /// Waits for this process's settling of the handoff marks, starting it the first time.
-    func settledHandoffs() async {
-        if handoffSettlement == nil { handoffSettlement = Task { await self.settleHandoffs() } }
-        await handoffSettlement?.value
+    /// Waits for this process's settling of the handoff marks, starting it when none has succeeded or is running.
+    /// Callers that come together share one attempt. When it fails, the first of them gets the error and the others
+    /// `OutboxWaiting`, so that one failure backs off once; the next caller starts another. Until one succeeds nothing is
+    /// handed off.
+    func settledHandoffs() async throws {
+        guard !stopped else { throw CancellationError() }
+        let settlement = handoffSettlement ?? Task { try await self.settleHandoffs() }
+        handoffSettlement = settlement
+        do {
+            try await settlement.value
+        } catch {
+            guard handoffSettlement == settlement else { throw OutboxWaiting() }
+            handoffSettlement = nil
+            throw error
+        }
     }
 
-    /// Once per process: an in-flight batch is handed off only while a background task holds it.
-    func settleHandoffs() async {
+    /// Once per process: an in-flight batch is handed off only while a background task holds it. Throws when the store
+    /// cannot say which batches are in flight, which is not the same as none.
+    private func settleHandoffs() async throws {
         var live: Set<Int64> = []
-        if let uploader, let operations = try? await store.operations() {
-            for operation in operations where operation.state == .inFlight {
+        if let uploader {
+            for operation in try await store.operations() where operation.state == .inFlight {
                 if await uploader.isUploading(operation.id) { live.insert(operation.id) }
             }
         }
-        try? await store.settleHandoffs(live: live)
+        // A stopped uploader knows of no task any more, so its answers no longer count.
+        try Task.checkCancellation()
+        try await store.settleHandoffs(live: live)
+        try await reconcileCancellations()
     }
 
     /// Whether a request that ended with `error` may still land on the hub (#91): false when the hub answered it, or
@@ -82,24 +97,28 @@ extension StoreOutbox {
         }
     }
 
-    func acknowledgeSent(_ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+    func acknowledgeSent(
+        _ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap], cancellingUpload: Bool = false
+    ) async throws {
         try await step(.replied(operation))
-        try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps)
+        try await store.acknowledgeBatch(operation, watchPrivacyGaps: watchPrivacyGaps, cancellingUpload: cancellingUpload)
         diagnostics.record("acknowledged", operation: operation)
     }
 
-    func acknowledgeLegacyInput(_ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap]) async throws {
+    func acknowledgeLegacyInput(
+        _ operation: Int64, watchPrivacyGaps: [WatchPrivacyGap], cancellingUpload: Bool = false
+    ) async throws {
         guard try await !requiresManagedInput(operation) else {
             throw HubError.server(status: 503, code: "history_unavailable")
         }
-        try await acknowledgeSent(operation, watchPrivacyGaps: watchPrivacyGaps)
+        try await acknowledgeSent(operation, watchPrivacyGaps: watchPrivacyGaps, cancellingUpload: cancellingUpload)
     }
 
     /// Starts the batch's background upload task and throws `OutboxWaiting`: the batch stays in flight until
     /// the task completes (also across a suspension or relaunch). The points are read again after the last
-    /// suspension, under the store's write lock, and the task is created inside it: a point an undo or
-    /// deletion removed meanwhile is never submitted, and a batch it emptied is retired instead (DEC-060),
-    /// which returns normally. Each point goes out under its own device_id (DEC-054, DEC-059).
+    /// suspension, under the store's write queue, and the task is created on it once the handoff mark is committed:
+    /// a point an undo or deletion removed meanwhile is never submitted, and a batch it emptied is retired instead
+    /// (DEC-060), which returns normally. Each point goes out under its own device_id (DEC-054, DEC-059).
     func handOver(_ operation: Int64, to uploader: BackgroundBatchUploader, reason: String) async throws {
         let prepared = try await uploader.prepare(operation)
         let deviceID = deviceID
@@ -107,7 +126,13 @@ extension StoreOutbox {
             guard !current.isEmpty else { return false }
             guard gaps.isEmpty else { throw HubError.server(status: 503, code: "watch_privacy_gap_foreground_required") }
             let identity = UploadIdentity(install: deviceID)
-            try uploader.start(prepared, operation: operation, points: current, identity: identity)
+            do {
+                try uploader.start(prepared, operation: operation, points: current, identity: identity)
+            } catch let error as HubError {
+                // A body the client itself refuses to encode is a refusal of the batch.
+                if case .rejected = error { refusedSubmissions.insert(operation) }
+                throw error
+            }
             return true
         }
         guard started else {
@@ -132,6 +157,8 @@ extension StoreOutbox {
     func noteReach(_ error: (any Error)?) {
         let before = unreachableSince
         switch error {
+        // This phone's own hold on a background handover: the hub was not asked.
+        case HubError.server(_, "watch_privacy_gap_foreground_required")?: return
         case nil: unreachableSince = nil
         case HubError.unreachable?: unreachableSince = unreachableSince ?? now()
         case is HubError: unreachableSince = nil

@@ -95,6 +95,10 @@ public final class PhoneWatchdog: Watchdog {
     /// Moves on with every open and close of the Location episode in this process, so an overlapping older
     /// check can tell a newer one closed or reopened it.
     var locationEpisode = 0
+    /// The authorisation the newest Location check was called with, for an older one that resumes after it.
+    var newestAuthorization: LocationAuthorization?
+    /// The last removal of the Location alert; an add waits for it (`removeLocationAlert`).
+    var locationRemoval: Task<Void, Never>?
     /// The current Location authorisation, read again right before and after a Location alert's add; nil
     /// when the shell cannot tell (then only `locationEpisode` decides).
     let currentAuthorization: @MainActor () -> LocationAuthorization?
@@ -242,7 +246,7 @@ public final class PhoneWatchdog: Watchdog {
         case .locationOff, .locationDowngraded:
             episode.setLocationEpisodeOpen(false)
             locationEpisode += 1
-            await centre.remove(identifiers: [WatchdogIdentifiers.locationAlert])
+            await removeLocationAlert()
             return .openLocationSettings
         case .notRunningWhileMoving:
             // Tapping retries recording (the shell calls the engine's restart), but only a recorded

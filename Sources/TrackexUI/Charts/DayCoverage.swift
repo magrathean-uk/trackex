@@ -40,6 +40,25 @@ extension DayCoverage {
 }
 
 extension DayModel {
+    /// What may be said of the day's figures and speeds.
+    public enum Readings: Equatable, Sendable {
+        /// The day, or its rules, are being read: what an earlier read gave is withdrawn meanwhile.
+        case reading
+        /// `stats` and `chart` stand, also for a saved copy, a failed refresh and a day without points.
+        case shown
+        /// The read failed, or the day is being deleted or gone: nothing may be shown or claimed.
+        case withdrawn
+    }
+
+    public var readings: Readings {
+        if dayIsGone || deletion == .running { return .withdrawn }
+        return switch phase {
+        case .loading: .reading
+        case .ready: .shown
+        case .failed: .withdrawn
+        }
+    }
+
     /// The sheet's date and coverage for the current state.
     public var coverage: DayCoverage {
         let date = TrackexDateText.dayTitle(day)
@@ -50,7 +69,10 @@ extension DayModel {
         case .loading:
             parts.append("Reading this day.")
         case .ready:
-            if cacheCause == .recoveryHeld {
+            if deletion == .running {
+                // The figures and the speeds are withdrawn meanwhile, so the line says why.
+                parts.append("Deleting this day.")
+            } else if cacheCause == .recoveryHeld {
                 parts.append(HistoryCacheCause.recoveryHeld.dayCaption + ".")
             } else if fromCache {
                 let cause = cacheCause ?? .unreachable

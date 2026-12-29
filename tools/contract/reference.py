@@ -6,6 +6,7 @@ Points are dicts in the interface 1 JSON form (docs/api/schemas/point.schema.jso
 """
 import math
 import re
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -67,6 +68,28 @@ def upload_device_id(source, install_id, watch_install=None):
 
 # ---------------------------------------------------------------- time and day keys
 
+# A deletion key's timestamp: interface 1 UTC form, years 0000 to 9999.
+KEY_TIMESTAMP_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z", re.ASCII)
+
+
+def legacy_key_ms(ts):
+    """Epoch ms of a deletion key or of a point an older hub stored. It may lie in year 0000, which `datetime`
+    cannot hold, so the date is counted in integers (proleptic Gregorian, as the hub does)."""
+    m = KEY_TIMESTAMP_RE.fullmatch(ts)
+    if not m:
+        raise ValueError(f"{ts!r} is not a UTC timestamp")
+    year, month, day, hour, minute, second = (int(g) for g in m.groups()[:6])
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    lengths = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    if not (1 <= month <= 12 and 1 <= day <= lengths[month - 1] and hour < 24 and minute < 60 and second < 60):
+        raise ValueError(f"{ts!r} names an impossible date or time")
+    y = year - (month <= 2)
+    day_of_year = (153 * ((month + 9) % 12) + 2) // 5 + day - 1
+    days = y // 400 * 146_097 + y % 400 * 365 + y % 400 // 4 - y % 400 // 100 + day_of_year - 719_468
+    return (days * 86_400 + hour * 3600 + minute * 60 + second) * 1000 + int((m.group(7) or "").ljust(3, "0"))
+
+
+@lru_cache(maxsize=4096)
 def parse_utc(ts):
     """The instant of an ISO 8601 timestamp. As the hub does, keep the first three fraction digits and drop the
     rest (never round), however many there are."""
@@ -84,24 +107,27 @@ def parse_utc(ts):
 def format_utc(dt):
     dt = dt.astimezone(timezone.utc)
     ms = dt.microsecond // 1000
-    base = dt.strftime("%Y-%m-%dT%H:%M:%S")
+    # strftime's %Y does not pad years below 1000 on every platform.
+    base = f"{dt.year:04d}-{dt:%m-%dT%H:%M:%S}"
     return f"{base}.{ms:03d}Z" if ms else f"{base}Z"
 
 
 def epoch_ms(p):
+    if p["timestamp"].startswith("0000-"):  # only an older hub stored these; new points are refused
+        return legacy_key_ms(p["timestamp"])
     dt = parse_utc(p["timestamp"])
     return (dt - EPOCH) // timedelta(milliseconds=1)
 
 
 def instant_in_range(ms, offset_min=0):
-    """Whether an instant (epoch ms, after applying its offset) lies in years 0001 to 9999 UTC and its local date is
-    not before 0001-01-01; the hub refuses a point with any other timestamp as invalid_body, also when its local year is 9999."""
-    return MIN_INSTANT_MS <= ms <= MAX_INSTANT_MS and ms + offset_min * 60_000 >= MIN_INSTANT_MS
+    """Whether both the instant `ms` (epoch ms) and its local time at `offset_min` lie in years 0001 to 9999; the
+    phone and the hub refuse a new point with any other timestamp."""
+    return all(MIN_INSTANT_MS <= t <= MAX_INSTANT_MS for t in (ms, ms + offset_min * 60_000))
 
 
 def day_key(p):
     local = parse_utc(p["timestamp"]) + timedelta(minutes=p["utc_offset_min"])
-    return local.strftime("%Y-%m-%d")
+    return f"{local.year:04d}-{local:%m-%d}"
 
 
 def sort_key(p):
@@ -266,11 +292,14 @@ def purged_between(a, b, runs):
 
 
 def watch_gap_breaks(points, gaps):
-    """Apply Watch privacy gaps (`POST /v1/ingest/watch-gaps`; (device_id, epoch ms) markers with no coordinates)
-    to `points` (all stored points): set break_before, as the hub derives it whenever geometry is built, on each Watch
+    """Derive Watch privacy gaps (`POST /v1/ingest/watch-gaps`; (device_id, epoch ms) markers with no coordinates)
+    from `points` (all stored points) as the hub does whenever geometry is built: return copies of the points, in the
+    order given, with break_before set on each Watch
     point that is the first later Watch point of its install after a gap, whatever its local day, and on each Watch
     point whose install has a gap after its previous Watch point of the same local day (within
-    WATCH_GAP_DAY_SPAN_MS), so neither day draws an edge across the gap. Return the points that now break."""
+    WATCH_GAP_DAY_SPAN_MS), so neither day draws an edge across the gap. A break already stored stays; `points` is not
+    changed, so a break derived before a nearer point arrived does not outlive it."""
+    points = list(points)
     watch = sorted((p for p in points if p["source"] == "watch"), key=sort_key)
     marked = []
     for device, t in gaps:
@@ -285,9 +314,8 @@ def watch_gap_breaks(points, gaps):
             same_day = [q for q in own if day_key(q) == day_key(p) and pt - WATCH_GAP_DAY_SPAN_MS < epoch_ms(q) < pt]
             if any(epoch_ms(q) <= t for q in same_day) and not any(t < epoch_ms(q) for q in same_day):
                 marked.append(p)
-    for p in marked:
-        p["break_before"] = True
-    return marked
+    broken = {id(p) for p in marked}
+    return [dict(p, break_before=True) if id(p) in broken else dict(p) for p in points]
 
 
 def guard_drawn_edges(points, circle, deleted_keys, runs=()):
@@ -332,7 +360,7 @@ def delete_keys(points, source, run, timestamps):
         raise ValueError(f"{source!r} is not an import source")
     if not re.fullmatch(r"[A-Za-z0-9-]{1,64}", run):
         raise ValueError(f"{run!r} is not a run token")
-    keys = {(IMPORT_DEVICE_ID, int(round(parse_utc(t).timestamp() * 1000)), source) for t in timestamps}
+    keys = {(IMPORT_DEVICE_ID, legacy_key_ms(t), source) for t in timestamps}
     stored = {(p.get("device_id", ""), epoch_ms(p), p["source"]) for p in points}
     tombstones = {k for k in keys if k not in stored}
     remaining, deleted, kept = [], 0, 0

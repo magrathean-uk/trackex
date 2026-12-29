@@ -598,3 +598,93 @@ fn settling_an_interrupted_delete_truncates_the_wal() {
     assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
     drop(keep);
 }
+
+/// Whether `needle` is in the file. The database must be readable; only the log may be absent.
+fn holds(database: &Path, suffix: &str, needle: &[u8]) -> bool {
+    let mut path = database.as_os_str().to_owned();
+    path.push(suffix);
+    match std::fs::read(&path) {
+        Ok(bytes) => bytes.windows(needle.len()).any(|w| w == needle),
+        Err(e) if suffix == "-wal" && e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => panic!(
+            "cannot read the database file with suffix {suffix:?}: {:?}",
+            e.kind()
+        ),
+    }
+}
+
+/// As `settling_an_interrupted_delete_truncates_the_wal`, with stored points to remove: after
+/// recovery and replay they are neither rows nor bytes, and the other day's point survives.
+#[tokio::test(flavor = "multi_thread")]
+async fn settling_an_interrupted_delete_of_stored_points_leaves_none_behind() {
+    const PAYLOAD: &str = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10.987654321,50.123456789]},"properties":{"timestamp":"2026-06-14T11:00:00Z","device_id":"phone-synthetic"}},{"type":"Feature","geometry":{"type":"Point","coordinates":[10.987754321,50.123556789]},"properties":{"timestamp":"2026-06-14T11:00:20Z","device_id":"phone-synthetic"}},{"type":"Feature","geometry":{"type":"Point","coordinates":[10.5,50.5]},"properties":{"timestamp":"2026-06-12T11:00:00Z","device_id":"phone-synthetic"}}]}"#;
+    let needles = [
+        50.123_456_789_f64.to_be_bytes(),
+        10.987_654_321_f64.to_be_bytes(),
+        50.123_556_789_f64.to_be_bytes(),
+        10.987_754_321_f64.to_be_bytes(),
+    ];
+    let unrelated = NOW - 2 * 86_400_000;
+    let f = fixture();
+    // An open reader keeps the WAL file when the writing connections close.
+    let keep = Connection::open(&f.database).unwrap();
+    keep.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .unwrap();
+    let first_app = app(&f);
+    let auth = client(&first_app, &f).await;
+    let (status, body) = ingest(&first_app, &auth, "input-first", PAYLOAD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["added"], 3);
+    drop(first_app);
+    for needle in &needles {
+        assert!(
+            holds(&f.database, "", needle) || holds(&f.database, "-wal", needle),
+            "the fixture must hold the point"
+        );
+    }
+
+    // The store's own connection, so that the deletion overwrites what it removes.
+    let mut store = Store::open(&f.database).unwrap();
+    let mut witness =
+        Witness::lock(&f.recovery.authority, &f.recovery.journal, store.conn()).unwrap();
+    fault::arm(&f.database, Step::BeforeJournalCommit, Mode::Crash);
+    assert!(
+        witness
+            .delete_day(store.conn_mut(), "delete-crash", "2026-06-14")
+            .is_err()
+    );
+    drop((witness, store));
+    assert!(matches!(
+        gate(&f).settle_interrupted(),
+        Ok(Some(Settlement::Committed(_)))
+    ));
+    let assert_gone = |when: &str| {
+        assert_eq!(point_times(&f), vec![unrelated], "{when}");
+        for needle in &needles {
+            assert!(!holds(&f.database, "", needle), "{when}: in the database");
+            assert!(!holds(&f.database, "-wal", needle), "{when}: in the WAL");
+        }
+    };
+    let wal = f.database.with_file_name("history.sqlite-wal");
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    assert_gone("after recovery");
+
+    // The deletion's retry returns its receipt, and the input sent again restores nothing.
+    let mut store = Store::open(&f.database).unwrap();
+    let mut witness =
+        Witness::lock(&f.recovery.authority, &f.recovery.journal, store.conn()).unwrap();
+    let receipt = witness
+        .delete_day(store.conn_mut(), "delete-crash", "2026-06-14")
+        .unwrap();
+    assert_eq!((receipt.revision, receipt.removed.len()), (2, 2));
+    drop((witness, store));
+    let app = app(&f);
+    let (status, body) = ingest(&app, &auth, "input-replay", PAYLOAD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["added"], 0);
+    assert_eq!(body["dropped_deleted"], 2);
+    assert_gone("after replay");
+    drop(keep);
+}

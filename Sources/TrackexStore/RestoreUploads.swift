@@ -26,7 +26,7 @@ extension PhoneStore {
         return repaired || queued > 0
     }
 
-    /// Queues every stored point for upload again, except those a zone withdrew or covers now and those a hub with
+    /// Queues every stored point for upload again, except those a zone withdrew or withholds now and those a hub with
     /// managed history took, which only that history can take again. Points already waiting stay where they are.
     /// Returns how many were added.
     @discardableResult
@@ -39,9 +39,9 @@ extension PhoneStore {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
         let covered = try uploadedPoints(inside: zones, db)
         for source in Set(covered.values) {
-            try ZoneCoverage.markWithdrawnBreaks(source: source, start: .min, active: zones, db)
+            try ZoneCoverage.markWithdrawnBreaks(source: source, start: .min, active: zones, byAccuracy: true, db)
         }
-        try breakAtDeletedAreas(db)
+        try breakAtDeletedAreas(zones: zones, db)
         try db.execute(sql: """
             INSERT INTO pending_upload (point_id, batch_id)
             SELECT p.id, NULL FROM point p
@@ -61,72 +61,19 @@ extension PhoneStore {
         try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_upload") ?? 0
     }
 
-    /// The points inside a zone that have no pending upload, with their source: uploaded before the zone was saved.
+    /// The points a zone withholds that have no pending upload, with their source: uploaded before the zone was saved.
     private static func uploadedPoints(inside zones: ZoneSet, _ db: Database) throws -> [Int64: String] {
         var found: [Int64: String] = [:]
-        for circle in zones.circles {
-            let rows = try Row.fetchCursor(db, sql: """
-                SELECT p.id, p.lat, p.lon, p.source FROM point p
-                WHERE p.lat BETWEEN ? AND ? AND (? OR p.lon BETWEEN ? AND ?) AND p.upload_withdrawn = 0
-                  AND NOT EXISTS (SELECT 1 FROM pending_upload u WHERE u.point_id = p.id)
-                """, arguments: boundingBox(of: circle))
-            while let row = try rows.next() {
-                let id: Int64 = row["id"]
-                let source: String = row["source"]
-                if zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) { found[id] = source }
-            }
+        guard !zones.isEmpty else { return found }
+        // The whole history: a fix's accuracy can reach into a zone from any distance.
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT \(PointRows.columns) FROM point WHERE point.upload_withdrawn = 0
+              AND NOT EXISTS (SELECT 1 FROM pending_upload u WHERE u.point_id = point.id)
+            """)
+        while let row = try rows.next() {
+            let point = PointRows.point(row)
+            if zones.withholds(point) { found[row["id"]] = point.source.rawValue }
         }
         return found
-    }
-
-    private struct EarlierFix {
-        let id: Int64
-        let milliseconds: Int64
-        let at: Coordinate
-    }
-
-    private struct DeletedArea {
-        let circle: ZoneCircle
-        /// The circle and the margin in which the hub keeps a vertex.
-        let near: ZoneCircle
-        let cutoff: Int64
-    }
-
-    /// The hub set its own breaks where a deleted area cut a route, on points the copy may not hold, and it keeps no
-    /// circle to set them again on points that arrive after the deletion. The phone has the circles, so the points
-    /// carry the breaks: one whose edge from the fix before it enters the area, both older than the deletion, starts
-    /// a new line, and the ends of an edge near the rim are kept as vertices. A Watch point gets both at its upload
-    /// (`PurgedWatchEdges`).
-    private static func breakAtDeletedAreas(_ db: Database) throws {
-        let areas = try Tombstone.fetchAll(db).compactMap { entry -> DeletedArea? in
-            guard case let .area(circle) = entry.target else { return nil }
-            let near = ZoneCircle(centre: circle.centre, radiusMetres: circle.radiusMetres + Contract.keepMarginMetres)
-            return DeletedArea(circle: circle, near: near, cutoff: entry.deletedMs)
-        }
-        guard let latest = areas.map(\.cutoff).max() else { return }
-        let gap = Int64(Contract.segmentGapSeconds * 1000)
-        var earlier: [String: EarlierFix] = [:]
-        var breaks: Set<Int64> = []
-        var kept: Set<Int64> = []
-        let rows = try Row.fetchCursor(db, sql: """
-            SELECT id, t_ms, lat, lon, source FROM point
-            WHERE t_ms < ? AND source != 'watch' AND event IS NULL AND upload_withdrawn = 0 ORDER BY t_ms
-            """, arguments: [latest])
-        while let row = try rows.next() {
-            let fix = EarlierFix(id: row["id"], milliseconds: row["t_ms"],
-                                 at: Coordinate(latitude: row["lat"], longitude: row["lon"]))
-            let source: String = row["source"]
-            defer { earlier[source] = fix }
-            guard let previous = earlier[source], fix.milliseconds - previous.milliseconds <= gap else { continue }
-            for area in areas where fix.milliseconds < area.cutoff
-                && entersCircle(from: previous.at, to: fix.at, circle: area.near) {
-                kept.formUnion([previous.id, fix.id])
-                if entersCircle(from: previous.at, to: fix.at, circle: area.circle) { breaks.insert(fix.id) }
-            }
-        }
-        for id in kept {
-            try db.execute(sql: "UPDATE point SET keep = 1 WHERE id = ? AND keep = 0", arguments: [id])
-        }
-        for id in breaks.sorted() { try markBreak(id, db) }
     }
 }

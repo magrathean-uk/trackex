@@ -17,7 +17,7 @@ All notable changes to Trackex are listed here, in the [Keep a Changelog](https:
 iPhone and Apple Watch apps
 - After a hub is restored from an older copy, the phone sends the points it still holds again, and asks again for the deletions and import undos that the copy had lost.
 - **Send History Again** in **Upload details** queues every point the iPhone still stores, for a hub that lost history.
-- **Send Again** also works for an import undo that the hub refused. A refused deletion of a day can be asked for again under **Not deleted on the hub**, or with **Delete Again** on the day.
+- **Send Again** also works for an import undo that the hub refused. If the hub has not confirmed a day deletion and Trackex has set it aside, ask again under **Not confirmed on the hub** or choose **Delete Again** on the day.
 - **Start a New History** when the history file on the iPhone is damaged. If the history cannot be opened in the background, a notification says so.
 - One notification after a day without an upload, one before a pairing reaches its 180 days, and one when the hub no longer accepts the iPhone. The Settings badge also shows for uploads that have waited a day.
 - Settings says when Background App Refresh is off.
@@ -44,6 +44,7 @@ iPhone and Apple Watch apps
 - **Pair Again** keeps the current pairing until the new one replaces it. **Unpair** asks the hub to revoke the phone, and says so when the hub did not confirm it.
 - The connection test reports only what it could check.
 - In the background, new points share an upload that goes out about once a minute.
+- Before deleting a day, the iPhone now checks only uploads that could still arrive. This makes the check faster on phones with a long upload history.
 - **Up to date** needs a confirmed answer from the hub.
 - First run: **Set Up Later** still asks which places to leave out, and **Continue Anyway** goes on when the connection test fails for a hub that is off or out of reach.
 - Before pairing, the first half of the hub's certificate fingerprint is shown, not only its start.
@@ -70,24 +71,45 @@ Hub (`trackex-hub`)
 
 iPhone and Apple Watch apps
 - Deleted points stay deleted after a refused batch, a lost reply, a late Watch batch or a restored hub, and they are overwritten in the phone's database.
+- If the hub refuses a retry, the iPhone now allows up to two minutes after a background upload disappears for its original reply to arrive. A late confirmation during that wait keeps the accepted points out of the list of refused uploads.
 - Points from a Watch that was set up again are no longer held back for good. The Watch no longer sends batches again that are already on their way, and it keeps each batch within the size the connection takes. Batches stored earlier that are too large are split, and one unreadable batch no longer holds up the others.
-- A Watch restored from a backup no longer reuses batch numbers, which made the iPhone drop new points.
+- The Watch now keeps a separate record of the last batch number it issued. This protects new points when an older copy of the queue comes back on its own. On the first launch after this update, the Watch takes a new identifier and keeps the points waiting to be sent.
+- A point whose accuracy leaves open whether it is inside a zone is no longer recorded on the iPhone or the Watch, and one still waiting to be sent is not sent.
+- When the Watch app ends in the middle of a save, or one of its files is damaged, no line is drawn across the points that were removed or lost, no point is recorded twice, and the other batches still arrive.
 - **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
 - The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
+- The Watch no longer says **All handed over** before it has read its waiting points, or when it cannot read them.
+- **Reset Trackex** is final for the usage counts: one still being worked out, or the app opened again during the reset, no longer writes new ones.
 - An inaccurate fix no longer makes the Watch leave a zone too early.
+- When the iPhone's clock was ahead of the Watch's, an old message from the iPhone, delivered again as the Watch app started, could end a Watch recording. It no longer does.
+- A Watch recording that starts after an earlier one was ended by the iPhone stops after 10 minutes without movement, also when the app had restarted during the earlier one and no position arrives.
+- After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
+- Watch: when the app is ended right after you stop tracking, the next route starts apart from the last one. When the Watch cannot read its state yet after a restart, zones, **Stop** and turning tracking on are kept and applied as soon as it can; they were lost.
+- A delayed location can no longer end a stay before the last sighting there, even after the app restarts.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
+- Zones: **Delete Points** deletes only inside the circle its question showed. The result of a deletion is followed when you leave the screen at once, and a reset leaves no question or result of an erased zone behind.
+- "Tracking is off" stays when Location is switched off again while the iPhone still handles an earlier change, and "Tracking has stopped" no longer follows a restart that waits for the zones to be restored.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
+- A zone added on the iPhone reaches the Watch also after the app failed to read its zones once. Until the next launch, the Watch went on getting the old list.
 - Settings shows where the history stands without waiting for the Map to open.
+- Map: a hub recovery during a zoom no longer leaves the map loading for good, and a large history whose routes wait for the hub to confirm a deletion is no longer reported as empty or complete.
+- The map brings routes back as soon as the hub confirms a deletion, and reads once for an upload instead of again a minute later. A day that the hub leaves out of the list for a moment gets its thumbnail back. **Day details** no longer shows figures or speeds while a day is read again, is deleted or cannot be read.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
+- Days: a thumbnail no longer says that part of a route is hidden when a deleted area only comes near it, or that a day without a line is hidden.
+- Day: when the hub was out of reach, the arrows to the other days could stay away on an iPhone that uses a calendar with lower year numbers, such as an Islamic one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
+- Map: a tap and **Show My Routes** go by the lines you can see, and the first view of your routes no longer includes one that was hidden or deleted while the map opened.
 - Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
-- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
+- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show More** lists up to 100 older imports at a time so they can still be undone.
 - The Import screen says when the last automatic Health import failed or is held back, and why.
+- A Health import that is cancelled while Trackex looks up which routes it already has ends as cancelled. It was shown as failed.
 - GPX files with an unusual or missing version or namespace keep the time zone and fractions of their times, and their speed and course. One point with an unreadable time is left out and counted; next to another program's time it stopped the whole file.
 - A GPX time with a comma before its fraction keeps its fraction and time zone. A point whose time zone cannot be read (`+02:00[Europe/Madrid]`, or a space before `+02:00`) is left out and counted; it was stored as if the time were UTC, hours off.
 - **Before you import an old GPX file again:** a file whose namespace is not exactly the one of GPX 1.0 or 1.1, or whose times use a comma, was stored without its time zone when its times named one. Imported again, its points are stored a second time, at the right hour. Undoing the old import first, under **Recent imports**, prevents that, but undo is permanent for the times it removes: a recording that lasts longer than its difference from UTC then stays without the points whose right time is one of the old wrong times.
+- If a zone or deleted area changes while **Export GPX** is preparing a file, it checks the current rules again before saying there is nothing to export.
 - Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
+- A place inside a zone just saved cannot return to the iPhone's saved recording state through an older zone list that arrives late, and a later failed save of that state is tried again after 2 seconds, not after up to 5 minutes.
 
 Hub (`trackex-hub`)
 - A phone that missed the reply to a key renewal can fetch its new key later, instead of having to pair again. After the first day the old key is good for nothing else.

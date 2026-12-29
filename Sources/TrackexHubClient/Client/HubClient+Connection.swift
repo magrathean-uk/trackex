@@ -4,6 +4,24 @@ import TrackexCore
 /// What every bearer request reports about the pairing: whether the hub still shows the pinned certificate, and
 /// whether a refused bearer has a successor.
 extension HubClient {
+    /// Sends a body that is already encoded, so that a managed upload puts on the wire the very bytes its attempt's
+    /// digest was taken from. Every admission check of a bearer request still applies (`authorised`).
+    func ingest(_ upload: PreparedUpload) async throws {
+        let path = upload.carriesWatchPrivacyGaps ? "/v1/ingest/watch-gaps" : "/v1/ingest/overland"
+        let response: HubTransportResponse
+        do {
+            response = try await authorised(HubRequest(method: "POST", path: path, body: upload.body)).1
+        } catch HubError.rejected(status: 404, code: "not_found", message: _) where upload.carriesWatchPrivacyGaps {
+            // A Hub without gap support must leave this upload queued with its original boundary.
+            throw HubError.server(status: 503, code: "watch_privacy_gap_unavailable")
+        }
+        if let managed = response.managedMutation {
+            guard managed.result == "ok", managed.received == upload.featureCount else { throw HubError.malformedReply }
+            return
+        }
+        try decode { try HubWire.ingestOK(response.body) }
+    }
+
     /// A tick now and after each change of `connectionState()` that a request made, so a screen that shows the
     /// pairing reads it again.
     public nonisolated func connectionChanges() -> AsyncStream<Void> { connectionSignals.subscribe() }

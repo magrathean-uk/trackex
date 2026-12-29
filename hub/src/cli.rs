@@ -34,6 +34,7 @@ use crate::store::{Store, invitations, migrations};
 use crate::{backup, server, tls};
 
 mod export;
+mod invitation_output;
 #[cfg(unix)]
 mod log_file;
 mod recovery_commands;
@@ -534,10 +535,10 @@ pub fn run(invocation: &Invocation) -> Result<(), CliError> {
 /// snapshots, so a failure to delete one is reported but never costs the new snapshot.
 fn backup(config: &Config, out: &Path, keep: Option<usize>) -> Result<(), CliError> {
     let now = now_ms();
-    let path = backup::snapshot_file(&config.database, out, now)?;
-    println!("{}", path.display());
-    let note = state_dir(&config.database).join(LAST_BACKUP_FILE);
-    if let Err(e) = crate::setup::write_if_changed(&note, &iso_utc(now)) {
+    // Holds the snapshot directory's lock until the older copies are gone.
+    let published = backup::publish_file(&config.database, out, now)?;
+    println!("{}", published.path().display());
+    if let Err(e) = write_backup_note(&config.database, now) {
         eprintln!("trackex-hub: status will not show this backup: {e}");
     }
     if let Some(keep) = keep {
@@ -555,7 +556,7 @@ fn backup(config: &Config, out: &Path, keep: Option<usize>) -> Result<(), CliErr
                 live.display()
             )));
         }
-        for old in backup::prune(out, keep, &path, true)? {
+        for old in published.prune(keep, true, &config.database)? {
             eprintln!("trackex-hub: removed older snapshot {}", old.display());
         }
     }
@@ -564,6 +565,56 @@ fn backup(config: &Config, out: &Path, keep: Option<usize>) -> Result<(), CliErr
 
 /// Beside the database: when `backup` last succeeded, for `status`.
 const LAST_BACKUP_FILE: &str = "last-backup";
+
+/// Writes [`LAST_BACKUP_FILE`], unless the note or the staging file it is written through is the
+/// database: a custom database can have either name.
+fn write_backup_note(database: &Path, now: i64) -> Result<(), CliError> {
+    let note = state_dir(database).join(LAST_BACKUP_FILE);
+    let staging = state_dir(database).join(format!("{LAST_BACKUP_FILE}.new"));
+    for destination in [&note, &staging] {
+        if replaces_database(destination, database)? {
+            return Err(CliError(format!(
+                "{} is the hub's database, so no note is written there",
+                destination.display()
+            )));
+        }
+    }
+    crate::setup::write_if_changed(&note, &iso_utc(now))?;
+    Ok(())
+}
+
+/// Whether removing or renaming over the directory entry `destination` would take the database
+/// away: it is the configured path, a link on the way from there, or the file at the end.
+fn replaces_database(destination: &Path, database: &Path) -> std::io::Result<bool> {
+    let taken = match std::fs::symlink_metadata(destination) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let mut at = database.to_path_buf();
+    // As many links as the system itself follows.
+    for _ in 0..40 {
+        let meta = std::fs::symlink_metadata(&at)?;
+        #[cfg(unix)]
+        let same = {
+            use std::os::unix::fs::MetadataExt;
+            (meta.dev(), meta.ino()) == (taken.dev(), taken.ino())
+        };
+        #[cfg(not(unix))]
+        let same = {
+            let _ = &taken;
+            at.canonicalize()? == destination.canonicalize()?
+        };
+        if same {
+            return Ok(true);
+        }
+        if !meta.file_type().is_symlink() {
+            break;
+        }
+        at = state_dir(&at).join(std::fs::read_link(&at)?);
+    }
+    Ok(false)
+}
 
 /// The time in [`LAST_BACKUP_FILE`], or `None` without a readable one.
 fn last_backup(database: &Path) -> Option<String> {
@@ -663,6 +714,9 @@ fn remove_data(config_path: &Path) -> Result<(), CliError> {
     for file in &plan.files {
         remove(file, std::fs::remove_file(file))?;
     }
+    for staging in &plan.staging {
+        remove(staging, std::fs::remove_dir(staging))?;
+    }
     if let Some(snapshots) = &plan.snapshots {
         remove(snapshots, std::fs::remove_dir(snapshots))?;
     }
@@ -688,9 +742,10 @@ pub(crate) fn config_mentions_recovery(text: &str) -> bool {
 }
 
 /// What `remove-data` deletes: the hub's regular files, snapshot files included, and the
-/// snapshot directory, which is emptied first.
+/// snapshot directory and abandoned `init` staging directories, which are emptied first.
 struct RemovalPlan {
     files: Vec<PathBuf>,
+    staging: Vec<PathBuf>,
     snapshots: Option<PathBuf>,
 }
 
@@ -699,7 +754,8 @@ struct RemovalPlan {
 /// key, certificate (older ones moved aside too) and their lock, the note of the last backup, what
 /// setup writes there (its lock on the config, its update marker, the system unit of its sudo fallback) and Finder's `.DS_Store`, or anything
 /// in `pre-upgrade/` other than a regular snapshot file (or a snapshot's staging file and its
-/// journal). Symbolic links and other directories are never the hub's, so a hub running from a
+/// journal). The staging directory an interrupted `init` left is the hub's too
+/// ([`abandoned_init_staging`]). Symbolic links and other directories are never the hub's, so a hub running from a
 /// copy under `pre-upgrade/` keeps it; a `pre-upgrade` that is itself a link is only unlinked.
 fn removal_plan(
     dir: &Path,
@@ -732,6 +788,7 @@ fn removal_plan(
     own.extend(name(config_path).map(|c| format!("{c}.lock")));
     let mut plan = RemovalPlan {
         files: Vec::new(),
+        staging: Vec::new(),
         snapshots: None,
     };
     for (entry, file_type) in entries(dir)? {
@@ -750,6 +807,12 @@ fn removal_plan(
                 plan.files.push(path.join(snapshot));
             }
             plan.snapshots = Some(path);
+        } else if file_type.is_dir()
+            && is_init_staging_name(&entry)
+            && let Some(files) = abandoned_init_staging(&path, config_path)?
+        {
+            plan.files.extend(files);
+            plan.staging.push(path);
         } else if file_type.is_file()
             && (own.contains(&entry)
                 || tls::is_set_aside(&entry)
@@ -765,6 +828,88 @@ fn removal_plan(
     let config = dir.join(name(config_path).unwrap_or_default());
     plan.files.sort_by_key(|f| *f == config);
     Ok(Ok(plan))
+}
+
+const INIT_STAGING_PREFIX: &str = ".trackex-config-";
+const INIT_STAGING_SUFFIX: &str = ".tmp";
+
+/// Whether `name` is one [`init`] gives its staging directory.
+fn is_init_staging_name(name: &str) -> bool {
+    name.strip_prefix(INIT_STAGING_PREFIX)
+        .and_then(|name| name.strip_suffix(INIT_STAGING_SUFFIX))
+        .is_some_and(|random| {
+            random.len() == 16
+                && random
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        })
+}
+
+/// The files in the staging directory `dir` when an interrupted [`init`] left it: private, not
+/// locked by a running `init`, and holding nothing but the `config` it was writing (all or the
+/// start of it) and Finder's `.DS_Store`. `None` for anything else.
+fn abandoned_init_staging(
+    dir: &Path,
+    config_path: &Path,
+) -> Result<Option<Vec<PathBuf>>, CliError> {
+    let failed = |e: std::io::Error| CliError(format!("cannot read {}: {e}", dir.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(dir).map_err(failed)?;
+        if meta.permissions().mode() & 0o077 != 0
+            || File::open(dir).map_err(failed)?.try_lock().is_err()
+        {
+            return Ok(None);
+        }
+    }
+    let mut files = Vec::new();
+    for (entry, file_type) in entries(dir)? {
+        let path = dir.join(&entry);
+        let own = file_type.is_file()
+            && (entry == ".DS_Store"
+                || (entry == "config"
+                    // Published already and only not yet unlinked, or cut short while written.
+                    && (is_same_file(&path, config_path)
+                        || is_init_config_start(&std::fs::read(&path).map_err(failed)?))));
+        if !own {
+            return Ok(None);
+        }
+        files.push(path);
+    }
+    Ok(Some(files))
+}
+
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |path: &Path| std::fs::symlink_metadata(path).map(|m| (m.dev(), m.ino()));
+        matches!((identity(a), identity(b)), (Ok(a), Ok(b)) if a == b)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// Whether `text` is the start of a config as [`InitConfig`] is written, up to the whole of it.
+fn is_init_config_start(text: &[u8]) -> bool {
+    const LINES: [&str; 5] = [
+        "bind = \"",
+        "lan = true\n",
+        "advertise_host = ",
+        "database = ",
+        "backup_before_upgrade = true\n",
+    ];
+    let mut expected = LINES.iter();
+    text.split_inclusive(|c| *c == b'\n').all(|line| {
+        expected.next().is_some_and(|start| {
+            let start = start.as_bytes();
+            line.starts_with(start) || (!line.ends_with(b"\n") && start.starts_with(line))
+        })
+    })
 }
 
 /// The names and types (not followed through links) of the entries of `dir`.
@@ -1121,11 +1266,22 @@ fn open_lock_file(path: &Path, database: &Path, create: bool) -> std::io::Result
                 give_to_database_owner(&file, database);
                 return Ok(file);
             }
-            // Another process created it between the two opens: open theirs.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            // Another process created it between the two opens: open theirs. A link to a
+            // missing file also "exists" and cannot be opened, however often it is tried.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if is_dangling_link(path) {
+                    return Err(std::io::Error::other("it is a link to a missing file"));
+                }
+            }
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Whether `path` is a symbolic link that leads nowhere.
+fn is_dangling_link(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        && std::fs::metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// Best effort: a sidecar created by root (an offline `migrate`) goes to the owner of the
@@ -1174,33 +1330,52 @@ fn backup_before_upgrade(config: &Config) -> Result<Option<PathBuf>, CliError> {
         _ => PathBuf::from("pre-upgrade"),
     };
     let owner = database_owner(&config.database);
-    let path = take_snapshot(&dir, &config.database, owner, &mut chown_to, || {
-        backup::snapshot_file(&config.database, &dir, now_ms())
-    })?;
+    let mut published = None;
+    let path = take_snapshot(
+        &dir,
+        &config.database,
+        owner,
+        &mut chown_to,
+        &mut sync_directory,
+        || {
+            let taken = backup::publish_file(&config.database, &dir, now_ms())?;
+            let path = taken.path().to_path_buf();
+            published = Some(taken);
+            Ok(path)
+        },
+    )?;
     eprintln!(
         "trackex-hub: schema version {version} will be migrated to {}; snapshot at {}",
         migrations::LATEST,
         path.display()
     );
-    prune_pre_upgrade(&path, false)?;
+    // Under the lock the snapshot was published with.
+    if let Some(published) = published {
+        report_removed(published.prune(PRE_UPGRADE_KEPT, false, &config.database)?);
+    }
     Ok(Some(path))
 }
 
-/// Removes older snapshots beside `snapshot`, the one this start took ([`backup::prune`]).
-fn prune_pre_upgrade(snapshot: &Path, finished: bool) -> Result<(), CliError> {
-    for old in backup::prune(state_dir(snapshot), PRE_UPGRADE_KEPT, snapshot, finished)? {
+fn report_removed(removed: Vec<PathBuf>) {
+    for old in removed {
         eprintln!("trackex-hub: removed older snapshot {}", old.display());
     }
-    Ok(())
 }
 
-/// Once the migrations have succeeded, brings `pre-upgrade/` down to [`PRE_UPGRADE_KEPT`]. The hub
-/// is upgraded by then, so a snapshot that cannot be removed is only logged.
-fn prune_after_upgrade(snapshot: Option<&Path>) {
-    if let Some(snapshot) = snapshot
-        && let Err(e) = prune_pre_upgrade(snapshot, true)
-    {
-        eprintln!("trackex-hub: could not remove older snapshots: {e}");
+/// Once the migrations have succeeded, brings `pre-upgrade/` down to [`PRE_UPGRADE_KEPT`] beside
+/// `snapshot`, the one this start took, never counting the database itself. The hub is upgraded
+/// by then, so a snapshot that cannot be removed is only logged.
+fn prune_after_upgrade(database: &Path, snapshot: Option<&Path>) {
+    let Some(snapshot) = snapshot else { return };
+    match backup::prune_sparing(
+        state_dir(snapshot),
+        PRE_UPGRADE_KEPT,
+        snapshot,
+        true,
+        database,
+    ) {
+        Ok(removed) => report_removed(removed),
+        Err(e) => eprintln!("trackex-hub: could not remove older snapshots: {e}"),
     }
 }
 
@@ -1237,15 +1412,29 @@ fn chown_to(_file: &File, _owner: (u32, u32)) -> std::io::Result<()> {
 /// that a descriptor verified at creation exists for it: when the snapshot then fails (the disk
 /// fills during `VACUUM INTO`), the empty directory goes to the owner through that descriptor,
 /// because a root-owned 0700 directory would stop the service from staging its next snapshot
-/// and so from starting.
+/// and so from starting. The new directory's own entry is synced before anything is written into
+/// it: the snapshot syncs only what it creates itself.
 fn take_snapshot(
     dir: &Path,
     database: &Path,
     owner: Option<(u32, u32)>,
     chown: &mut Chown,
+    sync: &mut dyn FnMut(&Path) -> std::io::Result<()>,
     snapshot: impl FnOnce() -> Result<PathBuf, backup::BackupError>,
 ) -> Result<PathBuf, CliError> {
     let created = create_run_dir(dir);
+    if created.is_some()
+        && let Err(e) = sync(state_dir(dir))
+    {
+        // Gone again, so that the next start creates and syncs it rather than taking it as it is.
+        if std::fs::remove_dir(dir).is_err() {
+            let _ = hand_created_dir(created.as_ref(), owner, chown);
+        }
+        return Err(CliError(format!(
+            "cannot make the new directory {} durable: {e}",
+            dir.display()
+        )));
+    }
     let made = snapshot();
     let handed = if made.is_ok() {
         hand_run_files_to_owner(dir, created.is_some(), made.as_ref().ok(), database)
@@ -1255,6 +1444,15 @@ fn take_snapshot(
     let path = made?;
     handed?;
     Ok(path)
+}
+
+/// Makes the entries of `dir` durable.
+fn sync_directory(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 /// Creates `dir` (private, 0700) when it does not exist and returns a descriptor opened without
@@ -1556,6 +1754,7 @@ mod owner_tests {
                 handed.push((meta.ino(), meta.is_dir(), to));
                 Ok(())
             },
+            &mut sync_directory,
             || {
                 Err(backup::BackupError::Io(std::io::Error::other(
                     "no space left on device",
@@ -1578,10 +1777,52 @@ mod owner_tests {
                 handed.push((file.metadata().unwrap().ino(), true, to));
                 Ok(())
             },
+            &mut sync_directory,
             || Err(backup::BackupError::Io(std::io::Error::other("again"))),
         );
         assert!(result.is_err());
         assert!(handed.is_empty(), "{handed:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A new `pre-upgrade/` whose entry cannot be synced stops the upgrade before any snapshot,
+    /// and is created and synced again by the next start. One already there is not synced.
+    #[test]
+    fn a_new_snapshot_directory_is_synced_into_its_parent() {
+        let root = scratch("sync");
+        let dir = root.join("pre-upgrade");
+        let database = root.join("trackex.sqlite");
+        write(&database, "db");
+        let mut synced = Vec::new();
+        let mut taken = 0;
+        let mut run = |fail: bool| {
+            take_snapshot(
+                &dir,
+                &database,
+                None,
+                &mut |_, _| Ok(()),
+                &mut |parent| {
+                    synced.push(parent.to_path_buf());
+                    if fail {
+                        Err(std::io::Error::other("injected sync failure"))
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {
+                    taken += 1;
+                    Ok(dir.join("trackex-20260101T000000Z.sqlite"))
+                },
+            )
+        };
+
+        let error = run(true).unwrap_err().to_string();
+        assert!(error.contains("injected sync failure"), "{error}");
+        assert!(!dir.exists());
+        run(false).unwrap();
+        run(true).unwrap();
+        assert_eq!(synced, [root.clone(), root.clone()]);
+        assert_eq!(taken, 2);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -1663,7 +1904,7 @@ fn migrate(config: &Config) -> Result<(), CliError> {
     };
     let snapshot = backup_before_upgrade(config)?;
     let store = Store::open(&config.database)?;
-    prune_after_upgrade(snapshot.as_deref());
+    prune_after_upgrade(&config.database, snapshot.as_deref());
     crate::store::scrub_logged(store.conn());
     let after = migrations::version(store.conn())?;
     println!(
@@ -1930,7 +2171,8 @@ fn cancel_invitations(config: &Config) -> Result<(), CliError> {
 /// stored only as its hash, and the code's expiry. With `qr`, the same line is first drawn as a
 /// QR code (the phone's scanner reads exactly that line); a terminal too narrow for it is
 /// refused before any invitation is written. Stderr then gets the fingerprint to compare with the
-/// phone's screen, and a note when the hub does not answer.
+/// phone's screen, and a note when the hub does not answer. A result that cannot be written is an
+/// error that does not repeat it.
 pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<(), CliError> {
     let (cert, key) = tls::paths_for(&config.database);
     let identity = tls::load(&cert, &key)?;
@@ -1944,22 +2186,20 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
     let line = invitation_line(&hub_url(config), &identity.pin(), &code, expires);
     let drawing = if qr {
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
-        let drawing = qr_text(&line, terminal)?;
         let columns = terminal.then(terminal_columns).flatten();
-        check_qr_fits(qr_width(&line)?, columns)?;
-        Some(drawing)
+        Some(invitation_drawing(&line, terminal, columns)?)
     } else {
         None
     };
     invitations::insert_invitation(&conn, &token::sha256(code.as_bytes()), now, expires)?;
     if let Some(drawing) = drawing {
-        println!("{drawing}");
+        invitation_output::write(&mut invitation_output::stdout(), &drawing)?;
         eprintln!(
             "trackex-hub: scan with trackex on the phone; single use, expires {}",
             auth::iso_utc_ms(expires)
         );
     }
-    println!("{line}");
+    invitation_output::write(&mut invitation_output::stdout(), &line)?;
     eprintln!(
         "trackex-hub: certificate fingerprint {}",
         fingerprint(&identity.pin())
@@ -1977,14 +2217,33 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
 /// Modules of quiet zone the QR drawing keeps on each side.
 const QR_QUIET_ZONE: usize = 4;
 
+#[cfg(test)]
+thread_local! {
+    /// QR codes constructed on this thread.
+    static QR_CODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn qr_code(line: &str) -> Result<qrcode::QrCode, CliError> {
+    #[cfg(test)]
+    QR_CODES.set(QR_CODES.get() + 1);
     qrcode::QrCode::with_error_correction_level(line.as_bytes(), qrcode::EcLevel::M)
         .map_err(|e| CliError(format!("cannot draw the QR code: {e}")))
 }
 
 /// Terminal columns the QR drawing of `line` needs (one column per module, quiet zone included).
 pub fn qr_width(line: &str) -> Result<usize, CliError> {
-    Ok(qr_code(line)?.width() + 2 * QR_QUIET_ZONE)
+    Ok(qr_columns(&qr_code(line)?))
+}
+
+fn qr_columns(code: &qrcode::QrCode) -> usize {
+    code.width() + 2 * QR_QUIET_ZONE
+}
+
+/// The drawing `invite --qr` prints, refused when `columns` is too narrow for it.
+fn invitation_drawing(line: &str, ansi: bool, columns: Option<usize>) -> Result<String, CliError> {
+    let code = qr_code(line)?;
+    check_qr_fits(qr_columns(&code), columns)?;
+    Ok(qr_draw(&code, ansi))
 }
 
 /// Refuses a QR code wider than a terminal of `columns` (unknown: not checked).
@@ -2002,21 +2261,25 @@ pub fn check_qr_fits(width: usize, columns: Option<usize>) -> Result<(), CliErro
 /// terminal every row is drawn black on white with ANSI colours, so it scans the same on dark
 /// and light themes; otherwise it is plain text, dark modules as blocks.
 pub fn qr_text(line: &str, ansi: bool) -> Result<String, CliError> {
+    Ok(qr_draw(&qr_code(line)?, ansi))
+}
+
+fn qr_draw(code: &qrcode::QrCode, ansi: bool) -> String {
     use qrcode::render::unicode::Dense1x2;
-    let drawing = qr_code(line)?
+    let drawing = code
         .render::<Dense1x2>()
         .quiet_zone(true)
         .dark_color(Dense1x2::Dark)
         .light_color(Dense1x2::Light)
         .build();
     if !ansi {
-        return Ok(drawing);
+        return drawing;
     }
-    Ok(drawing
+    drawing
         .lines()
         .map(|row| format!("\x1b[30;107m{row}\x1b[0m"))
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 /// The terminal's width from `COLUMNS`, or from the terminal itself on Unix.
@@ -2193,7 +2456,7 @@ pub fn init(path: &Path, bind: SocketAddr, host: &str, database: &Path) -> Resul
     create_private_dir(state_dir(&config.database))?;
     check_private_state(&config.database)?;
     let stage_dir = path.with_file_name(format!(
-        ".trackex-config-{}.tmp",
+        "{INIT_STAGING_PREFIX}{}{INIT_STAGING_SUFFIX}",
         token::hex(&token::random_bytes::<8>())
     ));
     let write_error = |e| CliError(format!("cannot write {}: {e}", path.display()));
@@ -2201,12 +2464,17 @@ pub fn init(path: &Path, bind: SocketAddr, host: &str, database: &Path) -> Resul
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut directory, 0o700);
     directory.create(&stage_dir).map_err(write_error)?;
+    // Held until this returns, so `remove-data` never takes a directory in use for an abandoned one.
+    let mut _in_use: Option<File> = None;
     let staged = stage_dir.join("config");
-    let published = (|| {
+    let published = (|| -> std::io::Result<()> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o700))?;
+            let held = File::open(&stage_dir)?;
+            held.lock()?;
+            _in_use = Some(held);
         }
         // The private directory protects the file until publication while preserving the umask.
         let mut file = File::create_new(&staged)?;
@@ -2260,7 +2528,8 @@ struct Status {
     /// Whether the certificate names the advertised host (null without a certificate).
     certificate_names_host: Option<bool>,
     devices_active: Option<u64>,
-    /// When `trackex-hub backup` last wrote a snapshot of this database (null when it never did).
+    /// When `trackex-hub backup` last wrote a snapshot of this database (null when it never did,
+    /// and on a managed hub).
     last_backup: Option<String>,
 }
 
@@ -2286,16 +2555,16 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// alone can be another program's.
 fn ask_port(config: &Config, pin: Option<&str>) -> Port {
     let address = probe_address(config.bind);
-    if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err() {
+    let Ok(stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
         return Port::Closed;
-    }
+    };
     let Some(pin) = pin else { return Port::Silent };
     let deadline = std::time::Instant::now() + ANSWER_LIMIT;
-    match crate::setup::readyz_status(address, pin, deadline) {
+    // The request goes over the connection that showed the port to be open.
+    match crate::setup::readyz_over(address, pin, deadline, |_| Ok(stream)) {
         Ok(line) if line.split_whitespace().nth(1) == Some("200") => Port::Ready,
         Ok(_) => Port::NotReady,
         Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => Port::Silent,
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Port::Closed,
         Err(_) => Port::Foreign,
     }
 }
@@ -2375,7 +2644,12 @@ fn status(path: &Path, config: &Config) -> Result<(), CliError> {
         tls_pin: pin,
         certificate_names_host: identity.as_ref().map(|i| i.names_host(&config.host())),
         devices_active,
-        last_backup: last_backup(&config.database),
+        // A note from before enrolment says nothing about a managed hub's snapshots.
+        last_backup: config
+            .recovery
+            .is_none()
+            .then(|| last_backup(&config.database))
+            .flatten(),
     };
     let line = serde_json::to_string(&report)
         .map_err(|e| CliError(format!("cannot write the status: {e}")))?;
@@ -2514,7 +2788,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
     let new = !cert.try_exists()?;
     let pinned = new && has_paired_device(&config.database)?;
     let identity = tls::load_or_create_unless_pinned(&cert, &key, &names, pinned)?;
-    let tls_config = identity.server_config()?;
+    let tls_config = identity.server_config();
     if new {
         eprintln!(
             "trackex-hub: made a new certificate {}; phones pin it, so keep a copy of it and of its \
@@ -2534,7 +2808,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
     if config.recovery.is_none() {
         let snapshot = backup_before_upgrade(config)?;
         drop(open_waiting_for_writer(&config.database, UPGRADE_WAIT)?);
-        prune_after_upgrade(snapshot.as_deref());
+        prune_after_upgrade(&config.database, snapshot.as_deref());
     }
     let recovery = config
         .recovery
@@ -2727,6 +3001,10 @@ pub fn connection_ready(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod cli_tests;
 
 #[cfg(test)]
 mod remove_data_tests {

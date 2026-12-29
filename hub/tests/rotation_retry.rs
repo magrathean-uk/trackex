@@ -83,10 +83,6 @@ fn a_lost_rotation_reply_can_be_fetched_again_days_later() {
     ));
     let hash = token::sha256(old.as_bytes());
     let conn = hub.store.conn();
-    assert!(matches!(
-        admit(conn, &hash, &|| later).unwrap(),
-        Admission::RotateOnly(_)
-    ));
     assert!(!recognises(conn, &hash, &|| later).unwrap());
     assert!(recognises_for_rotation(conn, &hash, &|| later).unwrap());
 

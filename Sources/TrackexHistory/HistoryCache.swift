@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import TrackexCore
 
 /// One history query, as a cache file identity.
@@ -85,6 +86,34 @@ struct CacheEntry<Item: Codable & Sendable>: Codable, Sendable {
     var readSince: Date { pages.map(\.requestedAt).min() ?? fetchedAt }
 }
 
+/// The file operations of both history caches, replaceable so a test can fail or interrupt each step.
+struct CacheDisk: Sendable {
+    var list: @Sendable (URL) throws -> [URL] = {
+        try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
+    }
+    var read: @Sendable (URL) throws -> Data = { try Data(contentsOf: $0) }
+    var write: @Sendable (Data, URL, Data.WritingOptions) throws -> Void = { try $0.write(to: $1, options: $2) }
+    var remove: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) }
+
+    /// Whether `error` says that there is no such file or folder.
+    static func isMissing(_ error: any Error) -> Bool {
+        let code = (error as? CocoaError)?.code
+        return code == .fileNoSuchFile || code == .fileReadNoSuchFile
+    }
+
+    /// Gets rid of what `file` holds: removed, or emptied in place when it cannot be (a folder that refuses changes
+    /// can still hold a writable file). False when the old content may still be there.
+    func discard(_ file: URL) -> Bool {
+        do {
+            try remove(file)
+            return true
+        } catch {
+            if Self.isMissing(error) { return true }
+        }
+        return (try? write(Data(), file, [])) != nil
+    }
+}
+
 /// A JSON file per query under one directory. A missing or unreadable file is a cache miss; a
 /// failed write leaves the previous file, so the cache never fails a read that the hub answered.
 struct HistoryDiskCache: Sendable {
@@ -93,9 +122,17 @@ struct HistoryDiskCache: Sendable {
     /// for every day ever opened, unlike the few that hold the whole history, a year or a list.
     let oneDayFiles: Int
     let oneDayBytes: Int
+    let disk: CacheDisk
+    /// An unfinished `removeAll`, kept here too in case its marker file could not be written.
+    let doubt = Doubt()
 
-    init(directory: URL, oneDayFiles: Int = 400, oneDayBytes: Int = 100 * 1_048_576) {
+    final class Doubt: Sendable {
+        let held = Mutex(false)
+    }
+
+    init(directory: URL, oneDayFiles: Int = 400, oneDayBytes: Int = 100 * 1_048_576, disk: CacheDisk = CacheDisk()) {
         self.directory = directory
+        self.disk = disk
         self.oneDayFiles = oneDayFiles
         self.oneDayBytes = oneDayBytes
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -114,8 +151,10 @@ struct HistoryDiskCache: Sendable {
         return decoder
     }
 
+    /// Nil while a `removeAll` is unfinished: what is left is not trusted.
     func load<Item>(_ key: CacheKey, as _: Item.Type = Item.self) -> CacheEntry<Item>? {
-        (try? Data(contentsOf: url(key))).flatMap { decode($0, as: key) }
+        guard !isDoubtful else { return nil }
+        return (try? disk.read(url(key))).flatMap { decode($0, as: key) }
     }
 
     func decode<Item>(_ data: Data, as key: CacheKey) -> CacheEntry<Item>? {
@@ -123,30 +162,38 @@ struct HistoryDiskCache: Sendable {
         return entry
     }
 
+    /// An unfinished `removeAll` is finished first, or nothing is saved: a fresh reply is never put among old ones.
     @discardableResult
     func save<Item>(_ entry: CacheEntry<Item>) -> Bool {
-        guard write(entry) else { return false }
+        guard !isDoubtful || removeAll(), write(entry) else { return false }
         if entry.key.oneDay != nil { trimOneDayFiles() }
         return true
     }
 
     func write<Item>(_ entry: CacheEntry<Item>) -> Bool {
         guard let data = try? Self.encoder.encode(entry) else { return false }
-        return (try? data.write(to: url(entry.key), options: .atomic)) != nil
+        return (try? disk.write(data, url(entry.key), .atomic)) != nil
     }
 
-    /// Every cached query key, from the file names: no file is opened.
-    func keys() -> [CacheKey] {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.compactMap(CacheKey.init(fileName:))
+    /// Every cached query key, from the file names: no file is opened. Empty when the folder cannot be listed; a
+    /// caller that must see every file uses `listedKeys`.
+    func keys() -> [CacheKey] { (try? listedKeys()) ?? [] }
+
+    /// As `keys`, but a folder that is there and cannot be listed is an error.
+    func listedKeys() throws -> [CacheKey] {
+        do {
+            return try disk.list(directory).compactMap { CacheKey(fileName: $0.lastPathComponent) }
+        } catch where CacheDisk.isMissing(error) {
+            return []
+        }
     }
 
     /// Clears every page's `ETag`, so the next read refetches each page whole; the items stay as the
-    /// offline fallback until then.
+    /// offline fallback until then. A file that keeps its tags because it cannot be written is discarded.
     func forgetTags<Item: Codable & Sendable>(_ key: CacheKey, as type: Item.Type) {
         guard var entry = load(key, as: type) else { return }
         for index in entry.pages.indices { entry.pages[index].etag = nil }
-        _ = write(entry)
+        if !write(entry), !disk.discard(url(key)) { removeAll() }
     }
 
     func url(_ key: CacheKey) -> URL { directory.appendingPathComponent(key.fileName) }
@@ -168,15 +215,19 @@ struct HistoryCacheReadOrder {
         if reads[key]?.active == 0 { reads.removeValue(forKey: key) }
     }
 
-    mutating func save<Item>(
+    mutating func save<Item: Equatable>(
         _ entry: CacheEntry<Item>, origin: HistoryOrigin, sequence: Int, cache: HistoryDiskCache, keep: Bool = true,
         scrub: ([PageRecord<Item>]) -> [PageRecord<Item>]
     ) -> CacheEntry<Item> {
         let key = entry.key
         // A fallback uses the saved reply at completion, which may have changed during the request.
-        var entry = origin == .cache ? cache.load(key) ?? entry : entry
+        let onDisk: CacheEntry<Item>? = origin == .cache ? cache.load(key) : nil
+        var entry = onDisk ?? entry
         entry.pages = scrub(entry.pages)
-        if keep, origin == .cache || sequence > (reads[key]?.saved ?? 0) {
+        // A reply about more than one day that is on disk as it stands is not written again. A one-day file is:
+        // its modification date is its last use (`trimOneDayFiles`).
+        let unchanged = key.oneDay == nil && onDisk.map { $0.pages == entry.pages } == true
+        if keep, !unchanged, origin == .cache || sequence > (reads[key]?.saved ?? 0) {
             let saved = cache.save(entry)
             if origin == .hub && saved { reads[key]?.saved = sequence }
         }

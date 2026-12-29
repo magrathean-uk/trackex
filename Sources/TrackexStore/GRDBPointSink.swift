@@ -9,13 +9,14 @@ import TrackexCore
 /// row each, the new filter state and, for a watch batch, the `(install_id, seq)` record and the
 /// new contiguous `acked_seq`. A throw anywhere rolls all of it back.
 ///
-/// A watch batch above a gap (`seq > acked_seq + 1`) is held without its fixes inside a zone (a break in their
+/// A watch batch above a gap (`seq > acked_seq + 1`) is held without the fixes the zones withhold (a break in their
 /// place, `HeldBatch`) and does not move `acked_seq`; the commit that closes the gap writes it, and every held
 /// batch that follows on, in sequence order through the stream's one filter state. One whose gap never closes is
 /// written with a break in place of the gap (`releaseReplaced`, `releaseOverdue`). So arrival order adds no other
 /// break beyond those for dropped fixes; a crossing inside a held batch has no rim points. A batch at or below
 /// `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded);
-/// otherwise, below a watch floor, it is committed.
+/// otherwise, below a watch floor, it is committed. A repeat adds no point, but a break it now carries is kept
+/// (`takeBreaks`).
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
     let managedInputAcceptance: @Sendable () async -> HubInputAcceptance?
@@ -80,14 +81,14 @@ public struct GRDBPointSink: PointSink {
 
     // MARK: Transaction body
 
-    fileprivate func commit(
+    func commit(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64,
         acceptance: HubInputAcceptance? = nil, _ db: Database
     ) throws -> PointSinkReceipt {
         guard case .watch(let key) = origin else {
             var receipt = PointSinkReceipt()
             try store.step(.batchChecked)
-            try write(points, stream: Self.streamKey(origin), endOfStream: endOfStream,
+            try write(points, stream: importStream(origin, db), endOfStream: endOfStream,
                       inputAcceptance: acceptance, into: &receipt, db)
             return receipt
         }
@@ -96,7 +97,8 @@ public struct GRDBPointSink: PointSink {
         // Only a batch this phone has a record of committing is a repeat (DEC-056 fix): one at or below a floor that
         // this phone never committed goes through the normal filtered path below.
         if try key.seq <= committed || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {
-            return PointSinkReceipt(ackedSeq: current, repeatedBatch: true)
+            let queued = try Self.takeRepeatedBreaks(of: points, key: key, db)
+            return PointSinkReceipt(ackedSeq: current, repeatedBatch: true, queuedGapCarrier: queued)
         }
         try store.step(.batchChecked)
         var receipt = PointSinkReceipt()
@@ -110,7 +112,7 @@ public struct GRDBPointSink: PointSink {
             return receipt
         }
         guard key.seq == current + 1 else {
-            // A later batch that arrives first is held, without its fixes inside a zone, until the gap below it
+            // A later batch that arrives first is held, without the fixes the zones withhold, until the gap below it
             // closes, so `ZoneFilter` sees the stream in sequence order whatever the arrival order.
             receipt.queuedGapCarrier = try HeldBatchRows.hold(
                 key, received: HeldBatch(points: points, breakAfter: false, endOfStream: endOfStream),
@@ -124,9 +126,8 @@ public struct GRDBPointSink: PointSink {
         var acked = try record(key, nowMs: nowMs, db)
         // The gap is closed: commit every held batch that now follows on, in sequence order.
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: key.installID, seq: acked + 1), db) {
-            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: held.batch.endOfStream ?? endOfStream,
-                      inputAcceptance: held.acceptance, into: &receipt, db)
-            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            try write(held, key: WatchBatchKey(installID: key.installID, seq: acked + 1),
+                      endOfStream: held.batch.endOfStream ?? endOfStream, into: &receipt, db)
             acked = try record(WatchBatchKey(installID: key.installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
@@ -148,23 +149,19 @@ public struct GRDBPointSink: PointSink {
         try Self.saveAckRow(installID, acked: acked, committed: committed, db)
         try store.step(.ackedSeqWritten)
         var receipt = PointSinkReceipt(floorRaised: true)
-        let stream = Self.streamKey(.watch(WatchBatchKey(installID: installID, seq: 1)))
         let below = try Int.fetchAll(
             db, sql: "SELECT seq FROM watch_held WHERE install_id = ? AND seq <= ? ORDER BY seq",
             arguments: [install, ackedThrough])
         for seq in below {
             let key = WatchBatchKey(installID: installID, seq: seq)
             if let held = try HeldBatchRows.take(key, db) {
-                try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: held.batch.endOfStream ?? true,
-                          inputAcceptance: held.acceptance, into: &receipt, db)
-                if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+                try write(held, key: key, endOfStream: held.batch.endOfStream ?? true, into: &receipt, db)
                 _ = try record(key, nowMs: nowMs, db)
             }
         }
         while let held = try HeldBatchRows.take(WatchBatchKey(installID: installID, seq: acked + 1), db) {
-            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: held.batch.endOfStream ?? true,
-                      inputAcceptance: held.acceptance, into: &receipt, db)
-            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            try write(held, key: WatchBatchKey(installID: installID, seq: acked + 1),
+                      endOfStream: held.batch.endOfStream ?? true, into: &receipt, db)
             acked = try record(WatchBatchKey(installID: installID, seq: acked + 1), nowMs: nowMs, db)
         }
         receipt.ackedSeq = acked
@@ -176,38 +173,46 @@ public struct GRDBPointSink: PointSink {
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func write(
         _ points: [Point], stream: String, watchInstall: String? = nil, endOfStream: Bool,
-        inputAcceptance: HubInputAcceptance? = nil,
+        inputAcceptance: HubInputAcceptance? = nil, breakAfterLast: Bool = false,
         into receipt: inout PointSinkReceipt, _ db: Database
     ) throws {
-        let late = try watchInstall != nil && Self.isLate(points, stream: stream, db)
-        let oldState = try FilterStateRows.load(stream, db)
-        let oldAdmissions = try FilterStateRows.admissions(stream, db)
+        let checkpoint = try FilterStateRows.checkpoint(stream, db)
+        let live = try Self.withoutDeletedFixes(points, db)
+        receipt.droppedByTombstone += points.count - live.kept.count
+        let late = watchInstall != nil
+            && Self.isLate(live.kept.isEmpty ? points : live.kept, watermark: checkpoint.watermark)
+        let oldState = checkpoint.state
+        let oldAdmissions = checkpoint.admissions
         let filteredInput = admissionBoundaries(
-            in: points, acceptance: inputAcceptance,
+            in: live.kept, acceptance: inputAcceptance,
             previousRaw: oldState.previousRaw, previousRawPosition: oldAdmissions.previousRaw,
             held: oldState.held, heldPosition: oldAdmissions.held)
-        let (filtered, zoneState) = try zoneFiltered(
-            filteredInput, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
-        var state = zoneState
-        receipt.droppedInZone += filtered.droppedInZone
+        let zoned = try zoneFiltered(
+            filteredInput, from: checkpoint, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
+        var state = zoned.state
+        receipt.droppedInZone += zoned.droppedInZone
+        let dated = Self.withoutImpossibleDates(zoned.points, state: &state, late: late)
+        receipt.droppedWithoutDate += zoned.points.count - dated.count
         try store.step(.zonesApplied)
 
         let tombstones = try Tombstone.fetchAll(db)
         let staged = Self.includingPurgedTail(
-            filtered.points, watch: watchInstall != nil, state: &state, tombstones: tombstones)
-        let (kept, areaGaps) = try Self.tombstoneFiltered(staged, tombstones: tombstones, db)
+            dated, watch: watchInstall != nil, state: &state, tombstones: tombstones)
+        let undeleted = try Self.tombstoneFiltered(staged, tombstones: tombstones, db)
+        let kept = undeleted.kept
         receipt.droppedByTombstone += staged.count - kept.count
         try store.step(.tombstonesApplied)
 
         var ids: [Int64] = []
-        var days: [LocalDay] = []
+        // Only an import's run needs the days.
+        var imported: [(id: Int64, day: LocalDay)] = []
         var markers: [(Int64, PointEvent)] = []
         var duplicateBreaks: [Int64] = []
         for p in kept {
             let twin = try watchInstall.flatMap { try PointRows.storedByAnotherInstall(p, watchInstall: $0, db) }
             if twin == nil, let id = try PointRows.insert(p, watchInstall: watchInstall, db) {
                 ids.append(id)
-                days.append(p.day)
+                if importRun != nil { imported.append((id: id, day: p.day)) }
                 let position: HubRecoveryPosition?
                 if sameStoredFix(p, oldState.held), oldState.held != nil {
                     position = oldAdmissions.held
@@ -228,7 +233,7 @@ public struct GRDBPointSink: PointSink {
         receipt.stored += ids.count
         if let importRun {
             let nowMs = store.clock().storeMilliseconds
-            try PhoneStore.record(importRun, points: zip(ids, days).map { (id: $0, day: $1) }, nowMs: nowMs, db)
+            try PhoneStore.record(importRun, points: imported, nowMs: nowMs, db)
         }
         try store.step(.pointsWritten)
 
@@ -239,12 +244,20 @@ public struct GRDBPointSink: PointSink {
         let pending = try db.cachedStatement(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)")
         for id in ids { try pending.execute(arguments: [id]) }
         try store.step(.pendingRowsWritten)
-        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
+        try Self.repairBreaks(
+            duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, state: &state, db)
 
-        try Self.applyAreaGaps(areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
+        try Self.applyAreaGaps(live.areaGaps + undeleted.areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
         let latestRawMs = state.previousRaw?.timestamp.storeMilliseconds
-        if let watchInstall {
-            try Self.guardAfterPurge(ids.isEmpty ? [] : kept, install: watchInstall, tombstones: tombstones, state: &state, db)
+        try Self.guardAfterPurge(ids.isEmpty ? [] : kept, install: watchInstall, tombstones: tombstones, state: &state, db)
+        let deletedBreak = Self.owedPastHeld(undeleted.breakAfter, late: late, state: &state)
+        // A break owed after the last fix: one the zones or a delete removed from the end of the batch.
+        if live.breakAfter || deletedBreak || breakAfterLast || zoned.lateBreakOwed {
+            if late, let watchInstall, let last = points.last {
+                try Self.breakFollower(of: last.timestamp, watchInstall: watchInstall, state: &state, db)
+            } else {
+                state.previousRawInside = true
+            }
         }
         let previousPosition: HubRecoveryPosition?
         let heldPosition: HubRecoveryPosition?
@@ -259,7 +272,8 @@ public struct GRDBPointSink: PointSink {
             heldPosition = state.held.flatMap { admittedPosition(for: $0, acceptance: inputAcceptance) }
         }
         try FilterStateRows.save(
-            state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition), latestRawMs: latestRawMs, db)
+            state, stream: stream, admissions: .init(previousRaw: previousPosition, held: heldPosition),
+            marks: [checkpoint.watermark, latestRawMs], db)
         try store.step(.filterStateWritten)
     }
 
@@ -267,8 +281,13 @@ public struct GRDBPointSink: PointSink {
     /// adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded here
     /// too, so a withdrawn copy passes it to a fix later in the same delivery whatever the wire order (round 4
     /// medium 1).
-    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, _ db: Database) throws {
-        for id in duplicates { try PhoneStore.markBreak(id, db) }
+    private static func repairBreaks(
+        duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, state: inout ZoneFilterState,
+        _ db: Database
+    ) throws {
+        for id in duplicates {
+            if let owed = try PhoneStore.markBreak(id, db) { oweInDelivery(after: owed, state: &state) }
+        }
         if !late.isEmpty { try breakLateEdges(late, watchInstall: watchInstall, db) }
     }
 
@@ -276,13 +295,12 @@ public struct GRDBPointSink: PointSink {
     /// break this copy carries (a zone or rim key collision passed it here) goes onto that row and its upload, or the
     /// route would join across the gap (round 2 review). Applied once the delivery's rows are staged (round 4
     /// medium 1).
-    private static func breakCarrier(of p: Point, watchInstall: String?, twin: Int64?, _ db: Database) throws -> Int64? {
+    static func breakCarrier(of p: Point, watchInstall: String?, twin: Int64?, _ db: Database) throws -> Int64? {
         guard p.breakBefore else { return nil }
         return try twin ?? Int64.fetchOne(
             db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",
             arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
-
 }
 
 extension GRDBPointSink {

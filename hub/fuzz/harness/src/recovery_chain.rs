@@ -18,7 +18,7 @@ use hub::recovery::{
     Record, RecordState, UndoFlag, record_hash, verify_journal,
 };
 
-use crate::recovery_journal::{check_prefixes, head_of};
+use crate::recovery_journal::{assert_same_records, check_prefixes, head_of};
 
 /// Most revisions one plan builds (each is two records).
 pub const MAX_STEPS: usize = 12;
@@ -375,7 +375,7 @@ fn run(plan: Plan) {
             String::from_utf8_lossy(&full)
         )
     });
-    assert_eq!(journal.records.len(), b.records.len());
+    assert_same_records(&journal.records, &b.records, "valid chain");
 
     // 2. truncation never loses a committed record silently.
     check_prefixes(&b.records, &head);

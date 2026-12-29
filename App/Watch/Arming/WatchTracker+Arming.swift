@@ -13,7 +13,7 @@ extension WatchTracker {
     /// after a restart; already armed, a success haptic shows the press counted and nothing changes.
     func onePress() {
         start()
-        guard !erasing, eraseCheckpoint?.isPending != true else { return }
+        guard !erasing, eraseCheckpoint?.isPending != true, !waitsForState(.press) else { return }
         switch policy.state {
         case .needsReArm: reArmTapped(via: "press")
         case .dormant, .full, .zoneSleep: WKInterfaceDevice.current().play(.success)
@@ -24,7 +24,17 @@ extension WatchTracker {
         }
     }
 
-    func stopPressed() { dispatch(.stopPressed, reason: "stopped") }
+    func stopPressed() {
+        guard !erasing, eraseCheckpoint?.isPending != true, !waitsForState(.stop) else { return }
+        dispatch(.stopPressed, reason: "stopped")
+    }
+
+    /// The tap on the re-arm notification of one episode; an ended episode's notification does nothing.
+    func reArmNoticeTapped(_ episodeID: String) {
+        guard !erasing, eraseCheckpoint?.isPending != true, !waitsForState(.reArmNotice(episodeID: episodeID)),
+              snapshot.reArm.notificationID == episodeID, policy.state == .needsReArm else { return }
+        reArmTapped()
+    }
 
     private func requestRecordingPermissions() {
         guard !Self.skipsPermissionPrompts else { return }

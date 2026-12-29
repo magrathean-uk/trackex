@@ -27,7 +27,7 @@ extension MapModel {
 
     /// Takes a read in: clip, sort, index and comparison off the main actor, then a short swap on it. A deleted
     /// area learnt meanwhile is applied on the main actor instead; a recovery boundary crossed meanwhile drops
-    /// the read.
+    /// the read, and so does the wanted period having arrived at this level first (`isOvertaken`).
     func accept(_ value: HistoryValue<TrackSet>, at level: Int) async {
         let previous = drawn[level]
         let areas = purgedAreas
@@ -35,11 +35,15 @@ extension MapModel {
         let prepared = await Task.detached(priority: .userInitiated) {
             Self.prepare(value, areas: areas, previous: previous)
         }.value
-        guard epoch == recoveryEpoch else { return }
+        guard epoch == recoveryEpoch, !isOvertaken(Slot(level: level, period: value.value.period)) else { return }
         // A rule change that landed while this was read: nothing is drawn until the rules are read again.
         let superseded = rulesAreSuperseded()
         if superseded { supersedeRules() }
         MapPerf.measure(.mainPrep) {
+            // Only a reply for what is on screen or wanted there speaks for it: not a zoom read that ends after the
+            // map moved back to another level, and not today alone while the whole history is wanted.
+            let speaksForScreen = (level == wantedLevel || displayedLevel == nil || displayedLevel == level)
+                && (value.value.period == .all || value.value.period == wantedPeriod)
             loaded[level] = value
             let unchanged: Bool
             if areas == purgedAreas {
@@ -54,10 +58,10 @@ extension MapModel {
             // A whole-history read that changed (a day deleted elsewhere drops the tile cache with it) repaints
             // everything; today's read in tile mode repaints only what it touched.
             if !unchanged, value.value.period == .all { drawGeneration += 1 }
-            if value.origin == .hub {
+            if value.origin == .hub, speaksForScreen {
                 lastFetchedAt = now()
                 refreshFailedOverContent = false
-                if !value.incomplete { lastConfirmedAt = value.fetchedAt }
+                if !value.incomplete, !olderRoutesMissing(value) { lastConfirmedAt = value.fetchedAt }
             }
             if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
@@ -79,12 +83,20 @@ extension MapModel {
         return (staleCause?.mapCaption ?? "Showing saved history", false)
     }
 
-    func handleFetchFailure(_ error: Error, period: TrackPeriod) {
+    /// True for a slot the map no longer wants while the wanted one is already there: a zoom read of it that fails,
+    /// or is answered from the saved copy, says nothing about the routes on screen.
+    func isSetAside(_ slot: Slot) -> Bool { slot != wantedSlot && holds(wantedSlot) }
+
+    /// `refresh`: the read was a reload of what is on screen, so its failure counts although another level shows now.
+    func handleFetchFailure(_ error: Error, slot: Slot, refresh: Bool = false) {
         if error is HistoryHeld { return holdRecoveredHistory(.cannotVerify) }
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
             return
         }
+        // A hold concerns the whole history, so it counts whatever was read. Any other failure of a read that is no
+        // longer wanted says nothing once the wanted one is there or on its way.
+        guard !isOvertaken(slot), !isBeingReplaced(slot), refresh || !isSetAside(slot) else { return }
         guard displayedLevel == nil else {
             // The lines already on screen stay (a failed read never blanks the map); they are marked as from an
             // earlier read, with one notice and Try Again.
@@ -92,7 +104,7 @@ extension MapModel {
             syncFreshness()
             return
         }
-        guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
+        guard case .day = slot.period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
         isStale = true
         staleCause = .unreachable
         // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the

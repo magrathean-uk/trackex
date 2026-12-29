@@ -1,12 +1,26 @@
 import Foundation
 
 extension Point {
-    /// The local calendar date at the point's own UTC offset (interface 1).
+    /// 0001-01-01T00:00:00 to 9999-12-31T23:59:59.999, as milliseconds since the epoch.
+    private static let calendarMilliseconds: ClosedRange<Int64> = -62_135_596_800_000...253_402_300_799_999
+
+    private var localMilliseconds: Int64 { timestamp.epochMilliseconds + Int64(utcOffsetMinutes) * 60_000 }
+
+    /// Whether both the instant and the local date lie in years 1 to 9999. A point outside them has no day, and must
+    /// not be given a neighbouring one. Every way into the app checks this first: the decoders, the Watch's fix
+    /// admission, the zone filter and the store.
+    public var hasDay: Bool {
+        Self.calendarMilliseconds.contains(timestamp.epochMilliseconds) && Self.calendarMilliseconds.contains(localMilliseconds)
+    }
+
+    /// The local calendar date at the point's own UTC offset (interface 1), nil without one (`hasDay`).
+    public var calendarDay: LocalDay? { hasDay ? day : nil }
+
+    /// `calendarDay` of a point that has been checked, as every stored one has.
     public var day: LocalDay {
-        let local = timestamp.epochMilliseconds + Int64(utcOffsetMinutes) * 60_000
-        let days = CivilTime.floorDiv(CivilTime.floorDiv(local, 1000), 86_400)
+        let days = CivilTime.floorDiv(CivilTime.floorDiv(localMilliseconds, 1000), 86_400)
         let c = CivilTime.civilFromDays(Int(days))
-        // The civil algorithm only yields real dates, so this cannot be nil.
+        // The civil algorithm only yields real dates, and `hasDay` bounds the year.
         return LocalDay(year: c.year, month: c.month, day: c.day)!
     }
 
@@ -75,6 +89,10 @@ extension Point: Codable {
             breakBefore: try c.decode(Bool.self, forKey: .breakBefore),
             keep: try c.decode(Bool.self, forKey: .keep))
         if decoder.userInfo[Self.cacheFormKey] as? Bool == true {
+            guard hasDay else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .timestamp, in: c, debugDescription: "the local date is outside years 1 to 9999")
+            }
             cutBefore = try c.decodeIfPresent(Bool.self, forKey: .cutBefore) ?? false
             cutAfter = try c.decodeIfPresent(Bool.self, forKey: .cutAfter) ?? false
         }

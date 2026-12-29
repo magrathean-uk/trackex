@@ -48,11 +48,24 @@ public struct PurgedArea: Sendable, Hashable {
     public static func clip(
         _ days: [DayTrack], fetchedAt: Date, dayFetchedAt: [LocalDay: Date] = [:], areas: [PurgedArea]
     ) -> [DayTrack] {
+        clip(days, fetchedAt: fetchedAt, dayFetchedAt: dayFetchedAt, areas: areas, latestDay: latestDay(of:))
+    }
+
+    /// `latestDay` is asked at most once per area, and only for an area that applies to some day's value.
+    static func clip(
+        _ days: [DayTrack], fetchedAt: Date, dayFetchedAt: [LocalDay: Date], areas: [PurgedArea],
+        latestDay: (Date) -> LocalDay
+    ) -> [DayTrack] {
         guard !areas.isEmpty else { return days }
+        var cutOffs = [LocalDay?](repeating: nil, count: areas.count)
         return days.compactMap { day in
             let read = dayFetchedAt[day.date] ?? fetchedAt
-            let circles = areas.filter { $0.applies(toValueFetchedAt: read) && $0.mayHoldEarlierPoints(day.date) }
-                .map(\.circle)
+            var circles: [ZoneCircle] = []
+            for (index, area) in areas.enumerated() where area.applies(toValueFetchedAt: read) {
+                let cutOff = cutOffs[index] ?? latestDay(area.deletedAt)
+                cutOffs[index] = cutOff
+                if day.date <= cutOff { circles.append(area.circle) }
+            }
             guard !circles.isEmpty else { return day }
             var clipped = day
             clipped.lines = day.lines.flatMap { $0.clipped(outside: circles) }

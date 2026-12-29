@@ -1,0 +1,56 @@
+{
+  "start_ms": 1781424000000,
+  "centre": { "lat": 47.5, "lon": 19.0 },
+  "point": { "utc_offset_min": 60, "altitude": 200.0, "horizontal_accuracy": 5.0, "speed": 5.0, "course": 90.0 },
+  "cases": [
+    {
+      "name": "duplicate circles",
+      "radii_m": [100.0, 100.0],
+      "raw": [
+        { "ms": 0, "east_m": -700.0 },
+        { "ms": 20000, "east_m": -300.0 },
+        { "ms": 40000, "east_m": 60.0 },
+        { "ms": 60000, "east_m": 300.0 },
+        { "ms": 80000, "east_m": 700.0 }
+      ],
+      "stored": [
+        { "ms": 0, "east_m": -700.0, "synthetic": false, "break_before": false, "keep": false },
+        { "ms": 20000, "east_m": -300.0, "synthetic": false, "break_before": false, "keep": true },
+        { "ms": 31111, "east_m": -100.0, "synthetic": true, "break_before": false, "keep": true },
+        { "ms": 46667, "east_m": 100.0, "synthetic": true, "break_before": true, "keep": true },
+        { "ms": 60000, "east_m": 300.0, "synthetic": false, "break_before": false, "keep": true },
+        { "ms": 80000, "east_m": 700.0, "synthetic": false, "break_before": false, "keep": false }
+      ],
+      "lines": 2
+    },
+    {
+      "name": "broken incoming edge",
+      "radii_m": [100.0],
+      "raw": [
+        { "ms": 0, "east_m": -300.0 },
+        { "ms": 20000, "east_m": 300.0, "break_before": true },
+        { "ms": 621000, "east_m": -300.0 }
+      ],
+      "stored": [
+        { "ms": 0, "east_m": -300.0, "synthetic": false, "break_before": false, "keep": false },
+        { "ms": 20000, "east_m": 300.0, "synthetic": false, "break_before": true, "keep": false },
+        { "ms": 621000, "east_m": -300.0, "synthetic": false, "break_before": false, "keep": false }
+      ],
+      "lines": 0
+    },
+    {
+      "name": "shared timestamps",
+      "radii_m": [100.0],
+      "raw": [
+        { "ms": 0, "east_m": -250.0 },
+        { "ms": 2, "east_m": 250.0 }
+      ],
+      "stored": [
+        { "ms": 0, "east_m": -250.0, "synthetic": false, "break_before": false, "keep": true },
+        { "ms": 1, "east_m": -100.0, "synthetic": true, "break_before": false, "keep": true },
+        { "ms": 2, "east_m": 250.0, "synthetic": false, "break_before": true, "keep": true }
+      ],
+      "lines": 1
+    }
+  ]
+}

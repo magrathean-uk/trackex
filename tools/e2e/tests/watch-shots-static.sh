@@ -63,17 +63,20 @@ case "$2 $3" in
     fi ;;
   "list runtimes")
     # The watchOS runtime lists the device types it supports, as simctl does; the script picks from that list.
-    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}]}' ;;
+    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-10","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-2-49mm"}]}]}' ;;
   "list devicetypes")
     echo '{"devicetypes":[{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"},{"name":"Apple Watch Series 11 (46mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"name":"Apple Watch Ultra 3 (49mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}' ;;
   create*) touch "$STUB/has-device"; echo "$STUB_UDID" ;;
   # The app's data container; the app writes its generated complication images into Documents on launch.
-  "get_app_container "*) mkdir -p "$STUB/data/Documents"; echo "$STUB/data" ;;
+  # STUB_CONTAINER=fail-first: the first lookup fails and later ones succeed.
+  "get_app_container "*)
+    if [ "${STUB_CONTAINER:-ok}" = fail-first ] && [ ! -f "$STUB/looked" ]; then touch "$STUB/looked"; exit 1; fi
+    mkdir -p "$STUB/data/Documents"; echo "$STUB/data" ;;
   launch*)
     case " $* " in
       *" -trackex-render-complications "*)
         mkdir -p "$STUB/data/Documents"
-        for family in circular corner rectangular inline; do printf 'png' >"$STUB/data/Documents/design-complication-$family.png"; done ;;
+        for family in circular corner rectangular inline; do [ "$family" = "${STUB_OMIT:-}" ] || printf 'png' >"$STUB/data/Documents/design-complication-$family.png"; done ;;
     esac ;;
   bootstatus*) [ "${STUB_BOOTSTATUS:-ok}" != hang ] || exec /bin/sleep 300 ;;
   boot*)
@@ -215,11 +218,40 @@ expect "the device is shut down after a pass and no scratch is left" \
 setup 1.00 0
 run
 expect "a missing device is created for watchOS and booted once" \
-  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm com.apple.CoreSimulator.SimRuntime.watchOS-27-2" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
+  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm com.apple.CoreSimulator.SimRuntime.watchOS-27-10" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
 setup 1.00 1 "$UDID"
 run
 expect "its own booted device does not block the gate and is not booted again" \
   '[ "$(waits)" -eq 0 ] && ! has "simctl boot " && has "simctl bootstatus $UDID -b" && [ "$status" -eq 0 ] && shut_down'
+
+# Complication images an earlier run left on a reused device.
+preseed() {
+  mkdir -p "$STUB/data/Documents"
+  for family in circular corner rectangular inline; do printf 'old' >"$STUB/data/Documents/design-complication-$family.png"; done
+}
+copied() { find "$STUB/out" -name 'design-complication-*.png' | wc -l | tr -d ' '; }
+setup 1.00 1
+preseed
+run
+expect "a complete fresh set replaces the old images, without an erase" \
+  '[ "$status" -eq 0 ] && [ "$(copied)" -eq 4 ] && ! grep -rqx old "$STUB/out" && ! has "simctl erase"'
+setup 1.00 1
+preseed
+run STUB_CONTAINER=fail-first STUB_OMIT=corner
+expect "a failed lookup after the install fails the run before rendering and copies no old image" \
+  '[ "$status" -eq 1 ] && said "could not find the app data folder" && ! has "trackex-render-complications" && [ "$(copied)" -eq 0 ] && ! has "simctl erase" && shut_down'
+setup 1.00 1
+preseed
+run STUB_OMIT=corner
+expect "a family the app did not render fails the run, its old image gone" \
+  '[ "$status" -eq 1 ] && said "did not render the corner complication" && [ ! -e "$STUB/out/design-complication-corner.png" ] && ! grep -rqx old "$STUB/out" && ! has "simctl erase"'
+setup 1.00 1
+preseed
+chmod 500 "$STUB/data/Documents"
+run
+chmod 700 "$STUB/data/Documents"
+expect "old images that cannot be removed fail the run before rendering" \
+  '[ "$status" -eq 1 ] && said "could not remove the old complication images" && ! has "trackex-render-complications" && [ "$(copied)" -eq 0 ]'
 
 # The simulator gate.
 setup 1.00 1 "$OTHER"

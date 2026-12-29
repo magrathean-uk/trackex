@@ -2,9 +2,11 @@
 /// between two inputs gives the same output as one input. Persist it with the points it produced.
 public struct ZoneFilterState: Sendable, Hashable {
     /// The last raw input point seen. When it lay inside a zone its position is that zone's centre, never the
-    /// fix (#89): the state is persisted, and no interior fix may be.
+    /// fix (#89): the state is persisted, and no interior fix may be. A fix outside that may lie inside one
+    /// (`ZoneClearance`) is not kept at all.
     public var previousRaw: Point?
-    /// Whether `previousRaw` lay inside the union of the zones.
+    /// Whether `previousRaw` lay inside the union of the zones, or a later fix was withheld; with `previousRaw`
+    /// nil, a break is owed.
     public var previousRawInside: Bool
     /// The last outside point, held back until the raw edge to its successor is known, because
     /// that edge can set its `keep` flag. Released by the next call or by `finish`.
@@ -19,16 +21,19 @@ public struct ZoneFilterState: Sendable, Hashable {
 
 /// Applies excluded zones to a time-ordered point stream (interfaces 1 and 3).
 ///
-/// Output rules: no point inside the union of the zones; a synthetic point on the rim where the
-/// track leaves the outside and another where it re-enters it, the re-entry one with
-/// `breakBefore`; a raw edge between two outside points that crosses a zone becomes two rim points
-/// with a break; `keep` on every point that, or whose raw edge to a neighbour, lies within
-/// `Contract.keepMarginMetres` of a zone; a rim point never lies inside another circle.
+/// Output rules: no point inside the union of the zones, and no measured point whose accuracy leaves that open
+/// (`ZoneClearance`); a synthetic point on the rim where the track leaves the outside and another where it
+/// re-enters it, the re-entry one with `breakBefore`, each outside every zone and timed strictly between the two
+/// raw points of its edge, or left out with the break kept; a raw edge between two outside points that crosses a
+/// zone becomes two rim points with a break; `keep` on every point that, or whose raw edge to a neighbour, lies
+/// within `Contract.keepMarginMetres` of a zone. When a break is owed and no earlier position is kept, that raw edge
+/// cannot be judged, so with any zone the next point emitted is `keep` too, unless it carries its own `breakBefore`.
 /// For any split `a + b` of an input: `filter(a) + filter(b) + finish()` equals
 /// `filter(a + b) + finish()` when the same state value is carried through.
 public protocol ZoneFiltering: Sendable {
     func filter(_ points: [Point], zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
-    /// Releases the held point at the end of a stream (session end, stationary, end of an import route).
+    /// Releases the held point at the end of a stream (session end, stationary, end of an import route). A break
+    /// owed with no position kept stays in the state.
     func finish(zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point]
 }
 

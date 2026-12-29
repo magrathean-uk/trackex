@@ -12,6 +12,18 @@ extension PhoneStore {
         }
     }
 
+    /// The head of the FIFO: the first of `operations()` that is queued or in flight, read on its own so that a
+    /// drain step costs one row whatever waits behind it or is held in quarantine. Nil when nothing can be sent.
+    /// `markInFlight` still checks the claim, since "Send again" can put an earlier batch back after this read.
+    public func nextSendableOperation() async throws -> OutboxOperation? {
+        try await writer.read { db in
+            try Self.fetchOperations(db, where: """
+                WHERE o.id = (SELECT id FROM outbox_operation WHERE state IN ('queued', 'in_flight')
+                    ORDER BY COALESCE(order_key, id), id LIMIT 1)
+                """, arguments: []).first
+        }
+    }
+
     /// Delete operations not yet acknowledged or quarantined, oldest first.
     public func pendingDeletes() async throws -> [OutboxOperation] {
         try await writer.read { db in
@@ -28,19 +40,30 @@ extension PhoneStore {
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
             try Self.capLandingWindows(nowMs: nowMs, db)
-            guard let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing else { return nil }
+            guard let landing = try Self.landingUntil(beforeDelete: id, nowMs: nowMs, db), nowMs < landing else { return nil }
             return Date(storeMilliseconds: landing)
         }
     }
 
-    /// The latest `landing_until_ms` of the batches ahead of delete `id` in the FIFO.
-    private static func landingUntil(beforeDelete id: Int64, _ db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: """
-            SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
-            WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
+    /// The latest time that a batch ahead of delete `id` in the FIFO can still land, or nil when none can. A batch
+    /// whose upload task is still to be cancelled counts as a whole window from now: its window has not started.
+    /// Only those batches and the windows ending after `nowMs` are searched, never the ended ones (#86). Call after
+    /// `openLegacyWindows`: the -1 it replaces is in neither search.
+    private static func landingUntil(beforeDelete id: Int64, nowMs: Int64, _ db: Database) throws -> Int64? {
+        // Two searches, since SQLite does not take one partial index for an OR of the two ranges without statistics.
+        let ahead = """
+            FROM outbox_operation d, outbox_operation b INDEXED BY \(Schema.landingIndex)
+            WHERE d.id = ? AND b.kind = 'batch'
               AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
                    OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
-            """, arguments: [id])
+            """
+        return try Int64.fetchOne(db, sql: """
+            SELECT MAX(until) FROM (
+                SELECT ? AS until \(ahead) AND b.landing_until_ms = ?
+                UNION ALL
+                SELECT b.landing_until_ms \(ahead) AND b.landing_until_ms > ?
+            )
+            """, arguments: [nowMs + Int64(landingWindow * 1000), id, cancellationPending, id, nowMs])
     }
 
     /// Acknowledges a queued or in-flight batch left with no points (a deletion removed them all)
@@ -70,7 +93,7 @@ extension PhoneStore {
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
             try Self.capLandingWindows(nowMs: nowMs, db)
-            if let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing {
+            if let landing = try Self.landingUntil(beforeDelete: id, nowMs: nowMs, db), nowMs < landing {
                 try db.execute(
                     sql: """
                         UPDATE outbox_operation SET hub_deleted = COALESCE(hub_deleted, 0) + ?, hub_kept = ?
@@ -199,9 +222,7 @@ extension PhoneStore {
             let half = (points.count + 1) / 2
             for part in [points[..<half], points[half...]] {
                 let piece = try Self.insertBatch(db, createdMs: createdMs, place: place, root: root)
-                for point in part {
-                    try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [piece, point])
-                }
+                try Self.assign(part, toBatch: piece, db)
             }
             try db.execute(sql: "UPDATE outbox_operation SET state = 'acknowledged' WHERE id = ?", arguments: [id])
             return true

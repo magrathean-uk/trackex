@@ -18,7 +18,8 @@ struct PurgedEdges {
     }
 
     /// An older fix can land behind an already uploaded successor. Send that
-    /// successor again with the break, using the store's existing retry rules.
+    /// successor again with the break, using the store's existing retry rules; one that
+    /// cannot go again passes the break on (`PhoneStore.markRouteBreak`).
     /// With `batch`, the points are that batch's, about to be handed off: only a
     /// successor the hub already holds counts, the others are judged by `preparing`.
     func repairSuccessors(_ points: [Point], install received: String?, batch: Int64? = nil, _ db: Database) throws {
@@ -34,7 +35,7 @@ struct PurgedEdges {
         }
         guard !breaks.isEmpty else { return }
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-        for id in breaks.sorted() { try PhoneStore.markEligibleBreak(id, zones: zones, db) }
+        for id in breaks.sorted() { try PhoneStore.markRouteBreak(id, zones: zones, db) }
     }
 
     /// Derive unsent breaks at upload time, so a nearer point delivered before
@@ -108,14 +109,5 @@ struct PurgedEdges {
             point.source.rawValue, before ? time - gap : time, before ? time : time + gap, point.day.description,
             batch, time, install ?? ""
         ])
-    }
-}
-
-extension PhoneStore {
-    /// At a handoff, before the batch is read: a point of it can land ahead of one the hub already holds, and only a
-    /// break on that later point stops a line between the two through an area deleted since.
-    static func breakStoredSuccessors(of batch: Int64, _ db: Database) throws {
-        guard let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return }
-        try edges.repairSuccessors(batchRows(batch, db), install: nil, batch: batch, db)
     }
 }

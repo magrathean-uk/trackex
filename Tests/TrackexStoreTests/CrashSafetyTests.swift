@@ -4,8 +4,9 @@ import TrackexCore
 @testable import TrackexStore
 
 /// Aborts the point commit, the held Watch batch and the local deletion at every step, reopens the database and checks
-/// that either all of the transaction's rows exist or none do. `AbortedTransactionTests` does the same for the import
-/// undo, the repeat of deletions after a hub restore, the split of a refused batch and Send again.
+/// that either all of the transaction's rows exist or none do. `HeldBatchRollbackTests` does the same for each held
+/// batch a commit or a floor releases, and `AbortedTransactionTests` for the import undo, the repeat of deletions
+/// after a hub restore, the split of a refused batch and Send again.
 @Suite struct CrashSafetyTests {
     private struct Snapshot: Equatable {
         var pending: [Point]
@@ -65,38 +66,6 @@ import TrackexCore
         #expect(after.pending.count == before.pending.count + 4)
         #expect(after.markers == before.markers + 1)
         #expect(after.filterState != before.filterState)
-    }
-
-    /// The commit that closes a gap also commits the held batch; aborted at any step, the held batch
-    /// stays held and nothing of either batch is stored.
-    @Test(arguments: StoreStep.commitSteps)
-    func gapClosingCommitAbortedAtAnyStepKeepsTheHeldBatch(step: StoreStep) async throws {
-        let db = try TempDatabase()
-        do {
-            let store = try db.open()
-            #expect(try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: false).ackedSeq == 1)
-            #expect(try await store.pointSink.commit(batch(3), origin: watchOrigin(3), endOfStream: false).ackedSeq == 1)
-        }
-        let before = try await Snapshot(db.open())
-        #expect(before.heldBatches == 1)
-
-        let probe = FaultProbe(step)
-        do {
-            let store = try db.open(fault: probe.hook)
-            await #expect(throws: InjectedAbort(step: step)) {
-                try await store.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false)
-            }
-        }
-        #expect(probe.didFire)
-
-        let reopened = try db.open()
-        #expect(try await Snapshot(reopened) == before)
-        let retry = try await reopened.pointSink.commit(batch(2), origin: watchOrigin(2), endOfStream: false)
-        #expect(retry.ackedSeq == 3)
-        #expect(retry.stored == 8)
-        let after = try await Snapshot(db.open())
-        #expect(after.heldBatches == 0)
-        #expect(after.pending.count == before.pending.count + 8)
     }
 
     @Test func holdingABatchAbortedLeavesNothingHeld() async throws {

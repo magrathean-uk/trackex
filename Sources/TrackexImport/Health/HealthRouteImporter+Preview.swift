@@ -19,10 +19,7 @@ extension HealthRouteImporter {
         try Task.checkCancellation()
         let source = source
         let batch = try await abandoningOnCancel { try await source.routes(since: anchor) }
-        var pending: [UUID] = []
-        for id in batch.routeIDs where try await !state.isRouteImported(id) {
-            pending.append(id)
-        }
+        let pending = try await pendingRoutes(of: batch.routeIDs)
         progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
         var tally = ImportPreviewTally()
         var done = 0
@@ -44,6 +41,9 @@ extension HealthRouteImporter {
         // As in a run: several routes and not one readable is Health's trouble, not theirs.
         if unreadable.count > 1, unreadable.count == pending.count, let first = unreadable.first { throw first.error }
         var plan = HealthImportPlan(preview: tally.preview, routeIDs: pending, anchor: anchor, newAnchor: batch.newAnchor)
+        // The plan keeps its routes readable until it is dropped, whatever other runs do meanwhile.
+        batch.lease?.keep(only: pending)
+        plan.lease = batch.lease
         plan.rules = PreviewRules(revision: revision, previewer: previewer)
         return plan
     }
@@ -60,18 +60,12 @@ extension HealthRouteImporter {
     ) async -> (report: HealthImportReport, error: (any Error)?) {
         var report = HealthImportReport()
         var failure: (any Error)?
+        defer { withExtendedLifetime(plan.lease) {} }
         do {
-            var pending: [UUID] = []
-            for id in plan.routeIDs {
-                report.routesSeen += 1
-                if try await state.isRouteImported(id) {
-                    report.routesAlreadyImported += 1
-                } else {
-                    pending.append(id)
-                }
+            // Read again: a background run may have imported a previewed route since.
+            if let pending = try await pendingRoutes(of: plan.routeIDs, into: &report) {
+                try await importPending(pending, into: &report, progress: progress, rules: plan.rules)
             }
-            try await importPending(
-                pending, into: &report, progress: progress, rules: plan.rules)
             if !report.cancelled, !report.rulesChanged, report.routesToRetry == 0, plan.newAnchor != plan.anchor,
                try await state.healthAnchor() == plan.anchor {
                 try await state.setHealthAnchor(plan.newAnchor)

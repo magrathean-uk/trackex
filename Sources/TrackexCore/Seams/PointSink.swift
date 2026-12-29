@@ -45,15 +45,19 @@ public struct PointSinkReceipt: Sendable, Hashable {
     public var duplicates: Int
     /// For a watch commit: the `acked_seq` to publish (unchanged when a gap remains); nil otherwise.
     public var ackedSeq: Int?
-    /// For a watch commit: the `(install_id, seq)` was already recorded, so nothing was written.
+    /// For a watch commit: the `(install_id, seq)` was already recorded or held, so no point was written. Only a break
+    /// the first copy did not carry is.
     public var repeatedBatch: Bool
     /// For a phone commit: the newest real phone fix (not synthetic, not a marker) the transaction actually
     /// inserted; nil when it inserted none, and for every other origin.
     public var insertedPhoneFix: Point?
     /// For `raiseFloor`: the stored `acked_seq` moved up to the watch's floor.
     public var floorRaised: Bool
-    /// A previously uploaded safe Watch point was requeued to carry a newly recorded privacy gap.
+    /// A previously uploaded safe Watch point was requeued to carry a newly recorded privacy gap, or a repeated batch
+    /// brought a break for a stored point.
     public var queuedGapCarrier: Bool
+    /// Points left out because their instant or local date lies outside years 1 to 9999.
+    public var droppedWithoutDate = 0
 
     public init(
         stored: Int = 0, droppedInZone: Int = 0, droppedByTombstone: Int = 0, duplicates: Int = 0,
@@ -80,7 +84,7 @@ public struct PointSinkReceipt: Sendable, Hashable {
 /// one pending-upload row and the stream's new filter state. For `.watch(key)` the same transaction
 /// also records `(installID, seq)` and the new `acked_seq`: the highest sequence below which every
 /// batch of that `installID` is committed. A batch after a gap is stored but does not move
-/// `acked_seq`; a repeated `(installID, seq)` writes nothing and returns `repeatedBatch`. Nothing is
+/// `acked_seq`; a repeated `(installID, seq)` writes no point and returns `repeatedBatch`. Nothing is
 /// visible before the transaction commits, and the caller publishes the watch context only after
 /// `commit` returns. With `endOfStream` the held point (see `ZoneFilterState`) is released inside the
 /// same transaction.

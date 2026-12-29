@@ -256,11 +256,11 @@ import Testing
         #expect(waiting.page == .health)
     }
 
-    @Test func returnToPairingShowsConnectToPairAgain() {
+    /// No call to `returnToPairing`: the new facts alone move the page.
+    @Test func aLostPairingMovesTheConnectionTestBackToConnect() {
         var state = flow(at: .connectionTest, facts: paired)
         state.update(paired.with(paired: false))
-        state.returnToPairing()
-        #expect(state.page == .connect && !state.showsAlreadyPaired)
+        #expect(state.page == .connect && state.direction == .back && !state.showsAlreadyPaired)
     }
 
     /// B6 review blocker 1: Back to pairing keeps the saved pairing. Connect asks for a new invitation while the
@@ -279,9 +279,9 @@ import Testing
         #expect(state.showsAlreadyPaired, "after the new pairing, Back shows it as paired")
     }
 
-    /// B6 review blocker 3: While Using alone is the first of Apple's two steps, so a relaunch shows page 2
+    /// B6 review blocker 3: While Using alone is the first of Apple's two steps, so a relaunch shows page 3
     /// again; Always (either accuracy) or a refusal counts as answered.
-    @Test func aRelaunchAfterWhileUsingAloneShowsPage2Again() {
+    @Test func aRelaunchAfterWhileUsingAloneShowsPage3Again() {
         let whileUsing = LocationSetting(authorisation: .authorizedWhenInUse, accuracy: .fullAccuracy)
         let facts = OnboardingFacts(locationAnswered: whileUsing.isAnsweredDefinitely)
         #expect(flow(at: .tracking, facts: facts).page == .tracking)

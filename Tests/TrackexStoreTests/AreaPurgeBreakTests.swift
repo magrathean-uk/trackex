@@ -210,7 +210,9 @@ import TrackexCore
     /// Review sequence (blocker): the predecessor's upload is paused before its body is built, a purge across the
     /// edge to a successor already on the hub holds it back, then a late fix just before it is dropped by that purge.
     @Test func purgeBreakAHeldInFlightPredecessorGoesAheadOfItsPurgeAndIsNeverBatchedBehindIt() async throws {
-        let store = try PhoneStore.inMemory()
+        let syncedAt = Date(timeIntervalSince1970: noonDay1 + 86_400)
+        let clock = TestClock(syncedAt)
+        let store = try PhoneStore.inMemory(clock: clock.function)
         let route = [makePoint(0), east(makePoint(10, metresNorth: 50), 40), makePoint(20, metresNorth: 100)]
         let centre = Coordinate(
             latitude: (route[1].latitude + route[2].latitude) / 2, longitude: (route[1].longitude + route[2].longitude) / 2)
@@ -233,7 +235,18 @@ import TrackexCore
 
         #expect(try await store.formBatch() == nil, "a held point is never batched behind its purge")
         #expect(try await store.batchPoints(paused.id).isEmpty, "the paused body goes out without it")
-        try await store.acknowledgeBatch(paused.id)
+        // Nothing is sent, so the outbox acknowledges it locally: that is no upload and leaves the last upload time.
+        clock.set(syncedAt.addingTimeInterval(10))
+        try await store.acknowledgeEmptyBatch(paused.id)
+        #expect(try await store.outboxStatus().lastUploadAt == syncedAt)
+        // A stale claim of the retired batch, or its late reply, changes nothing.
+        await #expect(throws: StoreError.operationNotAvailable(paused.id)) {
+            try await store.markInFlight(paused.id)
+        }
+        await #expect(throws: StoreError.operationNotAvailable(paused.id)) {
+            try await store.acknowledgeBatch(paused.id)
+        }
+        #expect(try await store.outboxStatus().lastUploadAt == syncedAt)
         let order = try await store.operations()
         let resend = try #require(order.first)
         #expect(resend.id != ticket.id.rawValue, "the predecessor goes again before the purge")
@@ -242,7 +255,12 @@ import TrackexCore
             try await store.markInFlight(ticket.id.rawValue)
         }
         try await store.markInFlight(resend.id)
+        // It still holds the predecessor, so the empty path may not retire it.
+        await #expect(throws: StoreError.operationNotAvailable(resend.id)) {
+            try await store.acknowledgeEmptyBatch(resend.id)
+        }
         try await store.acknowledgeBatch(resend.id)
+        #expect(try await store.outboxStatus().lastUploadAt == clock.now)
         try await store.markInFlight(ticket.id.rawValue)
     }
 

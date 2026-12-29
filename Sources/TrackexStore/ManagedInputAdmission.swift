@@ -34,7 +34,7 @@ enum ManagedInputRows {
         }
     }
 
-    private struct Cohort: Hashable {
+    struct Cohort: Hashable {
         let identity: String?
         let generation: Int64?
         let revision: Int64?
@@ -79,55 +79,6 @@ enum ManagedInputRows {
         let cohort = Cohort(identity: row["recovery_identity"], generation: row["generation"], revision: row["revision"])
         guard cohort.position != nil else { throw StoreError.invalidInputAttempt }
         return cohort
-    }
-
-    private static func candidateIDs(
-        matching cohort: Cohort, limit: Int, liveScanWindow: Int, _ db: Database
-    ) throws -> [Int64] {
-        let positionFilter = filter(for: cohort, alias: "admission")
-        var live = try Int64.fetchAll(db, sql: """
-            SELECT window.point_id
-            FROM (
-                SELECT pending_upload.point_id FROM pending_upload
-                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)
-                ORDER BY pending_upload.point_id DESC LIMIT ?
-            ) AS window
-            JOIN point ON point.id = window.point_id
-            LEFT JOIN point_input_position AS admission ON admission.point_id = window.point_id
-            WHERE point.source IN ('phone', 'watch') AND \(positionFilter.sql)
-            ORDER BY window.point_id LIMIT ?
-            """, arguments: [liveScanWindow] + positionFilter.arguments + [limit])
-        if live.count < limit {
-            let chosen = Set(live)
-            let rest = try Int64.fetchAll(db, sql: """
-                SELECT pending_upload.point_id FROM pending_upload
-                LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
-                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) AND \(positionFilter.sql)
-                ORDER BY pending_upload.point_id LIMIT ?
-                """, arguments: positionFilter.arguments + [limit])
-            live += rest.filter { !chosen.contains($0) }.prefix(limit - live.count)
-        }
-        return live
-    }
-
-    static func anchor(_ db: Database, liveScanWindow: Int) throws -> Int64? {
-        if let live = try Int64.fetchOne(db, sql: """
-            SELECT window.point_id FROM (
-                SELECT pending_upload.point_id FROM pending_upload
-                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)
-                ORDER BY pending_upload.point_id DESC LIMIT ?
-            ) AS window
-            JOIN point ON point.id = window.point_id
-            WHERE point.source IN ('phone', 'watch')
-            ORDER BY window.point_id LIMIT 1
-            """, arguments: [liveScanWindow]) {
-            return live
-        }
-        return try Int64.fetchOne(db, sql: """
-            SELECT point_id FROM pending_upload
-            WHERE batch_id IS NULL AND \(PhoneStore.notHeld)
-            ORDER BY point_id LIMIT 1
-            """)
     }
 
     static func attempt(for batch: Int64, _ db: Database) throws -> ManagedInputAttempt? {
@@ -220,14 +171,6 @@ enum ManagedInputRows {
         })
     }
 
-    private static func filter(for cohort: Cohort, alias: String) -> (sql: String, arguments: StatementArguments) {
-        guard let identity = cohort.identity, let generation = cohort.generation, let revision = cohort.revision else {
-            return ("\(alias).point_id IS NULL", [])
-        }
-        return ("\(alias).recovery_identity = ? AND \(alias).generation = ? AND \(alias).revision = ?",
-                [identity, generation, revision])
-    }
-
     private static func gapOrder(_ left: WatchPrivacyGap, _ right: WatchPrivacyGap) -> Bool {
         (left.deviceID, left.afterMilliseconds) < (right.deviceID, right.afterMilliseconds)
     }
@@ -239,7 +182,7 @@ extension PhoneStore {
         guard let cutoff = acceptance.recordedAtOrAfter else { return }
         let position = acceptance.position
         try ManagedInputRows.validate(position)
-        let cutoffMs = Int64(ceil(cutoff.timeIntervalSince1970 * 1000))
+        let cutoffMs = HeldBatchRows.firstMillisecond(notBefore: cutoff)
         try await writer.write { db in
             guard try ManagedInputRows.attempt(for: batch, db) == nil,
                   try ManagedInputRows.position(for: batch, db) == nil else { return }

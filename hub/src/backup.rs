@@ -8,6 +8,9 @@
 //! it is being written, and a power cut after the snapshot is reported cannot lose its name. A
 //! snapshot holds a lock on the directory while it writes, so the staging files an interrupted one
 //! left there are known to be nobody's and are removed first.
+//!
+//! Retention takes the same lock. A [`Published`] snapshot keeps it from publication until the
+//! older copies are gone, so overlapping backups never remove each other's only copy.
 
 #[cfg(unix)]
 pub mod recovery;
@@ -75,24 +78,72 @@ pub fn snapshot_name(now_ms: i64) -> String {
     format!("trackex-{}.sqlite", utc_stamp(now_ms))
 }
 
+/// A snapshot just published. It holds the directory's lock until it is dropped, so no other
+/// snapshot or retention runs in between.
+#[derive(Debug)]
+pub struct Published {
+    path: PathBuf,
+    dir: PathBuf,
+    _lock: Option<std::fs::File>,
+}
+
+impl Published {
+    /// The snapshot's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// [`prune`] under the lock this snapshot still holds, never counting or removing the file
+    /// `live` leads to, the hub's own database.
+    pub fn prune(
+        &self,
+        keep: usize,
+        finished: bool,
+        live: &Path,
+    ) -> Result<Vec<PathBuf>, BackupError> {
+        prune_locked(&self.dir, keep, &self.path, finished, Some(live))
+    }
+}
+
 /// Writes a snapshot of `conn`'s main database into `out_dir` (created if missing) and returns
 /// its path. Never overwrites an existing snapshot and leaves no partial file on failure.
 pub fn snapshot(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<PathBuf, BackupError> {
+    publish(conn, out_dir, now_ms).map(|published| published.path)
+}
+
+/// [`snapshot`], keeping the directory's lock for the retention that follows.
+fn publish(conn: &Connection, out_dir: &Path, now_ms: i64) -> Result<Published, BackupError> {
     create_private_dir(out_dir)?;
-    // On the directory, not the staging file: on macOS a lock there would shut out SQLite's own.
+    let lock = lock_dir(out_dir)?;
     #[cfg(unix)]
-    let _writer = {
-        let directory = std::fs::File::open(out_dir)?;
-        directory.lock()?;
-        remove_stale_staging(out_dir)?;
-        directory
-    };
+    remove_stale_staging(out_dir)?;
     let name = snapshot_name(now_ms);
     let target = out_dir.join(&name);
     if target.exists() {
         return Err(BackupError::Exists(target));
     }
-    snapshot_staged(conn, out_dir, &target, &out_dir.join(staging_name(&name)))
+    let path = snapshot_staged(conn, out_dir, &target, &out_dir.join(staging_name(&name)))?;
+    Ok(Published {
+        path,
+        dir: out_dir.to_path_buf(),
+        _lock: lock,
+    })
+}
+
+/// Waits for and takes the lock of the snapshot directory `dir`, held until the file is dropped.
+/// It is on the directory, not a staging file: on macOS a lock there would shut out SQLite's own.
+fn lock_dir(dir: &Path) -> std::io::Result<Option<std::fs::File>> {
+    #[cfg(unix)]
+    {
+        let directory = std::fs::File::open(dir)?;
+        directory.lock()?;
+        Ok(Some(directory))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(None)
+    }
 }
 
 /// Removes the staging files, and their rollback journals, that interrupted snapshots left in
@@ -133,7 +184,7 @@ fn snapshot_staged(
     Ok(target.to_path_buf())
 }
 
-/// Gives the staged file its name, never over an existing one: [`snapshot`] holds the directory's
+/// Gives the staged file its name, never over an existing one: [`publish`] holds the directory's
 /// lock, so no other snapshot can take the name between the check and the rename.
 #[cfg(unix)]
 fn publish_partial(partial: &Path, target: &Path, _out_dir: &Path) -> Result<(), BackupError> {
@@ -177,13 +228,42 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
 /// oldest first by name (the UTC stamp); returns the removed paths. `published`, the one just written, always stays: with
 /// a wrong clock its stamp can be older than the others'. Copies whose schema version a newer
 /// snapshot also has go before any other, and until the upgrade is `finished` nothing else goes, so
-/// its retries never remove the only snapshot at the schema it started from.
+/// its retries never remove the only snapshot at the schema it started from. It takes the
+/// directory's lock; a caller that has a [`Published`] uses [`Published::prune`].
 pub fn prune(
     dir: &Path,
     keep: usize,
     published: &Path,
     finished: bool,
 ) -> Result<Vec<PathBuf>, BackupError> {
+    let _lock = lock_dir(dir)?;
+    prune_locked(dir, keep, published, finished, None)
+}
+
+/// [`prune`] that never counts or removes the file `live` leads to, the hub's own database.
+pub fn prune_sparing(
+    dir: &Path,
+    keep: usize,
+    published: &Path,
+    finished: bool,
+    live: &Path,
+) -> Result<Vec<PathBuf>, BackupError> {
+    let _lock = lock_dir(dir)?;
+    prune_locked(dir, keep, published, finished, Some(live))
+}
+
+/// The retention of [`prune`]. The caller holds the directory's lock.
+fn prune_locked(
+    dir: &Path,
+    keep: usize,
+    published: &Path,
+    finished: bool,
+    live: Option<&Path>,
+) -> Result<Vec<PathBuf>, BackupError> {
+    let live = match live {
+        Some(live) => file_identity(live)?,
+        None => None,
+    };
     let mut snapshots = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -194,6 +274,7 @@ pub fn prune(
         if !name.starts_with('.')
             && crate::cli::is_snapshot_file(name)
             && entry.file_type()?.is_file()
+            && (live.is_none() || file_identity(&entry.path())? != live)
         {
             snapshots.push((entry.path(), schema_version(&entry.path())));
         }
@@ -225,6 +306,27 @@ pub fn prune(
     Ok(removed)
 }
 
+/// What tells the file `path` leads to apart from any other, whatever it is called; `None` when
+/// there is none.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some((meta.dev(), meta.ino()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn file_identity(path: &Path) -> std::io::Result<Option<PathBuf>> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// The schema version (`PRAGMA user_version`) in a snapshot's file header, read without opening it
 /// as a database; `None` when it is not a SQLite file.
 fn schema_version(snapshot: &Path) -> Option<u32> {
@@ -238,12 +340,21 @@ fn schema_version(snapshot: &Path) -> Option<u32> {
 
 /// Opens the existing database at `database` (never creating one) and snapshots it.
 pub fn snapshot_file(database: &Path, out_dir: &Path, now_ms: i64) -> Result<PathBuf, BackupError> {
+    publish_file(database, out_dir, now_ms).map(|published| published.path)
+}
+
+/// [`snapshot_file`], keeping the directory's lock for the retention that follows.
+pub fn publish_file(
+    database: &Path,
+    out_dir: &Path,
+    now_ms: i64,
+) -> Result<Published, BackupError> {
     let conn = Connection::open_with_flags(
         database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    snapshot(&conn, out_dir, now_ms)
+    publish(&conn, out_dir, now_ms)
 }
 
 /// Creates the empty, private staging file; it must not exist. VACUUM INTO accepts an existing

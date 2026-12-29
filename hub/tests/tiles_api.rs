@@ -87,7 +87,38 @@ async fn tile(hub: &Hub, z: u8, x: u32, y: u32) -> Raw {
 async fn tile_cold(hub: &Hub, z: u8, x: u32, y: u32) -> Raw {
     let r = send(hub, "GET", &format!("/v1/tiles/{z}/{x}/{y}"), true, &[]).await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    if r.body.len() > empty_payload().len() {
+        assert_eq!(payload_key(&r.body), (u32::from(z), x, y));
+    }
     r
+}
+
+/// The `(z, x, y)` a payload with segments says it is, in either version.
+fn payload_key(body: &[u8]) -> (u32, u32, u32) {
+    let at = |i: usize| u32::from_le_bytes(body[i..i + 4].try_into().unwrap());
+    assert_eq!(at(4), 1, "a payload without a tile has no key");
+    (at(8), at(12), at(16))
+}
+
+/// The segments of a horizontal line in pixel row `row`, as the merged stretches of x they cover.
+fn stretches(segments: &[SegmentKey], row: i32) -> Vec<(i32, i32)> {
+    let mut spans: Vec<(i32, i32)> = segments
+        .iter()
+        .map(|s| {
+            assert_eq!((i32::from(s.y1), i32::from(s.y2)), (row, row), "{s:?}");
+            let (a, b) = (i32::from(s.x1), i32::from(s.x2));
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    spans.sort_unstable();
+    let mut merged: Vec<(i32, i32)> = Vec::new();
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.0 <= last.1 => last.1 = last.1.max(span.1),
+            _ => merged.push(span),
+        }
+    }
+    merged
 }
 
 /// The tile holding `(lat, lon)` at `z`.
@@ -267,8 +298,17 @@ async fn tiles_build_from_day_geometry_revalidate_without_rebuilding_and_follow_
         p.timestamp = format_utc_ms(t);
     }
     hub.ingest(&features(&far, None)).await;
+    // Looked at before any read could build it again: the planted row is still there.
+    let stored: Vec<u8> = hub
+        .db()
+        .query_row("SELECT payload FROM tiles WHERE z = ?1", [z], |r| r.get(0))
+        .expect("distant ingest evicted the tile");
+    assert_eq!(stored, planted, "distant ingest rebuilt the tile");
     let r = tile(&hub, z, x, y).await;
-    assert_eq!(r.etag.as_deref(), Some(tag.as_str()));
+    assert_eq!(
+        (r.body, r.etag.as_deref()),
+        (empty_payload(), Some(tag.as_str()))
+    );
     assert_eq!(count(&hub, "SELECT count(*) FROM tiles"), 4);
 
     // More points on the day drop every tile it touched; the next read builds the tile again.
@@ -330,6 +370,21 @@ async fn tiles_follow_an_import_undo_and_a_tombstone_without_a_row() {
     assert_ne!(after_segments, before_segments);
     assert_zone_safe(&hub, z, x, y, &after_segments).await;
 
+    // The next key to go lies east of that tile, in its neighbour, which draws points 7 to 19
+    // unbroken until then.
+    let (gx, gy) = tile_of(LAT, LON + 0.0105, z);
+    assert_eq!((gx, gy), (x + 1, y));
+    let pixel = |i: usize| {
+        let (nx, ny) = normalised(points[i].lat, points[i].lon).unwrap();
+        tile_pixel(nx, ny, z, gx, gy)
+    };
+    let row = pixel(7).1;
+    let joined = tile(&hub, z, gx, gy).await;
+    assert_eq!(
+        stretches(&decode(&joined.body).unwrap(), row),
+        [(pixel(7).0, pixel(19).0)]
+    );
+
     // A key with no stored row between two remaining points still breaks the line there, so the
     // tile changes again.
     let gap = format_utc_ms(ts_ms(&points[10]) + 10_000);
@@ -339,6 +394,24 @@ async fn tiles_follow_an_import_undo_and_a_tombstone_without_a_row() {
     let last = tile(&hub, z, x, y).await;
     assert_ne!(last.etag, after.etag);
     assert_zone_safe(&hub, z, x, y, &decode(&last.body).unwrap()).await;
+
+    // The neighbour holds both surviving stretches and nothing between them, in v1 (the default
+    // and by name) and in v2.
+    let split = [(pixel(7).0, pixel(10).0), (pixel(11).0, pixel(19).0)];
+    let broken = tile(&hub, z, gx, gy).await;
+    assert_ne!(broken.etag, joined.etag);
+    assert_eq!(stretches(&decode(&broken.body).unwrap(), row), split);
+    let path = format!("/v1/tiles/{z}/{gx}/{gy}");
+    let v1 = send(&hub, "GET", &format!("{path}?v=1"), true, &[]).await;
+    assert_eq!(stretches(&decode(&v1.body).unwrap(), row), split);
+    let v2 = send(&hub, "GET", &format!("{path}?v=2"), true, &[]).await;
+    let keys: Vec<SegmentKey> = decode_v2(&v2.body)
+        .expect("payload v2")
+        .segments
+        .iter()
+        .map(|(k, _)| *k)
+        .collect();
+    assert_eq!(stretches(&keys, row), split);
 }
 
 // ------------------------------------------------------------------ review round (V11-HUB-TILES)
@@ -818,6 +891,17 @@ async fn tiles_v2_carries_the_newest_day_speed_bin_and_weight_per_segment_and_v1
     let v1_explicit = send(&hub, "GET", &format!("{path}?v=1"), true, &[]).await;
     assert_eq!(v1.body, v1_explicit.body);
     assert_eq!(v1.etag, v1_explicit.etag);
+    let requested = (u32::from(z), x, y);
+    for body in [&v1.body, &v1_explicit.body, &v2.body] {
+        assert_eq!(payload_key(body), requested);
+        // A copy with any one coordinate changed names another tile, though its segments read
+        // the same.
+        for at in [8, 12, 16] {
+            let mut other = body.clone();
+            other[at] ^= 1;
+            assert_ne!(payload_key(&other), requested);
+        }
+    }
     let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
     assert_eq!(decode(&v1.body).unwrap(), keys);
     let (t1, t2) = (v1.etag.clone().unwrap(), v2.etag.clone().unwrap());
@@ -1126,8 +1210,12 @@ async fn tiles_summary_at_the_widest_span_stays_under_one_mebibyte() {
     assert_eq!(v.days.as_ref().unwrap().first, "0001-01-01");
     assert_eq!((v.day_count, v.points, v.cold), (3, 3, 3));
     let bytes = unbase64(&v.days.as_ref().unwrap().bits);
-    assert_eq!(bytes.iter().map(|b| b.count_ones()).sum::<u32>(), 3);
-    assert_eq!(bytes[0] & 1, 1);
+    // Padding bits of the last byte included.
+    let set: Vec<usize> = (0..bytes.len() * 8)
+        .filter(|i| bytes[i / 8] >> (i % 8) & 1 == 1)
+        .collect();
+    // 0001-01-01, 2026-06-14 and 9999-12-31, the last valid bit.
+    assert_eq!(set, [0, 739_780, 3_652_058]);
 }
 
 /// B3 final (blocker 7, hub part): a tracks read rebuilds cold days only within a per-request
@@ -1160,25 +1248,37 @@ async fn tracks_read_builds_cold_days_only_within_the_point_budget() {
     assert_eq!(r.status, 200);
     assert_eq!(r.etag, None, "a partial reply carries no validator");
     assert_eq!(r.cache_control.as_deref(), Some("no-store"));
-    let t = axum::Json::<Tracks>::from_bytes(&r.body).unwrap().0;
-    let dates: Vec<&str> = t
-        .features
-        .iter()
-        .map(|f| f.properties.date.as_str())
-        .collect();
-    assert!(dates.iter().all(|d| *d != "2026-06-12"), "{dates:?}");
+    assert_eq!(dates_of(&r), ["2026-06-10", "2026-06-11"]);
     let built = |day: &str| {
         count(
             &hub,
             &format!("SELECT count(*) FROM day_geometry WHERE day = '{day}'"),
         )
     };
-    assert_eq!(built("2026-06-10"), 4);
-    assert_eq!(
-        built("2026-06-11") + built("2026-06-12"),
-        4,
-        "one more day fits, not both"
-    );
+    assert_eq!(days.map(built), [4, 4, 0]);
+
+    // The boundary: the 4 points of 10 June leave 99 996, which 11 June may fill exactly and
+    // not exceed by one. 12 June is too large either way.
+    for (points, dates, levels) in [
+        (99_996, &days[..2], [4, 4, 0]),
+        (99_997, &days[..1], [4, 0, 0]),
+    ] {
+        hub.db()
+            .execute_batch(&format!(
+                "DELETE FROM day_geometry;
+                 UPDATE day_index SET point_count = {points} WHERE day = '2026-06-11';
+                 UPDATE day_index SET point_count = 200000 WHERE day = '2026-06-12';"
+            ))
+            .unwrap();
+        let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
+        assert_eq!(
+            (r.status, r.etag.as_deref(), r.cache_control.as_deref()),
+            (200, None, Some("no-store")),
+            "{points}"
+        );
+        assert_eq!(dates_of(&r), dates, "{points}");
+        assert_eq!(days.map(built), levels, "{points}");
+    }
 
     // A single cold day larger than the whole budget is never built on a read.
     hub.db()
@@ -1207,8 +1307,14 @@ async fn tracks_read_builds_cold_days_only_within_the_point_budget() {
     let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
     assert_eq!(r.status, 200);
     assert!(r.etag.is_some() && r.cache_control.is_none());
+    assert_eq!(dates_of(&r), days);
+}
+
+/// The dates of a tracks reply, in reply order.
+fn dates_of(r: &Raw) -> Vec<String> {
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     let t = axum::Json::<Tracks>::from_bytes(&r.body).unwrap().0;
-    assert_eq!(t.features.len(), 3);
+    t.features.into_iter().map(|f| f.properties.date).collect()
 }
 
 /// B3 final: a small cold history is still built on the read and keeps its validator.
@@ -1221,4 +1327,64 @@ async fn tracks_read_of_a_small_cold_history_keeps_its_validator() {
     assert_eq!(r.status, 200);
     assert!(r.etag.is_some() && r.cache_control.is_none());
     assert!(String::from_utf8_lossy(&r.body).contains(DAY));
+}
+
+// ------------------------------------------------------------------ test support checks
+
+/// The line check refuses a reply whose lines and descriptions do not pair up, so no line goes
+/// unchecked.
+#[test]
+fn line_checks_need_one_description_per_line() {
+    // Two stretches of two points, 700 s apart.
+    let points: Vec<Point> = [0i64, 20, 720, 740]
+        .iter()
+        .enumerate()
+        .map(|(i, &secs)| phone_point(T0 + secs * 1000, LAT, LON + i as f64 * 0.001))
+        .collect();
+    let refusal = |lines: &[[usize; 2]], described: usize| -> Option<String> {
+        let tracks = Tracks {
+            kind: "FeatureCollection".into(),
+            period: "day".into(),
+            at: Some(DAY.into()),
+            level: 0,
+            features: vec![Feature {
+                kind: "Feature".into(),
+                geometry: Geometry {
+                    kind: "MultiLineString".into(),
+                    coordinates: lines
+                        .iter()
+                        .map(|l| l.iter().map(|&i| [points[i].lon, points[i].lat]).collect())
+                        .collect(),
+                },
+                properties: Properties {
+                    date: DAY.into(),
+                    lines: (0..described)
+                        .map(|_| LineProps {
+                            source: "phone".into(),
+                            mean_speed_mps: None,
+                            visits: 1,
+                        })
+                        .collect(),
+                },
+            }],
+            cursor: None,
+        };
+        std::panic::catch_unwind(|| assert_no_join_across_breaks(&tracks, &points, "made up"))
+            .err()
+            .map(|e| *e.downcast::<String>().expect("a formatted message"))
+    };
+    let paired = [[0, 1], [2, 3]];
+    assert_eq!(refusal(&paired, 2), None);
+    // A missing description, a surplus one, and an extra line across the gap with none.
+    for (lines, described) in [
+        (&paired[..], 1),
+        (&paired[..], 3),
+        (&[[0, 1], [2, 3], [1, 2]][..], 2),
+    ] {
+        let message = refusal(lines, described).expect("accepted");
+        assert!(message.contains("differ in number"), "{message}");
+    }
+    // Described, the line across the gap is refused for what it joins.
+    let message = refusal(&[[1, 2]], 1).expect("accepted");
+    assert!(message.contains("joins across a gap"), "{message}");
 }

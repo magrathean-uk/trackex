@@ -9,7 +9,7 @@ use hub::geo::day::day_lines;
 use hub::geo::gaps::DeletedGaps;
 use hub::store::geometry;
 use hub::store::{Store, migrations};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, types::Value};
 
 struct TempDb(PathBuf);
 
@@ -71,15 +71,14 @@ fn scalar(conn: &Connection, sql: &str) -> i64 {
     conn.query_row(sql, [], |r| r.get(0)).unwrap()
 }
 
-/// Every stored point, as text.
-fn rows(conn: &Connection) -> String {
-    conn.query_row(
-        "SELECT group_concat(ts_ms || '|' || lat || '|' || lon || '|' || ifnull(event, ''), ';')
-         FROM (SELECT * FROM points ORDER BY id)",
-        [],
-        |r| r.get(0),
-    )
-    .unwrap()
+/// Every stored column of every point, typed, in row order.
+fn rows(conn: &Connection) -> Vec<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT * FROM points ORDER BY id").unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |r| (0..columns).map(|i| r.get::<_, Value>(i)).collect())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
 }
 
 fn generations(conn: &Connection) -> Vec<(String, i64)> {
@@ -173,6 +172,7 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
     let mut upgraded = Connection::open(&db.0).unwrap();
     let built_at = touching(&upgraded);
     migrations::migrate_to(&mut upgraded, 9).unwrap();
+    assert_eq!(rows(&upgraded), points_before);
     let rebuilt_for = touching(&upgraded);
     assert_eq!(scalar(&upgraded, "SELECT count(*) FROM tiles"), 1);
     let stored: String = upgraded
@@ -222,11 +222,7 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
             ("2026-06-15".to_owned(), true)
         ]
     );
-    assert_eq!(scalar(conn, "SELECT count(*) FROM points"), 10);
-    assert_eq!(
-        scalar(conn, "SELECT count(*) FROM points WHERE event IS NOT NULL"),
-        2
-    );
+    assert_eq!(points_before.len(), 10);
     assert_eq!(rows(conn), points_before);
 
     // The rebuilt day draws two lines, neither reaching the estimate.
@@ -242,7 +238,10 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
 
     // Re-running the statements changes no point and keeps the caches of untouched days.
     conn.execute_batch(migrations::MIGRATIONS[8]).unwrap();
-    assert_eq!(scalar(conn, "SELECT count(*) FROM points"), 10);
+    assert_eq!(rows(conn), points_before);
+    let replayed = generations(conn);
+    assert_eq!(replayed[0].1, after[0].1 + 1);
+    assert_eq!(replayed[1], after[1]);
     assert_eq!(
         scalar(
             conn,
@@ -258,5 +257,14 @@ fn migration_9_rebuilds_only_days_with_visit_points_and_keeps_every_point() {
         scalar(store.conn(), "SELECT count(*) FROM day_line_boxes"),
         0
     );
-    assert_eq!(scalar(store.conn(), "SELECT count(*) FROM points"), 10);
+    assert_eq!(
+        migrations::version(store.conn()).unwrap(),
+        migrations::LATEST
+    );
+    assert_eq!(rows(store.conn()), points_before);
+    // Later migrations may raise a generation, never lower it.
+    for (now, then) in generations(store.conn()).iter().zip(&replayed) {
+        assert_eq!(now.0, then.0);
+        assert!(now.1 >= then.1, "{now:?} {then:?}");
+    }
 }

@@ -24,10 +24,12 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
 
     private let watchLogDirectory: URL
     private let watchContexts: ReceivedWatchContextStore
-    let eraseJournal = WatchEraseJournal.shared
+    let eraseJournal: WatchEraseJournal
+    /// Decodes a delivery, once, before `lock` is taken.
+    private let decode: @Sendable (WatchInbound) -> WatchDelivery
     let lock = NSLock()
     var receiver: PhoneWatchReceiver?
-    var early: [WatchInbound] = []
+    var early: [WatchDelivery] = []
     var retired = false
     private let logRequests = WatchLogRequests()
     var pendingLogRequests: [String] = []
@@ -38,8 +40,9 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private var active = false
     private var everActive = false
     private var observers: [any NSObjectProtocol] = []
-    /// Called once the session is activated: a context can only be sent from then on.
-    var onActivated: (@Sendable () -> Void)?
+    /// Called at each activation of the session: a context can only be sent from then on. `heldSent`: the one that was
+    /// held until now has just gone out.
+    var onActivated: (@Sendable (_ heldSent: Bool) -> Void)?
     var eraseActivation: AsyncStream<Void>.Continuation?
     /// The phone's last recorded point, for the answer to a presence ping; nil until the app provides it.
     var phoneFix: (@Sendable () async -> Point?)?
@@ -49,9 +52,15 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     /// The session is not activated, so the answer to a presence ping cannot be queued.
     struct NotActivated: Error {}
 
-    init(watchLogDirectory: URL, watchContexts: ReceivedWatchContextStore = ReceivedWatchContextStore()) {
+    init(
+        watchLogDirectory: URL, watchContexts: ReceivedWatchContextStore = ReceivedWatchContextStore(),
+        eraseJournal: WatchEraseJournal = .shared,
+        decode: @escaping @Sendable (WatchInbound) -> WatchDelivery = { WatchDelivery($0) }
+    ) {
         self.watchLogDirectory = watchLogDirectory
         self.watchContexts = watchContexts
+        self.eraseJournal = eraseJournal
+        self.decode = decode
         super.init()
         observeAppState()
     }
@@ -85,7 +94,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         }
     }
 
-    func setOnActivated(_ handler: @escaping @Sendable () -> Void) {
+    func setOnActivated(_ handler: @escaping @Sendable (_ heldSent: Bool) -> Void) {
         lock.withLock { onActivated = handler }
     }
 
@@ -208,23 +217,26 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
             guard !retired, eraseJournal.pending() == nil else { return nil }
             for id in pendingLogRequests { session.transferUserInfo([WatchLogMessage.requestKey: id]) }
             pendingLogRequests = []
+            var heldSent = false
             if let held = heldContext, let body = try? WatchPayloadCodec.encode(held) {
-                try? update(held, body: body)
+                heldSent = (try? update(held, body: body)) != nil
             }
             heldContext = nil
-            return onActivated
+            guard let activated = onActivated else { return nil }
+            return { @Sendable [heldSent] in activated(heldSent) }
         }
         handler?()
-        if state == .activated { replayReceivedContext(session) }
+        if state == .activated { replayReceivedContext(session.receivedApplicationContext) }
     }
 
     /// WatchConnectivity's cached copy of the watch's latest context, applied again at every activation: a floor it
     /// delivered while the app died before saving it would otherwise be lost, since an identical context is not
     /// delivered twice. As a replay it applies only to its own install.
-    private func replayReceivedContext(_ session: WCSession) {
-        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: session.receivedApplicationContext),
-              (try? WatchPayloadCodec.decodeWatchContext(body))?.ackedSeq != nil else { return }
-        hand(.storedWatchContext(body), info: session.receivedApplicationContext)
+    func replayReceivedContext(_ info: [String: Any]) {
+        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: info) else { return }
+        let delivery = decode(.storedWatchContext(body))
+        guard delivery.context?.ackedSeq != nil else { return }
+        hand(delivery, info: info)
     }
 
     func sessionDidBecomeInactive(_ session: WCSession) {}
@@ -272,22 +284,24 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     }
 
     private func hand(_ inbound: WatchInbound, info: [String: Any], heard: Bool = false) {
+        hand(decode(inbound), info: info, heard: heard)
+    }
+
+    private func hand(_ delivery: WatchDelivery, info: [String: Any], heard: Bool = false) {
         let target: PhoneWatchReceiver? = lock.withLock {
-            guard !retired, admits(inbound, sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
-            if heard { watchContexts.noteInbound(info) }
+            guard !retired, admits(delivery, sentAt: info[WatchErase.sentAtKey] as? Date) else { return nil }
+            if heard { watchContexts.noteInbound(delivery) }
             // An ordinary context updates the state without counting as a fresh contact.
-            switch inbound {
-            case .watchContext, .storedWatchContext:
-                if let context = try? WatchPayloadCodec.watchReport(info), context != watchContexts.load()?.context {
+            if let decoded = delivery.context {
+                let context = WatchPayloadCodec.addingWaitingPoints(of: info, to: decoded)
+                if context != watchContexts.load()?.context {
                     watchContexts.save(ReceivedWatchContext(context, receivedAt: Date(), reportedAt: nil))
                 }
-            default:
-                break
             }
-            if receiver == nil { early.append(inbound) }
+            if receiver == nil { early.append(delivery) }
             return receiver
         }
-        target?.deliver(inbound)
+        target?.deliver(delivery)
     }
 
     func session(_ session: WCSession, didReceive file: WCSessionFile) {

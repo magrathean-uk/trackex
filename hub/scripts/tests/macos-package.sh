@@ -3,13 +3,13 @@
 # - build-macos.sh builds an ad hoc signed 'Trackex Hub.app' (universal, hardened, hub signed with
 #   its own identifier, version from Cargo.toml, menu-bar only) and a verified DMG with a checksum;
 # - the app's LaunchAgent plist (plain and keep-awake);
+# - a hub running in the foreground holds the database, so deletion is refused;
 # - live: the app installs the hub as a LaunchAgent for this user under a test label, the hub serves
-#   on loopback only, invite/stop/start/keep-awake work, remove-service and delete-data clean up;
-# - release-macos.sh with stub tools: missing or wrong identity and a missing notary profile fail
-#   before any build with a clear message; a rejected notarisation fails; the happy path notarises
-#   and staples app and DMG, runs Gatekeeper and writes the checksum.
-# The live part touches launchd only under com.magrathean.trackex.hub.package-test and never a
-# real install; TRACKEX_MACOS_LIVE=0 skips it. Heavy: it builds.
+#   on loopback only, invite/stop/start/keep-awake work, remove-service and delete-data clean up.
+# release-macos.sh is tested with stub tools in tests/release-macos.sh.
+# The live part changes launchd only under a label unique to this run
+# (com.magrathean.trackex.hub.package-test.<random>); TRACKEX_MACOS_LIVE=0 skips it, and then nothing
+# here changes launchd (the app may only ask it to print that label). Heavy: it builds.
 set -euo pipefail
 
 hub_dir="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -22,14 +22,18 @@ work="$(mktemp -d "$tmp_root/trackex-macos-test.XXXXXX")"
 # launchd refuses a plist on a volume mounted noowners (the external build volume), so the live
 # service's files sit on the system volume.
 live="$(mktemp -d /private/tmp/trackex-macos-live.XXXXXX)"
-label=com.magrathean.trackex.hub.package-test
+# Unique to this run, so concurrent checks do not share a job.
+label="com.magrathean.trackex.hub.package-test.${work##*.}"
 uid="$(id -u)"
 mount=""
 fg_pid=""
+owns_job=0  # set once this run may have put its label into launchd
 cleanup() {
   [ -z "$fg_pid" ] || kill "$fg_pid" >/dev/null 2>&1 || true
-  launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
-  launchctl enable "gui/$uid/$label" >/dev/null 2>&1 || true
+  if [ "$owns_job" = 1 ]; then
+    launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+    launchctl enable "gui/$uid/$label" >/dev/null 2>&1 || true
+  fi
   [ -z "$mount" ] || hdiutil detach -quiet "$mount" >/dev/null 2>&1 || true
   rm -rf -- "$work" "$live"
 }
@@ -160,16 +164,23 @@ ok "one owner: a service trackex-hub setup or another app copy runs is left alon
 expect_fail "delete-data without --yes" "usage" "$app_exe" --delete-data
 
 # A hub started from the app's config outside the app (serve in a terminal) holds the database:
-# Delete Data is refused and the files stay; once that hub stops, they go. No launchd job runs.
+# deletion is refused and the files stay; once that hub stops, they go. The app's Delete Data also
+# runs `launchctl enable`, so without the live part the hub's own remove-data, which the app calls
+# and which takes the same lock, is checked instead.
 fg="$live/fg"
 mkdir -p "$fg/agents" "$fg/logs"
 mkdir -m 700 "$fg/data"
 # The hub refuses port 0 (it cannot be advertised for pairing), so take a free loopback port.
 fg_port="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
 printf 'bind = "127.0.0.1:%s"\ndatabase = "%s"\n' "$fg_port" "$fg/data/trackex.sqlite" >"$fg/data/config.toml"
-fg_app() {
-  TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$fg/data" \
-    TRACKEX_HUB_LAUNCH_AGENTS_DIR="$fg/agents" TRACKEX_HUB_LOG_DIR="$fg/logs" "$app_exe" "$@"
+delete_fg_data() {
+  if [ "${TRACKEX_MACOS_LIVE:-1}" = 0 ]; then
+    "$hub_bin" --config "$fg/data/config.toml" remove-data --yes
+  else
+    owns_job=1
+    TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$fg/data" \
+      TRACKEX_HUB_LAUNCH_AGENTS_DIR="$fg/agents" TRACKEX_HUB_LOG_DIR="$fg/logs" "$app_exe" --delete-data --yes
+  fi
 }
 "$hub_bin" --config "$fg/data/config.toml" serve 2>"$fg/serve.log" &
 fg_pid=$!
@@ -178,13 +189,14 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 grep -q "listening on" "$fg/serve.log" || die "the foreground hub did not start: $(cat "$fg/serve.log")"
-expect_fail "delete-data under a foreground hub" "in use by a running hub" fg_app --delete-data --yes
+expect_fail "delete-data under a foreground hub" "in use by a running hub" delete_fg_data
 [ -f "$fg/data/trackex.sqlite" ] || die "delete-data removed a running hub's database"
 kill "$fg_pid"
 wait "$fg_pid" 2>/dev/null || true
 fg_pid=""
-fg_app --delete-data --yes || die "delete-data failed once the foreground hub stopped"
-[ ! -e "$fg/data" ] && [ ! -e "$fg/logs" ] || die "data or logs left after delete-data"
+delete_fg_data || die "delete-data failed once the foreground hub stopped"
+[ ! -e "$fg/data" ] || die "data left after delete-data"
+[ "${TRACKEX_MACOS_LIVE:-1}" = 0 ] || [ ! -e "$fg/logs" ] || die "logs left after delete-data"
 ok "delete-data is refused while a foreground hub holds the database, and removes it once stopped"
 ok "LaunchAgent plist: bundled hub, default paths, restart on crash, private umask, keep-awake wrapper"
 
@@ -194,7 +206,7 @@ if [ "${TRACKEX_MACOS_LIVE:-1}" = 0 ]; then
 else
   export TRACKEX_HUB_LABEL="$label" TRACKEX_HUB_DATA_DIR="$live/data" \
     TRACKEX_HUB_LAUNCH_AGENTS_DIR="$live/agents" TRACKEX_HUB_LOG_DIR="$live/logs"
-  launchctl bootout "gui/$uid/$label" >/dev/null 2>&1 || true
+  owns_job=1
   mkdir -p "$live/data"
   port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
   # Loopback only: the test never opens a LAN listener.
@@ -256,83 +268,5 @@ assert d["hub_url"] == "https://127.0.0.1:" + sys.argv[1], d' "$port" || die "in
   [ ! -e "$live/data" ] && [ ! -e "$live/logs" ] || die "data or logs left after delete-data"
   ok "remove-service stops and unregisters, keeping data; delete-data removes data and logs"
 fi
-
-# --- release-macos.sh with stub tools ------------------------------------------------------
-stubs="$work/stubs"
-mkdir -p "$stubs"
-calls="$work/calls"
-cat >"$stubs/security" <<'STUB'
-#!/bin/sh
-printf '%s\n' "$STUB_IDENTITIES"
-STUB
-cat >"$stubs/xcrun" <<'STUB'
-#!/bin/sh
-echo "xcrun $*" >>"$STUB_CALLS"
-case "$1 $2" in
-  "notarytool history") exit "${STUB_HISTORY_RC:-0}" ;;
-  "notarytool submit") printf '{"id":"0000-test","status":"%s","message":"stub"}\n' "${STUB_STATUS:-Accepted}" ;;
-  "notarytool log") echo "stub notary log" ;;
-  "stapler staple"|"stapler validate") ;;
-  *) echo "unexpected xcrun $*" >&2; exit 1 ;;
-esac
-STUB
-cat >"$stubs/spctl" <<'STUB'
-#!/bin/sh
-echo "spctl $*" >>"$STUB_CALLS"
-STUB
-cat >"$stubs/build" <<'STUB'
-#!/bin/sh
-echo "build $*" >>"$STUB_CALLS"
-out=""; from=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in --out) out="$2"; shift 2 ;; --dmg-from) from="$2"; shift 2 ;; --identity) shift 2 ;; *) shift ;; esac
-done
-if [ -n "$from" ]; then echo dmg >"$out/Trackex-Hub-$STUB_VERSION.dmg"; else mkdir -p "$out/Trackex Hub.app/Contents"; fi
-STUB
-chmod +x "$stubs"/*
-dev_id="Developer ID Application: Test Person (ABCDE12345)"
-run_release() {
-  rm -rf "$work/rel" && : >"$calls"
-  env -u TRACKEX_DEVELOPER_ID -u TRACKEX_NOTARY_PROFILE PATH="$stubs:$PATH" STUB_CALLS="$calls" \
-    STUB_VERSION="$version" TRACKEX_MACOS_BUILD_SCRIPT="$stubs/build" "$@" "$release" --out "$work/rel"
-}
-expect_fail "release without a Developer ID" "no Developer ID Application identity" \
-  run_release STUB_IDENTITIES='  1) AAAA "Apple Development: Someone (ZZZZZ99999)"'
-[ ! -s "$calls" ] || die "release built or notarised without an identity: $(cat "$calls")"
-expect_fail "release with a non-Developer ID identity" "is not a Developer ID Application identity" \
-  run_release STUB_IDENTITIES='  1) AAAA "Apple Development: Someone (ZZZZZ99999)"' \
-  TRACKEX_DEVELOPER_ID="Apple Development: Someone (ZZZZZ99999)"
-expect_fail "release with an identity not in the keychain" "not in the keychain" \
-  run_release STUB_IDENTITIES="  1) AAAA \"$dev_id\"" \
-  TRACKEX_DEVELOPER_ID="Developer ID Application: Other (QQQQQ11111)"
-expect_fail "release with two Developer IDs and no choice" "several Developer ID" \
-  run_release STUB_IDENTITIES="  1) AAAA \"$dev_id\"
-  2) BBBB \"Developer ID Application: Other (QQQQQ11111)\""
-expect_fail "release without a notary profile" "notary profile \"trackex-notary\" is missing" \
-  run_release STUB_IDENTITIES="  1) AAAA \"$dev_id\"" STUB_HISTORY_RC=1
-grep -q '^build' "$calls" && die "release built without a notary profile"
-expect_fail "release with a rejected notarisation" "ended as \"Invalid\"" \
-  run_release STUB_IDENTITIES="  1) AAAA \"$dev_id\"" STUB_STATUS=Invalid
-grep -q "notarytool log 0000-test" "$calls" || die "rejected notarisation did not fetch the log"
-[ ! -e "$work/rel/Trackex-Hub-$version.dmg.sha256" ] || die "checksum written after a rejection"
-
-run_release STUB_IDENTITIES="  1) AAAA \"$dev_id\"" >"$work/release.log" 2>&1 \
-  || { cat "$work/release.log" >&2; die "release happy path failed"; }
-grep -Fq "build --identity $dev_id --out $work/rel --no-dmg" "$calls" || die "app not built with the Developer ID"
-grep -Fq "build --identity $dev_id --out $work/rel --dmg-from $work/rel/Trackex Hub.app" "$calls" \
-  || die "DMG not packaged with the Developer ID"
-[ "$(grep -c "notarytool submit" "$calls")" = 2 ] || die "expected two notarisations"
-grep -q "notarytool submit .*Trackex-Hub-notarise.zip --keychain-profile trackex-notary --wait" "$calls" \
-  || die "app not notarised"
-grep -q "notarytool submit .*Trackex-Hub-$version.dmg --keychain-profile trackex-notary --wait" "$calls" \
-  || die "DMG not notarised"
-grep -q "stapler staple .*Trackex Hub.app" "$calls" || die "app not stapled"
-grep -q "stapler staple .*Trackex-Hub-$version.dmg" "$calls" || die "DMG not stapled"
-grep -q "stapler validate" "$calls" || die "DMG ticket not validated"
-grep -q "spctl -a -vv -t exec .*Trackex Hub.app" "$calls" || die "no Gatekeeper check of the app"
-grep -q "spctl -a -vv -t open --context context:primary-signature .*\.dmg" "$calls" || die "no Gatekeeper check of the DMG"
-(cd "$work/rel" && shasum -a 256 -c "Trackex-Hub-$version.dmg.sha256" >/dev/null) || die "release checksum"
-[ ! -e "$work/rel/.Trackex-Hub-notarise.zip" ] || die "notarisation zip left behind"
-ok "release happy path: Developer ID build, app and DMG notarised and stapled, Gatekeeper, checksum"
 
 echo "macos-package: $pass checks passed"

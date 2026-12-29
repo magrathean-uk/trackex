@@ -14,7 +14,8 @@ extension GRDBPointSink {
 
     func admittedPosition(for point: Point, acceptance: HubInputAcceptance?) -> HubRecoveryPosition? {
         guard let acceptance else { return nil }
-        if importRun == nil, let cutoff = acceptance.recordedAtOrAfter, point.timestamp < cutoff { return nil }
+        if importRun == nil, let cutoff = acceptance.recordedAtOrAfter,
+           point.timestamp.storeMilliseconds < HeldBatchRows.firstMillisecond(notBefore: cutoff) { return nil }
         return acceptance.position
     }
 
@@ -61,8 +62,8 @@ extension GRDBPointSink {
 
     /// What committing `points` as one whole stream (`endOfStream`) under `origin` would do now, after the
     /// keys in `seen` (the earlier routes of the same preview) had been stored. It runs the commit's own
-    /// zone, tombstone and duplicate rules in a read transaction and writes nothing: no point, filter state
-    /// or pending row. The result's `keys` are the idempotency keys the commit would store, for the caller
+    /// deletion, zone, tombstone and duplicate rules in a read transaction and writes nothing: no point,
+    /// filter state or pending row. The result's `keys` are the idempotency keys the commit would store, for the caller
     /// to add to `seen` before the next route.
     public func preview(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool = true, excluding seen: Set<StoredPointKey> = []
@@ -71,29 +72,50 @@ extension GRDBPointSink {
         let watchInstall: String?
         if case .watch(let batch) = origin { watchInstall = batch.installID.uuidString } else { watchInstall = nil }
         return try await store.writer.read { db in
-            let (filtered, _) = try self.zoneFiltered(
-                points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
-            let kept = try Self.tombstoneFiltered(filtered.points, tombstones: Tombstone.fetchAll(db), db).kept
-            var result = CommitPreview()
-            result.receipt.droppedInZone = filtered.droppedInZone
-            result.receipt.droppedByTombstone = filtered.points.count - kept.count
+            let filtered = try self.previewFilters(
+                points, stream: stream, endOfStream: endOfStream, isWatch: watchInstall != nil, db)
+            var result = filtered.result
             var added: Set<StoredPointKey> = []
             let statement = try db.cachedStatement(sql: """
                 SELECT EXISTS (
                     SELECT 1 FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?))
                 """)
-            for p in kept {
+            for p in filtered.kept {
                 let key = StoredPointKey(p, watchInstall: watchInstall)
-                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) ?? false
-                if stored || seen.contains(key) || !added.insert(key).inserted {
+                // The keys in memory first: a repeat needs no read.
+                if try seen.contains(key) || added.contains(key)
+                    || (watchInstall != nil && seen.contains { $0.isSameFix(asAnotherInstall: key) })
+                    || watchInstall.flatMap({ try PointRows.storedByAnotherInstall(p, watchInstall: $0, db) }) != nil
+                    || Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) == true {
                     result.receipt.duplicates += 1
                 } else {
+                    added.insert(key)
                     result.keys.append(key)
                 }
             }
             result.receipt.stored = result.keys.count
             return result
         }
+    }
+
+    /// The preview's run of the commit's filters: its counts of what they drop, and the points they leave.
+    private func previewFilters(
+        _ points: [Point], stream: String, endOfStream: Bool, isWatch: Bool, _ db: Database
+    ) throws -> (result: CommitPreview, kept: [Point]) {
+        let checkpoint = try FilterStateRows.checkpoint(stream, db)
+        let live = try Self.withoutDeletedFixes(points, db).kept
+        let zoned = try zoneFiltered(
+            live, from: checkpoint, endOfStream: endOfStream, acrossDeliveries: isWatch, db)
+        var state = zoned.state
+        let dated = Self.withoutImpossibleDates(zoned.points, state: &state, late: false)
+        let tombstones = try Tombstone.fetchAll(db)
+        let staged = Self.includingPurgedTail(dated, watch: isWatch, state: &state, tombstones: tombstones)
+        let kept = try Self.tombstoneFiltered(staged, tombstones: tombstones, db).kept
+        var result = CommitPreview()
+        result.receipt.droppedInZone = zoned.droppedInZone
+        result.receipt.droppedWithoutDate = zoned.points.count - dated.count
+        result.receipt.droppedByTombstone = points.count - live.count + staged.count - kept.count
+        return (result, kept)
     }
 
     /// The zones and deletions a commit applies, as they stand now. An import preview captures it before
@@ -112,8 +134,27 @@ public struct StoredPointKey: Sendable, Hashable {
     public var milliseconds: Int64
     public var source: PointSource
     public var watchInstall: String?
+    /// Not part of the key: only tells a Watch fix sent again by a new install.
+    private let coordinate: Coordinate
+
+    public static func == (left: StoredPointKey, right: StoredPointKey) -> Bool {
+        left.milliseconds == right.milliseconds && left.source == right.source && left.watchInstall == right.watchInstall
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(milliseconds)
+        hasher.combine(source)
+        hasher.combine(watchInstall)
+    }
+
+    /// The commit's rule for another install's identical fix (`PointRows.storedByAnotherInstall`).
+    func isSameFix(asAnotherInstall other: StoredPointKey) -> Bool {
+        source == .watch && other.source == .watch && milliseconds == other.milliseconds
+            && watchInstall != other.watchInstall && coordinate == other.coordinate
+    }
 
     public init(_ point: Point, watchInstall: String? = nil) {
+        coordinate = point.coordinate
         milliseconds = point.timestamp.storeMilliseconds
         source = point.source
         self.watchInstall = point.source == .watch ? watchInstall : nil

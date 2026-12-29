@@ -15,18 +15,26 @@ public struct DayStats: Sendable, Hashable {
     public var pointCount: Int
 
     public init(points: [Point]) {
-        let segments = RouteSegments.split(points)
+        self.init(points: points) { $0.distance(to: $1) }
+    }
+
+    /// `distance` is a parameter so tests can count the calls.
+    init(points: [Point], distance measure: (Point, Point) -> Double) {
         var distance = 0.0
         var duration = 0.0
-        for segment in segments {
-            for (a, b) in zip(segment, segment.dropFirst()) {
-                distance += a.distance(to: b)
-                duration += b.timestamp.timeIntervalSince(a.timestamp)
+        var fastest: Double?
+        RouteSegments.walk(points, visit: { point, edge in
+            if let edge {
+                distance += edge.metres
+                duration += point.timestamp.timeIntervalSince(edge.from.timestamp)
             }
-        }
+            if let speed = DisplayedPoints.plausibleSpeed(of: point), fastest.map({ $0 < speed }) ?? true {
+                fastest = speed
+            }
+        }, distance: measure)
         distanceMetres = distance
         durationSeconds = duration
-        maxSpeed = segments.joined().lazy.compactMap(DisplayedPoints.plausibleSpeed(of:)).max()
+        maxSpeed = fastest
         meanSpeed = duration > 0 ? distance / duration : nil
         pointCount = points.count
     }

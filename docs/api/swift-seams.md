@@ -88,14 +88,21 @@ public enum PointOrigin { case phone, watch(WatchBatchKey), health(routeID:), gp
 ```
 
 The only input of the phone store. One `commit` is one GRDB write transaction that, in order:
-1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded, writes nothing and returns `repeatedBatch = true` with the current `ackedSeq`.
-2. Applies the stored zones through `ZoneFiltering`, carrying the stream's persisted `ZoneFilterState` (one per stream: the phone; each watch `installID`; each import route). With `endOfStream` it also calls `finish` so the held point is released.
-3. Drops every point that matches a tombstone (its local day for a day tombstone, inside the circle for an area tombstone) and is older than that tombstone's `deleted_at`.
-4. Ignores points whose local identity is already stored (`duplicates`), using the point identity contract above.
-5. Writes each remaining point with one pending-upload row, and the stream's new `ZoneFilterState`.
-6. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
+1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded or held above a gap, writes no point and returns `repeatedBatch = true` with the current `ackedSeq`. A `breakBefore` the copy carries and the kept batch lacks is set on the held batch or on the stored point, which is then queued for upload again (`queuedGapCarrier`). A stored point cannot carry the break when a zone covers or withholds it, when its upload was withdrawn, or when a hub with managed history has taken it and it is not waiting for upload. The break then goes to later points of the same source and day that can carry it, unless a segment gap already cuts the route. When none is stored, it is kept for a later point, as a gap record of the Watch install or as a debt of the stream that also outlasts a sampling gap. No position is kept for it.
+2. First leaves out each point that a delete removed and its tombstone cannot cover (recorded by time, source and day), which counts in `droppedByTombstone`. A Watch batch that starts at or before the latest raw fix its stream has taken in, such as a delayed delivery below a floor, is filtered and finished on its own, so it does not continue the stream's last raw edge. A break it needs goes on the stored or held point that follows it, or, when there is none, is owed by the stream. Then reads the stored zones in this transaction and applies them through `ZoneFiltering`, carrying the stream's persisted `ZoneFilterState` (one per stream: the phone; each watch `installID`; each import route). With `endOfStream` it also releases the held point, through `finish`, or through `finishDelivery` for a Watch batch, which keeps the last raw point for the next delivery.
+3. Leaves out every point whose instant or local date lies outside years 1 to 9999 (`droppedWithoutDate`; step 2 never makes a rim point there). A break it carried passes to the next point of the stream.
+4. Drops every point that matches a tombstone (its local day for a day tombstone, inside the circle for an area tombstone) and is older than that tombstone's `deleted_at`. It also drops a point whose `(milliseconds, source)` key an import undo has removed or has still to remove, including the rest of an unfinished undo, even if a later import files it under another day. Both count in `droppedByTombstone`. A held point that a tombstone covers leaves the stream state in the same commit, with only its break or gap kept. A last raw position that a tombstone covers is removed once no held point depends on it. Zone writes and deletes also remove covered positions from saved filter states and held batches.
+5. Ignores points whose local identity is already stored (`duplicates`), using the point identity contract above.
+6. Writes each remaining point with one pending-upload row, and the stream's new `ZoneFilterState`.
+7. For `.watch(key)`: records `(installID, seq)` and stores the new `acked_seq`, the highest `n` such that batches `1...n` of that install are all recorded. A batch after a gap is stored but leaves `acked_seq` where it was.
 
-Nothing is visible before the transaction commits; a throw means nothing was written. The receipt reports `stored`, `droppedInZone`, `droppedByTombstone`, `duplicates` and, for a watch batch, `ackedSeq` and `repeatedBatch`. The watch receiver publishes the interface 7 context only after `commit` returns, and on every launch republishes `ackedSeq(installID:)` (0 when nothing was committed).
+Nothing is visible before the transaction commits; a throw means nothing was written. The receipt reports `stored`, `droppedInZone`, `droppedWithoutDate`, `droppedByTombstone`, `duplicates` and, for a watch batch, `ackedSeq` and `repeatedBatch`. The watch receiver publishes the interface 7 context only after `commit` returns, and on every launch republishes `ackedSeq(installID:)` (0 when nothing was committed).
+
+A held batch whose gap never closes (another Watch install sends, or it has waited 24 hours when the store opens) is written with a break in place of the gap. When it is older than what its stream has taken in, that break goes on its own first point and nothing is owed to the newer route.
+
+Import preview (`GRDBPointSink.preview`) runs the same zone, tombstone, undo exclusion and duplicate rules in a read transaction and writes no point, filter state or pending row. It also carries the line starts of earlier previewed routes in memory. The preview's `StoreRulesRevision` is checked inside each commit's write transaction; a changed revision throws `StoreError.rulesChanged`.
+
+An import that must break the line before points already stored uses `LineCommittingSink` (declared in `TrackexImport`, implemented by `GRDBPointSink`). Its `commit(_:origin:endOfStream:startingLines:rules:)` writes the new points and those breaks in one transaction, so a failure leaves neither. A long import commits in blocks, and each line start goes with the first block that needs it.
 
 `raiseFloor(installID:ackedThrough:)` applies the watch's floor (interface 7, schema 2, DEC-056) in one write transaction. When `ackedThrough` is not above the stored `acked_seq` it writes nothing and returns `floorRaised = false` with the current `ackedSeq`. Otherwise it stores `acked_seq = ackedThrough`, or higher where the batches right above it were already released and recorded (`committed_seq`, the highest `n` such that this phone itself committed `1..n`, does not move, and the `(installID, seq)` records above it are kept), commits and records every held batch at or below `ackedThrough` in sequence order through the normal filtered path (its points are idempotent at the hub), then commits the held batches that follow on from `ackedThrough + 1` as a gap-closing commit does. A later `commit` of a batch at or below `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded); otherwise it is committed and recorded, and the ack does not move. An `ackedThrough` outside `0...Contract.maxWatchSeq` throws `StoreError.invalidSequence`. The receipt has `floorRaised = true`, the new `ackedSeq` and the counts of the committed held points. The receiver applies it to a schema 2 watch context with `acked_seq > 0` and, when the floor moved, publishes the context with the new acknowledgement. A replayed context (`WatchInbound.storedWatchContext`: the saved copy at launch, `receivedApplicationContext` at activation) of an install other than the current one only raises that install's floor.
 
@@ -113,7 +120,9 @@ public protocol ZoneFiltering: Sendable {
 }
 ```
 
-Input is one time-ordered stream; output follows hub-v1 interfaces 1 and 3: no point inside the union of the zones; a synthetic rim point where the track leaves the outside and one, with `breakBefore`, where it re-enters; a raw edge between two outside points that crosses a zone becomes two rim points with a break; `keep` on every point that, or whose raw edge to a neighbour, lies within `Contract.keepMarginMetres` of a zone; no rim point inside another circle. The last outside point is held in `held` until its successor's raw edge is known, because that edge can set its `keep`; `finish` releases it. Split invariance: for any split of an input into `a` and `b`, `filter(a) + filter(b) + finish` equals `filter(a + b) + finish` when the same state value is carried through.
+Input is one time-ordered stream; output follows hub-v1 interfaces 1 and 3: no point inside the union of the zones, and no measured point whose accuracy leaves that open; a synthetic rim point where the track leaves the outside and one, with `breakBefore`, where it re-enters; a raw edge between two outside points that crosses a zone becomes two rim points with a break; `keep` on every point that, or whose raw edge to a neighbour, lies within `Contract.keepMarginMetres` of a zone; no rim point inside another circle. Nothing of an uncertain fix is stored. When no earlier position is kept after one is discarded, the next clear point gets `breakBefore` and, with any zone, `keep`, so the clear end of the unjudged edge stays. A point that arrived with its own `breakBefore` gets no `keep` for this reason. The last outside point is held in `held` until its successor's raw edge is known, because that edge can set its `keep`; `finish` releases it. Split invariance: for any split of an input into `a` and `b`, `filter(a) + filter(b) + finish` equals `filter(a + b) + finish` when the same state value is carried through.
+
+The active filter belongs to whoever runs the stream: `PhoneStore` holds the one `GRDBPointSink` uses for commits and previews, and the Watch's `PointRecorder` holds its own. Both default to `ZoneFilter`. `AppEnvironment` carries no filter.
 
 ## `Outbox`
 
@@ -213,7 +222,11 @@ public protocol ZoneStoring: Sendable {
 }
 ```
 
-The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. A radius outside `Contract.circleRadiusRange` is refused.
+The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. `updates()` ends when a read fails; the context publisher then observes again after a growing wait, at most a minute. A radius outside `Contract.circleRadiusRange` is refused.
+
+The phone uses the latest zone list from `updates()` to decide when to sleep while recording. It also uses the list to filter the saved stay and the journal of unconfirmed points, even when idle. When observation ends, the engine discards the list, wakes from zone sleep and tries again after a pause. A recording already in progress continues without zone sleep. Starting a recording opens a new observation and waits for its first list before processing events.
+
+While the list is unavailable, the engine keeps the last saved state and defers any new write that contains a position. A write with no open stay and no point is not deferred: an end of stream without points, such as that of a stop, is saved at once, so a relaunch replays it. A journal that also holds a point is deferred as a whole. Once a fresh list arrives, the engine filters the pending state against it and saves the result. Delivery continues in order throughout. `PointSink` checks the zone table in its own transaction before storing any point.
 
 ## `AppEnvironment`
 
@@ -223,7 +236,7 @@ public struct AppEnvironment: Sendable {
     public var installID: String
     public var location: any LocationSampleSource
     public var pointSink: any PointSink
-    public var zoneFilter: any ZoneFiltering
+    public var plainPointSink: any PointSink
     public var zones: any ZoneStoring
     public var outbox: any Outbox
     public var deletions: any DeletionCoordinator
@@ -232,10 +245,11 @@ public struct AppEnvironment: Sendable {
     public var watchdog: any Watchdog
     public var renderer: any GlowRendering
     public var diagnostics: any DiagnosticsLog
+    public var routeTiles: (any RouteTileProviding)?
 }
 ```
 
-The iOS shell (`App/iOS/TrackexApp.swift`) builds one value at launch from the concrete modules and passes it to every feature entry. `installID` is a UUID string persisted at first launch, independent of pairing, and is the fallback `device_id` for phone and legacy unknown-install Watch uploads. `build` carries `CFBundleVersion` and `TrackexCommit` from Info.plist.
+The iOS shell (`App/iOS/TrackexApp.swift`) builds one value at launch from the concrete modules and passes it to every feature entry. `installID` is a UUID string persisted at first launch, independent of pairing, and is the fallback `device_id` for phone and legacy unknown-install Watch uploads. `build` carries `CFBundleVersion` and `TrackexCommit` from Info.plist. `plainPointSink` is the store's sink without the upload flush after every commit, for imports; it defaults to `pointSink`. `routeTiles` supplies hub route tiles to the all-time map; nil draws every route from the history.
 
 ## Feature entries
 

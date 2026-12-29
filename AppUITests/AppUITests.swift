@@ -126,23 +126,24 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-days-after-delete")
     }
 
-    /// The app follows the device appearance (magra): with the simulator in light mode the launched app draws
-    /// a light surface. The Map tab's cartography stays dark, so the check opens Settings first.
-    func testAppFollowsALightSystemAppearance() throws {
+    /// The app follows the device appearance (magra): with the simulator in light mode the paired app draws a
+    /// light Settings surface. The Map tab's cartography stays dark, so the check is made on Settings. Named to
+    /// run after the tests that need the unpaired phone (the invitation pairs it once).
+    func testSettingsFollowsALightSystemAppearance() throws {
+        let appearance = XCUIDevice.shared.appearance
         XCUIDevice.shared.appearance = .light
-        defer { XCUIDevice.shared.appearance = .dark }
+        defer { XCUIDevice.shared.appearance = appearance == .unspecified ? .dark : appearance }
         let app = XCUIApplication()
-        app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
-        let settings = app.tabBars.buttons["Settings"]
-        if settings.waitForExistence(timeout: 10) { settings.tap() }
+        try launchPaired(app, location: "always")
+        selectTab(app, "tab.settings", "Settings")
+        XCTAssertTrue(app.descendants(matching: .any)["settings.list"].firstMatch.waitForExistence(timeout: 15),
+                      "Settings shows its list")
         sleep(2)
         let image = try XCTUnwrap(app.screenshot().image.cgImage)
-        let data = try XCTUnwrap(image.dataProvider?.data as Data?)
+        let bitmap = try XCTUnwrap(PixelBitmap(image))
         // A pixel near the left edge, mid-height: the grouped page ground.
-        let bytes = image.bitsPerPixel / 8
-        let offset = (image.height / 2) * image.bytesPerRow + 4 * bytes
-        let luminance = (Int(data[offset]) + Int(data[offset + 1]) + Int(data[offset + 2])) / 3
+        let ground = bitmap.rgb(x: 4, y: bitmap.height / 2)
+        let luminance = (ground.red + ground.green + ground.blue) / 3
         XCTAssertGreaterThan(luminance, 175, "surface is light in a light system (luminance \(luminance))")
     }
 

@@ -41,13 +41,14 @@ public enum ImportUndoText {
             : "\(count.formatted()) points also belong to an earlier import and were kept on the hub."
     }
 
-    /// The line under a run that did not go in whole and what adds the rest; nil for a complete or undone run, for one
-    /// from before this was kept, and while an import runs, since the run may be the one still going in.
+    /// The line under a run that did not go in whole and what to do about it; nil for a complete or undone run, for one
+    /// from before this was kept, and while an import runs, since the run may be the one still going in. A GPX run
+    /// stays marked when one of its points was deleted (#77), so its line does not promise that a retry finishes it.
     public static func incompleteText(for run: ImportRun, importing: Bool) -> String? {
         guard run.completion == .unfinished, run.undone == nil, !importing else { return nil }
         return run.source == .health
             ? "Incomplete: the next Health import adds the rest."
-            : "Incomplete: choose the file again to add the rest."
+            : "Incomplete: choose the same file again to add missing points. This note may stay."
     }
 
     /// The row state: from the stored run, so it is the same after the screen is reopened. A run that is
@@ -62,16 +63,20 @@ public enum ImportUndoText {
         case .pending?:
             return State(
                 word: "Pending", tone: .warning,
-                text: "Removed from this iPhone. The hub has been asked to remove it and has not replied yet. "
+                text: "Removed from this iPhone. The hub has not confirmed the removal yet. "
                     + "It may keep points that an earlier import also wrote.")
         case .done? where run.hubKept > 0:
             return State(word: "Undone", tone: .success, text: "Removed from this iPhone. " + keptText(run.hubKept))
         case .done?:
             return State(word: "Undone", tone: .success, text: "Removed from this iPhone and the hub.")
         case .refused(let code)?:
+            // One held operation marks the run, while others may have been acknowledged: never say what the hub holds.
+            let reason = code == "history_recovery_changed"
+                ? "Hub history changed before the removal could be verified."
+                : "At least one removal request was refused (\(code))."
             return State(
-                word: "Failed", tone: .danger,
-                text: "Removed from this iPhone only. The hub refused the request (\(code)), so it still holds the points.")
+                word: "Unconfirmed", tone: .danger,
+                text: "Removed from this iPhone. Removal from the hub is not fully confirmed. " + reason)
         }
     }
 }

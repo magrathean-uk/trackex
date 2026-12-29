@@ -14,7 +14,7 @@
 # build directory first, so nothing is written into the repository.
 # Output: $CLEAN_DEV_BUILDS/trackex/hub-wheels/<version> unless --out is given (the old wheels of
 # the platforms being built are removed first). Heavy: it compiles the hub for every platform.
-# Nothing is uploaded: publishing is the separate command in hub/README.md.
+# Nothing is uploaded: the publishing workflow uploads the artefacts it built (hub/README.md).
 set -euo pipefail
 
 say() { echo "build-wheels: $*"; }
@@ -95,6 +95,15 @@ toolchain="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' "$hub_dir/rust-toolchain.
 [ -n "$toolchain" ] || die "cannot read the version from hub/rust-toolchain.toml"
 export RUSTUP_TOOLCHAIN="$toolchain"
 jobs="${TRACKEX_CARGO_JOBS:-3}"
+# A build leaves one file per platform. Two wheels for one platform (tagged for different macOS
+# versions, say) are refused, because nothing here can tell which of them is meant.
+only_file() { # <what> <file...>: the files a glob matched, or the glob itself when none did
+  local what="$1"
+  shift
+  [ -e "$1" ] || die "no $what in $out"
+  [ "$#" -eq 1 ] || die "$# files match $what in $out, expected one: ${*##*/}"
+  [ -f "$1" ] && [ -s "$1" ] || die "$1 is empty or not a file"
+}
 maturin() { (cd "$stage" && uvx --exclude-newer "$tools_before" --from "$maturin_spec" maturin "$@"); }
 
 for platform in "${platforms[@]}"; do
@@ -118,7 +127,7 @@ for platform in "${platforms[@]}"; do
   maturin build --release --locked -j "$jobs" --out "$out" "${args[@]}" || die "maturin build failed for $platform"
   # shellcheck disable=SC2086
   set -- "$out"/$pattern
-  [ -f "$1" ] || die "no wheel matching $pattern in $out"
+  only_file "$pattern" "$@"
   listing="$(unzip -l "$1")"
   grep -q "trackex_hub-$version.data/scripts/trackex-hub$" <<<"$listing" || die "$1 does not carry the binary"
 done
@@ -127,7 +136,7 @@ if [ "$sdist" -eq 1 ]; then
   rm -f "$out/trackex_hub-$version.tar.gz"
   say "sdist"
   maturin sdist --out "$out" || die "maturin sdist failed"
-  [ -f "$out/trackex_hub-$version.tar.gz" ] || die "no sdist in $out"
+  only_file "trackex_hub-$version.tar.gz" "$out/trackex_hub-$version.tar.gz"
 fi
 
 say "wheels in $out"

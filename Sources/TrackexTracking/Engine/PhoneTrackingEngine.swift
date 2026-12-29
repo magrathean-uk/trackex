@@ -29,10 +29,10 @@ import TrackexCore
 ///   check and the watchdog start it again. The sessions stay registered meanwhile; only `stop` ends them.
 /// - Markers: a still period gives one `arrived` and one `left` marker (see `TrackingPipeline`); the open
 ///   stay is persisted through `EngineStateStoring`.
-/// - Zones: `ZoneStoring.updates()` is the only zone source, observed per recording; events wait for the
-///   recording's first snapshot. A second observation lives as long as the engine and only scrubs the saved
-///   journal and stay (`noteJournalZones`), so a zone saved while idle reaches them too. A usable fix inside
-///   a zone makes a sleep candidate and seals the stream;
+/// - Zones: `ZoneStoring.updates()` is the only zone source, observed once at a time (`openZoneObservation`):
+///   opened with the engine, replaced when a recording starts, whose events wait for its first snapshot, and kept
+///   after it, so a zone saved while idle also scrubs the saved journal and stay (`noteJournalZones`). A usable
+///   fix inside a zone makes a sleep candidate and seals the stream;
 ///   a newer usable outside fix in the buffered tail clears it, and an edit of a member record during the
 ///   drain invalidates it. After the drain the engine sleeps only if the candidate still matches the
 ///   latest snapshot (`zone` `enter`), else it opens a new stream. While asleep, the source's zone exit,
@@ -44,7 +44,7 @@ import TrackexCore
 ///   commit is saved with the stay in `EngineStateStoring` before it is sent and removed once the sink has
 ///   stored it, so after a process exit the next launch replays what the store never confirmed, in order,
 ///   before anything new (#143). Every write first removes the fixes and the stay inside the latest zones, and
-///   none happens until a stored state that was unreadable at launch has been read.
+///   none happens until an unreadable stored state has been read; no fix or stay is saved without a current zone list.
 ///   A stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
 ///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
 ///   for the recording that made it.
@@ -184,10 +184,15 @@ public final class PhoneTrackingEngine {
     var probing: WatchdogProbe?
     var probes = 0
 
+    /// The one zone observation, or the pause before the next (`openZoneObservation`), and its number.
     var zoneObserver: Task<Void, Never>?
+    var zoneObservations = 0
+    /// The current recording follows the zone observation: from its start until it or the observation ends.
+    var recordingObservesZones = false
+    /// The pause before an observation the store ended is opened again; tests shorten it.
+    var zoneObservationPause: Duration = .seconds(5)
     /// The current recording's latest zone list; nil until its first snapshot, and after observation ended.
     var snapshot: [Zone]?
-    var observationEnded = false
     var zones = ZoneSet(circles: [])
     var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
     var idleWaiters: [CheckedContinuation<Void, Never>] = []
@@ -213,10 +218,10 @@ public final class PhoneTrackingEngine {
     var journalWriteFailing = false
     /// No event has gone through the pipeline yet, so a stay recovered late can still be adopted.
     var pipelineUntouched = true
-    /// The latest zone list the store published, kept for the life of the engine (not only while recording):
-    /// the journal and the stay are scrubbed against it before every write (#143 review).
+    /// The latest zone list of the current observation, followed for the life of the engine (not only while
+    /// recording): the journal and the stay are scrubbed against it before every write (#143 review). Nil until its
+    /// first list and after it ended, which holds back writes of a stay or a fix (#190, #164).
     var journalZones: ZoneSet?
-    var journalZoneObserver: Task<Void, Never>?
     /// Writes of the stay and journal still owed, and their retry (round 3).
     var journalWrites = JournalWrites()
 
@@ -269,7 +274,7 @@ public final class PhoneTrackingEngine {
         // The previous process's commits belong to no recording of this one (generation -1).
         unsent = journal.map { Commit(points: $0.points, endOfStream: $0.endOfStream, generation: -1, id: $0.id) }
         replayDue = !journal.isEmpty
-        observeJournalZones()
+        openZoneObservation()
     }
 
     /// False when idle: never started, stopped, or the stream ended on its own.
@@ -308,8 +313,8 @@ public final class PhoneTrackingEngine {
     }
 
     /// Restarts recording for the watchdog or a notification tap: from idle it starts, a streaming or
-    /// draining engine reopens its stream after the drain, a sleeping one wakes. Logs `wake` with the
-    /// cause and the outcome.
+    /// draining engine reopens its stream after the drain, a sleeping one wakes. A start held for unsettled
+    /// zones is `blocked`; the shell starts again once they settle. Logs `wake` with the cause and the outcome.
     @discardableResult
     public func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome {
         if cause == .tap { stopBlocked = false }
@@ -320,7 +325,8 @@ public final class PhoneTrackingEngine {
             switch phase {
             case .idle:
                 start(launch: cause == .tap ? .user : .location)
-                outcome = .started
+                // Zones that are not settled hold the start: no stream opened, so nothing may wait for its fix.
+                outcome = isRunning ? .started : .blocked
             case .sleeping(let sleep):
                 let woke = wake(sleep, trigger: cause == .tap ? .tap : .watchdog)
                 if woke, cause == .watchdogProbe, case .streaming(let run) = phase {

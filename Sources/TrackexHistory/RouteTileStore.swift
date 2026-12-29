@@ -101,6 +101,11 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         var trimmingDisk = false
         /// Clears removing files right now: the disk is neither read nor written meanwhile.
         var clearingDisk = 0
+        /// An invalidation that has not finished (`RouteTileStore+Invalidation.swift`), kept here too in case its
+        /// marker file could not be written.
+        var diskDoubt: DiskDoubt?
+        /// Bumped by every deletion and recovery boundary; a summary asked for before one is not kept.
+        var boundaryEpoch = 0
         /// Only verified legacy state or the exact managed position may admit map reads.
         var recovery: RouteTileRecovery = .unverified
         var recoveryVerified = false
@@ -142,6 +147,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
     let recoveryObserver = Mutex<(@Sendable (RouteTileRecoveryHold) -> Void)?>(nil)
     let hub: any HubTileFetching
     let directory: URL
+    let disk: CacheDisk
     let limits: Limits
     let diskLimit: Int
     let partialRetry: TimeInterval
@@ -193,8 +199,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         isPaired: @escaping @Sendable () async -> Bool = { true },
         historyStatus: @escaping @Sendable () async throws -> HubHistoryStatus = { .legacy },
         managedHistoryKnown: @escaping @Sendable () async -> Bool = { false }, requiresRecoveryStatus: Bool = false,
-        revalidateInterval: TimeInterval = 0, replyDeadline: Duration = .seconds(8)
+        revalidateInterval: TimeInterval = 0, replyDeadline: Duration = .seconds(8), disk: CacheDisk = CacheDisk()
     ) {
+        self.disk = disk
         self.state = Mutex(State(
             recovery: requiresRecoveryStatus ? .unverified : .legacy,
             recoveryVerified: !requiresRecoveryStatus))
@@ -294,7 +301,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         guard let settled = await readDeletions() else { return await refreshWithoutDeletions() }
         if settled.fingerprint != deletions.fingerprint { summary = nil }
         let unsupported = state.withLock { $0.tilesUnsupported }
-        let hasCache = state.withLock { !$0.memory.isEmpty } || (recovery.position == nil && countedDiskBytes() > 0)
+        let hasCache = state.withLock { !$0.memory.isEmpty } || (recovery.position == nil && diskDoubt == nil && countedDiskBytes() > 0)
         return RouteTileRefresh(
             tilesAllowed: paired && !settled.hasUnconfirmed && !unsupported,
             pending: settled.fingerprint == deletions.fingerprint ? pending : [], hasCache: hasCache,
@@ -316,7 +323,7 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
     }
 
-    /// Drops every tile in memory and on disk; loads already running write nothing back.
+    /// Orders every disk write with every invalidation.
     let diskWrites = NSLock()
 
     /// Waits for any disk write to finish and prevents late downloads writing into a fresh store's cache.
@@ -329,20 +336,9 @@ public final class RouteTileStore: RouteTileProviding, @unchecked Sendable {
         }
     }
 
+    /// Drops every tile in memory and on disk; loads already running write nothing back.
     public func clear() {
-        // Memory first, under the lock, so no draw finds a dropped tile while the files go.
-        state.withLock { state in
-            state.epoch += 1
-            state.memory.removeAll()
-            state.failed.removeAll()
-            state.bytes = 0
-            state.diskBytes = 0
-            state.clearingDisk += 1
-        }
-        defer { state.withLock { $0.clearingDisk -= 1 } }
-        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files where file.pathExtension == "tile" { try? FileManager.default.removeItem(at: file) }
-        }
+        invalidate(.tiles)
     }
 
     /// Bytes and entries in memory, for tests.

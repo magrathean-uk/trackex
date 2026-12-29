@@ -5,7 +5,7 @@ import TrackexCore
 @testable import TrackexHubClient
 import TrackexStore
 
-@Suite("Outbox background uploads: the in-process rescue of a stale task", .serialized)
+@Suite("Outbox background uploads: the in-process rescue of a stale task", .serialized, .stopsUploadRigs)
 struct OutboxStaleRescueTests {
     @Test func theStaleAgeIsShortEnoughForADeferredCellularTaskToBeRescuedPromptly() {
         #expect(StoreOutbox.staleUploadAge <= 30, "the 19 Nov walk lost about 2 minutes per batch at 120 s")
@@ -47,6 +47,7 @@ struct OutboxStaleRescueTests {
     @Test func aFailedInProcessAttemptLeavesTheTaskAndTheBatchAndIsRepeatedNoSoonerThanTheStaleAge() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
             return .json(200, okReply)
@@ -151,6 +152,26 @@ struct OutboxStaleRescueTests {
 
 }
 
+/// One Watch reading under its installation; positions in units of 1e-7 degrees.
+private struct WatchReading: Equatable, Comparable {
+    let install: String
+    let milliseconds: Int64
+    let latitude: Int
+    let longitude: Int
+
+    init(_ install: String, _ point: Point) {
+        self.install = install
+        milliseconds = point.timestamp.epochMilliseconds
+        latitude = Int((point.latitude * 1e7).rounded())
+        longitude = Int((point.longitude * 1e7).rounded())
+    }
+
+    static func < (lhs: WatchReading, rhs: WatchReading) -> Bool {
+        (lhs.install, lhs.milliseconds, lhs.latitude, lhs.longitude)
+            < (rhs.install, rhs.milliseconds, rhs.latitude, rhs.longitude)
+    }
+}
+
 extension OutboxStaleRescueTests {
     @Test func equalTimeWatchInstallsSurviveMaterialisationSubmissionAndRescue() async throws {
         let certificate = try StubCertificate.hub.get()
@@ -161,30 +182,47 @@ extension OutboxStaleRescueTests {
             return .json(200, okReply)
         }
         let rig = try UploadRig(stub, pin: certificate.pin)
-        let first = UUID()
-        let second = UUID()
+        let identity = UploadIdentity(install: outboxDeviceID)
         var watch = try JSONDecoder().decode(Point.self, from: Data(contentsOf: fixture("watch/valid/point--watch-fix.json")))
         watch.source = .watch
-        for install in [first, second] {
+        var batches: [(Point, PointOrigin)] = []
+        var readings: [WatchReading] = []
+        for install in [UUID(), UUID()] {
             let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
             // Each Watch measures its own position.
             watch.latitude += 0.00001
             #expect(try await rig.store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
+            batches.append((watch, origin))
+            readings.append(WatchReading(install.uuidString, watch))
         }
-        let expected = Set([first.uuidString, second.uuidString])
+        // The same Watch batches delivered again add nothing.
+        for (point, origin) in batches {
+            #expect(try await rig.store.pointSink.commit([point], origin: origin, endOfStream: true).stored == 0)
+        }
+        let expected = readings.sorted()
         let pending = try await rig.store.pendingPoints()
-        #expect(Set(pending.map { UploadIdentity(install: outboxDeviceID).deviceID(for: $0) }) == expected)
+        #expect(pending.map { WatchReading(identity.deviceID(for: $0), $0) }.sorted() == expected)
         let batch = try #require(try await rig.store.formBatch())
         let materialised = try await rig.store.batchPoints(batch.id)
-        #expect(Set(materialised.map { UploadIdentity(install: outboxDeviceID).deviceID(for: $0) }) == expected)
+        #expect(materialised.map { WatchReading(identity.deviceID(for: $0), $0) }.sorted() == expected)
         await rig.outbox.flush()
         try await eventually("submitted") { stub.requests.count == 1 }
         let submitted = try OverlandCodec.decode(try #require(stub.requests.first).body)
-        #expect(Set(submitted.map(\.deviceID)) == expected)
+        #expect(submitted.map { WatchReading($0.deviceID, $0.point) }.sorted() == expected)
         rig.clock.advance(StoreOutbox.staleUploadAge + 1)
         await rig.outbox.flush()
-        let rescued = await rig.hub.stored.keys.filter { $0.source == .watch }
-        #expect(Set(rescued.map(\.device)) == expected)
+        let rescued = await rig.hub.stored
+        #expect(rescued.map { WatchReading($0.key.device, $0.value) }.sorted() == expected)
+        // The stale task's own body landing after the rescue changes nothing.
+        let replay = submitted.map { record in
+            var point = record.point
+            point.uploadDeviceID = record.deviceID
+            return point
+        }
+        try await rig.hub.ingest(replay, identity: identity)
+        let replayed = await rig.hub.stored
+        #expect(replayed.map { WatchReading($0.key.device, $0.value) }.sorted() == expected)
+        #expect(await rig.hub.repeatedFeatures == 2)
     }
 
     @Test func aStaleTaskOfABatchADeletionEmptiedNoLongerBlocksTheQueue() async throws {

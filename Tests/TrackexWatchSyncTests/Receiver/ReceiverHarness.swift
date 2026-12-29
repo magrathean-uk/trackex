@@ -75,14 +75,16 @@ final class ReceiverHarness {
     let directory: URL
     let installs = MemoryInstallStore()
     let link = ContextLink()
-    let watchStorage = MemoryPersistence()
+    let watchStorage: MemoryPersistence
     private(set) var watch: WatchBatchQueue
     private(set) var phone: PhoneProcess
 
     private var databaseName = "trackex.sqlite"
     var databasePath: String { directory.appendingPathComponent(databaseName).path }
 
-    init(zones: [ZoneCircle] = []) async throws {
+    /// `witnessed`: the watch keeps a witness outside its queue (#88).
+    init(zones: [ZoneCircle] = [], witnessed: Bool = false) async throws {
+        watchStorage = MemoryPersistence(witnessed: witnessed)
         directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("trackex-receiver-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

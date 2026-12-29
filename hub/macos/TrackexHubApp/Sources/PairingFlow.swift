@@ -121,7 +121,6 @@ struct PairingFlow: Equatable {
     }
 
     static let countRoseNote = "A device was added to the hub. If your phone says it is paired, choose Done."
-    static let guidance = "Check the phone: when Trackex says it is paired, choose Done."
 
     static let oldCodeNote = "The previous code could not be cancelled. It works until it expires."
 

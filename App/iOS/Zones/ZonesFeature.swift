@@ -11,6 +11,7 @@ enum ZonesFeature: FeatureEntry {
                 store: environment.zones, deletions: environment.deletions, keeper: .shared),
             start: ShellLauncher.shared.model?.lastFix,
             fallbackStart: { await Self.fallbackStart(history: history) })
+            .modifier(ZoneRefusalNotice())
     }
 
     /// With no location fix: the last recorded point, then the device's region (`ZoneStart`). Both reads are best

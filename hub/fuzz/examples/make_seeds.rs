@@ -217,11 +217,6 @@ fn main() {
     {
         write("timestamp", &format!("ts-{i}"), ts.as_bytes());
     }
-    write(
-        "delete_bodies",
-        "circle.json",
-        br#"{"lat":51.5,"lon":-0.1,"radius_m":150}"#,
-    );
     let keys = br#"{"source":"gpx","run":"run-1","timestamps":["2026-06-14T11:00:00Z","2026-06-14T11:00:01.250Z"]}"#;
     let delete_seeds = [
         (

@@ -32,6 +32,14 @@ import TrackexWatchSync
         _ = try WatchPayloadCodec.encode(context)
     }
 
+    @Test func theRestoringCardSaysWhenTheBackupDoesNotFit() {
+        for count in [0, 3] {
+            let words = ZoneRestoreText.card(backup: .overLimit, zoneCount: count)
+            #expect(words.detail == ZoneRestoreText.overLimitDetail)
+            #expect(!words.detail.contains("Waiting"))
+        }
+    }
+
     @Test func aContextThatStopsGoingOutIsLoggedOnceAndSoIsItsReturn() async {
         let log = KeptLog()
         let failures = ContextFailureLog(diagnostics: log)

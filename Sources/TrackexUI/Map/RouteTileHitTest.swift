@@ -34,11 +34,12 @@ public enum RouteTileHitTest {
     /// Each day with a drawn tile segment within `toleranceMetres` of `coordinate`, with the nearest distance in
     /// metres (so it compares with `MapHitTest.hits` of the locally drawn lines). Only what the renderer draws
     /// counts (#296): a stand-in ancestor only inside the quadrants it stands in for (`RouteTileDrawItem.clips`),
-    /// and every segment only outside the clip circles. Per day the nearest only, so the work and the result are
-    /// bounded by the tiles under the tap, whatever the history.
+    /// every segment only outside the clip circles, and none whose only visit is of a day in `hiding`
+    /// (`drawnVisits`). Per day the nearest only, so the work and the result are bounded by the tiles under the
+    /// tap, whatever the history.
     static func hits(
         at coordinate: Coordinate, toleranceMetres: Double, tiles cache: (RouteTileKey) -> RouteTile?,
-        clipCircles: [ZoneCircle]
+        clipCircles: [ZoneCircle], hiding: Set<LocalDay> = []
     ) -> [MapHitTest.Hit] {
         guard toleranceMetres > 0, coordinate.latitude.isFinite, coordinate.longitude.isFinite,
               !clipCircles.contains(where: { MapHitTest.distance(coordinate, $0.centre) < $0.radiusMetres })
@@ -69,7 +70,7 @@ public enum RouteTileHitTest {
                 let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
                 if max(x1, x2) < px - reach || min(x1, x2) > px + reach || max(y1, y2) < py - reach
                     || min(y1, y2) > py + reach { continue }
-                guard let day = tile.day(index) else { continue }
+                guard let day = tile.day(index), drawnVisits(of: tile, index, hiding: hiding) != nil else { continue }
                 var pixels = Double.infinity
                 for area in areas {
                     guard let (a, b) = clip((x1, y1), (x2, y2), to: area) else { continue }
@@ -79,6 +80,16 @@ public enum RouteTileHitTest {
             }
         }
         return nearest.map { MapHitTest.Hit(day: $0.key, metres: $0.value) }
+    }
+
+    /// The visits a segment is drawn with, nil when it is not drawn: one rule for the renderer, taps and the return
+    /// control. The hub merges the same segment of every day into one that carries the newest day alone. When that day
+    /// is in `hiding`, something else strokes its line, so its visit is taken off; the visits of earlier days exist only
+    /// here and stay.
+    static func drawnVisits(of tile: RouteTile, _ index: Int, hiding: Set<LocalDay>) -> Int? {
+        let weight = tile.weight(index)
+        guard !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) else { return weight }
+        return weight > 1 ? weight - 1 : nil
     }
 
     /// A rectangle in a tile's own pixels.

@@ -3,7 +3,7 @@ import Synchronization
 import Testing
 @testable import TrackexHubClient
 
-@Suite struct OutboxStopTests {
+@Suite(.stopsUploadRigs) struct OutboxStopTests {
     @Test func outboxCancelsAnInProcessSendAndWaitsForItToReturn() async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 1))

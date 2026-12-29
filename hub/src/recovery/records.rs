@@ -218,7 +218,8 @@ pub(crate) fn publish(deltas: &Path, records: &[&Record]) -> Result<Option<Renew
     Ok(renewal)
 }
 
-/// Publish every record of an already verified journal that the store does not hold yet.
+/// Publish every record of an already verified journal that the store does not hold yet, and
+/// return how many that was. It succeeds only once the publication steps have completed.
 pub(crate) fn backfill(deltas: &Path, journal: &Journal) -> Result<usize> {
     let dir = records_dir(deltas, true)?.ok_or("replay record store missing")?;
     let missing: Vec<&Record> = journal
@@ -226,10 +227,17 @@ pub(crate) fn backfill(deltas: &Path, journal: &Journal) -> Result<usize> {
         .iter()
         .filter(|record| fs::symlink_metadata(dir.join(record_hash(record))).is_err())
         .collect();
-    if !missing.is_empty() {
-        publish(deltas, &missing)?;
-    }
-    Ok(missing.len())
+    let added = missing.len();
+    // Nothing missing does not mean finished: an earlier attempt may have landed its last record
+    // and then failed to renew the stamp or sync the directory. Publishing the tip again does both,
+    // and the directory sync covers every entry. Each record was synced before it was linked.
+    let pending = if missing.is_empty() {
+        journal.records.last().into_iter().collect()
+    } else {
+        missing
+    };
+    publish(deltas, &pending)?;
+    Ok(added)
 }
 
 /// The journal bytes that prove `head`: the local journal when it verifies on its own, otherwise

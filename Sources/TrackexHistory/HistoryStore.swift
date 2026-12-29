@@ -35,6 +35,8 @@ public actor HistoryStore: HistoryReading {
     var savedScrubs = 0
     /// The last scrub could not finish (the phone was locked); the next read asks for it again.
     var savedScrubDue = false
+    /// Bumped whenever the saved replies are all dropped, so a read that began before saves nothing.
+    var cachePurges = 0
     let diagnostics: (any DiagnosticsLog)?
     /// The kind of error that last withheld managed history, already logged.
     var lastHeldKind: String?
@@ -54,12 +56,22 @@ public actor HistoryStore: HistoryReading {
         hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, clock: @escaping @Sendable () -> Date = { Date() },
         cacheDeadline: Duration = .seconds(8), outbox: (any Outbox)? = nil, diagnostics: (any DiagnosticsLog)? = nil
     ) {
+        self.init(
+            hub: hub, store: store, cacheDirectory: cacheDirectory, disk: CacheDisk(), clock: clock,
+            cacheDeadline: cacheDeadline, outbox: outbox, diagnostics: diagnostics)
+    }
+
+    init(
+        hub: any HubAPI, store: PhoneStore, cacheDirectory: URL, disk: CacheDisk,
+        clock: @escaping @Sendable () -> Date = { Date() }, cacheDeadline: Duration = .seconds(8),
+        outbox: (any Outbox)? = nil, diagnostics: (any DiagnosticsLog)? = nil
+    ) {
         self.diagnostics = diagnostics
         self.outbox = outbox
         self.cacheDeadline = cacheDeadline
         self.hub = hub
         self.store = store
-        cache = HistoryDiskCache(directory: cacheDirectory)
+        cache = HistoryDiskCache(directory: cacheDirectory, disk: disk)
         self.clock = clock
         let follower = DeletionFollower()
         self.follower = follower
@@ -174,20 +186,6 @@ public actor HistoryStore: HistoryReading {
         follower.stop()
     }
 
-    /// Clears the `ETag` of every cached query the deletion can have changed, so the next read
-    /// refetches each of its pages; until then the cached items remain the offline fallback, scrubbed when
-    /// the deletion was stored.
-    public func invalidate(after target: DeletionTarget) async {
-        guard !stopped else { return }
-        for key in cache.keys() where key.isAffected(by: target) {
-            switch key {
-            case .days: cache.forgetTags(key, as: DaySummaryRecord.self)
-            case .day: cache.forgetTags(key, as: Point.self)
-            case .tracks: cache.forgetTags(key, as: DayTrackRecord.self)
-            }
-        }
-    }
-
     // MARK: Fetch, cache and fallback
 
     struct Fetched<Item: Sendable>: Sendable {
@@ -217,7 +215,7 @@ public actor HistoryStore: HistoryReading {
     typealias PageFetch<Item: Sendable> = @Sendable (_ cursor: String?, _ ifNoneMatch: String?) async throws
         -> HubResult<Fetched<Item>>
 
-    private func read<Item>(
+    private func read<Item: Equatable>(
         _ key: CacheKey, scrub: @escaping (TombstoneScrub, PageRecord<Item>) -> PageRecord<Item>,
         fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
@@ -276,11 +274,12 @@ public actor HistoryStore: HistoryReading {
         return LegacyFetch(entry: entry, origin: origin, cause: cause, incomplete: incomplete)
     }
 
-    private func readLegacy<Item>(
+    private func readLegacy<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>], fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         let readSequence = readOrder.begin(key)
         defer { readOrder.finish(key) }
+        let purges = cachePurges
         let cached: CacheEntry<Item>? = await hub.managedHistoryKnown() ? nil : cache.load(key)
         // DEC-064: the hub's database mark, from this read's own replies, checked before tombstones are applied.
         let storeMarks = HubStoreMarks()
@@ -301,24 +300,29 @@ public actor HistoryStore: HistoryReading {
         // the saved files were scrubbed meanwhile, or this save would bring back what that took out.
         var scrub: TombstoneScrub
         var scrubsBefore: Int
+        var managed: Bool
         repeat {
             scrubsBefore = savedScrubs
+            // A request begun in legacy mode might finish as the same pairing enrols in recovery.
+            managed = await hub.managedHistoryKnown()
+            // The last wait, so a deletion or undo made during any other is applied.
             scrub = try await self.scrub(for: key, readSince: entry.readSince)
         } while scrubsBefore != savedScrubs
         guard !stopped else { throw CancellationError() }
+        // Checked with no wait before the save: a late reply never comes back after the cache was dropped.
+        if managed { throw HubError.server(status: 503, code: "history_unavailable") }
         // A partial reply is never saved: the saved complete reply stays the offline copy.
-        entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: !incomplete) {
+        let keep = !incomplete && purges == cachePurges
+        entry = readOrder.save(entry, origin: origin, sequence: readSequence, cache: cache, keep: keep) {
             scrubAll(scrub, $0)
         }
         if savedScrubDue { Task { await scrubSavedReplies() } }
-        // A request begun in legacy mode might finish as the same pairing enrols in recovery.
-        if await hub.managedHistoryKnown() { throw HubError.server(status: 503, code: "history_unavailable") }
         return (entry, Served(origin: origin, cause: cause, deletionSequence: scrub.sequence, incomplete: incomplete))
     }
 }
 
 extension HistoryStore {
-    private func read<Item>(
+    private func read<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>], fetch: @escaping PageFetch<Item>
     ) async throws -> (CacheEntry<Item>, Served) {
         if !(await hub.managedHistoryKnown()) {
@@ -331,7 +335,7 @@ extension HistoryStore {
         return try await readManaged(key, scrubAll: scrubAll, fetch: fetch)
     }
 
-    private func readManaged<Item>(
+    private func readManaged<Item: Equatable>(
         _ key: CacheKey, scrubAll: (TombstoneScrub, [PageRecord<Item>]) -> [PageRecord<Item>],
         fetch: @escaping PageFetch<Item>, mayRetry: Bool = true
     ) async throws -> (CacheEntry<Item>, Served) {
@@ -341,7 +345,7 @@ extension HistoryStore {
             guard case let .managed(position) = try await hub.historyStatus() else { throw held }
             started = position
             // Managed history is never read from the cache again, so what was saved before it goes.
-            cache.removeAll()
+            purgeCache()
             let head = HubRecoveryServed()
             // A fresh first page is served at the hub's head, at or after `position`; each cursor is bound to the
             // revision the page that issued it was served at.
@@ -353,13 +357,16 @@ extension HistoryStore {
             }
             let fetched = try await fetchAll(cached: [], fetch: bound, continuationRestarts: Self.maxContinuationRestarts)
             var entry = CacheEntry(key: key, fetchedAt: clock(), pages: fetched.pages)
-            let scrub = try await self.scrub(for: key, readSince: entry.readSince)
             // Every page was served at one head (a cursor is valid only there). A revision landing after it may be
             // another phone's deletion, which this reply would still draw as fresh: only an unmoved head publishes,
             // anything else re-reads (and, still moving after the retry, is busy rather than held).
             guard case let .managed(after) = try await hub.historyStatus(), after == head.position ?? position else {
                 throw HubError.rejected(status: 409, code: "history_recovery_changed", message: "history recovery changed")
             }
+            // Read after the last wait on the hub: an undo or a deletion made during it leaves the hub's revision
+            // unchanged until it is uploaded.
+            let scrub = try await self.scrub(for: key, readSince: entry.readSince)
+            guard !stopped else { throw CancellationError() }
             entry.pages = scrubAll(scrub, entry.pages)
             let served = Served(origin: .hub, deletionSequence: scrub.sequence, incomplete: fetched.partial, managed: true)
             (lastCacheCause, lastHeldKind) = (nil, nil)

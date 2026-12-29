@@ -59,7 +59,7 @@ extension GPXImporter {
             }
             imported += 1
         }
-        if end == .whole { await finishImportRun(of: sink) }
+        if end == .whole { await finishImportRun(of: sink, reading: parsed.tracks) }
         return GPXImportSummary(
             tracks: parsed.tracks.count, segments: parsed.segments, parsedPoints: totalPoints, receipt: tally.receipt,
             skippedPoints: parsed.skipped, tracksImported: imported, pointsDone: tally.done,
@@ -69,21 +69,18 @@ extension GPXImporter {
     // Commits one track a block at a time; before each block a cancel or changed rules stop it.
     // swiftlint:disable:next function_parameter_count
     private static func commit(
-        _ points: [Point], origin: PointOrigin, to sink: any PointSink, rules: StoreRulesRevision?,
+        _ points: CutBatch, origin: PointOrigin, to sink: any PointSink, rules: StoreRulesRevision?,
         rulesUnchanged: (() async throws -> Bool)?, into tally: inout Tally, progress: (Int) -> Void
     ) async throws -> TrackEnd {
         for start in stride(from: 0, to: points.count, by: pointsPerBlock) {
             if Task.isCancelled { return .cancelled }
             if let rulesUnchanged, try await !rulesUnchanged() { return .rulesChanged }
             let end = min(start + pointsPerBlock, points.count)
-            let block = Array(points[start..<end])
+            let block = points.block(start..<end)
             do {
                 // A separate task lets a block finish atomically even when the caller cancels.
                 let receipt = try await Task {
-                    if let rules, let checked = sink as? any RulesCheckedSink {
-                        return try await checked.commit(block, origin: origin, endOfStream: end == points.count, rules: rules)
-                    }
-                    return try await sink.commit(block, origin: origin, endOfStream: end == points.count)
+                    try await block.commit(to: sink, origin: origin, endOfStream: end == points.count, rules: rules)
                 }.value
                 tally.add(receipt)
             } catch StoreError.rulesChanged where rules != nil {

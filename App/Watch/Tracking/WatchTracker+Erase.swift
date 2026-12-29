@@ -94,6 +94,7 @@ extension WatchTracker {
     private func clearMemoryAfterErase() {
         snapshot = TrackerSnapshot()
         stateLoadPending = false
+        deferred = DeferredTrackerInput()
         queueOpenFailing = false
         recorder.reset()
         spacing.reset()
@@ -104,13 +105,12 @@ extension WatchTracker {
         lastFix = nil
         logExportStatus = nil
         pendingPoints = 0
-        unacknowledgedSeqs = []
-        unacknowledgedPoints = 0
+        unacknowledgedPoints = nil
     }
 
     private static func removeWatchFiles() throws {
         let manager = FileManager.default
-        let files = [TrackerPaths.support] + manager.urls(for: .documentDirectory, in: .userDomainMask)
+        let files = [TrackerPaths.support, TrackerPaths.syncWitness] + manager.urls(for: .documentDirectory, in: .userDomainMask)
         var failure: (any Error)?
         for url in files {
             do { try manager.removeItem(at: url) } catch CocoaError.fileNoSuchFile { continue } catch { failure = error }

@@ -20,6 +20,10 @@ enum OutboxStep: Sendable, Hashable {
     case inFlight(Int64)
     /// The hub replied with success; the store is not yet updated.
     case replied(Int64)
+    /// A rescue's acknowledgement is committed; its old background task is not yet cancelled.
+    case rescueAcknowledged(Int64)
+    /// The rescued task was cancelled; its landing window is not yet stored.
+    case rescueCancelled(Int64)
 }
 
 /// Exponential backoff after the hub was unreachable or failed: `initial`, doubled per failure, at

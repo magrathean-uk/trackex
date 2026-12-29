@@ -4,32 +4,41 @@ import TrackexCore
 @testable import TrackexHubClient
 import TrackexStore
 
-/// Parks the background-time grant until released; `waitUntilEntered` returns once the send is parked there.
+/// Parks the background-time grant until opened; `waitUntilEntered` returns once the send is parked there, or
+/// the grant was opened without one.
 private actor Grant {
-    private var parked: CheckedContinuation<Void, Never>?
-    private var entered: CheckedContinuation<Void, Never>?
+    private(set) var wasEntered = false
+    private var isOpen = false
+    private var parked: [CheckedContinuation<Void, Never>] = []
+    private var awaitingEntry: [CheckedContinuation<Void, Never>] = []
 
     func park() async {
-        await withCheckedContinuation { continuation in
-            parked = continuation
-            entered?.resume()
-            entered = nil
-        }
+        wasEntered = true
+        awaitingEntry.forEach { $0.resume() }
+        awaitingEntry = []
+        if isOpen { return }
+        await withCheckedContinuation { parked.append($0) }
     }
 
     func waitUntilEntered() async {
-        if parked != nil { return }
-        await withCheckedContinuation { entered = $0 }
+        if wasEntered || isOpen { return }
+        await withCheckedContinuation { awaitingEntry.append($0) }
     }
 
-    func release() { parked?.resume(); parked = nil }
+    /// Resumes everything suspended here and parks nothing from now on.
+    func open() {
+        isOpen = true
+        (parked + awaitingEntry).forEach { $0.resume() }
+        parked = []
+        awaitingEntry = []
+    }
 }
 
 private let home = ZoneCircle(centre: Coordinate(latitude: outboxNorth(0), longitude: -30), radiusMetres: 100)
 
 /// A batch counts as handed off only while a transport holds it (round 4 blockers 1 and 2): one fix, a zone saved
 /// before any transport has it, and the fix never reaches the hub.
-@Suite("Outbox: handoff only when a transport holds the batch", .serialized)
+@Suite("Outbox: handoff only when a transport holds the batch", .serialized, .stopsUploadRigs)
 struct OutboxHandoffTests {
     @Test func aZoneSavedWhileTheSendWaitsForBackgroundTimeKeepsTheFixFromTheHub() async throws {
         let clock = OutboxClock()
@@ -45,10 +54,27 @@ struct OutboxHandoffTests {
             })
         _ = try await store.pointSink.commit(outboxTrack(from: 0, count: 1), origin: .phone, endOfStream: true)
 
-        let flushing = Task { await outbox.flush() }
+        // A flush that returns without asking for the grant ends the wait itself; the limit covers one that stalls.
+        let flushing = Task {
+            await outbox.flush()
+            await grant.open()
+        }
+        let limit = Task {
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            Issue.record("timed out with the send parked or not yet at the grant")
+            await grant.open()
+        }
+        defer { limit.cancel() }
         await grant.waitUntilEntered()
-        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: home))
-        await grant.release()
+        #expect(await grant.wasEntered, "the flush never asked for background time")
+        do {
+            try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: home))
+        } catch {
+            await grant.open()
+            await flushing.value
+            throw error
+        }
+        await grant.open()
         await flushing.value
         #expect(await hub.stored.isEmpty)
         #expect(try await store.pendingPoints().isEmpty)
@@ -87,7 +113,7 @@ struct OutboxHandoffTests {
 
 /// An emptied batch is retired without the uploader, which cannot prepare a task without a pairing (round 4
 /// pre-review).
-@Suite("Outbox: an emptied batch while unpaired", .serialized)
+@Suite("Outbox: an emptied batch while unpaired", .serialized, .stopsUploadRigs)
 struct OutboxEmptiedBatchTests {
     @Test func anEmptiedBatchIsRetiredWithoutPreparingABackgroundTask() async throws {
         let certificate = try StubCertificate.hub.get()

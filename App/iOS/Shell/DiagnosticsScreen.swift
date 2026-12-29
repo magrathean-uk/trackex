@@ -24,6 +24,7 @@ struct DiagnosticsScreen: View {
     /// One preparation state for the current export (#312).
     @State private var flow = DiagnosticsExportFlow()
     @State private var confirmStop = false
+    @State private var zonesExport = ZonesExportRun()
     @State private var zoneBackupText = ZoneRestore.diagnosticsText
 
     var body: some View {
@@ -34,6 +35,7 @@ struct DiagnosticsScreen: View {
             toolsSection
         }
         .navigationTitle("Diagnostics")
+        .onDisappear { abandonZonesExport() }
         .sheet(isPresented: Binding(get: { flow.shareURLs != nil }, set: { if !$0 { sharingEnded() } })) {
             ActivityView(items: flow.shareURLs ?? [])
         }
@@ -162,12 +164,21 @@ struct DiagnosticsScreen: View {
 
     private func exportZones() {
         guard let ticket = flow.begin(.zones) else { return }
-        Task {
-            do {
-                flow.finish(ticket, urls: [try await model.exportZones()], warning: nil)
-            } catch {
-                flow.fail(ticket, message: "Zones could not be exported: \(error.localizedDescription)")
-            }
-        }
+        zonesExport.start(
+            export: { try await model.exportZones() },
+            finished: { result in
+                switch result {
+                case let .success(url): flow.finish(ticket, urls: [url], warning: nil)
+                case let .failure(error):
+                    flow.fail(ticket, message: "Zones could not be exported: \(error.localizedDescription)")
+                }
+            })
+    }
+
+    /// Leaving while the zones file is being prepared leaves no share sheet to delete it.
+    private func abandonZonesExport() {
+        guard flow.preparing == .zones else { return }
+        zonesExport.cancel()
+        flow = DiagnosticsExportFlow()
     }
 }

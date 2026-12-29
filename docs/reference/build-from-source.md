@@ -135,8 +135,8 @@ The gate runs every check below, carries on past a failure, and exits non-zero i
 | `appstore` | App Store readiness: `Info.plist` keys, purpose strings, privacy manifests, version, entitlements |
 | `appstore-listing` | The App Store text is the one for this version; listed as not run until the owner has copied it |
 | `legal`, `legal-test` | Third-party licence files are up to date, and the tests of the scripts in `scripts/` |
-| `tool-tests` | The tests of the release, contract, provenance and pilot tools and of the design lint |
-| `e2e-ui-test-static`, `e2e-watch-shots-static`, `e2e-day-check-db` | The end-to-end scripts against stand-ins, and the day check against a fixture database (no simulator, no hub). The first also runs the tests of `tools/e2e/reset_check.py`, which checks what a reset leaves on the phone |
+| `tool-tests` | The tests of the release, contract, provenance and pilot tools, of the design lint and of the guard that puts `Package.resolved` back after a build |
+| `e2e-ui-test-static`, `e2e-watch-shots-static`, `e2e-day-check-db` | The end-to-end scripts against stand-ins, and the day check against a fixture database (no simulator, no hub). The first also runs the tests of `tools/e2e/reset_check.py`, which checks what a reset leaves on the phone, and of `tools/e2e/newest_runtime.py`, which picks the simulator runtime |
 | `hub-test`, `hub-clippy` | The hub's tests, and Clippy without warnings |
 | `hub-logic` | The Mac hub app's menu and pairing logic |
 | `hub-release`, `hub-wheels`, `hub-deb`, `hub-docker` | Hub packaging scripts, in their static modes (no containers); `hub-deb` also checks the systemd unit that ships |

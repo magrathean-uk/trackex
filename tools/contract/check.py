@@ -42,12 +42,14 @@ def check(root):
     validator = Validator(schema_dir)
 
     schemas = sorted(n[: -len(".schema.json")] for n in os.listdir(schema_dir) if n.endswith(".schema.json"))
+    broken = set()
     for name in schemas:
         try:
             validator.check_schema(f"{name}.schema.json")
             counts["schemas"] += 1
-        except (SchemaError, ValueError) as e:
+        except SchemaError as e:
             problems.append(f"schema {name}: {e}")
+            broken.add(name)
     covered = set()
 
     for dirpath, dirnames, filenames in os.walk(fixture_dir):
@@ -67,6 +69,8 @@ def check(root):
                 continue
             if schema not in schemas:
                 problems.append(f"{rel}: unknown schema {schema!r}")
+                continue
+            if schema in broken:  # reported above; its fixtures cannot be judged
                 continue
             try:
                 instance = strict_load(os.path.join(dirpath, filename))
@@ -94,7 +98,7 @@ def check(root):
                     problems.append(f"{rel}: invalid fixture passes {schema}")
 
     for name in schemas:
-        if name not in covered and not is_library(validator.load(f"{name}.schema.json")):
+        if name not in broken and name not in covered and not is_library(validator.load(f"{name}.schema.json")):
             problems.append(f"schema {name}: no valid fixture")
     return problems, counts
 

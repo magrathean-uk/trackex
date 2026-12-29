@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # One-command hub release: the notarised Mac DMG, the Debian packages for amd64 and arm64, the
 # PyPI wheels (macOS universal2, Linux x86_64 and aarch64) and sdist, the Docker kit and image,
-# the licence notices, RELEASE.txt and SHA256SUMS, in one directory. Nothing is uploaded: the
-# PyPI upload is the separate command printed at the end (hub/README.md).
+# the licence notices, RELEASE.txt and SHA256SUMS, in one directory. Nothing is uploaded, and the
+# wheels and sdist built here are never published: PyPI takes only the publishing workflow's
+# original artefacts (hub/README.md).
 #
 #   hub/scripts/release-hub.sh [--out <dir>] [--identity "Developer ID Application: Name (TEAMID)"]
 #                              [--notary-profile <keychain profile>] [--allow-dirty]
@@ -135,7 +136,10 @@ for pattern in "trackex_hub-$version-py3-none-macosx_*universal2*.whl" \
   "trackex_hub-$version-py3-none-*manylinux*_aarch64*.whl" "trackex_hub-$version.tar.gz"; do
   # shellcheck disable=SC2086 # the pattern is a glob on purpose
   set -- "$work/pypi"/$pattern
-  [ -f "$1" ] || die "build-wheels.sh left no $pattern"
+  [ -e "$1" ] || die "build-wheels.sh left no $pattern"
+  # The first of several would be a guess, so the release stops.
+  [ "$#" -eq 1 ] || die "build-wheels.sh left $# files for $pattern, expected one: ${*##*/}"
+  [ -f "$1" ] && [ -s "$1" ] || die "build-wheels.sh left an empty ${1##*/}"
   cp "$1" "$out/"
 done
 
@@ -154,11 +158,18 @@ rm "$kit_archive"
 cp "$repo_dir/LICENSE" "$repo_dir/NOTICE" "$kit/"
 cp "$repo_dir/docs/legal/hub-third-party-notices.md" "$kit/THIRD-PARTY-NOTICES.md"
 mkdir -p "$kit/docs"
-cp "$repo_dir"/docs/hub/*.md "$kit/docs/"
+# The kit carries the hub guides and no other document, so their links out of docs/hub/ lead to the
+# published files of the commit the kit is built from.
+published="https://github.com/magrathean-uk/trackex/blob/${commit%-dirty}"
+for guide in "$repo_dir"/docs/hub/*.md; do
+  sed -e "s|](\.\./\.\./|]($published/|g" -e "s|](\.\./|]($published/docs/|g" "$guide" \
+    > "$kit/docs/$(basename "$guide")"
+done
 cat > "$kit/README.md" <<EOF
 # Trackex hub $version for Docker
 
 Install: docs/install-docker.md. Pairing, away from home, upgrade, backup and uninstall: docs/.
+The guides link to the rest of the documentation on GitHub, at the commit the kit was built from.
 Built from commit $commit. Licence: LICENSE (AGPL-3.0-only); source offer: NOTICE; the licences
 of every crate in the hub: THIRD-PARTY-NOTICES.md.
 EOF
@@ -194,7 +205,7 @@ cp "$repo_dir/docs/legal/hub-third-party-sbom.json" "$out/third-party-sbom.json"
     echo "status: complete"
   fi
   echo "docker image architecture: $image_arch"
-  echo "pypi: trackex_hub-$version* (upload by hand: hub/README.md)"
+  echo "pypi: trackex_hub-$version* built here are not for upload; use the original workflow artefacts (hub/README.md)"
   echo "install: docs/hub/README.md in the source repository"
 } > "$out/RELEASE.txt"
 rm -rf "$work"
@@ -206,9 +217,12 @@ mv "$out/.SHA256SUMS.new" "$out/SHA256SUMS"
 
 say "release in $out"
 sed 's/^/  /' "$out/SHA256SUMS"
-say "sign it before anything is uploaded (by hand): gpg --local-user A8D0E923E503293D74971EFCD36321937AEBBDAA --armor --detach-sign --output $out/SHA256SUMS.asc $out/SHA256SUMS"
+say "PyPI: never upload the wheels or sdist built here. The publishing workflow uploads its own artefacts (hub/README.md)."
+say "PyPI, if publication failed before any upload: rerun the failed job."
 # The token is read without echo, so it never becomes part of a command line the shell saves.
-say "PyPI upload (by hand, never automatic): read -rs UV_PUBLISH_TOKEN; export UV_PUBLISH_TOKEN; uv publish $out/trackex_hub-$version*; unset UV_PUBLISH_TOKEN"
+say "PyPI, after a partial upload: compare PyPI's hashes with the build summary, download the original workflow artefact trackex-hub-$version and upload only the missing files: read -rs UV_PUBLISH_TOKEN; export UV_PUBLISH_TOKEN; uv publish <missing files from the original artefact>; unset UV_PUBLISH_TOKEN"
+say "for a published version, first replace the wheels and sdist here with the files from PyPI and write SHA256SUMS again (hub/README.md#release)"
+say "then sign it before anything is released (by hand): gpg --local-user A8D0E923E503293D74971EFCD36321937AEBBDAA --armor --detach-sign --output $out/SHA256SUMS.asc $out/SHA256SUMS"
 if [ -n "$mac_missing" ]; then
   echo "release-hub: INCOMPLETE: the notarised Mac DMG was not built ($mac_missing)." >&2
   echo "release-hub: the one step for G: $mac_step." >&2

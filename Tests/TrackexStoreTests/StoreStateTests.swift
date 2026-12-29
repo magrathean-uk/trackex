@@ -124,6 +124,26 @@ import TrackexCore
         #expect(try await store.batchPoints(batch.id) == [imported[0]] + live)
     }
 
+    /// #207: rows with no recorded hub position past the window wait for the managed rows before them, and still go out.
+    @Test func unpositionedRowsPastTheWindowGoOutInTheirPlace() async throws {
+        let store = try PhoneStore.inMemory()
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 1, revision: 5)
+        let older = track(from: 0, count: 2, source: .gpx)
+        let managed = track(from: 1000, count: 6, source: .gpx)
+        let newer = track(from: 2000, count: 2, source: .gpx)
+        _ = try await store.pointSink.commit(older, origin: .gpx(routeID: "a"), endOfStream: true)
+        _ = try await store.pointSink(managedInputPosition: { position })
+            .commit(managed, origin: .gpx(routeID: "b"), endOfStream: true)
+        _ = try await store.pointSink.commit(newer, origin: .gpx(routeID: "c"), endOfStream: true)
+
+        for (points, expected) in [(older, nil), (Array(managed[0..<4]), position), (Array(managed[4...]), position), (newer, nil)] {
+            let batch = try #require(try await store.formBatch(limit: 4, liveScanWindow: 4))
+            #expect(try await store.batchPoints(batch.id) == points)
+            #expect(try await store.managedInputPosition(for: batch.id) == expected)
+        }
+        #expect(try await store.formBatch(limit: 4, liveScanWindow: 4) == nil)
+    }
+
     @Test func pendingPointsOfOneDayExcludeTheOthers() async throws {
         let store = try PhoneStore.inMemory()
         let first = track(from: 0, count: 3)
@@ -172,12 +192,16 @@ import TrackexCore
             try await store.setHealthAnchor(Data([1, 2]))
             try await store.setHealthAnchor(Data([3]))
             #expect(try await !store.isRouteImported(route))
+            #expect(try await store.importedRoutes(among: [route]).isEmpty)
             try await store.markRouteImported(route, source: .health)
             try await store.markRouteImported(route, source: .health)
         }
         let store = try db.open()
         #expect(try await store.healthAnchor() == Data([3]))
         #expect(try await store.isRouteImported(route))
+        #expect(try await store.importedRoutes(among: [UUID(), route, UUID(), route]) == [route])
+        #expect(try await store.pointSink.importedRoutes(among: [route]) == [route])
+        #expect(try await store.importedRoutes(among: []).isEmpty)
         #expect(try store.rowCount("imported_route") == 1)
     }
 }

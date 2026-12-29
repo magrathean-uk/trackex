@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub::store;
-use rusqlite::Connection;
+use rusqlite::{Connection, types::Value};
 use store::points::{Event, NewPoint, Source, day_key, insert_point};
 use store::{Store, StoreError, geometry, invitations, migrations};
 
@@ -118,19 +118,50 @@ fn store_migrates_an_empty_database_in_wal_mode() {
     }
 }
 
+/// A directory this test run made and alone removes.
+#[cfg(unix)]
+struct Scratch(PathBuf);
+
+#[cfg(unix)]
+impl Scratch {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "trackex-store-scratch-{}",
+            hub::auth::token::new_uuid()
+        ));
+        // Fails if anything is there already, so the drop removes only what this made.
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// F-199: SQLite would follow the link and create its target with the umask's mode.
 #[cfg(unix)]
 #[test]
 fn store_refuses_a_link_to_a_missing_database() {
-    let db = TempDb::new("dangling-link");
-    let target = db.0.with_file_name("target.sqlite");
-    let _ = std::fs::remove_file(&target);
-    std::os::unix::fs::symlink(&target, &db.0).unwrap();
-    let error = Store::open(&db.0)
-        .err()
-        .expect("a dangling link was opened");
-    assert!(error.to_string().contains("symbolic link"), "{error}");
-    assert!(!target.exists());
+    let scratch = Scratch::new();
+    let unrelated = scratch.0.join("target.sqlite");
+    let bytes = b"unrelated synthetic bytes\0\xff";
+    std::fs::write(&unrelated, bytes).unwrap();
+    for _ in 0..2 {
+        let run = hub::auth::token::new_uuid();
+        let link = scratch.0.join(format!("link-{run}.sqlite"));
+        let target = scratch.0.join(format!("missing-{run}.sqlite"));
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let error = Store::open(&link)
+            .err()
+            .expect("a dangling link was opened");
+        assert!(error.to_string().contains("symbolic link"), "{error}");
+        assert!(!target.exists());
+        assert_eq!(std::fs::read(&unrelated).unwrap(), bytes);
+    }
 }
 
 #[test]
@@ -643,6 +674,17 @@ fn store_history_queries_use_their_indexes() {
             next.contains("SEARCH day_index USING PRIMARY KEY (day>? AND day<?)"),
             "{next}"
         );
+        // The walk over a tracks page takes the days in key order, so nothing is sorted first.
+        let tracks = plan(
+            conn,
+            &geometry::track_days_sql(op),
+            ("2020-01-01", "2029-12-31", 2),
+        );
+        assert_eq!(
+            tracks,
+            "SEARCH d USING PRIMARY KEY (day>? AND day<?); \
+             SEARCH g USING PRIMARY KEY (day=? AND level=?) LEFT-JOIN"
+        );
     }
     let points = plan(conn, &geometry::day_points_sql(), ("2026-06-14", 5001, 0));
     assert!(
@@ -1040,43 +1082,135 @@ fn store_watch_gap_breaks_a_day_whose_successor_is_in_another_day() {
     assert!(breaks("2026-06-15").iter().all(|&(_, b)| !b));
 }
 
+/// Every stored column of every point, typed, in row order.
+fn stored_points(conn: &Connection) -> Vec<Vec<Value>> {
+    let mut stmt = conn.prepare("SELECT * FROM points ORDER BY id").unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |r| (0..columns).map(|i| r.get::<_, Value>(i)).collect())
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// What migration 14 may touch for one day: its geometry and line box rows, its generation and
+/// whether its stored summary is current.
+fn derived(conn: &Connection, day: &str) -> (i64, i64, i64, bool) {
+    let count = |table: &str| -> i64 {
+        conn.query_row(
+            &format!("SELECT count(*) FROM {table} WHERE day = ?1"),
+            [day],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let rows = geometry::day_rows(conn, day, day, None, 1).unwrap();
+    (
+        count("day_geometry"),
+        count("day_line_boxes"),
+        generation(conn, day),
+        rows[0].summary.is_some(),
+    )
+}
+
+fn tile_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+        .unwrap()
+}
+
 /// HUB-08: lines an older hub built across a Watch privacy gap are dropped once on upgrade, with
 /// every stored tile, and rebuild under the current rule; a day without Watch points keeps its own.
 #[test]
 fn store_upgrade_drops_watch_geometry_built_before_the_gap_rule() {
     let db = TempDb::new("watch-gap-upgrade");
     let gap = 1_781_476_200_000;
-    {
-        let store = Store::open(&db.0).unwrap();
-        let conn = store.conn();
-        assert!(insert_point(conn, &watch_point(gap - 60_000, 60)).unwrap());
-        assert!(insert_point(conn, &watch_point(gap + 90_000, 60)).unwrap());
-        assert!(insert_point(conn, &point(gap - 3 * 86_400_000)).unwrap());
-        conn.execute(
-            "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
-            [gap],
-        )
-        .unwrap();
-        for day in ["2026-06-14", "2026-06-11"] {
-            geometry::put(conn, day, 0, "{}", 0).unwrap();
-        }
-        conn.execute(
-            "INSERT INTO tiles (z, x, y, etag, payload) VALUES (3, 4, 2, 'e', x'00')",
-            [],
-        )
-        .unwrap();
-        conn.pragma_update(None, "user_version", 13).unwrap();
+    let (watch_day, other_day) = ("2026-06-14", "2026-06-11");
+    let mut conn = Connection::open(&db.0).unwrap();
+    migrations::migrate_to(&mut conn, 13).unwrap();
+    // A short walk, one minute or two apart: only the gap can split it.
+    for (i, offset) in [-60_000, -30_000, 90_000, 120_000].into_iter().enumerate() {
+        let p = NewPoint {
+            lon: 10.0 + i as f64 * 1e-3,
+            ..watch_point(gap + offset, 60)
+        };
+        assert!(insert_point(&conn, &p).unwrap());
     }
-    // Up to migration 15: 16 drops every built line (the coarse-level guards).
-    let mut upgraded = Connection::open(&db.0).unwrap();
-    migrations::migrate_to(&mut upgraded, 15).unwrap();
-    let conn = &upgraded;
-    assert!(!geometry::has(conn, "2026-06-14", 0).unwrap());
-    assert!(geometry::has(conn, "2026-06-11", 0).unwrap());
-    let tiles: i64 = conn
-        .query_row("SELECT count(*) FROM tiles", [], |r| r.get(0))
+    assert!(insert_point(&conn, &point(gap - 3 * 86_400_000)).unwrap());
+    conn.execute(
+        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-a', ?1)",
+        [gap],
+    )
+    .unwrap();
+    for day in [watch_day, other_day] {
+        geometry::put(&conn, day, 0, "{}", 0).unwrap();
+        geometry::put_boxes(&conn, day, 0, &[0]).unwrap();
+        conn.execute(
+            "INSERT INTO day_summary (day, generation, distance_m, duration_s, max_speed_mps,
+                 point_count)
+             SELECT day, generation, 1.0, 1, NULL, point_count FROM day_index WHERE day = ?1",
+            [day],
+        )
         .unwrap();
-    assert_eq!(tiles, 0);
+    }
+    conn.execute(
+        "INSERT INTO tiles (z, x, y, etag, payload) VALUES (3, 4, 2, 'e', x'00')",
+        [],
+    )
+    .unwrap();
+    let points = stored_points(&conn);
+    assert_eq!(points.len(), 5);
+    let watch_before = derived(&conn, watch_day);
+    let other_before = derived(&conn, other_day);
+    assert_eq!(
+        (watch_before.0, watch_before.1, watch_before.3),
+        (1, 1, true)
+    );
+    assert_eq!(
+        (other_before.0, other_before.1, other_before.3),
+        (1, 1, true)
+    );
+
+    // Interrupt migration 14 at its last statement: nothing of it may remain.
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER interrupt BEFORE DELETE ON main.tiles
+         BEGIN SELECT RAISE(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    let error = migrations::migrate_to(&mut conn, 14).unwrap_err();
+    assert!(error.to_string().contains("interrupted"), "{error}");
+    assert_eq!(migrations::version(&conn).unwrap(), 13);
+    assert_eq!(derived(&conn, watch_day), watch_before);
+    assert_eq!(derived(&conn, other_day), other_before);
+    assert_eq!(tile_count(&conn), 1);
+    assert_eq!(stored_points(&conn), points);
+    drop(conn);
+
+    // The retry, on a new connection as after a restart, checked before any later purge.
+    let mut conn = Connection::open(&db.0).unwrap();
+    assert_eq!(migrations::migrate_to(&mut conn, 14).unwrap(), 1);
+    assert_eq!(derived(&conn, watch_day), (0, 0, watch_before.2 + 1, false));
+    assert_eq!(derived(&conn, other_day), other_before);
+    assert_eq!(tile_count(&conn), 0);
+    assert_eq!(stored_points(&conn), points);
+    drop(conn);
+
+    // The rest of the upgrade keeps every point, and the rebuilt day breaks at the gap.
+    let store = Store::open(&db.0).unwrap();
+    let conn = store.conn();
+    assert_eq!(migrations::version(conn).unwrap(), migrations::LATEST);
+    assert_eq!(stored_points(conn), points);
+    hub::geo::day::rebuild_day(conn, watch_day).unwrap();
+    let (lines, _) = hub::geo::day::cached_lines(conn, watch_day, 0).unwrap();
+    let ends: Vec<_> = lines
+        .iter()
+        .map(|line| {
+            (
+                line.coordinates.first().unwrap()[0],
+                line.coordinates.last().unwrap()[0],
+            )
+        })
+        .collect();
+    assert_eq!(ends.len(), 2, "{ends:?}");
+    assert!(ends[0].1 < 10.0015 && ends[1].0 > 10.0015, "{ends:?}");
 }
 
 /// S1: a database this hub creates needs no one-off rewrite at a later start.

@@ -78,6 +78,8 @@ extension RouteTileStore {
             state.withLock { state in
                 if state.epoch == claim.epoch, var entry = state.memory[claim.key] {
                     entry.checked = claim.generation
+                    entry.retryAt = nil
+                    entry.retries = 0
                     state.memory[claim.key] = entry
                 }
             }

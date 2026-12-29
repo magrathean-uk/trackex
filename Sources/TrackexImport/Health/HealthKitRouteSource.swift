@@ -9,7 +9,8 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
     private let store: HKHealthStore
     private let routeType = HKSeriesType.workoutRoute()
     private let lock = NSLock()
-    private var routes: [UUID: HKWorkoutRoute] = [:]
+    /// The route objects of the batches still in use (`HealthRouteHandles`).
+    private let handles = HealthRouteHandles()
     private var observerQuery: HKObserverQuery?
     private var deliveryFailed: (@Sendable (HealthImportError, Bool) -> Void)?
 
@@ -21,6 +22,7 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         let hkAnchor = try HealthAnchorCoding.anchor(HKQueryAnchor.self, from: anchor)
         // A cancel stops the query and the read ends at once; a late answer is ignored.
         let once = ResumeOnce<HealthRouteBatch>()
+        let generation = handles.generation
         let query = HKAnchoredObjectQuery(
             type: routeType, predicate: nil, anchor: hkAnchor, limit: HKObjectQueryNoLimit
         ) { [self] _, added, _, newAnchor, error in
@@ -29,8 +31,12 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
             let found = (added ?? []).compactMap { $0 as? HKWorkoutRoute }
             do {
                 let data = try HealthAnchorCoding.data(newAnchor)
-                lock.withLock { for route in found { routes[route.uuid] = route } }
-                once.resume(.success(HealthRouteBatch(routeIDs: found.map(\.uuid), newAnchor: data)))
+                // Nil after a reset: a late answer keeps no route and counts as cancelled. An answer dropped because
+                // the run was cancelled releases its routes with its batch.
+                guard let lease = handles.lease(found.map { ($0.uuid, $0) }, generation: generation) else {
+                    return once.resume(.failure(CancellationError()))
+                }
+                once.resume(.success(HealthRouteBatch(routeIDs: found.map(\.uuid), newAnchor: data, lease: lease)))
             } catch {
                 once.resume(.failure(Self.map(error)))
             }
@@ -39,7 +45,7 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
     }
 
     public func points(ofRoute id: UUID) async throws -> [HealthRoutePoint] {
-        guard let route = lock.withLock({ routes[id] }) else {
+        guard let route = handles.handle(id) as? HKWorkoutRoute else {
             throw HealthImportError.readFailed("route \(id) was not returned by the anchored query")
         }
         // A cancel stops the query, and the read ends at once whether or not HealthKit calls back.
@@ -55,7 +61,7 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
     /// The time zone of the workout the route belongs to. A route does not name its workout, so it is the one the same
     /// app saved over the same time. Only a locked store is an error: without the zone the import has other ways.
     public func timeZone(ofRoute id: UUID) async throws -> TimeZone? {
-        guard let route = lock.withLock({ routes[id] }) else { return nil }
+        guard let route = handles.handle(id) as? HKWorkoutRoute else { return nil }
         if let own = Self.timeZone(in: route.metadata) { return own }
         let predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
             HKQuery.predicateForSamples(withStart: route.startDate, end: route.endDate),
@@ -134,8 +140,8 @@ public final class HealthKitRouteSource: HealthRouteSource, @unchecked Sendable 
         lock.withLock {
             if let observerQuery { store.stop(observerQuery) }
             self.observerQuery = nil
-            routes = [:]
         }
+        handles.reset()
         guard HKHealthStore.isHealthDataAvailable() else { return }
         try await store.disableBackgroundDelivery(for: routeType)
     }

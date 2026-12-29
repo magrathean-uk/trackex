@@ -35,6 +35,8 @@ extension PhoneTrackingEngine {
     /// would lose them to the same process exit.
     @discardableResult
     func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
+        // A state readable only now may owe a break: it goes on these points, after the replay of its commits.
+        _ = recoverState()
         var points = points
         if breakOwed, !points.isEmpty {
             // Cleared in the same write that saves the point carrying it.
@@ -44,8 +46,8 @@ extension PhoneTrackingEngine {
         emittedCount += points.count
         journalIDs += 1
         let commit = Commit(points: points, endOfStream: endOfStream, generation: generation, id: journalIDs)
-        // `persist` drops the interior fixes before writing; one left out of the replay costs at most its rim
-        // point, as the replayed edge across the zone is still clipped.
+        // `persist` drops the withheld fixes before writing; an interior one left out of the replay costs at most its
+        // rim point, as the replayed edge across the zone is still clipped.
         journal.append(PendingCommit(id: commit.id, points: points, endOfStream: endOfStream))
         persist()
         return chain { await self.deliver(commit) }
@@ -75,19 +77,24 @@ extension PhoneTrackingEngine {
     /// Retries failed commits before delivering `commit`. A failure leaves the remaining queue in memory
     /// for the next delivery and in the journal for the next launch.
     func deliver(_ commit: Commit?) async {
-        var queue = unsent + (commit.map { [$0] } ?? [])
+        let queue = unsent + (commit.map { [$0] } ?? [])
         unsent = []
-        while let next = queue.first {
+        for (index, next) in queue.enumerated() {
             do {
                 let receipt = try await sink.commit(next.points, origin: .phone, endOfStream: next.endOfStream)
-                queue.removeFirst()
                 confirmStored(next.id)
+                if receipt.droppedWithoutDate > 0 {
+                    diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
+                        "state": .string("points_without_date"), "points": .int(receipt.droppedWithoutDate)
+                    ]))
+                }
                 if let fix = receipt.insertedPhoneFix { onRecorded?(fix, next.generation == generation) }
             } catch {
                 // Commits recovered while this one was out come after it, never instead of it.
-                unsent = queue + unsent
+                let left = queue[index...]
+                unsent = left + unsent
                 diagnostics.record(DiagnosticsEvent(kind: .session, fields: [
-                    "state": .string("commit_failed"), "points": .int(queue.reduce(0) { $0 + $1.points.count }),
+                    "state": .string("commit_failed"), "points": .int(left.reduce(0) { $0 + $1.points.count }),
                     "error": .string("\(error)")
                 ]))
                 return
@@ -102,30 +109,39 @@ extension PhoneTrackingEngine {
         if journal.count != count { persist() }
     }
 
-    /// Saves the stay and the journal together, in one write, with every fix inside the latest zones removed from
-    /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
-    /// before the store's first zone list has arrived: one read from an older build may lie inside a zone, and the
-    /// first write also clears the legacy copy (round 3 high 1). A write held back is owed (`journalWrites.dirty`)
-    /// and made when the list comes. A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also
-    /// while nothing else happens, and a snapshot equal to the last one written is not written again (round 3
-    /// high 4). Returns whether the state on disk is now this snapshot.
+    /// Saves the stay and the journal together, in one write, with every position the latest zones withhold removed from
+    /// both. Writes nothing while the stored state has not been read. Without a current zone list (before the first one,
+    /// and from the end or replacement of an observation until the next one's first) it writes only while there is no
+    /// stay and no point in the journal: an end of stream without points holds no position and must outlast the
+    /// process. A zone may cover any other stay or fix, so a mixed journal is held whole (round 3 high 1). A write held
+    /// back is owed (`journalWrites.dirty`) and made when the list comes.
+    /// A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also while nothing
+    /// else happens, and a snapshot equal to the last one written is not written again (round 3 high 4).
+    /// Returns whether the state on disk is now this snapshot.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
-        guard journalZones != nil || (pipeline.stay == nil && journal.isEmpty) else {
+        guard journalZones != nil || (pipeline.stay == nil && journal.allSatisfy(\.points.isEmpty)) else {
             journalWrites.dirty = true
             return false
         }
         scrubJournal()
+        let stay = savedStay
+        // The pipeline's owed break, and the one for a stay left out, are read here and never moved into `breakOwed`,
+        // so this process gives each to one point and a later one finds one flag.
+        let owed = breakOwed || pipeline.owesBreak || (stay == nil && pipeline.stay != nil)
         let snapshot = EngineSnapshot(
-            bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal,
-            breakOwed: breakOwed ? true : nil)
+            bootTime: storedBootTime, stay: stay, pending: journal.isEmpty ? nil : journal,
+            breakOwed: owed ? true : nil)
         if snapshot == journalWrites.lastWritten, !journalWrites.dirty { return true }
         do {
             try state.save(snapshot)
             journalWrites.lastWritten = snapshot
             journalWrites.dirty = false
             journalWrites.nextDelay = nil
+            // Its pause belongs to the failures before this write: a new failure starts from the first pause again.
+            journalWrites.retry?.cancel()
+            journalWrites.retry = nil
             if journalWriteFailing { diagnostics.record(TrackingPipeline.session("journal_saved", at: now())) }
             journalWriteFailing = false
             return true
@@ -142,14 +158,16 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// One pending retry of an owed write at a time; each failure doubles the pause, up to the cap.
+    /// One pending retry of an owed write at a time; each failure doubles the pause, up to the cap. A write that
+    /// succeeds meanwhile cancels it, and a cancelled one touches nothing: a later retry may have taken its place.
     func scheduleJournalRetry() {
         guard journalWrites.retry == nil else { return }
         let delay = journalWrites.nextDelay ?? journalWrites.retryBase
         journalWrites.nextDelay = min(delay * 2, JournalWrites.retryCap)
+        let pause = journalWrites.pause
         journalWrites.retry = Task { [weak self] in
-            try? await Task.sleep(for: delay)
-            guard let self else { return }
+            try? await pause(delay)
+            guard let self, !Task.isCancelled else { return }
             self.journalWrites.retry = nil
             if self.journalWrites.dirty { self.persist() }
         }
@@ -175,7 +193,9 @@ extension PhoneTrackingEngine {
         }
         stateRecovered = true
         if storedBootTime == nil { storedBootTime = stored?.bootTime }
-        if pipelineUntouched, stored?.breakOwed == true { breakOwed = true }
+        // Kept whatever events came first, until a point takes it. Once this process has sent a point, the place for
+        // it has passed.
+        if emittedCount == 0, stored?.breakOwed == true { breakOwed = true }
         if pipelineUntouched, pipeline.stay == nil, let stay = stored?.stay { pipeline = TrackingPipeline(stay: stay) }
         let earlier = (stored?.pending ?? []).map { entry -> PendingCommit in
             journalIDs += 1
@@ -193,19 +213,20 @@ extension PhoneTrackingEngine {
         return true
     }
 
-    /// The zones every write is scrubbed against: the latest list the store published (to either observer). No
-    /// write with a stay or a fix happens before the first one.
+    /// The zones every write is scrubbed against: the latest list of the current zone observation. No write
+    /// with a stay or a fix happens without one.
     var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
-    /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
+    /// The stay as saved: none while the latest zones withhold its position (`ZoneSet.withholds`).
     var savedStay: Stay? {
         guard let stay = pipeline.stay else { return nil }
-        return writeZones.contains(Coordinate(latitude: stay.latitude, longitude: stay.longitude)) ? nil : stay
+        return writeZones.withholds(TrackingPipeline.marker(.left, at: stay.arrivedAt, place: stay)) ? nil : stay
     }
 
-    /// Removes every fix inside the latest zones from the journal; an entry left with nothing and no end of stream
+    /// Removes every fix the latest zones withhold from the journal; an entry left with nothing and no end of stream
     /// goes. The in-memory commits keep their fixes: the sink applies the zones itself. A break on a removed fix passes
-    /// to the next one kept, and stays owed when there is none, or a replay would join the route across it.
+    /// to the next one kept, and stays owed when there is none, or a replay would join the route across it. A removed
+    /// fix that only may be inside breaks the route itself, as the replayed edge there is not clipped.
     func scrubJournal() {
         let zones = writeZones
         guard !zones.isEmpty else { return }
@@ -213,8 +234,8 @@ extension PhoneTrackingEngine {
         journal = journal.compactMap { entry in
             var entry = entry
             entry.points = entry.points.compactMap { fix in
-                guard !zones.contains(fix) else {
-                    passed = passed || fix.breakBefore
+                guard !zones.withholds(fix) else {
+                    passed = passed || fix.breakBefore || !zones.contains(fix)
                     return nil
                 }
                 var fix = fix
@@ -225,17 +246,6 @@ extension PhoneTrackingEngine {
             return entry.points.isEmpty && !entry.endOfStream ? nil : entry
         }
         if passed { breakOwed = true }
-    }
-
-    /// Follows the zone store for the life of the engine, so a zone saved while idle still scrubs the journal.
-    func observeJournalZones() {
-        let updates = zoneStore.updates()
-        journalZoneObserver = Task { [weak self] in
-            for await list in updates {
-                guard let self else { return }
-                self.noteJournalZones(list)
-            }
-        }
     }
 
     /// A new zone list: rewrites the saved state when it differs from the last snapshot written (a zone now covers
@@ -260,4 +270,6 @@ struct JournalWrites {
     /// The first retry's pause; tests shorten it.
     var retryBase: Duration = .seconds(2)
     var nextDelay: Duration?
+    /// Waits before a retry; tests hold it.
+    var pause: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 }

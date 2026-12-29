@@ -36,17 +36,11 @@ import TrackexCore
     }
 
     private func tile(_ key: RouteTileKey, saturated: Bool) -> RouteTile {
-        var data = Data()
         let count = saturated ? RouteTilePayload.segmentBudget : 1
-        for _ in 0..<count {
-            for v in [10, 10, 40, 40] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(0).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [1, 0])
-        }
-        return RouteTile(key: key, segments: data, days: [LocalDay("2026-06-14")!], stride: 12)
+        return RouteTileFixture.detail(key, days: ["2026-06-14"], Array(repeating: [10, 10, 40, 40, 0, 1], count: count))
     }
 
-    @Test func aSaturatedTilesAncestorIsClippedToThatTilesFootprint() {
+    @Test func aSaturatedTilesAncestorIsClippedToThatTilesFootprint() throws {
         let saturated = RouteTileKey(z: 14, x: 8_000, y: 5_000)!
         let sibling = RouteTileKey(z: 14, x: 8_001, y: 5_000)!
         let home = saturated.ancestor(levels: 2)!
@@ -55,9 +49,10 @@ import TrackexCore
             home: tile(home, saturated: false)
         ]
         let plan = RouteTileHitTest.plan([saturated, sibling], from: { cache[$0] })
-        let stand = plan.first { $0.tile.key == home }
-        #expect(stand?.clips == [saturated], "the z12 ancestor inks only the saturated tile's own area")
-        #expect(plan.first { $0.tile.key == sibling }?.clips == nil, "the detailed sibling is drawn whole")
+        let stand = try #require(plan.first { $0.tile.key == home })
+        #expect(stand.clips == [saturated], "the z12 ancestor inks only the saturated tile's own area")
+        let detailed = try #require(plan.first { $0.tile.key == sibling })
+        #expect(detailed.clips == nil, "the detailed sibling is drawn whole")
         // Two saturated tiles under one ancestor: both footprints, once.
         let other = RouteTileKey(z: 14, x: 8_001, y: 5_001)!
         var both = cache

@@ -33,6 +33,25 @@ extension PhoneStore {
         }
     }
 
+    static func saveRecoveryDelete(
+        _ operation: Int64, recovery: HubRecoveryMutation?, hold: Bool, _ db: Database
+    ) throws {
+        if let recovery {
+            guard let generation = Int64(exactly: recovery.position.generation),
+                  let revision = Int64(exactly: recovery.position.revision) else {
+                throw StoreError.operationNotAvailable(operation)
+            }
+            try db.execute(sql: """
+                INSERT INTO recovery_delete (operation_id, receipt_id, recovery_id, generation, revision)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [operation, recovery.operationID, recovery.position.identity, generation, revision])
+        } else if hold {
+            try db.execute(sql: """
+                UPDATE outbox_operation SET state = 'quarantined', error_code = 'history_unavailable' WHERE id = ?
+                """, arguments: [operation])
+        }
+    }
+
     /// Authorises an import undo that was queued without a position, when it is first sent to a managed hub. Unlike a
     /// day or area delete it can be authorised later than it was asked for: it names only its own run's keys, so it
     /// never removes a newer point.

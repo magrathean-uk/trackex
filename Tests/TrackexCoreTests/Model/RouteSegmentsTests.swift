@@ -79,4 +79,12 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
     @Test func aLoneVisitPointDrawsNothing() {
         #expect(RouteSegments.split([point(0, east: 0, event: .left)]).isEmpty)
     }
+
+    /// `split` and `DayStats` share one traversal: its segments must still hold every point but the visit points,
+    /// in time order, whatever order they came in.
+    @Test func segmentsFromAShuffledDayKeepTimeOrder() {
+        let shuffled = [day[5], day[2], day[4], day[0], day[6], day[3], day[1]]
+        #expect(RouteSegments.split(shuffled) == [[day[0], day[1], day[2]], [day[5], day[6]]])
+        #expect(RouteSegments.split([]).isEmpty)
+    }
 }

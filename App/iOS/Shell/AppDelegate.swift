@@ -54,16 +54,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
         let reason = response.notification.request.content.userInfo[UserNotificationsWatchdogCentre.reasonKey] as? String
-        // The callback updates UIKit's restoration state. Build 18's async bridge returned it off the main actor.
-        nonisolated(unsafe) let completeOnMain = completionHandler
-        Task { @MainActor in
-            defer { completeOnMain() }
-            guard let model = await ShellLauncher.shared.ready() else { return }
-            model.services.log.record(DiagnosticsEvent(kind: .alert, fields: [
-                "watchdog": .string("notification_tapped"), "reason": .string(reason ?? "unknown")
-            ]))
-            await model.handleNotificationTap(reason: reason)
-        }
+        nonisolated(unsafe) let completeOnMain = completionHandler // UIKit needs it on the main actor (build 18).
+        NotificationResponses.shared.tapped(reason: reason) { completeOnMain() }
     }
 
     nonisolated func userNotificationCenter(
@@ -126,8 +118,6 @@ final class ShellLauncher {
     static let shared = ShellLauncher(
         openStore: { migrating in try AppServices.openStore(migrating: migrating) },
         assemble: { store in AppModel.make(store: store) }, openWatch: .live)
-    /// How long background session events wait for a build before the system's completion is called.
-    static let sessionEventsWait: Duration = .seconds(20)
 
     private(set) var state: OpenState = .idle
     /// True while the store opening now runs a migration.
@@ -143,6 +133,7 @@ final class ShellLauncher {
     /// What a failed open leaves behind: its error, and an alert when it happened in the background.
     @ObservationIgnored let openWatch: StoreOpenWatch
     @ObservationIgnored private var setup = DueSetup()
+    @ObservationIgnored private let countActivation: @MainActor () -> Void
     @ObservationIgnored private var openings = 0
     /// Background time asked for while the store opens, so a background launch is not suspended mid-migration.
     @ObservationIgnored private var openTime: UIBackgroundTaskIdentifier = .invalid
@@ -174,13 +165,15 @@ final class ShellLauncher {
         marker: ResetMarker = .live, openWatch: StoreOpenWatch = StoreOpenWatch(),
         makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = {
             ResetTrackex.live(model: $0, marker: $1, request: $2)
-        }
+        },
+        countActivation: @escaping @MainActor () -> Void = { TrackexTelemetry.sceneBecameActive() }
     ) {
         self.openStore = openStore
         self.assemble = assemble
         self.marker = marker
         self.openWatch = openWatch
         self.makeReset = makeReset
+        self.countActivation = countActivation
     }
 
     /// `didFinishLaunching`: prepares the location source, starts the build and returns at once; when the store
@@ -195,13 +188,6 @@ final class ShellLauncher {
         LaunchLocation.prepare()
         build()
         if !launched { retryLater() }
-    }
-
-    /// The model. Only for callers that run once it exists (the window shows `RootView` only then, and the
-    /// feature entries launch from it).
-    func requireModel() -> AppModel {
-        guard let model else { fatalError("trackex used its model before the store was open") }
-        return model
     }
 
     /// The model if it exists; otherwise starts a build and returns nil.
@@ -229,9 +215,18 @@ final class ShellLauncher {
         if case .failed = reset, eraser == nil { retryReset(); return }
         build()
         model?.sceneBecameActive()
-        TrackexTelemetry.sceneBecameActive()
+        model?.reconcileAlerts()
+        // Not while a reset erases the usage counts: these would write new ones, the setup's as soon as it ended.
+        guard reset == nil else { return }
+        countActivation()
         setup.sceneBecameActive()
         recordSetupIfDue()
+    }
+
+    /// An activation's setup statistic still waits for the model or the pairing.
+    var owesSetup: Bool {
+        var copy = setup
+        return copy.take(pairingKnown: true)
     }
 
     /// Now, or when the model reports its first read of the pairing (`AppModel.pairingRead`).
@@ -270,6 +265,8 @@ final class ShellLauncher {
     private func beginReset(_ eraser: ResetTrackex) {
         self.eraser = eraser
         reset = .erasing
+        // A count owed by an activation before the reset is about the data being erased.
+        setup = DueSetup()
         state = .idle
         for waiter in waiters.values { waiter.resume(returning: nil) }
         waiters = [:]
@@ -315,7 +312,7 @@ final class ShellLauncher {
             break
         }
         openings += 1
-        let attempt = openings, open = openStore
+        let attempt = openings, open = openStore, folder = openWatch.folder
         openTime = UIApplication.shared.beginBackgroundTask(withName: "trackex.store-open") { [weak self] in
             MainActor.assumeIsolated { self?.endOpenTime() }
         }
@@ -327,7 +324,11 @@ final class ShellLauncher {
         }
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try open(migrating) }
+                Result {
+                    // A history half moved aside is moved whole before anything opens what is left of it.
+                    try DamagedHistory.resumeBeforeOpen(in: folder)
+                    return try open(migrating)
+                }
             }.value
             self?.storeOpened(result)
         }

@@ -154,12 +154,18 @@
     return out;
   };
 
-  let CITY = null, ROUTES = null, PLACES = null;
+  let CITY = null, ROUTES = null, PLACES = null, DAY_LEGS = null;
   function ensureWorld() {
     if (CITY) return;
     CITY = buildCity();
     const P = (i, j) => CITY.id(i, j);
     PLACES = { home: P(6, 8), work: P(17, 30), gym: P(12, 14), shop: P(8, 12), friend1: P(20, 10), friend2: P(3, 26), parents: P(23, 39), park: P(8, 13) };
+  }
+
+  // Only the city map draws these, so their route searches wait until it asks.
+  function cityRoutes() {
+    if (ROUTES) return ROUTES;
+    const P = (i, j) => CITY.id(i, j);
     const r = rng(11);
     const R = [];
     const push = (p, visits, tag) => { p.visits = visits; p.tag = tag || "life"; R.push(p); };
@@ -187,7 +193,7 @@
       const mode = r() < 0.6 ? "drive" : r() < 0.5 ? "cycle" : "walk";
       push(route(CITY, r() < 0.5 ? PLACES.home : a, b, mode), 1 + Math.floor(r() * 2), "rare");
     }
-    ROUTES = R;
+    return (ROUTES = R);
   }
 
   // Zones and a deleted area: clipped, never drawn on the map or the day view.
@@ -296,23 +302,30 @@
   }
 
   function routesFor(period) {
-    if (period === "none") return [];
-    if (period === "all") return ROUTES.map((r) => ({ r, v: r.visits }));
-    if (period === "year") return ROUTES.filter((r, k) => r.tag === "life" || r.tag === "commute" || k % 3 === 0).map((r) => ({ r, v: Math.max(1, Math.round(r.visits * 0.22)) }));
-    if (period === "month") return ROUTES.filter((r, k) => r.tag === "commute" || (r.tag === "life" && k % 2 === 0) || k % 11 === 0).map((r) => ({ r, v: Math.max(1, Math.round(r.visits * 0.03)) }));
-    return [];
+    if (period !== "all" && period !== "year" && period !== "month") return [];
+    const all = cityRoutes();
+    if (period === "all") return all.map((r) => ({ r, v: r.visits }));
+    if (period === "year") return all.filter((r, k) => r.tag === "life" || r.tag === "commute" || k % 3 === 0).map((r) => ({ r, v: Math.max(1, Math.round(r.visits * 0.22)) }));
+    return all.filter((r, k) => r.tag === "commute" || (r.tag === "life" && k % 2 === 0) || k % 11 === 0).map((r) => ({ r, v: Math.max(1, Math.round(r.visits * 0.03)) }));
   }
 
   function dayRoute() {
+    if (DAY_LEGS) return DAY_LEGS;
     ensureWorld();
     const P = (i, j) => CITY.id(i, j);
-    const legs = [
+    return (DAY_LEGS = [
       route(CITY, PLACES.home, PLACES.friend1, "drive"),
       via(CITY, [PLACES.friend1, P(16, 14), P(19, 17), PLACES.friend1], "walk"),
       via(CITY, [PLACES.friend1, CITY.chain[22], CITY.chain[30], P(14, 22)], "drive"),
       via(CITY, [P(14, 22), PLACES.shop, PLACES.home], "cycle"),
-    ];
-    return legs;
+    ]);
+  }
+
+  // The editor's radius words (ZoneRadiusText), metric only.
+  function radiusText(metres, spoken) {
+    const km = metres >= 1000;
+    const n = String(km ? Math.round(metres / 10) / 100 : metres);
+    return `${n} ${spoken ? `${km ? "kilo" : ""}metre${n === "1" ? "" : "s"}` : km ? "km" : "m"}`;
   }
 
   function draw(canvas) {
@@ -467,9 +480,9 @@
   document.addEventListener("DOMContentLoaded", () => { injectSprite(); decorate(); renderAll();
     document.querySelectorAll(".zone-slider").forEach((slider) => {
       slider.addEventListener("input", () => {
-        const value = slider.value + " m";
-        slider.previousElementSibling.lastElementChild.textContent = value;
-        slider.setAttribute("aria-valuetext", value);
+        const metres = Number(slider.value);
+        slider.previousElementSibling.lastElementChild.textContent = radiusText(metres);
+        slider.setAttribute("aria-valuetext", radiusText(metres, true));
         draw(slider.closest(".screen").querySelector("canvas.map"));
       });
     });

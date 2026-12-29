@@ -5,13 +5,19 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use hub::api::ApiState;
 use hub::auth::token;
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 const DAY: i64 = 86_400_000;
 /// 2026-06-14T11:00:00Z.
@@ -27,6 +33,11 @@ struct Hub {
 
 impl Hub {
     async fn start(tag: &str) -> Self {
+        Self::start_with(tag, None).await
+    }
+
+    /// [`Hub::start`], reporting on `parked` each time a request waits ([`report_parked`]).
+    async fn start_with(tag: &str, parked: Option<UnboundedSender<()>>) -> Self {
         let dir = std::env::temp_dir().join(format!("trackex-auth-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -36,7 +47,10 @@ impl Hub {
         let reader = Arc::clone(&clock);
         let state =
             ApiState::with_clock(db.clone(), Arc::new(move || reader.load(Ordering::SeqCst)));
-        let app = hub::cli::app_with(state.clone(), db);
+        let mut app = hub::cli::app_with(state.clone(), db);
+        if let Some(parked) = parked {
+            app = app.layer(middleware::from_fn_with_state(parked, report_parked));
+        }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
@@ -671,51 +685,91 @@ async fn auth_rotation_issues_while_the_expiry_can_still_move() {
     assert_eq!(rotated.field("expires_at"), "2026-08-12T11:00:00Z");
 }
 
+/// Sends on `parked` whenever the rest of the request has been polled and is waiting. The body
+/// is received first, so a bearer probe or a pairing then has nothing left to wait for but its
+/// store work: that work has been submitted when the first message arrives.
+async fn report_parked(
+    State(parked): State<UnboundedSender<()>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let mut rest = std::pin::pin!(next.run(Request::from_parts(parts, Body::from(body))));
+    std::future::poll_fn(move |cx| {
+        let polled = rest.as_mut().poll(cx);
+        if polled.is_pending() {
+            let _ = parked.send(());
+        }
+        polled
+    })
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Queued {
+    Pair,
+    Probe,
+}
+
 /// Issue #106: a request queued behind other store work is judged at the time its store work
-/// runs, not when it arrived. Another task holds the store while the clock passes the invitation's
-/// and the bearer's deadlines; the queued pairing and probe must then be refused.
-#[tokio::test]
-async fn auth_expiry_is_judged_when_the_store_work_runs() {
-    let hub = Hub::start("queued-expiry").await;
+/// runs, not when it arrived. Another task holds the store; once the request has submitted its
+/// own store work the clock passes `deadline` and the store is released. A clock read made before
+/// queueing still sees [`T0`] and lets the request through.
+async fn queued_request_is_judged_after(what: Queued, tag: &str, deadline: i64) {
+    let (parked_tx, mut parked) = unbounded_channel();
+    let hub = Hub::start_with(tag, Some(parked_tx)).await;
     let (_, bearer) = hub.pair().await;
     let code = hub.invite();
-    for (what, deadline) in [("pair", T0 + 3_600_000), ("probe", T0 + 30 * DAY)] {
-        let (held_tx, held_rx) = tokio::sync::oneshot::channel();
-        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-        let clock = Arc::clone(&hub.clock);
-        let holder = hub.state.clone();
-        let hold = tokio::spawn(async move {
-            holder
-                .with_store(move |_| {
-                    held_tx.send(()).unwrap();
-                    go_rx.recv().unwrap();
-                    clock.store(deadline, Ordering::SeqCst);
-                    Ok(())
-                })
-                .await
-                .unwrap();
-        });
-        held_rx.await.unwrap();
-        let request = async {
-            match what {
-                "pair" => {
-                    hub.send("POST", "/v1/pair", None, &pair_body(&code))
-                        .await
-                        .status
-                }
-                _ => hub.probe(&bearer).await,
+
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let holder = hub.state.clone();
+    let hold = tokio::spawn(async move {
+        holder
+            .with_store(move |_| {
+                held_tx.send(()).unwrap();
+                go_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+    });
+    held_rx.await.unwrap();
+    // The set-up requests waited too.
+    while parked.try_recv().is_ok() {}
+
+    let request = async {
+        match what {
+            Queued::Pair => {
+                hub.send("POST", "/v1/pair", None, &pair_body(&code))
+                    .await
+                    .status
             }
-        };
-        let release = async {
-            // Long enough for the request to read the clock and queue behind the store.
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            go_tx.send(()).unwrap();
-        };
-        let (status, ()) = tokio::join!(request, release);
-        hold.await.unwrap();
-        assert_eq!(status, 401, "{what} was judged at the time it arrived");
-        hub.set_time(T0);
-    }
+            Queued::Probe => hub.probe(&bearer).await,
+        }
+    };
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(10), parked.recv())
+            .await
+            .expect("the request never queued its store work")
+            .unwrap();
+        hub.set_time(deadline);
+        go_tx.send(()).unwrap();
+    };
+    let (status, ()) = tokio::join!(request, release);
+    hold.await.unwrap();
+    assert_eq!(status, 401, "judged at the time it arrived");
+}
+
+#[tokio::test]
+async fn auth_invitation_expiry_is_judged_when_the_store_work_runs() {
+    queued_request_is_judged_after(Queued::Pair, "queued-pair", T0 + 3_600_000).await;
+}
+
+#[tokio::test]
+async fn auth_bearer_expiry_is_judged_when_the_store_work_runs() {
+    queued_request_is_judged_after(Queued::Probe, "queued-probe", T0 + 30 * DAY).await;
 }
 
 fn stored_expiry(hub: &Hub, bearer: &str) -> i64 {

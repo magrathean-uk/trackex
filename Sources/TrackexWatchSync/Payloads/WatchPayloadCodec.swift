@@ -68,7 +68,13 @@ public enum WatchPayloadCodec {
     }
 
     public static func watchReport(_ dictionary: [String: Any]) throws -> WatchContext {
-        var context = try decodeWatchContext(body(ofWatchTraffic: dictionary))
+        let context = try decodeWatchContext(body(ofWatchTraffic: dictionary))
+        return addingWaitingPoints(of: dictionary, to: context)
+    }
+
+    /// `context` with the point count its envelope carried, for a body already decoded.
+    public static func addingWaitingPoints(of dictionary: [String: Any], to context: WatchContext) -> WatchContext {
+        var context = context
         if let count = dictionary[WatchContext.waitingPointsKey] as? Int, count >= 0 {
             context.waitingPoints = count
         }
@@ -113,9 +119,9 @@ private struct AnyKey: CodingKey {
 private func requireMembers(_ decoder: any Decoder, _ names: Set<String>) throws -> KeyedDecodingContainer<AnyKey> {
     let container = try decoder.container(keyedBy: AnyKey.self)
     let present = Set(container.allKeys.map(\.stringValue))
-    let unknown = present.subtracting(names).sorted()
-    let missing = names.subtracting(present).sorted()
-    guard unknown.isEmpty, missing.isEmpty else {
+    guard present == names else {
+        let unknown = present.subtracting(names).sorted()
+        let missing = names.subtracting(present).sorted()
         throw WatchPayloadError("members: unknown \(unknown), missing \(missing) at \(decoder.codingPath.map(\.stringValue))")
     }
     return container
@@ -147,45 +153,9 @@ private func decodeSchema(_ c: KeyedDecodingContainer<AnyKey>) throws {
 
 /// `utc_timestamp` of defs.schema.json: `YYYY-MM-DDTHH:MM:SS[.f{1,3}]Z`.
 enum UTCTimestamp {
-    static func parse(_ text: String) -> Date? {
-        let pattern = #/(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z/#
-        guard let m = text.wholeMatch(of: pattern) else { return nil }
-        var parts = DateComponents()
-        parts.year = Int(m.output.1)
-        parts.month = Int(m.output.2)
-        parts.day = Int(m.output.3)
-        parts.hour = Int(m.output.4)
-        parts.minute = Int(m.output.5)
-        parts.second = Int(m.output.6)
-        let calendar = utcCalendar
-        guard parts.isValidDate(in: calendar), let whole = calendar.date(from: parts) else { return nil }
-        var millis: Int64 = 0
-        if let fraction = m.output.7 {
-            millis = Int64(fraction.padding(toLength: 3, withPad: "0", startingAt: 0)) ?? 0
-        }
-        // Int64: Int is 32 bits on the watch (arm64_32), and epoch milliseconds do not fit in it.
-        let ms = Int64(whole.timeIntervalSince1970.rounded()) * 1000 + millis
-        return Date(timeIntervalSince1970: Double(ms) / 1000)
-    }
+    static func parse(_ text: String) -> Date? { Date(utcTimestampText: text) }
 
-    static func format(_ date: Date) -> String {
-        let totalMillis = Int64((date.timeIntervalSince1970 * 1000).rounded())
-        let seconds = Int64((Double(totalMillis) / 1000).rounded(.down))
-        let millis = Int(totalMillis - seconds * 1000)
-        let c = utcCalendar.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: Double(seconds)))
-        var text = String(
-            format: "%04d-%02d-%02dT%02d:%02d:%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0, c.hour ?? 0, c.minute ?? 0,
-            c.second ?? 0)
-        if millis != 0 { text += String(format: ".%03d", millis) }
-        return text + "Z"
-    }
-
-    private static var utcCalendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .gmt
-        return calendar
-    }
+    static func format(_ date: Date) -> String { date.utcTimestampText }
 }
 
 private struct WirePoint: Codable {
@@ -200,8 +170,16 @@ private struct WirePoint: Codable {
     init(from decoder: any Decoder) throws {
         let c = try requireMembers(decoder, Self.members)
         let stamp = try c.decode(String.self, forKey: AnyKey("timestamp"))
-        try check(UTCTimestamp.parse(stamp) != nil, "timestamp \(stamp) is not UTC with at most milliseconds")
-        let point = try Point(from: decoder)
+        // `Point` reads and checks the date below, but takes other forms too.
+        try check(Date.isUTCTimestampForm(stamp), "timestamp \(stamp) is not UTC with at most milliseconds")
+        let point: Point
+        do {
+            point = try Point(from: decoder)
+        } catch DecodingError.dataCorrupted(let context) where context.codingPath.last?.stringValue == "timestamp" {
+            // The form is right, so the date or time does not exist.
+            throw WatchPayloadError("timestamp \(stamp) is not a real UTC date and time")
+        }
+        try check(point.hasDay, "local date of \(stamp) is outside years 1 to 9999")
         try check(point.horizontalAccuracy >= -1, "horizontal_accuracy below -1")
         try check(point.speed >= -1, "speed below -1")
         try check(point.course >= -1 && point.course < 360, "course out of range")

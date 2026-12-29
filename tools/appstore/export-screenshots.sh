@@ -5,12 +5,14 @@
 #   Pro Max simulator (1320x2868), boots it once, sets the 9:41 status bar, runs only
 #   TrackexAppStoreScreenshotTests with TRACKEX_APPSTORE_SHOTS=1 and exports its appstore-* attachments untouched
 #   to <out>/originals/iphone/, and the app's "sample routes" log line (which trips Apple Maps routed) to
-#   <out>/sample-routes.txt.
+#   <out>/sample-routes.txt. All seven store scenes must be there, once each.
 # watch: builds the Watch app, creates a dedicated Apple Watch Ultra simulator (422x514) and runs
 #   tools/e2e/watch-shots.sh on it (watchOS refuses a status bar override, so the watch shows the real time); the status screen goes to <out>/originals/watch/appstore-watch-01-status.png
 #   and the complication renders (not a store size) to <out>/complications/.
 # TRACKEX_APPSTORE_DARK=1 also captures appstore-review-map-dark and appstore-review-day-dark (review pictures, not for the store) after the scenes.
 # Both add entries to <out>/receipts.json (tools/appstore/receipts.py): path, size, SHA-256, build, commit, simulator.
+# tools/appstore/stage_screenshots.py stages each device kind's pictures and receipts, checks them and only then
+# swaps them in, so a failed run keeps that kind's previous files.
 #
 # Each simulator is created by this run and deleted when the run ends, so every capture starts on a fresh
 # phone that shows Welcome, and nothing is left behind. Load safety follows tools/e2e/ui-test.sh (DEC-021,
@@ -38,7 +40,6 @@ SETTLE_LOAD="${TRACKEX_SHOTS_SETTLE_LOAD:-12}"
 GATE_TIMEOUT="${TRACKEX_SHOTS_GATE_TIMEOUT:-3600}"
 WARMUP_MIN="${TRACKEX_SHOTS_WARMUP_MIN:-300}"
 PHONE_TYPE="com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max"
-RECEIPTS="$OUT/receipts.json"
 # Untracked files count too: a new screen or test that is not committed yet is still in the capture.
 COMMIT="$(git -C "$ROOT" rev-parse --short HEAD)"
 [ -z "$(git -C "$ROOT" status --porcelain -- App Sources AppUITests)" ] || COMMIT="$COMMIT+changes"
@@ -56,7 +57,7 @@ cleanup() {
   local status=$? u
   set +e
   trap '' INT TERM HUP
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
   for u in ${created[@]+"${created[@]}"}; do
     xcrun simctl shutdown "$u" >/dev/null 2>&1
     xcrun simctl delete "$u" >/dev/null 2>&1 && say "deleted simulator $u"
@@ -70,13 +71,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 trackex_guard_package_resolved
 
-# newest_runtime <platform prefix, e.g. iOS- or watchOS->
-newest_runtime() {
-  xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
-p=sys.argv[1]
-r=[x["identifier"] for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith(p) and "iPhone19" not in x["identifier"]]
-print(sorted(r)[-1] if r else "")' "$1"
-}
+# newest_runtime <iOS|watchOS>
+newest_runtime() { xcrun simctl list runtimes available -j | python3 -I -B "$ROOT/tools/e2e/newest_runtime.py" "$1"; }
 
 # boot_settled <udid>: gate on the load, boot, then the fixed warm-up and the settle wait.
 boot_settled() {
@@ -107,7 +103,7 @@ clean_status_bar() {
 
 capture_iphone() {
   local runtime udid log app build
-  runtime="$(newest_runtime iOS-)"
+  runtime="$(newest_runtime iOS)"
   [ -n "$runtime" ] || fail "no iOS simulator runtime is installed"
   udid="$(xcrun simctl create "trackex-appstore-iphone-$$" "$PHONE_TYPE" "$runtime")" || fail "could not create the iPhone simulator"
   created+=("$udid")
@@ -129,7 +125,7 @@ capture_iphone() {
   (cd "$ROOT" && env TEST_RUNNER_TRACKEX_APPSTORE_SHOTS=1 TEST_RUNNER_TRACKEX_APPSTORE_DARK="${TRACKEX_APPSTORE_DARK:-0}" xcodebuild test-without-building -project Trackex.xcodeproj \
     -scheme Trackex -destination "id=$udid" -derivedDataPath "$BUILD/xcode" \
     -only-testing:TrackexAppUITests/TrackexAppStoreScreenshotTests -resultBundlePath "$work/run.xcresult" \
-    -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900) >"$log" 2>&1 \
+    -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900) >"$log" 2>&1 \
     || { grep -E "error:|failed|Test Case" "$log" | tail -n 30 >&2; fail "TrackexAppStoreScreenshotTests (log $log)"; }
   grep -qE "Test Case .*testCaptureAppStoreScenes.* passed" "$log" || fail "the capture test did not run (skipped?); log $log"
 
@@ -139,19 +135,17 @@ capture_iphone() {
   # Which trips were routed by Apple Maps in this capture (the rest used the baked OpenStreetMap lines).
   xcrun simctl spawn "$udid" log show --last 1h --style compact \
     --predicate 'subsystem == "com.magrathean.trackex" AND category == "sample"' >"$work/sample-routes.log" 2>&1 || true
-  grep -h "sample routes:" "$work/sample-routes.log" | tail -n 1 >"$OUT/sample-routes.txt" || true
-  say "$(cat "$OUT/sample-routes.txt" 2>/dev/null || echo "no sample routes line in the log")"
-  rm -rf "$OUT/originals/iphone"
-  python3 -I "$ROOT/tools/appstore/receipts.py" export "$work/attachments" "$OUT/originals/iphone"
-  python3 -I "$ROOT/tools/appstore/receipts.py" receipts "$OUT/originals/iphone" "$RECEIPTS" --kind iphone \
-    --build "$build" --commit "$COMMIT" --device "iPhone 17 Pro Max" --runtime "${runtime##*.}"
+  grep -h "sample routes:" "$work/sample-routes.log" | tail -n 1 >"$work/sample-routes.txt" || true
+  say "$([ -s "$work/sample-routes.txt" ] && cat "$work/sample-routes.txt" || echo "no sample routes line in the log")"
+  python3 -I -B "$ROOT/tools/appstore/stage_screenshots.py" iphone "$work/attachments" "$OUT" \
+    --routes "$work/sample-routes.txt" --build "$build" --commit "$COMMIT" --device "iPhone 17 Pro Max" --runtime "${runtime##*.}"
   # watch-shots.sh waits while any other simulator is booted.
   xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
 }
 
 capture_watch() {
   local runtime devtype devname udid name="trackex-appstore-watch-$$" app build log
-  runtime="$(newest_runtime watchOS-)"
+  runtime="$(newest_runtime watchOS)"
   [ -n "$runtime" ] || fail "no watchOS simulator runtime is installed"
   devtype="$(xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
 r=[x for x in json.load(sys.stdin)["runtimes"] if x["identifier"]==sys.argv[1]][0]
@@ -172,13 +166,9 @@ print("\t".join(t[-1]) if t else "")' "$runtime")"
     || { tail -n 40 "$log" >&2; fail "xcodebuild build of TrackexWatch (log $log)"; }
   TRACKEX_WATCH_SIM_NAME="$name" "$ROOT/tools/e2e/watch-shots.sh" "$work/watch" \
     || fail "tools/e2e/watch-shots.sh"
-  rm -rf "$OUT/originals/watch" "$OUT/complications"
-  mkdir -p "$OUT/originals/watch" "$OUT/complications"
-  cp "$work/watch/design-watch-tracking.png" "$OUT/originals/watch/appstore-watch-01-status.png"
-  cp "$work/watch"/design-complication-*.png "$OUT/complications/"
   app="$BUILD/xcode/Build/Products/Debug-watchsimulator/TrackexWatch.app"
   build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist") ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")), Debug"
-  python3 -I "$ROOT/tools/appstore/receipts.py" receipts "$OUT/originals/watch" "$RECEIPTS" --kind watch \
+  python3 -I -B "$ROOT/tools/appstore/stage_screenshots.py" watch "$work/watch" "$OUT" \
     --build "$build" --commit "$COMMIT" --device "$devname" --runtime "${runtime##*.}"
 }
 

@@ -24,11 +24,16 @@ SCHEMA_MAPS = {"properties", "$defs"}
 SCHEMA_LISTS = {"prefixItems", "oneOf", "anyOf", "allOf"}
 SCHEMA_SINGLE = {"items", "additionalProperties", "not"}
 
+# Matched against the whole string. The fraction may have any length (Overland input, truncated to milliseconds);
+# `utc_timestamp` narrows the form of what the hub and devices write with its own pattern.
 DATE_TIME_RE = re.compile(
-    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})$"
+    r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})", re.ASCII
 )
-DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# A deletion key: UTC only, at most milliseconds, years 0000 to 9999.
+LEGACY_KEY_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d{1,3})?Z", re.ASCII)
+DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})", re.ASCII)
+UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+FORMATS = {"date-time", "legacy-key-date-time", "date", "uuid", "uri"}
 
 
 class SchemaError(Exception):
@@ -43,30 +48,51 @@ def _valid_date(y, m, d):
         return False
 
 
+def _valid_civil_date(year, month, day):
+    """The proleptic Gregorian rule in integers, for year 0000 too, which `date` cannot hold."""
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    lengths = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+    return 1 <= month <= 12 and 1 <= day <= lengths[month - 1]
+
+
 def check_format(fmt, value):
-    """Return None when `value` matches `fmt`, else a reason."""
+    """Return None when `value` matches `fmt`, else a reason. A date-time must lie in years 0001 to 9999 both as
+    written and as a UTC instant; a legacy-key-date-time is UTC and may also lie in year 0000."""
+    if fmt == "legacy-key-date-time":
+        m = LEGACY_KEY_RE.fullmatch(value)
+        if not m:
+            return "not a UTC date-time with Z and at most milliseconds"
+        y, mo, d, h, mi, s = (int(g) for g in m.groups()[:6])
+        if not _valid_civil_date(y, mo, d) or h > 23 or mi > 59 or s > 59:
+            return "date-time out of range"
+        return None
     if fmt == "date-time":
-        m = DATE_TIME_RE.match(value)
+        m = DATE_TIME_RE.fullmatch(value)
         if not m:
             return "not an ISO 8601 date-time with offset"
         y, mo, d, h, mi, s, _frac, off = m.groups()
         if not _valid_date(y, mo, d) or int(h) > 23 or int(mi) > 59 or int(s) > 59:
             return "date-time out of range"
+        offset_min = 0
         if off != "Z":
             digits = off[1:].replace(":", "")
             # The hub refuses an offset past 14:00 (840 minutes) or with minutes above 59.
             if int(digits[2:]) > 59 or int(digits[:2]) * 60 + int(digits[2:]) > 840:
                 return "offset out of range"
+            offset_min = (int(digits[:2]) * 60 + int(digits[2:])) * (-1 if off[0] == "-" else 1)
+        minute = date(int(y), int(mo), int(d)).toordinal() * 1440 + int(h) * 60 + int(mi) - offset_min
+        if not date.min.toordinal() * 1440 <= minute < (date.max.toordinal() + 1) * 1440:
+            return "UTC instant out of range"
         return None
     if fmt == "date":
-        m = DATE_RE.match(value)
+        m = DATE_RE.fullmatch(value)
         if not m or not _valid_date(*m.groups()):
             return "not a calendar date YYYY-MM-DD"
         return None
     if fmt == "uuid":
-        return None if UUID_RE.match(value) else "not a UUID"
+        return None if UUID_RE.fullmatch(value) else "not a UUID"
     if fmt == "uri":
-        return None if re.match(r"^[a-z][a-z0-9+.-]*://\S+$", value) else "not a URI"
+        return None if re.fullmatch(r"[a-z][a-z0-9+.-]*://\S+", value) else "not a URI"
     raise SchemaError(f"unsupported format {fmt!r}")
 
 
@@ -90,6 +116,25 @@ def _type_ok(name, value):
     raise SchemaError(f"unknown type {name!r}")
 
 
+def _search(pattern, value):
+    """`pattern` as JSON Schema reads it: `$` is the very end (never before a final newline) and `\\d` is ASCII."""
+    if pattern.endswith("$") and not pattern.endswith("\\$"):
+        pattern = pattern[:-1] + r"\Z"
+    return re.search(pattern, value, re.ASCII)
+
+
+def _comparable(value):
+    """A hashable form of a JSON value that is equal exactly when the values are: numbers by value (1 is 1.0),
+    booleans apart from numbers, object members in any order."""
+    if isinstance(value, bool):
+        return ("boolean", value)
+    if isinstance(value, list):
+        return ("array", tuple(_comparable(v) for v in value))
+    if isinstance(value, dict):
+        return ("object", frozenset((k, _comparable(v)) for k, v in value.items()))
+    return value
+
+
 def _json_equal(a, b):
     if isinstance(a, bool) or isinstance(b, bool):
         return type(a) is type(b) and a == b
@@ -100,11 +145,18 @@ class Validator:
     def __init__(self, schema_dir):
         self.schema_dir = schema_dir
         self._cache = {}
+        self._failed = {}
 
     def load(self, name):
-        if name not in self._cache:
-            with open(os.path.join(self.schema_dir, name), encoding="utf-8") as f:
-                self._cache[name] = json.load(f)
+        """The schema file `name`, read strictly. SchemaError when it cannot be, also on every later call."""
+        if name not in self._cache and name not in self._failed:
+            try:
+                self._cache[name] = strict_load(os.path.join(self.schema_dir, name))
+            except (OSError, ValueError) as e:
+                reason = e.strerror if isinstance(e, OSError) else str(e)
+                self._failed[name] = f"cannot load {name}: {reason}"
+        if name in self._failed:
+            raise SchemaError(self._failed[name])
         return self._cache[name]
 
     def _resolve(self, ref, doc_name):
@@ -140,7 +192,7 @@ class Validator:
                 self._walk(value, doc, f"{where}/{key}")
             elif key == "$ref":
                 self._resolve(value, doc)
-            elif key == "format" and value not in {"date-time", "date", "uuid", "uri"}:
+            elif key == "format" and value not in FORMATS:
                 raise SchemaError(f"{doc} {where}: unsupported format {value!r}")
 
     def errors(self, instance, schema_name):
@@ -184,7 +236,7 @@ class Validator:
                 out.append(f"{path}: shorter than {schema['minLength']}")
             if "maxLength" in schema and len(value) > schema["maxLength"]:
                 out.append(f"{path}: longer than {schema['maxLength']}")
-            if "pattern" in schema and not re.search(schema["pattern"], value):
+            if "pattern" in schema and not _search(schema["pattern"], value):
                 out.append(f"{path}: does not match {schema['pattern']}")
             if "format" in schema:
                 reason = check_format(schema["format"], value)
@@ -196,8 +248,7 @@ class Validator:
             if "maxItems" in schema and len(value) > schema["maxItems"]:
                 out.append(f"{path}: more than {schema['maxItems']} items")
             if schema.get("uniqueItems"):
-                seen = [json.dumps(v, sort_keys=True) for v in value]
-                if len(seen) != len(set(seen)):
+                if len({_comparable(v) for v in value}) != len(value):
                     out.append(f"{path}: items are not unique")
             prefix = schema.get("prefixItems", [])
             for i, item in enumerate(value):

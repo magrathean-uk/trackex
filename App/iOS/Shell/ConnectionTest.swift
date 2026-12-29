@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Observation
 import TrackexCore
 import TrackexUI
@@ -332,45 +331,28 @@ final class ConnectionTest {
     }
 }
 
-/// Asks the platform whether Local Network access was refused: a Bonjour browse for a service type of ours.
-/// A refusal makes the browser wait with `kDNSServiceErr_PolicyDenied` (-65570); a missing `NSBonjourServices`
-/// entry reports `kDNSServiceErr_NoAuth` (-65555) instead, which counts as "not denied". Needs
-/// `_trackex-probe._tcp` in `NSBonjourServices` (Info.plist, B6.5); without it the probe never reports a denial
-/// and the generic "hub unreachable" message carries the Local Network hint. Unproven off a device. The browse
-/// runs only when the hub could not be reached, and `NSLocalNetworkUsageDescription` says so (App Review).
-enum LocalNetworkProbe {
-    static let serviceType = "_trackex-probe._tcp"
-    private static let policyDenied: Int32 = -65570
+/// Settings' "Test connection": the check on screen, and each press's one run. The page takes the run before it
+/// starts it, so a page that comes back does not run it again.
+struct ConnectionTestRequest {
+    private(set) var test: ConnectionTest?
+    private(set) var presses = 0
+    private var taken = 0
 
-    static func isDenied(timeout: Duration = .seconds(2)) async -> Bool {
-        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
-        let (verdicts, sender) = AsyncStream<Bool>.makeStream()
-        browser.stateUpdateHandler = { state in
-            switch state {
-            case let .waiting(error):
-                if case let .dns(code) = error, code == policyDenied { sender.yield(true) }
-                sender.finish()
-            case .failed, .cancelled:
-                sender.finish()
-            default:
-                break
-            }
-        }
-        browser.start(queue: .global(qos: .userInitiated))
-        defer { browser.cancel() }
-        return await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                for await denied in verdicts { return denied }
-                return false
-            }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
-        }
+    mutating func press(_ test: ConnectionTest) {
+        self.test = test
+        presses += 1
+    }
+
+    /// The check still to be run; nil once taken, and after `clear()`.
+    mutating func take() -> ConnectionTest? {
+        guard presses > taken else { return nil }
+        taken = presses
+        return test
+    }
+
+    mutating func clear() {
+        test = nil
+        taken = presses
     }
 }
 

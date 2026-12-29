@@ -48,6 +48,8 @@ final class AppModel {
     var trackingEvidence = TrackingEvidence()
     /// Counts the restarts being waited on, so an older wait cannot mark a newer restart stalled.
     @ObservationIgnored var restartGeneration = 0
+    /// The iOS answers and the wait behind a re-arm.
+    @ObservationIgnored var rearmSystem = RearmSystem.live
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
@@ -81,7 +83,7 @@ final class AppModel {
         return AppModel(services: services)
     }
 
-    private init(services: AppServices) {
+    init(services: AppServices) {
         self.services = services
         identity = services.environment.build
         settingsStore = HeartbeatSettingsStore(defaults: .standard)
@@ -96,7 +98,8 @@ final class AppModel {
             terminate: {
                 log.flush()
                 kill(getpid(), SIGKILL)
-            })
+            },
+            inBackground: { UIApplication.shared.applicationState == .background })
         router.onConnection = { [weak self] in self?.pairingRead($0) }
         // Leaving sample data ("Connect your own hub") reopens onboarding at Hub setup; nothing else starts.
         services.demo.returnToHubSetup = { [weak self] in self?.router.reopenOnboarding(at: .hubSetup) }
@@ -280,7 +283,15 @@ final class AppModel {
         sendAgain = .sending
         let moved = try? await services.outbox.sendQuarantinedAgain()
         let after = try? await services.outbox.status()
-        sendAgain = .finished(SendAgainState.result(moved: moved, after: after))
+        sendAgain = .finished(Self.sendAgainResult(moved: moved, after: after))
+    }
+
+    /// `SendAgainState.result`, but never "confirmed" while points of a deleted area stay held: a batch can be
+    /// partly sent, and the held part was not.
+    static func sendAgainResult(moved: Int?, after: OutboxStatus?) -> SendAgainState.Result {
+        let result = SendAgainState.result(moved: moved, after: after)
+        guard result == .accepted, let held = after?.deletedAreaPoints, held > 0 else { return result }
+        return .heldHere(points: held)
     }
 
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }

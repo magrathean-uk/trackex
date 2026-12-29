@@ -13,6 +13,7 @@ use hub::api::{ApiState, recovery_gate::RecoveryGate};
 use hub::auth::token;
 use hub::config::RecoveryConfig;
 use hub::recovery::witness::Witness;
+use hub::recovery::{Journal, record_hash};
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
 use tower::ServiceExt;
@@ -40,9 +41,44 @@ fn private_dir(path: &Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// The deltas root holds an exact replica of every record in the working journal, from genesis.
+fn assert_replicated(roots: &RecoveryConfig) {
+    let bytes = std::fs::read(roots.journal.join("journal.json")).unwrap();
+    let journal: Journal = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        journal.records.first().map(|record| record.revision),
+        Some(0)
+    );
+    for record in &journal.records {
+        let replica = roots.deltas.join("records").join(record_hash(record));
+        assert_eq!(
+            std::fs::read(replica).ok(),
+            Some(serde_json::to_vec(record).unwrap()),
+            "no replay replica of revision {}",
+            record.revision
+        );
+    }
+}
+
 impl Served {
-    /// A hub with one paired device and no background warmer.
+    /// A hub with one paired device and no background warmer. A managed one is enrolled as the
+    /// command line enrols it, with its records replicated in the deltas root.
     pub async fn start(tag: &str, managed: bool) -> Self {
+        Self::provision(tag, managed, true).await
+    }
+
+    /// A managed hub whose history has no genesis replica, as one enrolled without the deltas
+    /// root has.
+    pub async fn start_legacy(tag: &str) -> Self {
+        Self::provision(tag, true, false).await
+    }
+
+    /// Where the replicas of this hub's journal records are kept.
+    pub fn records(&self) -> PathBuf {
+        self.dir.join("deltas").join("records")
+    }
+
+    async fn provision(tag: &str, managed: bool, replicate: bool) -> Self {
         let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "trackex-both-{tag}-{managed}-{}",
             std::process::id()
@@ -60,10 +96,14 @@ impl Served {
         drop(Store::open(&database).unwrap());
         let mut conn = Connection::open(&database).unwrap();
         if managed {
-            Witness::lock(&roots.authority, &roots.journal, &conn)
-                .unwrap()
-                .enrol_fresh(&mut conn, true)
-                .unwrap();
+            let mut witness = Witness::lock(&roots.authority, &roots.journal, &conn).unwrap();
+            if replicate {
+                witness = witness.with_records(&roots.deltas).unwrap();
+            }
+            witness.enrol_fresh(&mut conn, true).unwrap();
+            if replicate {
+                assert_replicated(&roots);
+            }
         }
         let code = token::new_secret();
         invitations::insert_invitation(

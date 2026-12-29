@@ -99,12 +99,17 @@ public struct ReceivedWatchContextStore: @unchecked Sendable {
         noteInbound(at: min(sent, now))
     }
 
+    /// `noteInbound(_:now:)` for a delivery already decoded.
+    public func noteInbound(_ delivery: WatchDelivery, now: Date = Date()) {
+        guard let sent = delivery.sentAt else { return }
+        noteInbound(at: min(sent, now))
+    }
+
     /// When the watch sent `dictionary`, as far as it says: nil for anything but a presence ping or a batch.
     static func sentAt(of dictionary: [String: Any]) -> Date? {
         if let ping = PresencePing(userInfo: dictionary) { return ping.sentAt }
-        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: dictionary),
-              let batch = try? WatchPayloadCodec.decodeBatch(body) else { return nil }
-        return batch.points.map(\.timestamp).max()
+        guard let body = try? WatchPayloadCodec.body(ofWatchTraffic: dictionary) else { return nil }
+        return WatchDelivery(.batch(body)).sentAt
     }
 
     /// Records that the watch sent something at `date`. Nothing is recorded before the first context, which the

@@ -74,5 +74,14 @@ import Testing
         _ = policy.handle(.launched(bootID: "boot-1"), at: at(7_200))
         #expect(policy.handle(.heartbeat, at: at(7_300)) == [.flush])
         #expect(policy.state == .dormant)
+        #expect(policy.awaitsFix == nil)
+
+        // The next takeover was not found at launch: without a single fix it ends by the stillness rule.
+        _ = policy.handle(.moving, at: at(7_490))
+        _ = policy.handle(.presenceTimeout, at: at(7_520))
+        #expect(policy.state == .full)
+        #expect(policy.handle(.tick, at: at(7_490 + WatchTrackingPolicy.stillAfter - 1)) == [])
+        #expect(policy.handle(.tick, at: at(7_490 + WatchTrackingPolicy.stillAfter)) == [.flush])
+        #expect(policy.state == .dormant)
     }
 }

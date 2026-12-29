@@ -52,13 +52,9 @@ extension RouteTileGeometry {
         return paths
     }
 
-    /// The visits a segment is drawn with, nil when it is not drawn. The hub merges the same segment of every day into
-    /// one that carries the newest day alone. When that day is in `hiding`, something else strokes its line, so its
-    /// visit is taken off; the visits of earlier days exist only here and stay.
+    /// The visits a segment is drawn with, nil when it is not drawn (`RouteTileHitTest.drawnVisits`).
     static func drawnVisits(of tile: RouteTile, _ index: Int, hiding: Set<LocalDay>) -> Int? {
-        let weight = tile.weight(index)
-        guard !hiding.isEmpty, let day = tile.day(index), hiding.contains(day) else { return weight }
-        return weight > 1 ? weight - 1 : nil
+        RouteTileHitTest.drawnVisits(of: tile, index, hiding: hiding)
     }
 
     /// How many segments `paths` would add for `mapRect` without a budget: the segments whose pixel box meets it,

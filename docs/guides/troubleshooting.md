@@ -55,7 +55,7 @@ The terminal says the QR code is too narrow: widen the window, or run `trackex-h
 3. The hub's address must be the one the phone paired with. Phones connect to the address in their pairing. If the computer got a new address, give it a fixed one (a DHCP reservation on your router), [change the hub's config](#hub-questions) to it, then pair again.
 4. A firewall on the hub computer must allow the port (8443 unless you changed it) from your LAN. On Debian with `ufw`: `sudo ufw allow from 192.168.1.0/24 to any port 8443 proto tcp`. On a Mac, choose **Allow** when it asks about incoming connections. Check System Settings > Network > Firewall > Options.
 5. iPhone Settings > Privacy & Security > Local Network > Trackex must be on.
-6. Away from home the hub is reachable only through a VPN ([away-from-home.md](../hub/away-from-home.md)). When points have been waiting for ten minutes, Trackex says **Cannot reach your hub.** and what to check: that the hub is on and the iPhone is on the same network, or your connection and your VPN. Nothing is lost: the points stay on the phone. After a day without an upload, one notification says so and Settings shows a badge.
+6. Away from home the hub is reachable only through a VPN ([away-from-home.md](../hub/away-from-home.md)). When points have been waiting for ten minutes, Trackex says **Cannot reach your hub.** and what to check: that the hub is on and the iPhone is on the same network, or your connection and your VPN. Nothing is lost: the points stay on the phone. After a day without an upload, one notification says so and Settings shows a badge. If the iPhone does not accept a notification about the hub or the pairing, for example while notifications are off, Trackex tries again when you next open it, for as long as the reason lasts.
 7. On a Mac running the hub, it must not sleep. Turn on **Keep Mac Awake While Hub Runs** in the Trackex Hub menu.
 
 **Settings > Hub > Test Connection** runs three checks and says which fails: **Hub reachable**, **Pairing accepted**, **History readable**.
@@ -75,7 +75,7 @@ For the last two weeks of the 180 days the Map and the **Hub** row in Settings s
 
 1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **From Apple Watch** counts what the Watch has not handed over yet, **On this iPhone** counts what waits for the hub, and **Last upload** says when the hub last took some.
 2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. When Trackex says **This iPhone is still holding back** points instead, the hub refused nothing: it has managed recovery and has not proved that it can accept them. A refused deletion of a day or an area counts under **Operations** and is never sent again, and points in an area you deleted stay held for good, so with only those there the button is off. A day can be deleted again from the same page: see [A deletion the hub refused](#a-deletion-the-hub-refused).
+3. If **Not sent** shows, Trackex has set aside points or operations that it could not send or confirm. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. When Trackex says **This iPhone is still holding back** points instead, the hub refused nothing: it has managed recovery and has not proved that it can accept them. A deletion of a day or an area that was set aside without the hub's confirmation counts under **Operations** and is never sent again, and points in an area you deleted stay held for good, so with only those there the button is off. A day can be deleted again from the same page: see [A deletion the hub has not confirmed](#a-deletion-the-hub-has-not-confirmed).
 4. If **Deletions waiting** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 
@@ -98,7 +98,7 @@ After you restored an older backup of the hub, the days since then are missing t
 The screen shows an error code; quote it when you ask for help. Trackex records nothing it can keep until the history opens. If that happens in the background, one notification says **Trackex cannot save**.
 
 - **Try Again** is enough when the iPhone was short of storage: free some first.
-- When the screen says that **the history file on this iPhone is damaged**, trying again does not help. **Start a New History** moves the damaged file aside and opens an empty one. Your pairing stays, your days come back from the hub, and recording waits until your zones are back from iCloud Keychain or you choose to start without them. Points that had not reached the hub are only in the file that was moved aside, and Trackex has no way to read it. Deletions the hub had not confirmed are not sent, so check those days and delete them again. Reset Trackex removes the damaged file.
+- When the screen says that **the history file on this iPhone is damaged**, trying again does not help. **Start a New History** moves the damaged file aside and opens an empty one. Your pairing stays, your days come back from the hub, and recording waits until your zones are back from iCloud Keychain or you choose to start without them. If Trackex is ended while it moves the files, it finishes the move at the next start, before it opens anything. Points that had not reached the hub are only in the file that was moved aside, and Trackex has no way to read it. Deletions the hub had not confirmed are not sent, so check those days and delete them again. Reset Trackex removes the damaged file.
 - **Reset Trackex** on that screen erases everything on the iPhone and starts from Welcome ([import-and-export.md](import-and-export.md#reset-trackex)).
 
 ## Recording and permissions
@@ -148,25 +148,26 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | --- | --- |
 | Health shows no routes | Check iPhone Settings > Health > Data Access & Devices > Trackex. Routes inside your zones are left out, and the preview counts them as **Dropped in zones** |
 | **Health is locked** | Unlock the phone and try again |
-| **Zones or deleted days changed since the preview** | Preview again to check the new counts |
+| **Zones or deleted days changed since the preview, or Trackex could not check them** | A Health import stopped, either because they changed or because Trackex could not read them. The message says whether nothing or nothing more was imported, and what was already imported is kept. Preview again to check the counts |
+| **Zones or deletions changed since the preview** | A GPX import stopped. Check the new counts and choose **Import** again |
 | **Imports are off while sample data is shown** | Leave sample data first |
 | A GPX file imports nothing | It may be a duplicate (importing twice adds nothing), inside your zones, or in an area you deleted |
 | **Nothing to export** | Every point of the day is inside your zones or in areas you deleted. Try another day |
 | **No GPX file could be made** | Something went wrong while making the file. Nothing was shared. Try again |
 | A GPX file is refused as too big, or left out of a set | A file can be up to 25 MB and the files you preview together up to 50 MB. Split the file, or choose fewer files at a time |
-| A deleted day is still on the hub | **Deletions waiting** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If the hub refused, see [A deletion the hub refused](#a-deletion-the-hub-refused) |
+| A deleted day is still on the hub | **Deletions waiting** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If nothing is waiting and the hub has not confirmed it, see [A deletion the hub has not confirmed](#a-deletion-the-hub-has-not-confirmed) |
 
-### A deletion the hub refused
+### A deletion the hub has not confirmed
 
-If the hub refuses to delete a day, the day says so and **Upload details** counts it under **Not sent**, as an operation. Trackex does not send that deletion again by itself. The day stays hidden on the phone, but it is still on the hub.
+Trackex sets a deletion aside when the hub refuses it, or when the phone cannot send it safely, for example after the hub's history changed. The day says that the hub has not confirmed the deletion, and **Upload details** counts it under **Not sent**, as an operation. Trackex does not send that deletion again by itself. The day stays removed from the phone. Treat it as possibly still on the hub until a deletion is confirmed.
 
-To delete it after all:
+To ask the hub again:
 
-1. Update the hub and the app, so that the same request is not refused again.
-2. Choose **Delete Again** if the day is still open, or open **Settings > Upload details**, where **Not deleted on the hub** lists each such day, and tap **Delete** with the day's date.
-3. Confirm. Each confirmation makes a new deletion, and the list keeps the day only if the hub refuses it again.
+1. Update the hub and the app.
+2. Choose **Delete Again** if the day is still open, or open **Settings > Upload details**, where **Not confirmed on the hub** lists each such day, and tap **Delete** with the day's date.
+3. Confirm. Each confirmation makes a new deletion, and the list keeps the day only if that one is set aside too.
 
-A refused deletion of an area is not in that list. To ask for it again:
+An unconfirmed deletion of an area is not in that list. To ask for it again:
 
 1. Open **Settings > Upload details** and wait until nothing is waiting. The next step erases points the hub has not taken.
 2. Use [Reset Trackex](import-and-export.md#reset-trackex), set up your zones again and pair again. The points come back from the hub.

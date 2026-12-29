@@ -33,18 +33,17 @@ struct SpeedReferences: Sendable {
         if recent.count > Self.limit { recent.removeFirst(recent.count - Self.limit) }
     }
 
-    /// `previous` is the speed and time of the last emitted point, if any.
-    func derivedSpeed(for sample: LocationSample, previous: (time: Date, speed: Double)? = nil) -> Double? {
-        let here = TrackingPipeline.point(from: sample)
+    /// `here` is the fix as a point; `previous` is the speed and time of the last emitted point, if any.
+    func derivedSpeed(at here: Point, previous: (time: Date, speed: Double)? = nil) -> Double? {
         for reference in recent.reversed() {
-            let seconds = sample.timestamp.timeIntervalSince(reference.timestamp)
+            let seconds = here.timestamp.timeIntervalSince(reference.timestamp)
             guard seconds >= TrackingPipeline.derivedSpeedMinimumSeconds,
                   seconds <= TrackingPipeline.speedReferenceMaxAgeSeconds else { continue }
             let distance = here.distance(to: TrackingPipeline.point(from: reference))
-            guard distance > max(sample.horizontalAccuracy, 0) + max(reference.horizontalAccuracy, 0) else { continue }
+            guard distance > max(here.horizontalAccuracy, 0) + max(reference.horizontalAccuracy, 0) else { continue }
             let derived = distance / seconds
             var limit = TrackingPipeline.derivedSpeedCeiling
-            if let previous, case let age = sample.timestamp.timeIntervalSince(previous.time),
+            if let previous, case let age = here.timestamp.timeIntervalSince(previous.time),
                age >= 0, age < TrackingPipeline.speedReferenceMaxAgeSeconds {
                 limit = min(limit, max(TrackingPipeline.derivedSpeedJump, TrackingPipeline.derivedSpeedFactor * previous.speed))
             }

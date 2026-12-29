@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 import TrackexCore
@@ -110,21 +111,134 @@ extension OutboxStaleRescueTests {
         await rig.outbox.flush()
         #expect(await rig.hub.calls == [.ingest(3)], "a transport failure releases nothing")
         #expect(try await rig.store.operation(1)?.state == .inFlight)
+        #expect(try await rig.store.operation(1)?.errorCode == "invalid_feature")
         #expect(try await deletions.pending().count == 1)
 
-        // A relaunch: a new outbox over the same store finds no task for the batch, so the refusal stands.
+        // A relaunch: the old owners stop, then a new uploader and outbox over the same store find no task for the
+        // batch, so the refusal stands.
+        await rig.outbox.stop()
+        let uploader = BackgroundBatchUploader(
+            identifier: uploadIdentifier, configuration: .ephemeral, secureStore: rig.secureStore,
+            directory: rig.bodies, diagnostics: rig.log, now: rig.clock.function)
+        let sleeper = DeadlineSleeper()
         let relaunched = StoreOutbox(
             store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-            now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: rig.uploader, diagnostics: rig.log)
+            now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader, diagnostics: rig.log,
+            deadlineSleep: sleeper.sleep)
+        UploadRigRegistry.stopAtTeardown(relaunched)
         await relaunched.flush(trigger: .relaunch)
         // The task that ended with no reply may still land (#91): the delete is sent once it cannot.
-        try await eventually("the refused batch settled") { try await rig.store.operation(1)?.state == .acknowledged }
+        #expect(try await rig.store.operation(1)?.state == .acknowledged, "the refused batch settled")
+        #expect(await relaunched.failures == 0)
         #expect(await rig.hub.calls == [.ingest(3)])
         #expect(try await deletions.pending().count == 1)
-        rig.clock.advance(PhoneStore.landingWindow)
-        await relaunched.flush()
-        #expect(try await deletions.pending().isEmpty)
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
+        try await eventually("a check at the window's end") { sleeper.requested == [PhoneStore.landingWindow + 1] }
+        let held = HeldDelete(outbox: relaunched, store: rig.store, hub: rig.hub, clock: rig.clock)
+        try await held.expectSentOnce(outboxDay1, following: [.ingest(3)])
         #expect(stub.requests.count == 1)
+        await relaunched.stop()
     }
+
+    /// A new process over a kept refusal whose task is gone, where its first attempt cannot write the store: either the
+    /// handoff marks or the refused batch's new state. The retry settles it from the stored code alone.
+    @Test(arguments: [RefusalWrite.marks, .state], [true, false])
+    func aKeptRefusalIsSettledByTheRetryAfterARelaunchThatCouldNotWrite(_ write: RefusalWrite, emptied: Bool)
+        async throws {
+        // The delete empties the refused batch, or names another day and leaves its point.
+        let day = emptied ? outboxDay1 : outboxDay2
+        let left = try await KeptRefusal(deleting: day)
+        let (database, store, batch, hub) = (left.database, left.store, left.batch, left.hub)
+        let (clock, outbox) = (left.clock, left.outbox)
+        let column = write == .marks ? "handed_off" : "state"
+        try execute("""
+            CREATE TRIGGER refuse_write BEFORE UPDATE OF \(column) ON outbox_operation WHEN OLD.id = \(batch)
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+            """, at: database.path)
+
+        await outbox.flush(trigger: .relaunch)
+        #expect(await outbox.failures == 1)
+        #expect(await outbox.nextRetry == clock.now.addingTimeInterval(5))
+        #expect(try await store.operation(batch)?.state == .inFlight)
+        #expect(try await store.operation(batch)?.errorCode == "invalid_feature")
+        #expect(await hub.calls.isEmpty)
+
+        try execute("DROP TRIGGER refuse_write", at: database.path)
+        await outbox.flush(trigger: .relaunch)
+        #expect(await outbox.failures == 0)
+        let settled = try await store.operation(batch)
+        #expect(settled?.state == (emptied ? OutboxOperationState.acknowledged : .quarantined))
+        #expect(try await store.outboxStatus().quarantineReasons == (emptied ? [] : ["invalid_feature"]))
+        #expect(await hub.calls.isEmpty, "the delete waits out the window")
+
+        let held = HeldDelete(outbox: outbox, store: store, hub: hub, clock: clock)
+        try await held.expectSentOnce(day, following: [])
+        await outbox.stop()
+        withExtendedLifetime(database) {}
+    }
+}
+
+/// A queued delete behind a settled refusal, with the outbox that now owns the store.
+private struct HeldDelete {
+    let outbox: StoreOutbox
+    let store: PhoneStore
+    let hub: ScriptedHub
+    let clock: OutboxClock
+
+    /// Held until the last second of the landing window, then sent exactly once; nothing else is sent.
+    func expectSentOnce(_ day: LocalDay, following calls: [ScriptedHub.Call]) async throws {
+        clock.advance(PhoneStore.landingWindow - 1)
+        await outbox.flush()
+        #expect(await hub.calls == calls, "not before the whole window")
+        #expect(try await store.pendingDeletes().count == 1)
+        clock.advance(1)
+        await outbox.flush()
+        await outbox.flush(trigger: .relaunch)
+        #expect(await hub.calls == calls + [.deleteDay(day)])
+        #expect(try await store.pendingDeletes().isEmpty)
+    }
+}
+
+/// What an earlier process left: a batch handed to a task that is gone, its kept refusal and a queued delete, with a
+/// new outbox over that store file.
+private struct KeptRefusal {
+    let database: OutboxDatabase
+    let store: PhoneStore
+    let batch: Int64
+    let hub = ScriptedHub()
+    let clock = OutboxClock()
+    let outbox: StoreOutbox
+
+    init(deleting day: LocalDay) async throws {
+        database = try OutboxDatabase()
+        store = try PhoneStore(path: database.path, clock: clock.function)
+        _ = try await store.pointSink.commit(outboxTrack(from: 0, count: 1), origin: .phone, endOfStream: true)
+        batch = try #require(try await store.formBatch()).id
+        try await store.markInFlight(batch)
+        _ = try store.withCurrentBatch(batch) { $0 }
+        try await store.holdRefusal(batch, errorCode: "invalid_feature")
+        _ = try await store.deleteLocally(.day(day))
+        let uploader = BackgroundBatchUploader(
+            identifier: uploadIdentifier, configuration: .ephemeral, secureStore: InMemorySecureItemStore(),
+            directory: database.directory.appendingPathComponent("uploads", isDirectory: true), now: clock.function)
+        outbox = StoreOutbox(
+            store: store, hub: hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
+            now: clock.function, sleep: RetryRecorder().sleep, fault: nil, uploader: uploader,
+            deadlineSleep: DeadlineSleeper().sleep)
+        UploadRigRegistry.stopAtTeardown(outbox)
+    }
+}
+
+/// The store write the first attempt after a relaunch cannot make.
+enum RefusalWrite: Sendable {
+    case marks
+    case state
+}
+
+/// Runs one statement over a second connection to the store's file.
+private func execute(_ sql: String, at path: String) throws {
+    var database: OpaquePointer?
+    try #require(sqlite3_open(path, &database) == SQLITE_OK)
+    defer { sqlite3_close(database) }
+    sqlite3_busy_timeout(database, 5000)
+    try #require(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK, "\(sql)")
 }

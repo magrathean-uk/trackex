@@ -130,16 +130,22 @@ public enum OutboxReadiness: Equatable, Sendable {
     case empty
     case waiting(points: Int, operations: Int)
     case refused(points: Int, operations: Int)
+    /// Only holds that are no hub refusal; `points` is 0 when just an operation is held.
+    case held(points: Int, operations: Int)
 
     public init(_ status: OutboxStatus?) {
         guard let status else {
             self = .unknown
             return
         }
-        if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
-            self = .refused(points: status.quarantinedPoints, operations: status.quarantinedOperations)
-        } else if status.pendingPoints > 0 || status.queuedOperations > 0 {
-            self = .waiting(points: status.pendingPoints, operations: status.queuedOperations)
+        // Held points are still stored as pending, but they are not waiting.
+        let waiting = max(0, status.pendingPoints - status.quarantinedPoints)
+        if status.hasHubRefusal {
+            self = .refused(points: status.refusedPoints, operations: status.quarantinedOperations)
+        } else if waiting > 0 || status.queuedOperations > 0 {
+            self = .waiting(points: waiting, operations: status.queuedOperations)
+        } else if status.quarantinedPoints > 0 || status.quarantinedOperations > 0 {
+            self = .held(points: status.quarantinedPoints, operations: status.quarantinedOperations)
         } else {
             self = .empty
         }
@@ -152,7 +158,9 @@ public enum OutboxReadiness: Equatable, Sendable {
         case .unknown: "This iPhone could not read its upload queue"
         case .waiting: "The hub did not take them yet"
         case let .refused(points, _):
-            points > 0 ? "The hub refused \(points == 1 ? "1 point" : "\(points.formatted()) points")" : "The hub refused an upload"
+            points > 0 ? "The hub refused \(UploadBreakdown.points(points))" : "The hub refused an upload"
+        case let .held(points, _):
+            points > 0 ? "This iPhone is holding back \(UploadBreakdown.points(points))" : "This iPhone is holding back an upload"
         }
     }
 }

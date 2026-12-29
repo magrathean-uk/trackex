@@ -1,0 +1,99 @@
+{
+  "locations": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "0001-01-01T14:00:00.0000000000+14:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "0001-01-01T00:00:00.0019999999-14:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "2026-06-14T07:00:00.1239999999Z",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "9999-12-31T09:59:59.9999999999-14:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          10.0,
+          50.0
+        ]
+      },
+      "properties": {
+        "timestamp": "9999-12-31T23:59:59.9999999999+14:00",
+        "speed": 5.0,
+        "horizontal_accuracy": 5.0,
+        "altitude": 200.0,
+        "course": 90.0,
+        "device_id": "fixture-phone",
+        "trackex_source": "phone"
+      }
+    }
+  ]
+}

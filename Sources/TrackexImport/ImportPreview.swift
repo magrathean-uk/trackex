@@ -29,6 +29,17 @@ public protocol RecordingSink: PointSink, HeldRecordingReading {
 
 extension GRDBPointSink: RecordingSink {}
 
+/// A recording sink that writes an import's points and line starts in one transaction.
+public protocol LineCommittingSink: RecordingSink {
+    /// Commits `points` and gives the stored points of their source at `startingLines` a break before them. With
+    /// `rules`, a changed revision throws `StoreError.rulesChanged`. Any failure leaves both unwritten.
+    func commit(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, startingLines: [Int64], rules: StoreRulesRevision?
+    ) async throws -> PointSinkReceipt
+}
+
+extension GRDBPointSink: LineCommittingSink {}
+
 /// The dry run an import preview needs from the store: what one commit would do now, writing nothing.
 /// `GRDBPointSink` is the implementation; tests may use a scripted conformer.
 public protocol ImportPreviewing: HeldRecordingReading {
@@ -75,8 +86,8 @@ extension GRDBPointSink: ImportRecording {
 public protocol ImportRunSink: PointSink {
     /// This sink for an import of `points` points.
     func expectingPoints(_ points: Int) -> any PointSink
-    /// The whole import is in.
-    func finishImportRun() async throws
+    /// The whole import is in; `tracks` are the points it read, for a file.
+    func finishImportRun(reading tracks: [[Point]]) async throws
 }
 
 extension GRDBPointSink: ImportRunSink {
@@ -85,9 +96,9 @@ extension GRDBPointSink: ImportRunSink {
 
 /// Records that everything `sink`'s import had to add is in. In a task of its own, so a cancel that comes after the
 /// last commit does not leave a complete import listed as cut off; a failed write does, and importing again mends it.
-func finishImportRun(of sink: any PointSink) async {
+func finishImportRun(of sink: any PointSink, reading tracks: [[Point]] = []) async {
     guard let run = sink as? any ImportRunSink else { return }
-    _ = await Task { try? await run.finishImportRun() }.value
+    _ = await Task { try? await run.finishImportRun(reading: tracks) }.value
 }
 
 /// What an import would do if it were committed now: shown before "Import", nothing written.
@@ -138,11 +149,16 @@ public struct PreviewedPoints: Sendable {
     private(set) var keys: Set<StoredPointKey> = []
     /// The points themselves, one list per route, each oldest first.
     private var routes: [[HeldRecordingPoint]] = []
+    /// The greatest time in `routes`; nil while there is none.
+    private var latestEnd: Int64?
+    /// Times of the points, stored or previewed, that the earlier commits would have given a break.
+    private var lineStarts: Set<Int64> = []
 
     public init() {}
 
     mutating func add(_ cut: RecordingCut, stored: [StoredPointKey]) {
         keys.formUnion(stored)
+        lineStarts.formUnion(cut.lineStarts)
         let new = Set(stored)
         var route: [HeldRecordingPoint] = []
         // A point the commit would leave out breaks the line, as it does in the store; one held already does not.
@@ -158,18 +174,36 @@ public struct PreviewedPoints: Sendable {
             gap = false
             route.append(held)
         }
-        if !route.isEmpty { routes.append(route) }
+        guard let end = route.last?.milliseconds else { return }
+        routes.append(route)
+        latestEnd = max(latestEnd ?? end, end)
     }
 
-    /// The points from `first` to `last`, together with `stored`, oldest first.
+    /// Whether an earlier route can have a point at `first` or later; false spares looking through them.
+    func reaches(_ first: Int64) -> Bool {
+        latestEnd.map { first <= $0 } ?? false
+    }
+
+    /// The points from `first` to `last`, together with `stored`, oldest first, with the breaks the earlier routes'
+    /// commits would have left.
     func points(from first: Int64, through last: Int64, with stored: [HeldRecordingPoint]) -> [HeldRecordingPoint] {
-        let near = routes.filter { route in
-            guard let start = route.first, let end = route.last else { return false }
-            return start.milliseconds <= last && end.milliseconds >= first
+        var result = stored
+        var near: [[HeldRecordingPoint]] = []
+        if reaches(first) {
+            near = routes.filter { route in
+                guard let start = route.first, let end = route.last else { return false }
+                return start.milliseconds <= last && end.milliseconds >= first
+            }
         }
-        guard !near.isEmpty else { return stored }
-        let earlier = near.joined().filter { $0.milliseconds >= first && $0.milliseconds <= last }
-        return (stored + earlier).sorted { $0.milliseconds < $1.milliseconds }
+        if !near.isEmpty {
+            let earlier = near.joined().filter { $0.milliseconds >= first && $0.milliseconds <= last }
+            result = (stored + earlier).sorted { $0.milliseconds < $1.milliseconds }
+        }
+        guard !lineStarts.isEmpty else { return result }
+        for index in result.indices where lineStarts.contains(result[index].milliseconds) {
+            result[index].breakBefore = true
+        }
+        return result
     }
 }
 

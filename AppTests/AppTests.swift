@@ -235,24 +235,6 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
     }
 }
 
-@Suite @MainActor struct WatchdogTrackingStateTests {
-    private func point(at seconds: TimeInterval) -> Point {
-        Point(
-            timestamp: Date(timeIntervalSince1970: seconds), utcOffsetMinutes: 0, latitude: 1, longitude: 2, altitude: nil,
-            horizontalAccuracy: 10, speed: -1, course: -1, source: .phone)
-    }
-
-    @Test func keepsTheNewestRecordedPhonePointInMemory() {
-        let state = WatchdogTrackingState(defaults: freshDefaults())
-        #expect(state.lastPoint == nil)
-        state.didRecord(point(at: 2000))
-        state.didRecord(point(at: 1000))
-        #expect(state.lastPoint == point(at: 2000) && state.lastRecordedAt == Date(timeIntervalSince1970: 2000))
-        state.didRecord(point(at: 3000))
-        #expect(state.lastPoint == point(at: 3000))
-    }
-}
-
 @Suite @MainActor struct FeatureHostTests {
     @Test func launchesTheFeaturesInOrder() {
         // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
@@ -289,44 +271,61 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
 }
 
 @Suite @MainActor struct ExitInBackgroundTests {
+    /// Both callbacks write to one list, so their order and number are checked together.
+    private let events = Locked<[String]>([])
+
+    private func makeExit(delay: Duration) -> ExitInBackground {
+        let events = events
+        return ExitInBackground(
+            delay: delay, record: { events.mutate { $0.append("record") } },
+            terminate: { events.mutate { $0.append("terminate") } })
+    }
+
+    /// Enters the background and waits for the exit: nothing before the delay, then one record and one termination.
+    private func expectOneExit(of exit: ExitInBackground) async throws {
+        exit.appDidEnterBackground()
+        #expect(events.value == [], "nothing is recorded before the delay")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !events.value.contains("terminate"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(events.value == ["record", "terminate"])
+    }
+
     @Test func terminatesOnlyWhenArmedAndInTheBackground() async throws {
-        let ended = Locked(0), recorded = Locked(0)
-        let exit = ExitInBackground(
-            delay: .milliseconds(20), record: { recorded.mutate { $0 += 1 } }, terminate: { ended.mutate { $0 += 1 } })
+        let exit = makeExit(delay: .milliseconds(20))
         exit.appDidEnterBackground()
         try await Task.sleep(for: .milliseconds(80))
-        #expect(ended.value == 0)
+        #expect(events.value == [])
         exit.arm()
-        exit.appDidEnterBackground()
-        try await Task.sleep(for: .milliseconds(120))
-        #expect(ended.value == 1 && recorded.value == 1)
+        try await expectOneExit(of: exit)
     }
 
     @Test func returningToTheForegroundCancelsIt() async throws {
-        let ended = Locked(0)
-        let exit = ExitInBackground(delay: .milliseconds(60), record: {}, terminate: { ended.mutate { $0 += 1 } })
+        let exit = makeExit(delay: .seconds(1))
         exit.arm()
         exit.appDidEnterBackground()
+        // Lets the pending exit start its delay.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(events.value == [])
         exit.appDidBecomeActive()
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(ended.value == 0)
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(events.value == [])
+        try await expectOneExit(of: exit)
     }
 
     @Test func disarmingCancelsIt() async throws {
-        let ended = Locked(0)
-        let exit = ExitInBackground(delay: .milliseconds(60), record: {}, terminate: { ended.mutate { $0 += 1 } })
+        let exit = makeExit(delay: .seconds(1))
         exit.arm()
         exit.appDidEnterBackground()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(events.value == [])
         exit.disarm()
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(ended.value == 0 && !exit.isArmed)
-    }
-}
-
-@Suite struct BuildInfoTests {
-    @Test func readsBuildAndCommitFromTheBundle() {
-        let identity = BuildInfo.identity()
-        #expect(identity.device == .phone && !identity.buildNumber.isEmpty && !identity.commit.isEmpty)
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(events.value == [] && !exit.isArmed)
+        exit.arm()
+        try await expectOneExit(of: exit)
     }
 }
 

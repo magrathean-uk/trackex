@@ -21,7 +21,7 @@ Order is the storefront order; the map comes first.
 | 7 | `appstore-07-welcome` | Welcome, first run (taken before the sample is entered) | Sample data / Try it without a hub |
 | W1 | `appstore-watch-01-status` | Watch status screen in a synthetic tracking state (debug-only launch flag `-trackex-design-watch-tracking`) | none (unframed) |
 
-Captions live in `tools/appstore/copy.json`; change them there.
+Captions live in `tools/appstore/copy.json`; change them there. The seven iPhone scenes are also listed in `tools/appstore/stage_screenshots.py`; a new or renamed scene changes both. Review pictures are named `appstore-review-*` and are never framed, so they need no caption.
 
 ## Sizes
 
@@ -47,7 +47,9 @@ tools/appstore/frame-screenshots.sh "$SHOTS"
 
 - `export-screenshots.sh` builds the app and UI tests under `$CLEAN_DEV_BUILDS/trackex`, creates an iPhone 17 Pro Max simulator, sets the 9:41 status bar, runs only `TrackexAppStoreScreenshotTests` (`AppUITests/AppStoreScreenshotTests.swift`) with `TRACKEX_APPSTORE_SHOTS=1` and exports its `appstore-*` attachments from the result bundle. For the Watch it builds the Watch app, creates an Apple Watch Ultra simulator and runs `tools/e2e/watch-shots.sh` on it; watchOS refuses the status bar override, so the watch shows the real time. The load gate and warm-up follow `tools/e2e/ui-test.sh`.
 - Without `TRACKEX_APPSTORE_SHOTS=1` the test skips, so the normal UI suite is unchanged.
-- `frame-screenshots.sh` runs `asc-screens --kind iphone-latest --template title-top` once per scene (it takes one caption per locale per run), on a gradient from `surfaceBase` through `surfaceControl` to the amber accent (`#08090B,#1C1F23,#FFA845`), then `asc-screens --check` and its own size and alpha check of both sets.
+- An export needs all seven store scenes, once each, at 1320 x 2868; a Watch run needs the status picture at 422 x 514 and the four complications. Any other iPhone capture must be an `appstore-review-*` one.
+- Framing needs the original and the caption of all seven store scenes, and frames only those.
+- `frame-screenshots.sh` runs `asc-screens --kind iphone-latest --template title-top` once per scene (it takes one caption per locale per run), on a gradient from `surfaceBase` through `surfaceControl` to the amber accent (`#08090B,#1C1F23,#FFA845`), then `asc-screens --check` and `stage_screenshots.py`'s size and alpha check of both sets.
 - Look at every picture before using it. Nothing uploads: sending them to App Store Connect needs G's yes.
 
 ## Where the pictures live
@@ -113,4 +115,5 @@ A commit ending in `+changes` means the app, sources or UI tests had uncommitted
 - The iPhone follows the device appearance; the store set is light. The map, a Day and the speed chart are dark in both appearances.
 - Speeds and distances follow the en-GB locale (miles and mph).
 - The committed Watch picture shows "Tracking", "Phone left behind" and the **Stop** button. That state is synthetic: the Debug-only `-trackex-design-watch-tracking` draws it, with `-trackex-skip-permission-prompts` so no permission prompt covers it. The Watch app was not tracking, the watch simulator is not paired with a phone, and a real tracking state needs Location and Motion permissions that this run does not grant. On 24 December 2026 it was taken with those two flags by the steps of `tools/e2e/watch-shots.sh`, run by hand because another simulator was booted. It is the only Watch scene; the complication renders are not a store size.
-- A failed run stops with `FAIL` and leaves the previous pictures and receipts in place; check `receipts.json` (`exported_at`, `commit`) before framing.
+- A failed run leaves the previous pictures and receipts of that device kind in place. The new files are staged in `$SHOTS/.stage.*`, checked, and only then renamed over the old ones. In an `all` run the iPhone set is already replaced when the Watch capture starts, so check `receipts.json` (`exported_at`, `commit`) before framing. A killed process or a power cut during the renames can leave a mixed set; the old files are then in `$SHOTS/.stage.*/old`.
+- A new export does not reframe: `framed/` keeps the previous pictures until `frame-screenshots.sh` succeeds, and `framed/manifest.json` names the SHA-256 of the originals they were made from.

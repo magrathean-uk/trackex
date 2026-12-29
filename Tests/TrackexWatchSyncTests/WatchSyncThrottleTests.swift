@@ -114,6 +114,61 @@ import TrackexCore
         #expect(throttle.resendable([batch(4)], ackDeleted: false, now: fires).map(\.seq) == [4])
     }
 
+    /// The watch clock is set back an hour. A batch sent before counts as sent at the first check after it, so it is
+    /// held for one interval at most, not for the hour as well.
+    @Test func aClockSetBackHoldsOutstandingBatchesForOneIntervalAtMost() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4, 5], unacknowledged: [4, 5], now: start)
+        let setBack = start.addingTimeInterval(-3600)
+        let batches = [batch(4), batch(5)]
+        #expect(throttle.resendable(batches, ackDeleted: false, now: setBack).isEmpty)
+        throttle.noteSent([], unacknowledged: [4, 5], now: setBack)
+        #expect(throttle.resendable(batches, ackDeleted: false, now: setBack.addingTimeInterval(59)).isEmpty)
+        #expect(throttle.resendable(batches, ackDeleted: false, now: setBack.addingTimeInterval(60)).map(\.seq) == [4, 5])
+    }
+
+    @Test func aClockSetBackHoldsTheContextForOneIntervalAtMost() {
+        var throttle = WatchSyncThrottle()
+        let context = WatchContext(installID: id, state: .full, lastSeq: 6, ackedSeq: 3)
+        throttle.notePublished(context, now: start)
+        let setBack = start.addingTimeInterval(-3600)
+        let published = [0, 59, 60, 61, 120].filter { seconds in
+            throttle.publish(
+                context, afterPhoneContext: true, phoneAck: nil, now: setBack.addingTimeInterval(seconds)) { _ in true }
+        }
+        #expect(published == [60, 120])
+    }
+
+    /// Two transfers fail after the clock was set back: one retry is pending, at most one interval away, and when
+    /// it runs both batches are due.
+    @Test func aClockSetBackLeavesOneRetryWithinOneInterval() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4], unacknowledged: [4], now: start)
+        throttle.noteSent([5], unacknowledged: [4, 5], now: start.addingTimeInterval(1))
+        let setBack = start.addingTimeInterval(-3600)
+        #expect(throttle.retryAfterFailure(seq: 4, now: setBack) == WatchSyncThrottle.interval)
+        #expect(throttle.retryAfterFailure(seq: 5, now: setBack.addingTimeInterval(1)) == nil, "already pending")
+        throttle.retryRan()
+        let fires = setBack.addingTimeInterval(60)
+        #expect(throttle.resendable([batch(4), batch(5)], ackDeleted: false, now: fires).map(\.seq) == [4, 5])
+    }
+
+    /// The clock is set back while a retry is pending. When it runs, the batch is not due by the new clock, so the
+    /// retry asks for one more, a whole interval away.
+    @Test func aRetryPendingWhenTheClockIsSetBackIsFollowedByOneMore() {
+        var throttle = WatchSyncThrottle()
+        throttle.noteSent([4], unacknowledged: [4], now: start)
+        #expect(throttle.retryAfterFailure(seq: 4, now: start.addingTimeInterval(10)) == 50)
+        let fires = start.addingTimeInterval(60 - 3600)
+        throttle.retryRan()
+        #expect(throttle.resendable([batch(4)], ackDeleted: false, now: fires).isEmpty)
+        #expect(throttle.retryAfterFailure(seq: 4, now: fires) == WatchSyncThrottle.interval)
+        #expect(throttle.retryAfterFailure(seq: 4, now: fires) == nil, "already pending")
+        throttle.noteSent([], unacknowledged: [4], now: fires)
+        throttle.retryRan()
+        #expect(throttle.resendable([batch(4)], ackDeleted: false, now: fires.addingTimeInterval(60)).map(\.seq) == [4])
+    }
+
     /// Issue 50: the phone shows Armed, the watch's Stopped context is refused by WatchConnectivity, and the next
     /// phone context's ack is caught up. The refused context is still due then; once accepted, an unchanged context
     /// follows the usual rules again.

@@ -42,6 +42,7 @@ PACKAGE_RESOLVED = Path("Package.resolved")
 # The app target's own remote packages (project.yml) are resolved by Xcode, not by Package.swift: their exact
 # versions are read from the package state scripts/build-apps.sh leaves under $CLEAN_DEV_BUILDS/trackex.
 XCODE_PACKAGE_STATE = Path("xcode-packages/workspace-state.json")
+PROJECT_SPEC = Path("project.yml")
 # Magrathean's own packages: not third-party, so not listed.
 OWN_PACKAGES = {"magrathean-telemetry"}
 HUB_MANIFEST = Path("hub/Cargo.toml")
@@ -184,38 +185,109 @@ def xcode_pins() -> list[dict]:
         state = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LegalGenerationError(f"cannot read {path}; run scripts/build-apps.sh first: {error}") from error
+    container = state.get("object") if isinstance(state, dict) else None
+    dependencies = container.get("dependencies") if isinstance(container, dict) else None
+    if not isinstance(dependencies, list) or not dependencies:
+        raise LegalGenerationError(f"{path} lists no dependencies; run scripts/build-apps.sh again")
     pins = []
-    for dependency in state.get("object", {}).get("dependencies", []):
-        ref = dependency.get("packageRef") or {}
-        checkout = (dependency.get("state") or {}).get("checkoutState") or {}
+    for dependency in dependencies:
+        ref = dependency.get("packageRef") if isinstance(dependency, dict) else None
+        if not isinstance(ref, dict) or not isinstance(ref.get("identity"), str) or not ref["identity"]:
+            raise LegalGenerationError(f"{path} has a dependency without a package identity")
         if ref.get("kind") not in (None, "remoteSourceControl"):
             continue
+        details = dependency.get("state")
+        checkout = details.get("checkoutState") if isinstance(details, dict) else None
+        if not isinstance(checkout, dict):
+            raise LegalGenerationError(f"{path}: {ref['identity']} has no checkout state")
         pins.append({
-            "identity": ref.get("identity"),
+            "identity": ref["identity"],
             "location": ref.get("location"),
             "state": {"version": checkout.get("version"), "revision": checkout.get("revision")},
         })
     return pins
 
 
-def app_components(project_root: Path, roots: list[Path]) -> list[Component]:
+def project_pins(project_root: Path) -> dict[str, str]:
+    """The exact versions of the app's own remote packages in project.yml, by SwiftPM identity."""
+    try:
+        text = (project_root / PROJECT_SPEC).read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise LegalGenerationError(f"cannot read {PROJECT_SPEC}: {error}") from error
+    section = re.search(r"(?ms)^packages:[ \t]*\n(.*?)(?=^[^\s#]|\Z)", text)
+    if section is None:
+        raise LegalGenerationError(f"{PROJECT_SPEC} has no packages section")
+    pins = {}
+    for block in re.split(r"(?m)^  (?=[^\s#])", section.group(1)):
+        url = re.search(r"(?m)^    url:[ \t]*(\S+)", block)
+        if url is None:
+            continue  # a local package
+        identity = url.group(1).strip("'\"").rstrip("/").split("/")[-1].removesuffix(".git").casefold()
+        version = re.search(r"(?m)^    exactVersion:[ \t]*['\"]?([^\s'\"#]+)", block)
+        if version is None:
+            raise LegalGenerationError(f"{PROJECT_SPEC}: {identity} needs an exactVersion")
+        if identity in pins:
+            raise LegalGenerationError(f"{PROJECT_SPEC} names {identity} twice")
+        pins[identity] = version.group(1)
+    return pins
+
+
+def pins_by_identity(pins: list, source: str) -> dict[str, dict]:
+    result: dict[str, dict] = {}
+    for pin in pins:
+        identity = pin.get("identity") if isinstance(pin, dict) else None
+        if not isinstance(identity, str) or not identity:
+            raise LegalGenerationError(f"{source} has a pin without an identity")
+        if identity.casefold() in result:
+            raise LegalGenerationError(f"{source} lists {identity} twice")
+        state = pin.get("state")
+        if not isinstance(state, dict) or not all(
+            isinstance(v, str) and v for v in (pin.get("location"), state.get("version"), state.get("revision"))
+        ):
+            raise LegalGenerationError(f"pin {identity!r} in {source} needs an exact version and revision")
+        result[identity.casefold()] = pin
+    return result
+
+
+def pin_key(pin: dict) -> tuple[str, str, str]:
+    location = pin["location"].rstrip("/").removesuffix(".git").casefold()
+    return location, pin["state"]["version"], pin["state"]["revision"]
+
+
+def merged_pins(project_root: Path) -> list[dict]:
+    """Package.resolved and Xcode's state as one pin per identity; they and project.yml must agree."""
     try:
         resolved = json.loads((project_root / PACKAGE_RESOLVED).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise LegalGenerationError(f"cannot read {PACKAGE_RESOLVED}: {error}") from error
-    pins = resolved.get("pins")
+    pins = resolved.get("pins") if isinstance(resolved, dict) else None
     if not isinstance(pins, list) or not pins:
         raise LegalGenerationError(f"{PACKAGE_RESOLVED} has no pins")
-    pins = pins + [pin for pin in xcode_pins() if pin["identity"] not in {p.get("identity") for p in pins}]
-    pins = [pin for pin in pins if pin.get("identity") not in OWN_PACKAGES]
+    merged = pins_by_identity(pins, str(PACKAGE_RESOLVED))
+    xcode = pins_by_identity(xcode_pins(), "the Xcode package state")
+    for identity, version in project_pins(project_root).items():
+        found = xcode.get(identity)
+        if found is None:
+            raise LegalGenerationError(f"the Xcode package state lacks {identity}, which {PROJECT_SPEC} pins")
+        if found["state"]["version"] != version:
+            raise LegalGenerationError(
+                f"the Xcode package state has {identity} {found['state']['version']}, {PROJECT_SPEC} pins {version}"
+            )
+    for identity, pin in xcode.items():
+        if identity in merged and pin_key(merged[identity]) != pin_key(pin):
+            raise LegalGenerationError(f"{identity} differs between {PACKAGE_RESOLVED} and the Xcode package state")
+        merged.setdefault(identity, pin)
+    missing = sorted(set(APP_LICENCES) - set(merged))
+    if missing:
+        raise LegalGenerationError(f"required app dependencies are missing: {', '.join(missing)}")
+    return [pin for identity, pin in merged.items() if identity not in OWN_PACKAGES]
+
+
+def app_components(project_root: Path, roots: list[Path]) -> list[Component]:
     components = []
-    for pin in pins:
-        identity = pin.get("identity")
-        location = pin.get("location")
-        state = pin.get("state") or {}
-        version, revision = state.get("version"), state.get("revision")
-        if not all(isinstance(v, str) and v for v in (identity, location, version, revision)):
-            raise LegalGenerationError(f"pin {identity!r} needs an exact version and revision")
+    for pin in merged_pins(project_root):
+        identity, location = pin["identity"], pin["location"]
+        version, revision = pin["state"]["version"], pin["state"]["revision"]
         licence = APP_LICENCES.get(identity)
         if licence is None:
             raise LegalGenerationError(f"no licence recorded for SwiftPM package {identity}; add it to APP_LICENCES")

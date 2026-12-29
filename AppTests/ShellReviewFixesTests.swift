@@ -153,7 +153,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(unsupported.hasPrefix("The camera could not start."))
     }
 
-    @Test func addZoneHereNeedsARealPlace() {
+    @MainActor @Test func addZoneHereNeedsARealPlace() {
         let here = Coordinate(latitude: 10, longitude: 20)
         #expect(!ZoneEditorView.canAddZoneHere(start: nil, centre: here, movedByOwner: false))
         #expect(!ZoneEditorView.canAddZoneHere(start: nil, centre: nil, movedByOwner: true))

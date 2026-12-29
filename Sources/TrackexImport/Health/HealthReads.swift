@@ -107,14 +107,19 @@ func abandoningOnCancel<T: Sendable>(_ operation: @escaping @Sendable () async t
 final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<T, any Error>?
+    /// Held only until a continuation takes it, so a query that keeps its handler alive keeps no result.
     private var result: Result<T, any Error>?
+    private var finished = false
 
     /// True once a result has arrived; later ones are dropped.
-    var isFinished: Bool { lock.withLock { result != nil } }
+    var isFinished: Bool { lock.withLock { finished } }
 
     func attach(_ continuation: CheckedContinuation<T, any Error>) {
         let ready = lock.withLock { () -> Result<T, any Error>? in
-            if let result { return result }
+            if let result {
+                self.result = nil
+                return result
+            }
             self.continuation = continuation
             return nil
         }
@@ -123,8 +128,9 @@ final class ResumeOnce<T: Sendable>: @unchecked Sendable {
 
     func resume(_ value: Result<T, any Error>) {
         let waiting = lock.withLock { () -> CheckedContinuation<T, any Error>? in
-            guard result == nil else { return nil }
-            result = value
+            guard !finished else { return nil }
+            finished = true
+            if continuation == nil { result = value }
             defer { continuation = nil }
             return continuation
         }

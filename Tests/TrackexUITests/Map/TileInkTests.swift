@@ -9,33 +9,43 @@ import TrackexCore
 /// #299: today's local copy over its hub copy is one ink, and a stand-in ancestor's budget share is what it draws.
 @MainActor
 @Suite struct TileInkTests {
-    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, band]`, with its visits at the end when more
-    /// than one.
-    private func detail(_ key: RouteTileKey, days: [String], _ segments: [[Int]]) -> RouteTile {
-        var data = Data()
-        for s in segments {
-            for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), s.count > 6 ? UInt8(s[6]) : 1])
-        }
-        return RouteTile(key: key, segments: data, days: days.compactMap(LocalDay.init), stride: 12)
-    }
-
     private let key = RouteTileKey(z: 12, x: 2_000, y: 1_300)!
 
     @Test func aHiddenDaysSegmentsAreLeftOutOfTheTilesStrokes() {
-        let tile = detail(key, days: ["2026-06-13", "2026-06-14"], [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-13", "2026-06-14"], [
             [10, 10, 200, 10, 0, 255], [10, 40, 200, 40, 1, 255], [10, 70, 200, 70, 1, 255]
         ])
         let whole = RouteTileGeometry.mapRect(key)
         let origin = MKMapPoint(x: whole.minX, y: whole.minY)
-        func segments(hiding: Set<LocalDay>) -> Int {
+        /// The budget spent and each drawn segment's two ends, in the order stroked. Every segment here has one visit
+        /// and no speed, so there is at most one stroke and the order does not depend on the dictionary.
+        func drawn(hiding: Set<LocalDay>) -> (spent: Int, segments: [[CGPoint]]) {
             var budget = Int.max
             let paths = RouteTileGeometry.paths(of: tile, within: whole, origin: origin, byBand: true, budget: &budget, hiding: hiding)
-            return Int.max - budget + (paths.isEmpty ? 0 : 0)
+            #expect(paths.count <= 1)
+            var segments: [[CGPoint]] = []
+            for path in paths.values.flatMap({ $0 }) {
+                path.applyWithBlock { element in
+                    switch element.pointee.type {
+                    case .moveToPoint: segments.append([element.pointee.points[0]])
+                    case .addLineToPoint where !segments.isEmpty: segments[segments.count - 1].append(element.pointee.points[0])
+                    default: Issue.record("a segment is a move and a line")
+                    }
+                }
+            }
+            return (Int.max - budget, segments)
         }
-        #expect(segments(hiding: []) == 3)
-        #expect(segments(hiding: [LocalDay("2026-06-14")!]) == 1, "the hub's copy of the locally drawn day is not drawn")
+        // A z12 tile pixel is 128 map points.
+        func across(_ y: CGFloat) -> [CGPoint] { [CGPoint(x: 1_280, y: y * 128), CGPoint(x: 25_600, y: y * 128)] }
+        let all = drawn(hiding: [])
+        #expect(all.spent == 3)
+        #expect(all.segments == [across(10), across(40), across(70)])
+        let survivor = drawn(hiding: [LocalDay("2026-06-14")!])
+        #expect(survivor.spent == 1, "the hub's copy of the locally drawn day is not drawn")
+        #expect(survivor.segments == [across(10)])
+        let none = drawn(hiding: [LocalDay("2026-06-13")!, LocalDay("2026-06-14")!])
+        #expect(none.spent == 0)
+        #expect(none.segments.isEmpty)
         #expect(RouteTileGeometry.segmentCount(of: tile, within: whole, hiding: [LocalDay("2026-06-14")!]) == 1)
         #expect(RouteTileGeometry.segmentCount(of: tile, within: whole) == 3)
     }
@@ -43,7 +53,7 @@ import TrackexCore
     /// The hub lists a road once for all its days, under the newest: today's trip must not take the earlier visits away.
     @Test func earlierVisitsToARoadTravelledTodayStayDrawn() throws {
         let today = LocalDay("2026-06-14")!
-        let tile = detail(key, days: ["2026-06-14", "2026-06-13"], [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14", "2026-06-13"], [
             [10, 10, 200, 10, 0, 255, 11], [10, 40, 200, 40, 0, 255, 1], [10, 70, 200, 70, 0, 255, 4], [10, 90, 200, 90, 1, 255, 4]
         ])
         let whole = RouteTileGeometry.mapRect(key)
@@ -83,7 +93,7 @@ import TrackexCore
     @Test func aStandInAncestorsShareCountsOnlyTheSegmentsInItsFootprint() {
         // One z12 tile with a segment in each quarter, drawn at z13 under two of its children.
         let parent = key
-        let tile = detail(parent, days: ["2026-06-14"], [
+        let tile = RouteTileFixture.detail(parent, days: ["2026-06-14"], [
             [50, 50, 100, 60, 0, 255], [400, 50, 450, 60, 0, 255], [50, 400, 100, 450, 0, 255], [400, 400, 450, 450, 0, 255]
         ])
         let child = parent.children[0]
@@ -154,12 +164,15 @@ import TrackexCore
         let unzoned = try #require(bounds([]))
         #expect(!MKMapRectEqualToRect(unzoned, mark), "the zones changed")
 
+        // A real answer under the same zone as the next question, so only the tiles differ.
+        let baseline = try #require(bounds([zone]))
+        #expect(MKMapRectEqualToRect(baseline, whole))
         let east = try #require(keys.max { $0.x < $1.x })
         for key in keys where key.x == east.x {
             source.tiles.withLock { $0[key] = RouteTile(key: key, segments: Data()) }
         }
         let shrunk = try #require(bounds([zone]))
-        #expect(shrunk.maxX < whole.maxX, "a covering tile changed")
+        #expect(shrunk.maxX < baseline.maxX, "a covering tile changed")
         source.tiles.withLock { $0[east] = nil }
         #expect(bounds([zone]) == nil)
         #expect(driver.tileBounds == nil)

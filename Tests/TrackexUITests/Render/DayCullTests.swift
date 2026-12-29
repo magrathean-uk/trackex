@@ -19,24 +19,56 @@ import TrackexCore
         return CGRect(x: at.x - reach, y: at.y - reach, width: reach * 2, height: reach * 2)
     }
 
-    @Test func distantChunksAreNotProjectedAndTheDrawnPathIsTheSame() {
-        let line = longLine(200_000)
-        let view = rectAround(line[100_000], metres: 200)
-        let stretches = GlowRenderCore.visibleStretches(of: line, projection: projection, within: view)
-        let projected = stretches.reduce(0) { $0 + $1.count }
-        print("day cull bench: 200000 vertices, projected \(projected) (\(stretches.count) stretches)")
-        #expect(projected < 2_000, "only the chunks near the view")
-        let culled = CGMutablePath()
-        for stretch in stretches {
-            culled.addPath(GlowRenderCore.path(of: stretch.map(projection.point(for:)), within: view, minimumStep: 0))
+    private struct Element: Equatable {
+        var type: CGPathElementType
+        var point: CGPoint
+    }
+
+    private func elements(_ path: CGPath) -> [Element] {
+        var result: [Element] = []
+        path.applyWithBlock { result.append(Element(type: $0.pointee.type, point: $0.pointee.points[0])) }
+        return result
+    }
+
+    /// What the whole line draws in `view` with no thinning, worked out from every vertex without the code under test:
+    /// each edge whose box reaches the view, with a move where the edge before it did not.
+    private func uncropped(_ line: [Coordinate], within view: CGRect) -> [Element] {
+        let points = line.map(projection.point(for:))
+        var result: [Element] = []
+        var drawing = false
+        for (a, b) in zip(points, points.dropFirst()) {
+            let reaches = max(a.x, b.x) >= view.minX && min(a.x, b.x) <= view.maxX
+                && max(a.y, b.y) >= view.minY && min(a.y, b.y) <= view.maxY
+            if reaches {
+                if !drawing { result.append(Element(type: .moveToPoint, point: a)) }
+                result.append(Element(type: .addLineToPoint, point: b))
+            }
+            drawing = reaches
         }
-        let whole = GlowRenderCore.path(of: line.map(projection.point(for:)), within: view, minimumStep: 0)
-        #expect(culled.boundingBoxOfPath == whole.boundingBoxOfPath)
-        #expect(!culled.isEmpty)
-        var cullCount = 0, wholeCount = 0
-        culled.applyWithBlock { _ in cullCount += 1 }
-        whole.applyWithBlock { _ in wholeCount += 1 }
-        #expect(cullCount == wholeCount, "the same segments, joined as before")
+        return result
+    }
+
+    @Test func distantChunksAreNotProjectedAndTheDrawnPathIsTheSame() {
+        let out = longLine(200_000)
+        // Out and back again about 55 m to the north, so the view is left and entered once more.
+        let half = Array(out.prefix(100_000))
+        let thereAndBack = half + half.reversed().map { Coordinate(latitude: $0.latitude + 0.0005, longitude: $0.longitude) }
+        for (line, centre, passes) in [(out, out[100_000], 1), (thereAndBack, half[50_000], 2)] {
+            let view = rectAround(centre, metres: 200)
+            let stretches = GlowRenderCore.visibleStretches(of: line, projection: projection, within: view)
+            let projected = stretches.reduce(0) { $0 + $1.count }
+            print("day cull bench: \(line.count) vertices, projected \(projected) (\(stretches.count) stretches)")
+            #expect(projected < 2_000, "only the chunks near the view")
+            let culled = CGMutablePath()
+            for stretch in stretches {
+                culled.addPath(GlowRenderCore.path(of: stretch.map(projection.point(for:)), within: view, minimumStep: 0))
+            }
+            let expected = uncropped(line, within: view)
+            #expect(expected.filter { $0.type == .moveToPoint }.count == passes)
+            let drawn = elements(culled)
+            #expect(drawn.count == expected.count)
+            #expect(drawn == expected, "the same segments in the same order, joined as before")
+        }
     }
 
     @Test func aViewCoveringTheWholeLineKeepsOneStretchAndShortLinesAreWhole() {

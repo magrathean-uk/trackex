@@ -41,6 +41,42 @@ import TrackexStore
         #expect(try await store.healthAnchor() != nil)
     }
 
+    /// The check before the run fails once and every later one would pass: the run is stale all the same.
+    @Test func aFailedFirstRulesReadEndsTheConfirmedRun() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let route = UUID()
+        health.save(route, healthRoute(count: 6))
+        let importer = makeImporter(health, store)
+        let coordinator = HealthImportCoordinator(source: health, importer: importer, center: NotificationCenter())
+        // Read 1 is the preview's, read 2 the coordinator's.
+        let plan = try await importer.preview(with: FailingReadPreviewer(store, failingRead: 2))
+
+        let confirmed = Mutex(0)
+        let onStart: @Sendable () -> Void = {
+            confirmed.withLock { $0 += 1 }
+            Task { await coordinator.registerBackgroundDelivery() }
+        }
+        let outcome = await coordinator.run(confirmed: plan, onStart: onStart)
+        guard case let .imported(stale) = outcome else { Issue.record("not imported: \(outcome)"); return }
+        #expect(stale.rulesChanged && stale.routesImported == 0 && stale.stored == 0 && !stale.anchorAdvanced)
+        #expect(try await store.pendingPoints().isEmpty)
+        #expect(try await !store.isRouteImported(route))
+        #expect(try await store.healthAnchor() == nil)
+        #expect(confirmed.withLock { $0 } == 0)
+        #expect(health.registrations == 0)
+
+        let fresh = try await importer.preview(with: store.pointSink)
+        guard case let .imported(report) = await coordinator.run(confirmed: fresh, onStart: onStart) else {
+            Issue.record("retry not imported")
+            return
+        }
+        #expect(!report.rulesChanged && report.routesImported == 1 && report.stored == 6)
+        #expect(confirmed.withLock { $0 } == 1)
+        for _ in 0..<400 where health.registrations == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(health.registrations == 1)
+    }
+
     /// A deletion between two routes of a confirmed run stops it before the next route, anchor unchanged.
     @Test func aRulesChangeDuringTheRunStopsBeforeTheNextRoute() async throws {
         let store = try PhoneStore.inMemory()
@@ -80,6 +116,29 @@ import TrackexStore
         #expect(try await store.pendingPoints().isEmpty)
         #expect(try await !store.isRouteImported(route))
         #expect(try await store.healthAnchor() == nil)
+    }
+}
+
+/// The store's previewer, whose `failingRead`-th revision read fails.
+private final class FailingReadPreviewer: ImportPreviewing, @unchecked Sendable {
+    private let store: PhoneStore
+    private let failingRead: Int
+    private let reads = Mutex(0)
+
+    init(_ store: PhoneStore, failingRead: Int) {
+        self.store = store
+        self.failingRead = failingRead
+    }
+
+    func preview(
+        _ points: [Point], origin: PointOrigin, endOfStream: Bool, excluding seen: Set<StoredPointKey>
+    ) async throws -> CommitPreview {
+        try await store.pointSink.preview(points, origin: origin, endOfStream: endOfStream, excluding: seen)
+    }
+
+    func rulesRevision() async throws -> StoreRulesRevision {
+        if reads.withLock({ $0 += 1; return $0 }) == failingRead { throw HealthImportError.readFailed("revision") }
+        return try await store.pointSink.rulesRevision()
     }
 }
 

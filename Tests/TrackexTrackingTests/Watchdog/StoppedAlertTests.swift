@@ -125,5 +125,31 @@ import TrackexCore
         #expect(centre.scheduledIdentifiers == [WatchdogIdentifiers.storeAlert])
         await alert.remove()
         #expect(centre.standing.isEmpty)
+        // The next failure is a new one: the alert it took back no longer holds it off.
+        #expect(await alert.schedule() == .scheduled(alertSetting: nil))
+        #expect(centre.standing == [WatchdogIdentifiers.storeAlert])
+        #expect(centre.scheduledIdentifiers.count == 2)
+    }
+
+    /// The fake centre itself: an alert is pending until its time and delivered from then on, and a removal ends both,
+    /// so the next one starts afresh.
+    @Test func theFakeCentreKeepsPendingAndDeliveredAlertsApart() async {
+        let clock = VirtualClock(Date(timeIntervalSince1970: 1_000_000)), centre = FakeWatchdogCentre(clock: clock)
+        let id = WatchdogIdentifiers.silentAlert
+        for _ in 0..<2 {
+            await centre.schedule(PhoneWatchdog.silentNotification)
+            clock.advance(PhoneWatchdog.silentSeconds - 1)
+            #expect(centre.pending(id) != nil)
+            #expect(centre.delivered.isEmpty)
+            #expect(await centre.isDelivered(id) == false)
+            clock.advance(1)
+            #expect(centre.pending(id) == nil)
+            #expect(centre.delivered.map(\.identifier) == [id])
+            #expect(await centre.isDelivered(id) == true)
+            centre.markFired(id)
+            await centre.remove(identifiers: [id])
+            #expect(centre.standing.isEmpty)
+            #expect(await centre.isDelivered(id) == false)
+        }
     }
 }

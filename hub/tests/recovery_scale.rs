@@ -1,7 +1,9 @@
 //! Managed admission latency at history scale (M1). Ignored by default; run in release with
 //! `cargo test --release --test recovery_scale -- --ignored --nocapture`. Synthetic data only.
 //! `TRACKEX_SCALE_POINTS` (default 1,000,000) and `TRACKEX_SCALE_REVISIONS` (default 2,000)
-//! size the witnessed history the requests are measured against.
+//! size the witnessed history the requests are measured against. The history is one point a
+//! minute, ending on 9 May 2026 whatever its size; the measured day, 8 May, must be full, so the
+//! scale test needs at least 2,740 points.
 #![cfg(unix)]
 
 use std::path::Path;
@@ -23,6 +25,11 @@ const NOW: i64 = 1_781_434_800_000;
 const DAY_MS: i64 = 86_400_000;
 const READ_TARGET: Duration = Duration::from_millis(50);
 const INGEST_TARGET: Duration = Duration::from_millis(200);
+const MINUTE_MS: i64 = 60_000;
+/// Just after the last point: where 1,000,000 one-minute points from 730 days before `NOW` end.
+const HISTORY_END_MS: i64 = NOW - 730 * DAY_MS + 1_000_000 * MINUTE_MS;
+const MEASURED_DAY: &str = "2026-05-08";
+const MINUTES_PER_DAY: usize = 1_440;
 
 fn private_dir(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -61,6 +68,41 @@ async fn send(
     (status, value)
 }
 
+/// The point indices of each witnessed write: `points` in at most `revisions` equal writes, the
+/// last one short. Rounding up can leave fewer writes than asked for.
+fn writes(points: usize, revisions: usize) -> Vec<std::ops::Range<usize>> {
+    let per_write = points.div_ceil(revisions).max(1);
+    (0..points)
+        .step_by(per_write)
+        .map(|next| next..(next + per_write).min(points))
+        .collect()
+}
+
+/// The measured day answered whole, in one page: a 200 for an empty day measures nothing.
+fn assert_full_day(body: &Value) {
+    let points = body["points"].as_array().map_or(0, Vec::len);
+    assert_eq!(points, MINUTES_PER_DAY, "points on {MEASURED_DAY}");
+    assert!(
+        body["cursor"].is_null(),
+        "{MEASURED_DAY} is more than a page"
+    );
+}
+
+#[test]
+fn reduced_fixtures_count_their_actual_writes() {
+    let few = writes(10, 6);
+    assert_eq!(few, [0..2, 2..4, 4..6, 6..8, 8..10]);
+    assert_eq!(writes(11, 4), [0..3, 3..6, 6..9, 9..11]);
+    assert_eq!(writes(3, 10).len(), 3);
+    assert_eq!(writes(1_000_000, 2_000).len(), 2_000);
+}
+
+#[test]
+#[should_panic(expected = "points on 2026-05-08")]
+fn an_empty_measured_day_fails() {
+    assert_full_day(&json!({ "date": MEASURED_DAY, "points": [], "cursor": null }));
+}
+
 fn summary(label: &str, samples: &mut [Duration]) -> Duration {
     samples.sort();
     let median = samples[samples.len() / 2];
@@ -96,6 +138,8 @@ async fn managed_requests_stay_fast_at_a_million_points() {
     let database = recovery.journal.join("history.sqlite");
     drop(Store::open(&database).unwrap());
 
+    let start_ms = HISTORY_END_MS - i64::try_from(points).unwrap() * MINUTE_MS;
+    let batches = writes(points, revisions);
     let invitation = token::new_secret();
     let started = Instant::now();
     {
@@ -120,10 +164,7 @@ async fn managed_requests_stay_fast_at_a_million_points() {
         )
         .unwrap();
         // About two years of synthetic one-minute fixes, spread over `revisions` witnessed inputs.
-        let per_revision = points.div_ceil(revisions);
-        let mut next = 0usize;
-        while next < points {
-            let end = (next + per_revision).min(points);
+        for batch in &batches {
             witness
                 .issue(&mut conn, |tx| {
                     let mut insert = tx.prepare_cached(
@@ -133,9 +174,9 @@ async fn managed_requests_stay_fast_at_a_million_points() {
                          VALUES ('synthetic-phone', ?1, 0, ?2, ?3, ?4, NULL, 5.0, 1.5, 90.0,
                              'phone', NULL, 1, 0, 0, NULL)",
                     )?;
-                    for index in next..end {
+                    for index in batch.clone() {
                         let offset = index as i64;
-                        let ts = NOW - 730 * DAY_MS + offset * 60_000;
+                        let ts = start_ms + offset * MINUTE_MS;
                         let day = hub::store::points::day_key(ts, 0);
                         let lat = 51.0 + (offset % 10_000) as f64 * 1e-5;
                         let lon = -0.5 + (offset % 7_919) as f64 * 1e-5;
@@ -144,14 +185,19 @@ async fn managed_requests_stay_fast_at_a_million_points() {
                     Ok(())
                 })
                 .unwrap();
-            next = end;
         }
         assert_eq!(build_cache.full_scans(), 1, "building rescans the history");
     }
+    let written = batches.len();
     println!(
-        "scale: built {points} points in {revisions} revisions in {:.1} s",
+        "scale: built {points} points in {written} writes ({revisions} requested) in {:.1} s",
         started.elapsed().as_secs_f64()
     );
+    let stored: i64 = Connection::open(&database)
+        .unwrap()
+        .query_row("SELECT count(*) FROM points", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(usize::try_from(stored).unwrap(), points);
 
     let gate = RecoveryGate::new(
         database.canonicalize().unwrap(),
@@ -164,7 +210,7 @@ async fn managed_requests_stay_fast_at_a_million_points() {
     let started = Instant::now();
     gate.open_check().unwrap();
     println!(
-        "scale: proof at start with {revisions} revisions in the record store: {:.1} ms",
+        "scale: proof at start with {written} writes in the record store: {:.1} ms",
         started.elapsed().as_secs_f64() * 1e3
     );
     let app = hub::api::managed_router(
@@ -213,9 +259,11 @@ async fn managed_requests_stay_fast_at_a_million_points() {
         status_reads.push(started.elapsed());
         assert_eq!(status, StatusCode::OK, "{body}");
         let started = Instant::now();
-        let (status, body) = send(&app, "GET", "/v1/days/2026-06-13", &aware, String::new()).await;
+        let path = format!("/v1/days/{MEASURED_DAY}");
+        let (status, body) = send(&app, "GET", &path, &aware, String::new()).await;
         day_reads.push(started.elapsed());
         assert_eq!(status, StatusCode::OK, "{body}");
+        assert_full_day(&body);
     }
 
     let mut ingests = Vec::new();
@@ -269,7 +317,7 @@ async fn managed_requests_stay_fast_at_a_million_points() {
         .with_records(&recovery.deltas)
         .unwrap();
         for index in 0..deleted_days {
-            let day = hub::store::points::day_key(NOW - (720 - index as i64) * DAY_MS, 0);
+            let day = hub::store::points::day_key(start_ms + (10 + index as i64) * DAY_MS, 0);
             witness
                 .delete_day(&mut conn, &format!("scale-delete-{index}"), &day)
                 .unwrap();

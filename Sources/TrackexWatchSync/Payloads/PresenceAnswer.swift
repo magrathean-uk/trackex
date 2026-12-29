@@ -85,31 +85,38 @@ public struct PresenceAnswer: Sendable, Hashable {
     /// own fix is at most `currentFor` old, and the two lie more than `farMetres` plus both accuracies plus
     /// `metresPerSecond` for every second between their times apart. Anything else is near.
     public func verdict(watch: Fix?, at arrival: Date) -> Verdict {
-        guard let gap = distance(watch: watch), let fix, let validAt, let watch,
-              Self.isCurrent(validAt, at: arrival), Self.isCurrent(watch.timestamp, at: arrival) else { return .near }
-        let margin = Self.metresPerSecond * abs(validAt.timeIntervalSince(watch.timestamp))
-        return gap > Self.farMetres + fix.horizontalAccuracy + watch.horizontalAccuracy + margin ? .far : .near
+        judged(watch: watch, at: arrival).verdict
     }
 
     /// Near with evidence: both fixes usable and current (as for `verdict`) and at most `farMetres` apart. The
     /// fallback near (no phone fix, or a stale one) proves nothing, so only this may end a tracking stretch.
     public func provesNear(watch: Fix?, at arrival: Date) -> Bool {
-        guard let gap = distance(watch: watch), let validAt, let watch,
-              Self.isCurrent(validAt, at: arrival), Self.isCurrent(watch.timestamp, at: arrival) else { return false }
-        return gap <= Self.farMetres
+        judged(watch: watch, at: arrival).proven
+    }
+
+    /// `verdict` and `provesNear` from one distance, measured only when both fixes are current.
+    private func judged(watch: Fix?, at arrival: Date) -> (verdict: Verdict, proven: Bool) {
+        guard let fix, let validAt, let watch,
+              Self.isCurrent(validAt, at: arrival), Self.isCurrent(watch.timestamp, at: arrival),
+              let gap = distance(watch: watch) else { return (.near, false) }
+        let margin = Self.metresPerSecond * abs(validAt.timeIntervalSince(watch.timestamp))
+        let far = gap > Self.farMetres + fix.horizontalAccuracy + watch.horizontalAccuracy + margin
+        return (far ? .far : .near, gap <= Self.farMetres)
     }
 
     /// The policy event the watch app dispatches for this answer: the verdict and its proof, both judged against the
     /// watch's own fix at `arrival`. One mapping for the app and the host tests, so a fallback near can never reach
     /// the policy as proven without a test noticing (#156).
     public func policyEvent(watch: Fix?, at arrival: Date) -> WatchTrackingPolicy.Event {
-        .presenceAnswer(pingID: pingID, verdict: verdict(watch: watch, at: arrival), proven: provesNear(watch: watch, at: arrival))
+        let (verdict, proven) = judged(watch: watch, at: arrival)
+        return .presenceAnswer(pingID: pingID, verdict: verdict, proven: proven)
     }
 
-    /// What `presence_answer` logs about the phone's nearness: the very proof the policy is given (`provesNear`),
-    /// never a distance or a position, so a stale fix within the radius never reads as proven (round 4 low 1).
-    public func proximityFields(watch: Fix?, at arrival: Date) -> [String: DiagnosticsValue] {
-        ["proximity_proven": .bool(provesNear(watch: watch, at: arrival))]
+    /// What `presence_answer` logs about the phone's nearness: the very proof the policy is given (the `proven` of
+    /// `policyEvent`), never a distance or a position, so a stale fix within the radius never reads as proven
+    /// (round 4 low 1).
+    public static func proximityFields(proven: Bool) -> [String: DiagnosticsValue] {
+        ["proximity_proven": .bool(proven)]
     }
 
     /// Metres between the phone's fix and the watch's, when both are usable.

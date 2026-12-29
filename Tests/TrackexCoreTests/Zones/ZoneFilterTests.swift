@@ -118,29 +118,36 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out[1].timestamp < out[2].timestamp)
     }
 
-    /// #12: two outside fixes whose chord would cross the zone, either side of a discontinuity, whole or split
-    /// between calls: both raw fixes pass, the break stays, no rim point and no line across.
-    @Test(arguments: [false, true])
-    func zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap(splitCalls: Bool) {
-        var broken = pt(30, east: 300, north: 20)
-        broken.breakBefore = true
-        let late = pt(30 + Int(Contract.segmentGapSeconds) + 1, east: 300, north: 20)
-        for (second, expectedBreaks) in [(broken, [false, true]), (late, [false, false])] {
-            let input = [pt(0, east: -300, north: 20), second]
-            var out: [Point]
-            if splitCalls {
-                var state = ZoneFilterState()
-                let f = ZoneFilter()
-                out = f.filter([input[0]], zones: [zone], state: &state)
-                out += f.filter([input[1]], zones: [zone], state: &state)
-                out += f.finish(zones: [zone], state: &state)
-            } else {
-                out = run(input, [zone])
-            }
+    /// #12, #168: two outside fixes whose chord would cross the zone, at the gap limit and one millisecond over
+    /// it, with and without an explicit break, whole or split between calls. At the limit the chord is clipped;
+    /// over it, or across `breakBefore`, both raw fixes pass with no rim point and no line across.
+    @Test(arguments: [600_000, 600_001], [(false, false), (false, true), (true, false), (true, true)])
+    func zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap(milliseconds: Int, variant: (Bool, Bool)) throws {
+        let (explicitBreak, splitCalls) = variant
+        let first = pt(0, east: -300, north: 20)
+        var second = pt(0, east: 300, north: 20)
+        second.timestamp = first.timestamp.addingTimeInterval(Double(milliseconds) / 1000)
+        second.breakBefore = explicitBreak
+        try #require(second.timestamp.epochMilliseconds - first.timestamp.epochMilliseconds == Int64(milliseconds))
+        let input = [first, second]
+        var out: [Point]
+        if splitCalls {
+            var state = ZoneFilterState()
+            let f = ZoneFilter()
+            out = f.filter([first], zones: [zone], state: &state)
+            out += f.filter([second], zones: [zone], state: &state)
+            out += f.finish(zones: [zone], state: &state)
+        } else {
+            out = run(input, [zone])
+        }
+        if explicitBreak || milliseconds > 600_000 {
             #expect(out.map(\.timestamp) == input.map(\.timestamp))
             #expect(out.map(\.synthetic) == [false, false])
-            #expect(out.map(\.breakBefore) == expectedBreaks)
+            #expect(out.map(\.breakBefore) == [false, explicitBreak])
             #expect(RouteSegments.split(out).allSatisfy { $0.count == 1 }, "no line across the discontinuity")
+        } else {
+            #expect(out.map(\.synthetic) == [false, true, true, false], "rim points are made across the chord")
+            #expect(out.map(\.breakBefore) == [false, false, true, false])
         }
     }
 
@@ -152,12 +159,16 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out.count >= 2 && out[1].breakBefore, "the first point after the hidden break starts a segment")
     }
 
-    /// A gap of exactly `Contract.segmentGapSeconds` is not over the limit: the chord is clipped as usual, and
-    /// one second more is a break (`zoneFilterBreakNoRimPointsAcrossASegmentBreakOrAGap`).
-    @Test func aGapOfExactlyTheLimitIsClippedNotBroken() {
-        let out = run([pt(0, east: -300, north: 20), pt(Int(Contract.segmentGapSeconds), east: 300, north: 20)], [zone])
-        #expect(out.map(\.synthetic) == [false, true, true, false], "rim points are made across the chord")
-        #expect(out.map(\.breakBefore) == [false, false, true, false])
+    /// #168: a 600 m chord whose ends are far from the 100 m circle. Its middle passes 50 m outside (within the
+    /// 60 m keep margin, so both ends are kept although nothing crosses) or 61 m outside (neither is).
+    @Test(arguments: [(150.0, true), (161.0, false)])
+    func aLongEdgePassingNearAZoneKeepsBothEnds(north: Double, kept: Bool) {
+        let input = [pt(0, east: -300, north: north), pt(30, east: 300, north: north)]
+        #expect(input.allSatisfy { gap($0.coordinate, zone) > Contract.keepMarginMetres }, "the ends alone are not near")
+        let out = run(input, [zone])
+        #expect(out.map(\.timestamp) == input.map(\.timestamp))
+        #expect(out.allSatisfy { !$0.synthetic && !$0.breakBefore })
+        #expect(out.map(\.keep) == [kept, kept])
     }
 
     @Test func farAwayChordIsNotSplitNorKept() {
@@ -264,6 +275,7 @@ private struct SplitMix: RandomNumberGenerator {
     @Test func randomTracksAndZonesHoldTheInvariants() {
         var rng = SplitMix(state: 42)
         let f = ZoneFilter()
+        var vertexOfNearEdge = 0
         for round in 0..<400 {
             let zones = (0..<Int.random(in: 1...4, using: &rng)).map { _ in
                 circle(east: Double.random(in: -300...300, using: &rng), north: Double.random(in: -300...300, using: &rng),
@@ -292,6 +304,14 @@ private struct SplitMix: RandomNumberGenerator {
                             "unbroken pair enters a zone, round \(round)")
                 }
             }
+            // Both ends of a raw edge that passes near a zone are kept, when they are emitted at all.
+            for (a, b) in zip(input, input.dropFirst())
+            where zones.contains(where: { edgeGap(a.coordinate, b.coordinate, $0) <= Contract.keepMarginMetres }) {
+                for p in out where !p.synthetic && (p.timestamp == a.timestamp || p.timestamp == b.timestamp) {
+                    if !zones.contains(where: { gap(p.coordinate, $0) <= Contract.keepMarginMetres }) { vertexOfNearEdge += 1 }
+                    #expect(p.keep, "vertex of a near edge not keep, round \(round)")
+                }
+            }
             // Split invariance at a random cut.
             let cut = Int.random(in: 0...input.count, using: &rng)
             var state = ZoneFilterState()
@@ -300,5 +320,6 @@ private struct SplitMix: RandomNumberGenerator {
                 + f.finish(zones: zones, state: &state)
             #expect(split == out, "split differs, round \(round)")
         }
+        #expect(vertexOfNearEdge > 0, "no vertex was near a zone by its edge alone")
     }
 }

@@ -10,10 +10,11 @@ extension RouteTileStore {
     }
 
     /// A tile file without an ETag (written before partial tiles were kept off disk) is not final and is
-    /// removed. Nothing is read while a clear removes the files.
+    /// removed. Nothing is read while a clear removes the files,
+    /// or after one that could not finish.
     func readDisk(_ key: RouteTileKey) -> (RouteTile, String?)? {
         guard state.withLock({ $0.clearingDisk == 0 && $0.recoveryVerified && $0.recovery.position == nil }) else { return nil }
-        guard let data = try? Data(contentsOf: file(key)), data.count >= 2 else { return nil }
+        guard settleDisk(), let data = try? Data(contentsOf: file(key)), data.count >= 2 else { return nil }
         let length = Int(data[data.startIndex]) | Int(data[data.startIndex + 1]) << 8
         guard length > 0, data.count >= 2 + length else {
             removeFile(key)
@@ -38,7 +39,9 @@ extension RouteTileStore {
     }
 
     private func writeActiveTile(_ key: RouteTileKey, payload: Data, etag: String, epoch: Int) {
-        guard state.withLock({ $0.epoch == epoch && $0.recoveryVerified && $0.recovery.position == nil }) else { return }
+        guard state.withLock({ $0.epoch == epoch && $0.recoveryVerified && $0.recovery.position == nil }),
+              settleDiskLocked()
+        else { return }
         let tag = Data(etag.utf8.prefix(Int(UInt16.max)))
         var data = Data([UInt8(tag.count & 0xFF), UInt8(tag.count >> 8)])
         data.append(tag)
@@ -47,8 +50,13 @@ extension RouteTileStore {
         let url = file(key)
         _ = countedDiskBytes()
         let previous = Self.fileSize(url)
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
-        // A clear that ran while this was written removed the folder's files before this one landed.
+        guard (try? disk.write(data, url, .atomic)) != nil else {
+            // The older tile and its tag must not stand in for the one that could not be saved.
+            if !disk.discard(url) { removeUntrusted(.tiles) }
+            state.withLock { $0.diskBytes = nil }
+            return
+        }
+        // Clears wait for this write (`diskWrites`); the epoch is checked again all the same.
         if state.withLock({ $0.epoch != epoch }) {
             try? FileManager.default.removeItem(at: url)
             return

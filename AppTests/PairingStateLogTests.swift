@@ -11,6 +11,23 @@ private final class EventLog: DiagnosticsLog, @unchecked Sendable {
     var events: [DiagnosticsEvent] { lock.lock(); defer { lock.unlock() }; return stored }
 }
 
+/// Holds a revoke until released, also one that arrives after the release. Cancellation does not free it.
+private actor RevokeGate {
+    private var released = false
+    private var waiting: CheckedContinuation<Void, Never>?
+
+    func wait() async {
+        if released { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func release() {
+        released = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 /// "Unpair" asks the hub to revoke first, for a short time, and removes the pairing from the phone in any case.
 @Suite @MainActor struct UnpairTests {
     private struct Refused: Error {}
@@ -23,16 +40,33 @@ private final class EventLog: DiagnosticsLog, @unchecked Sendable {
         #expect(note == nil && steps.value == ["revoke", "forget"])
     }
 
-    @Test(arguments: [false, true])
-    func aHubThatRefusesOrNeverAnswersIsForgottenAnywayWithANote(hangs: Bool) async {
+    @Test func aHubThatRefusesIsForgottenAnywayWithANote() async {
         let forgotten = Locked(0)
         let note = await AppModel.unpair(
-            within: hangs ? .milliseconds(20) : .seconds(5),
-            revoke: {
-                if hangs { try await Task.sleep(for: .seconds(60)) }
-                throw Refused()
-            },
+            revoke: { throw Refused() },
             forget: { forgotten.mutate { $0 += 1 }; return nil })
+        #expect(note == AppModel.hubNotTold && forgotten.value == 1)
+    }
+
+    /// The revoke does not return, cancelled or not, until the test releases it: the phone forgets before that.
+    @Test func aHubThatNeverAnswersIsForgottenBeforeTheRevokeReturns() async {
+        let forgotten = Locked(0)
+        let gate = RevokeGate()
+        let unpairing = Task {
+            await AppModel.unpair(
+                within: .milliseconds(20),
+                revoke: {
+                    await gate.wait()
+                    throw Refused()
+                },
+                forget: { forgotten.mutate { $0 += 1 }; return nil })
+        }
+        // Ten seconds of wall time at most, so that a missing limit fails here instead of hanging.
+        let deadline = Date().addingTimeInterval(10)
+        while forgotten.value == 0, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(forgotten.value == 1, "the pairing was not removed while the revoke was still out")
+        await gate.release()
+        let note = await unpairing.value
         #expect(note == AppModel.hubNotTold && forgotten.value == 1)
     }
 

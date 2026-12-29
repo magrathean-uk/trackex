@@ -10,8 +10,7 @@ extension WatchTracker {
     /// (or is held after a 50 s stop);
     /// the kept point then passes `ZoneFilter` and is persisted before anything else happens to it. Only a
     /// kept point gets its own `fix` line; every fix counts towards the minute's `fix_summary`, which holds no
-    /// position. The observed snapshot changes only on a zone transition, or once when the fix marks where the
-    /// phone is, not on every fix.
+    /// position. The observed snapshot changes only on a zone transition, not on every fix.
     func received(_ fix: WatchFix) {
         guard !erasing, location.demand != .none else { return }
         let now = Date()
@@ -20,11 +19,6 @@ extension WatchTracker {
         let takenUnder = location.demand
         checkDistance(fix, at: now)
         lastFix = fix
-        if snapshot.phonePosition == nil, heartbeatIsFresh(at: now) {
-            // The heartbeat arrived while the watch had no position: the phone is where this fix is.
-            snapshot.phonePosition = MotionAnchor(fix)
-            save()
-        }
         var zoneSleep = snapshot.zoneSleep
         let wasInside = zoneSleep.current != nil
         let transition = zoneSleep.update(coordinate: fix.coordinate, accuracy: fix.horizontalAccuracy, zones: snapshot.zones)
@@ -68,12 +62,6 @@ extension WatchTracker {
         if policy.awaitsFix == true { dispatch(.firstFix, at: now) }
     }
 
-    /// A real heartbeat within the staleness threshold (a near answer is not one), with no takeover holding.
-    private func heartbeatIsFresh(at now: Date) -> Bool {
-        guard let heard = policy.lastHeartbeat, !policy.isPhoneAbsent(at: now) else { return false }
-        return now.timeIntervalSince(heard) <= policy.staleAfter
-    }
-
     /// A: the distance signal while the phone is absent (`WatchTrackingPolicy.distanceSignal`). Each fresh
     /// heartbeat sets the anchor as well (`notePhoneHeard`).
     private func checkDistance(_ fix: WatchFix, at now: Date) {
@@ -84,7 +72,7 @@ extension WatchTracker {
                 .distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude))
         }
         guard let signal else { return }
-        snapshot.motionAnchor = MotionAnchor(latitude: signal.anchor.latitude, longitude: signal.anchor.longitude)
+        snapshot.motionAnchor = MotionAnchor(fix)
         save()
         if signal.moving { moving(signal: "distance") }
     }

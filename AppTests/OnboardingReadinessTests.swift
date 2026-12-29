@@ -16,6 +16,8 @@ private final class FakeLoadingSource: OnboardingLoadingSource {
     /// What the queue holds once a drain has run.
     var statusAfterDrain: OutboxStatus? = OutboxStatus()
     var tilesAvailable = false
+    /// Runs inside the drain, before the queue takes its final state.
+    var duringDrain: (@MainActor () async -> Void)?
     private(set) var events: [String] = []
 
     var healthImportRunning: Bool { healthRunning }
@@ -32,6 +34,7 @@ private final class FakeLoadingSource: OnboardingLoadingSource {
 
     func drainOutbox() async {
         events.append("outbox")
+        await duringDrain?()
         status = statusAfterDrain
     }
 
@@ -243,6 +246,76 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         await run.run()
         #expect(run.phase == .ready)
         #expect(run.readiness.stage(.outbox)?.note == "Nothing was waiting")
+    }
+
+    @Test func aDeletionOnlyQueueNeverSaysNothingWasWaiting() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(queuedOperations: 1, pendingDeletions: 1)
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .ready)
+        #expect(run.readiness.stage(.outbox)?.note == "Queue is empty")
+    }
+
+    @Test func aDeletionTheHubDoesNotTakeFailsTheOutboxStage() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(queuedOperations: 1, pendingDeletions: 1)
+        source.statusAfterDrain = source.status
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .failed(.outbox, "The hub did not take them yet"))
+    }
+
+    @Test func heldPointsAreNeverCountedAsSent() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(
+            pendingPoints: 50, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 40)
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .ready)
+        #expect(run.readiness.stage(.outbox)?.note == "10 points sent")
+    }
+
+    @Test func drainProgressCountsOnlyPointsThatLeftTheQueue() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(
+            pendingPoints: 40, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 30)
+        let clock = ManualClock()
+        let seen = Locked<[OnboardingReadiness.Count?]>([])
+        let run = runner(source, clock)
+        source.duringDrain = { [unowned run] in
+            @MainActor func afterTwoTicks() async {
+                let from = clock.sleeps
+                let deadline = ContinuousClock.now + .seconds(5)
+                while clock.sleeps < from + 2 {
+                    guard ContinuousClock.now < deadline else {
+                        Issue.record("The readiness runner did not sample the outbox twice.")
+                        return
+                    }
+                    await Task.yield()
+                }
+                let count = run.readiness.stage(.outbox)?.count
+                seen.mutate { $0.append(count) }
+            }
+            // Five sent, then the other five held: held points have not left the queue.
+            source.status = OutboxStatus(pendingPoints: 35, quarantinedOperations: 2, quarantinedPoints: 35)
+            await afterTwoTicks()
+            // An unread queue is no proof that the rest went.
+            source.status = nil
+            await afterTwoTicks()
+        }
+        await run.run()
+        #expect(seen.value == [.init(done: 5, total: 10), .init(done: 5, total: 10)])
+    }
+
+    @Test func sendAgainNeverConfirmsWhilePointsOfADeletedAreaStayHeld() {
+        let partly = OutboxStatus(
+            pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3,
+            quarantineReasons: [OutboxStatus.deletedAreaCode], deletedAreaPoints: 3)
+        #expect(AppModel.sendAgainResult(moved: 1, after: partly) == .heldHere(points: 3))
+        #expect(AppModel.sendAgainResult(moved: 1, after: OutboxStatus()) == .accepted)
+        #expect(AppModel.sendAgainResult(moved: 0, after: partly) == .nothingMoved)
+        #expect(AppModel.sendAgainResult(moved: nil, after: partly) == .failed)
     }
 
     @Test func aFailedHealthImportIsRetriedFromTryAgain() async {

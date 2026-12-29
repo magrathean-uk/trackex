@@ -71,7 +71,7 @@ public struct RouteTile: Sendable, Hashable {
     public var segmentCount: Int { segments.count / stride }
 
     /// Bytes the tile holds in memory, the cache's cost.
-    public var cost: Int { segments.count + days.count * 16 + 64 }
+    public var cost: Int { segments.count + days.count * MemoryLayout<LocalDay>.stride + 64 }
 
     /// True when the hub kept only its heaviest segments (the per-tile budget was reached), so lighter
     /// routes may be missing from this tile; the map draws a coarser tile there instead.

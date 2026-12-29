@@ -14,10 +14,14 @@ public struct Stay: Sendable, Hashable, Codable {
     /// When the source last reported movement during the stay; the earliest `left` time if a fix
     /// then leaves the stay radius.
     public var movingSince: Date?
+    /// The latest usable fix seen within the stay radius. A departure must be newer, also after a relaunch
+    /// (#187). The time only, never the position. Nil before a sighting, and in stays saved before this was kept.
+    public var lastSeenAt: Date?
 
     public init(
         latitude: Double, longitude: Double, altitude: Double?, horizontalAccuracy: Double,
-        utcOffsetMinutes: Int, arrivedAt: Date, movingSince: Date? = nil
+        utcOffsetMinutes: Int, arrivedAt: Date, movingSince: Date? = nil,
+        lastSeenAt: Date? = nil
     ) {
         self.latitude = latitude
         self.longitude = longitude
@@ -26,6 +30,7 @@ public struct Stay: Sendable, Hashable, Codable {
         self.utcOffsetMinutes = utcOffsetMinutes
         self.arrivedAt = arrivedAt
         self.movingSince = movingSince
+        self.lastSeenAt = lastSeenAt
     }
 }
 
@@ -53,12 +58,20 @@ public struct Stay: Sendable, Hashable, Codable {
 ///   before the last sighting or the arrival). `stationary(false)` alone does not close it, so Core
 ///   Location flapping in one place gives no extra markers. A close less than a minute after the
 ///   arrival logs a `session` `stay_closed_early` line.
-/// - Markers have speed 0 and unknown course. Output timestamps strictly increase (a marker is stamped
-///   at least 1 ms after the previous output), so no two outputs share an idempotency key.
+///   A visit departure, or a fix inside a zone or beyond the radius, that is no newer than the latest sighting
+///   within the radius is ignored.
+/// - An `arrived` marker takes the device zone's offset at its own time, when that zone explains the fix's offset.
+/// - Markers have speed 0 and unknown course. Output timestamps strictly increase in milliseconds, the
+///   precision that is stored (a marker, or a fix right after a marker, is stamped at least 1 ms after the
+///   previous output), so no two outputs share an idempotency key.
 ///
 /// Zones: a usable fix inside the given zones closes an open stay, is emitted whatever the spacing (so
 /// `ZoneFiltering` can place the rim point; the sink drops the fix itself) and makes the step name the
 /// zones that contain it in `sleepZones`. After the sleep the engine calls `resume()`.
+///
+/// A usable fix outside every zone whose accuracy reaches into one (`ZoneSet.withholds`) is not emitted and places
+/// no marker; the next output carries `breakBefore` (`owesBreak`, saved by the engine). It is neither evidence for a
+/// zone sleep nor against one. An open stay whose position the zones withhold is forgotten without a marker.
 ///
 /// Diagnostics: `stationary(true)` logs `session` `paused`; `stationary(false)` logs `session`
 /// `resumed` and `wake` `motion`. A visit logs `wake` `visit`. A fix that follows the previous fix by
@@ -81,12 +94,14 @@ public struct TrackingPipeline: Sendable {
     public static let stayRadiusMetres: Double = Contract.visitRadiusMetres
     /// The smallest step between two output timestamps (the wire carries milliseconds).
     static let timestampStep: TimeInterval = 0.001
+    /// The most a marker is moved past the fix that follows it: an arrival and a departure, a step each.
+    static let markerShiftMilliseconds: Int64 = 2
 
     public private(set) var spacing: PointSpacing
     public private(set) var isStationary = false
     public private(set) var block: LocationBlock?
     /// The open still period, if any.
-    public private(set) var stay: Stay?
+    public internal(set) var stay: Stay?
     /// `stationary(true)` arrived before any usable fix: the time, until a fix places the marker.
     private var pendingArrival: Date?
     /// The recent fixes with usable accuracy: the references for a derived speed and a stay's position.
@@ -94,12 +109,20 @@ public struct TrackingPipeline: Sendable {
     /// The timestamp of the previous fix of any accuracy, for the `gap` wake.
     private var previousFixTime: Date?
     /// The timestamp of the last emitted point or marker.
-    private var lastOutput: Date?
+    var lastOutput: Date?
+    /// Whether the last output was a marker, whose stamp may have been moved past a fix that follows it.
+    var lastOutputWasMarker = false
+    /// The source millisecond of the last emitted fix, so a repeat of it is never moved forward and sent twice.
+    var lastFixKey: Int64?
+    /// The last output was a fix inside a zone, so `ZoneFiltering` already owes the break.
+    var lastOutputWasInside = false
+    /// A fix was withheld since the last output: the next one starts a new segment.
+    public internal(set) var owesBreak = false
     /// The time and speed of the last emitted fix point (not a marker), the plausibility reference for
     /// the next derived speed.
-    private var lastPointSpeed: (time: Date, speed: Double)?
-    /// The latest usable fix within the stay radius during the open stay.
-    private var stayLastSeen: Date?
+    var lastPointSpeed: (time: Date, speed: Double)?
+    /// Test hook, nil in the app: called when a speed has to be derived.
+    var onSpeedDerivation: (@Sendable () -> Void)?
     /// Resolve daylight-saving changes at an inferred marker's own instant.
     var deviceTimeZone: TimeZone = .autoupdatingCurrent
 
@@ -107,16 +130,18 @@ public struct TrackingPipeline: Sendable {
         self.spacing = spacing
         self.stay = stay
         lastOutput = stay?.arrivedAt
+        lastOutputWasMarker = stay != nil
     }
 
     /// Applies one event. `now` stamps the diagnostics of events that carry no fix; `zones` are the
     /// excluded zones the engine sleeps in.
     public mutating func handle(_ event: LocationEvent, now: Date, zones: ZoneSet = ZoneSet(circles: [])) -> TrackingStep {
+        forgetWithheldStay(zones)
         switch event {
         case .sample(let sample):
             return handleSample(sample, zones: zones)
         case .stationary(true):
-            return becameStationary(now: now)
+            return becameStationary(now: now, zones: zones)
         case .stationary(false):
             guard isStationary else { return TrackingStep() }
             isStationary = false
@@ -163,15 +188,22 @@ public struct TrackingPipeline: Sendable {
 
     // MARK: Events
 
-    private mutating func becameStationary(now: Date) -> TrackingStep {
+    /// A zone saved or widened since, or a stay an older build saved: its position is not recorded again.
+    private mutating func forgetWithheldStay(_ zones: ZoneSet) {
+        guard let open = stay, zones.withholds(Self.marker(.left, at: open.arrivedAt, place: open)) else { return }
+        stay = nil
+        owesBreak = true
+    }
+
+    private mutating func becameStationary(now: Date, zones: ZoneSet) -> TrackingStep {
         guard !isStationary else { return TrackingStep() }
         isStationary = true
         var step = TrackingStep(diagnostics: [Self.session("paused", at: now)])
         if var open = stay {
             open.movingSince = nil
             stay = open
-        } else if let fix = references.latest {
-            step.points.append(openStay(at: fix, time: max(now, fix.timestamp)))
+        } else if let fix = references.latest, !zones.withholds(Self.point(from: fix)) {
+            step.points.append(openArrival(at: fix, time: max(now, fix.timestamp)))
         } else {
             pendingArrival = now
         }
@@ -183,12 +215,13 @@ public struct TrackingPipeline: Sendable {
         case .arrived:
             // A late arrival, older than output already made, describes a stay the stream has moved on from.
             guard stay == nil, VisitTimes.isPlausibleArrival(sample.timestamp, after: lastOutput, now: now) else { return [] }
-            let gap = zones.distanceToEdge(Self.point(from: sample))  // A coarse one, or one a zone may hold, places nothing.
-            guard Self.isUsable(sample), gap.map({ $0 > sample.horizontalAccuracy }) ?? true else { return [] }
+            // A coarse one, or one a zone may hold, places nothing.
+            guard Self.isUsable(sample), !zones.withholds(Self.point(from: sample)) else { return [] }
             pendingArrival = nil
-            return [openStay(at: sample, time: sample.timestamp)]
+            return [openArrival(at: sample, time: sample.timestamp)]
         case .left:
-            guard let open = stay, sample.timestamp > open.arrivedAt else { return [] }
+            // A delayed departure no newer than the arrival or the last sighting is stale.
+            guard let open = stay, sample.timestamp > max(open.arrivedAt, open.lastSeenAt ?? open.arrivedAt) else { return [] }
             let marker = closeStay(at: sample.timestamp, offset: sample.utcOffsetMinutes)
             spacing = PointSpacing(lastKept: marker)
             return [marker]
@@ -199,27 +232,31 @@ public struct TrackingPipeline: Sendable {
         var step = TrackingStep(diagnostics: fixDiagnostics(sample))
         let usable = Self.isUsable(sample)
         var point = Self.point(from: sample)
-        let inside = usable && zones.contains(point)
-        if let open = stay,
-           sample.timestamp < open.arrivedAt || (inside && sample.timestamp == open.arrivedAt) {
-            return step
-        }
-        let speed = speed(of: sample)
+        let containing = usable ? zones.members(containing: point.coordinate) : []
+        let inside = !containing.isEmpty
+        let uncertain = usable && !inside && zones.withholds(point)
+        if predatesStay(point, inside: inside) { return step }
+        // Only a fix that can be sent needs a speed: one inside a zone, or a usable clear one while moving.
+        let speed = inside || (usable && !uncertain && !isStationary) ? speed(of: sample, at: point) : nil
         if usable { references.note(sample) }
         point.speed = speed ?? 0
 
-        if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside) }
+        // An uncertain fix is a usable one, but no evidence of being outside: `inside` with no zones to sleep in
+        // leaves a sleep candidate as it is.
+        if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside || uncertain) }
         if inside {
             step.points = enterZone(point)
-            step.sleepZones = zones.circles.filter { ZoneSet(circles: [$0]).contains(point) }
+            step.sleepZones = containing
+        } else if uncertain {
+            if !lastOutputWasInside { owesBreak = true }
         } else if usable, isStationary, let arrival = pendingArrival {
             pendingArrival = nil
-            step.points = [openStay(at: sample, time: max(arrival, sample.timestamp))]
+            step.points = [openArrival(at: sample, time: max(arrival, sample.timestamp))]
         } else if let open = stay {
             if usable { step.points = stayFix(point, hasSpeed: speed != nil, in: open, diagnostics: &step.diagnostics) }
-        } else if !isStationary, speed != nil, point.timestamp > (lastOutput ?? .distantPast),
-                  spacing.accept(point), emit(point) {
-            step.points = [point]
+        } else if !isStationary, speed != nil, outputTime(for: point.timestamp) != nil,
+                  spacing.accept(point), let sent = emit(point) {
+            step.points = [sent]
         }
         return step
     }
@@ -253,24 +290,24 @@ public struct TrackingPipeline: Sendable {
         let distance = point.distance(to: Self.marker(.left, at: open.arrivedAt, place: open))
         let away = distance > Self.stayRadiusMetres
         guard away else {
-            stayLastSeen = max(stayLastSeen ?? point.timestamp, point.timestamp)
+            stay?.lastSeenAt = max(open.lastSeenAt ?? point.timestamp, point.timestamp)
             return []
         }
         guard !isStationary, point.timestamp > open.arrivedAt else { return [] }
-        let seen = [open.movingSince, stayLastSeen].compactMap { $0 }.max() ?? point.timestamp
+        let seen = [open.movingSince, open.lastSeenAt].compactMap { $0 }.max() ?? point.timestamp
         var leftTime = min(seen, point.timestamp - Self.timestampStep)
         if hasSpeed {
             let travel = distance / max(point.speed, 1)
-            let earliest = max(open.arrivedAt, stayLastSeen ?? .distantPast)
+            let earliest = max(open.arrivedAt, open.lastSeenAt ?? .distantPast)
             leftTime = min(leftTime, max(earliest, point.timestamp.addingTimeInterval(-travel)))
         }
         let left = closeStay(at: leftTime, offset: inferredOffset(at: leftTime, from: point))
         diagnostics += Self.earlyClose(
             open, fixTime: point.timestamp, cause: "fix", distance: distance, speedKnown: hasSpeed)
         spacing = PointSpacing(lastKept: left)
-        guard hasSpeed, emit(point) else { return [left] }
-        spacing = PointSpacing(lastKept: point)
-        return [left, point]
+        guard hasSpeed, let sent = emit(point) else { return [left] }
+        spacing = PointSpacing(lastKept: sent)
+        return [left, sent]
     }
 
     /// The fix lies inside a zone: close any stay just before it, then emit the fix itself.
@@ -281,9 +318,10 @@ public struct TrackingPipeline: Sendable {
             let time = point.timestamp - Self.timestampStep
             points.append(closeStay(at: time, offset: inferredOffset(at: time, from: point)))
         }
-        if emit(point) {
-            spacing = PointSpacing(lastKept: point)
-            points.append(point)
+        if let sent = emit(point) {
+            spacing = PointSpacing(lastKept: sent)
+            points.append(sent)
+            lastOutputWasInside = true
         }
         return points
     }
@@ -291,8 +329,10 @@ public struct TrackingPipeline: Sendable {
     // MARK: Helpers
 
     /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
-    private func speed(of sample: LocationSample) -> Double? {
-        sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample, previous: lastPointSpeed)
+    private mutating func speed(of sample: LocationSample, at point: Point) -> Double? {
+        if sample.speed >= 0 { return sample.speed }
+        onSpeedDerivation?()
+        return references.derivedSpeed(at: point, previous: lastPointSpeed)
     }
 
     static func isUsable(_ sample: LocationSample) -> Bool {
@@ -335,66 +375,5 @@ public struct TrackingPipeline: Sendable {
         case .always: "always"
         case .reducedAccuracy: "reduced_accuracy"
         }
-    }
-}
-
-// MARK: Stay markers
-
-extension TrackingPipeline {
-    private mutating func openStay(at sample: LocationSample, time: Date) -> Point {
-        let stamp = stamped(time)
-        let place = Stay(
-            latitude: sample.latitude, longitude: sample.longitude, altitude: sample.altitude,
-            horizontalAccuracy: sample.horizontalAccuracy, utcOffsetMinutes: sample.utcOffsetMinutes,
-            arrivedAt: stamp)
-        stay = place
-        stayLastSeen = nil
-        lastOutput = stamp
-        return Self.marker(.arrived, at: stamp, place: place)
-    }
-
-    /// A departure can be backdated before a clock transition. Only apply the
-    /// device's zone rules if they explain both observations. For travel between
-    /// zones the exact change time is unknown, so keep the offset at the stay.
-    private func inferredOffset(at time: Date, from fix: Point) -> Int {
-        guard let stay else { return fix.utcOffsetMinutes }
-        let zone = deviceTimeZone
-        guard zone.secondsFromGMT(for: stay.arrivedAt) / 60 == stay.utcOffsetMinutes,
-              zone.secondsFromGMT(for: fix.timestamp) / 60 == fix.utcOffsetMinutes else {
-            return stay.utcOffsetMinutes
-        }
-        return zone.secondsFromGMT(for: time) / 60
-    }
-
-    private mutating func closeStay(at time: Date, offset: Int) -> Point {
-        guard let place = stay else { preconditionFailure("closeStay needs an open stay") }
-        let stamp = stamped(time)
-        var point = Self.marker(.left, at: stamp, place: place)
-        point.utcOffsetMinutes = offset
-        stay = nil
-        stayLastSeen = nil
-        lastOutput = stamp
-        return point
-    }
-
-    static func marker(_ event: PointEvent, at time: Date, place: Stay) -> Point {
-        Point(
-            timestamp: time, utcOffsetMinutes: place.utcOffsetMinutes,
-            latitude: place.latitude, longitude: place.longitude, altitude: place.altitude,
-            horizontalAccuracy: place.horizontalAccuracy, speed: 0, course: -1, source: .phone, event: event)
-    }
-
-    /// `time`, moved forward to just after the previous output when it is not later.
-    private func stamped(_ time: Date) -> Date {
-        guard let last = lastOutput, time <= last else { return time }
-        return last.addingTimeInterval(Self.timestampStep)
-    }
-
-    /// Records `point` as the last output unless that would break timestamp order.
-    private mutating func emit(_ point: Point) -> Bool {
-        guard point.timestamp > (lastOutput ?? .distantPast) else { return false }
-        lastOutput = point.timestamp
-        lastPointSpeed = (point.timestamp, point.speed)
-        return true
     }
 }

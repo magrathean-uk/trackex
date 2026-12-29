@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shared zone filter fixture (test data only, not a wire body; docs/api/zone-fixtures.md)",
+  "type": "object",
+  "properties": {
+    "start_ms": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "centre": {
+      "type": "object",
+      "properties": {
+        "lat": { "$ref": "defs.schema.json#/$defs/latitude" },
+        "lon": { "$ref": "defs.schema.json#/$defs/longitude" }
+      },
+      "required": ["lat", "lon"],
+      "additionalProperties": false
+    },
+    "point": {
+      "type": "object",
+      "properties": {
+        "utc_offset_min": { "type": "integer", "minimum": -840, "maximum": 840 },
+        "altitude": { "type": "number", "minimum": -500, "maximum": 10000 },
+        "horizontal_accuracy": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "speed": { "type": "number", "minimum": 0, "maximum": 340 },
+        "course": { "type": "number", "minimum": 0, "exclusiveMaximum": 360 }
+      },
+      "required": ["utc_offset_min", "altitude", "horizontal_accuracy", "speed", "course"],
+      "additionalProperties": false
+    },
+    "cases": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/case" } }
+  },
+  "required": ["start_ms", "centre", "point", "cases"],
+  "additionalProperties": false,
+  "$defs": {
+    "ms": { "type": "integer", "minimum": 0, "maximum": 86400000 },
+    "east_m": { "type": "number", "minimum": -10000, "maximum": 10000 },
+    "case": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "radii_m": { "type": "array", "minItems": 1, "items": { "$ref": "defs.schema.json#/$defs/radius_m" } },
+        "raw": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/raw" } },
+        "stored": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/stored" } },
+        "lines": { "type": "integer", "minimum": 0, "maximum": 100 }
+      },
+      "required": ["name", "radii_m", "raw", "stored", "lines"],
+      "additionalProperties": false
+    },
+    "raw": {
+      "type": "object",
+      "properties": {
+        "ms": { "$ref": "#/$defs/ms" },
+        "east_m": { "$ref": "#/$defs/east_m" },
+        "break_before": { "type": "boolean" }
+      },
+      "required": ["ms", "east_m"],
+      "additionalProperties": false
+    },
+    "stored": {
+      "type": "object",
+      "properties": {
+        "ms": { "$ref": "#/$defs/ms" },
+        "east_m": { "$ref": "#/$defs/east_m" },
+        "synthetic": { "type": "boolean" },
+        "break_before": { "type": "boolean" },
+        "keep": { "type": "boolean" }
+      },
+      "required": ["ms", "east_m", "synthetic", "break_before", "keep"],
+      "additionalProperties": false
+    }
+  }
+}

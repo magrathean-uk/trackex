@@ -1,6 +1,6 @@
 import Foundation
 
-// The words of first-run pages 1 to 3, copied from docs/design/mockups/onboarding.js. UK English, hyphens, no
+// The words of first-run pages 1 to 3 and of the stop-alert hand-off. UK English, hyphens, no
 // emojis. Kept apart from the views so a wording change is one edit and the copy can be checked in a unit test.
 
 /// One fact row: an optional SF Symbol name (none where it would repeat the page's hero), a title and an
@@ -30,7 +30,7 @@ enum OnboardingCopy {
         static let sampleRefusedWatch = "Your Apple Watch is set to record. Stop tracking on the watch, then try again."
     }
 
-    /// Page 2, and its state after a Location answer short of Always with Precise Location.
+    /// Page 3, and its state after a Location answer short of Always with Precise Location.
     enum Tracking {
         static let title = "Location access"
         /// Before the system prompt: the button here is not the permission, so it says what comes next (#289).
@@ -74,16 +74,17 @@ enum OnboardingCopy {
         ]
     }
 
-    /// Every string above, for the checks on dashes.
+    /// Every string above, for the checks on dashes and empty strings.
     static var allText: [String] {
         let pages: [[String]] = [
-            [Welcome.title, Welcome.primary, Welcome.trySample],
-            [Tracking.title, Tracking.message ?? "", Tracking.primary, Tracking.secondary, Tracking.openSettings,
+            [Welcome.title, Welcome.primary, Welcome.trySample, Welcome.sampleRefused, Welcome.sampleRefusedWatch],
+            [Tracking.title, Tracking.primary, Tracking.secondary, Tracking.openSettings,
              Tracking.blockedTitle, Tracking.deferNote, Tracking.unchanged],
             [Notifications.title, Notifications.message, Notifications.primary, Notifications.secondary],
             [Privacy.title, Privacy.message, Privacy.primary, Privacy.privacyNotice]
         ]
         let facts = Tracking.facts + Privacy.facts
-        return pages.flatMap { $0 } + facts.flatMap { [$0.title, $0.detail ?? ""] }
+        let optional = [Welcome.message, Tracking.message].compactMap { $0 } + facts.compactMap(\.detail)
+        return pages.flatMap { $0 } + facts.map(\.title) + optional
     }
 }

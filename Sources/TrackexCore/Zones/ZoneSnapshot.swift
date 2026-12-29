@@ -24,6 +24,15 @@ public struct ZoneSnapshot: Sendable, Hashable, Codable {
         self.records = ZoneSnapshotMerge.union([], records)
     }
 
+    /// Takes records already unioned and sorted by `ZoneSnapshotMerge`, so a merge does that work once.
+    init(unioned records: [ZoneRecord]) {
+        format = Self.format
+        self.records = records
+    }
+
+    /// The live zones that apply somewhere (`ZoneCircle.staysWithinMapLatitudes`): what the zone limit counts.
+    public var activeZoneCount: Int { zones.filter { $0.circle.staysWithinMapLatitudes }.count }
+
     /// The live zones (records not deleted).
     public var zones: [Zone] { records.compactMap(\.zone) }
 

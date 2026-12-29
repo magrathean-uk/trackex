@@ -18,19 +18,6 @@ import TrackexCore
         return chain
     }
 
-    /// Awake and silent at 600 s after one stored fix at 0 s.
-    private func silentChain(
-        holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
-    ) async -> ChainRig {
-        let source = ScriptedLocationSource(
-            segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 50)], [], [], []], holdsOpen: true)
-        let chain = ChainRig(source, clockStart: Fix.time(600), holdTime: holdTime)
-        chain.engine.start(launch: .user)
-        await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
-        await chain.dog.notificationsSettled()
-        return chain
-    }
-
     // MARK: Finding 1: a draining engine with an inside candidate is possibly asleep
 
     @Test(arguments: [1000.0, 300.0])
@@ -140,7 +127,7 @@ import TrackexCore
 
     @Test func theBackgroundGrantLastsUntilTheAlertIsScheduled() async {
         let grantEnded = Flag()
-        let chain = await silentChain(holdTime: { body in
+        let chain = await ChainRig.silent(holdTime: { body in
             await body()
             grantEnded.set()
         })
@@ -161,7 +148,7 @@ import TrackexCore
     // MARK: Finding 9: a queued alert cannot outlive its recording
 
     @Test func anAlertQueuedBehindAnotherOperationIsRetiredByAStop() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         let centre = chain.centre

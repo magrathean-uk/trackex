@@ -17,6 +17,19 @@ private struct MenuCase {
     }
 }
 
+/// One state and the note Quit is checked to show for it.
+private struct QuitCase {
+    let state: HubSnapshot
+    let readiness: HubSnapshot.Readiness
+    let note: String
+
+    init(_ state: HubSnapshot, _ readiness: HubSnapshot.Readiness, _ note: String) {
+        self.state = state
+        self.readiness = readiness
+        self.note = note
+    }
+}
+
 /// #313: the menu says what is known about the hub and no more. Synthetic snapshots only.
 @Suite struct HubMenuPlanTests {
     private let now = Date(timeIntervalSince1970: 1_781_604_000)
@@ -93,6 +106,46 @@ private struct MenuCase {
         #expect(!titles(HubMenuPlan.make(state, now: now)).contains { $0.hasPrefix("Log:") })
         let long = HubMenuPlan.logEntry(String(repeating: "x", count: 400))
         #expect(long.title.count < 120 && long.detail?.count == 400)
+    }
+
+    @Test func aMigratingHubOffersNoServiceChangeUntilItIsDone() {
+        let changes = [HubMenuPlan.EntryID.startOrStop, .keepAwake, .removeService, .deleteData]
+        let migrating = snapshot(read: .answered(status(running: false, state: "migrating")))
+        let during = HubMenuPlan.make(migrating, now: now)
+        for id in changes {
+            #expect(entry(during, id)?.enabled == false, "\(id) while migrating")
+        }
+        #expect(entry(during, .openLog)?.enabled == true && entry(during, .quit)?.enabled == true)
+        let after = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
+        for id in changes {
+            #expect(entry(after, id)?.enabled == true, "\(id) after migrating")
+        }
+        // Ownership limits are unchanged.
+        let foreign = HubMenuPlan.make(snapshot(read: .answered(status()), owner: "Another install runs it"), now: now)
+        #expect(entry(foreign, .removeService)?.enabled == false && entry(foreign, .deleteData)?.enabled == false)
+    }
+
+    @Test func quitClaimsThatTheHubRunsOnlyWhenThatIsKnown() {
+        let neutral = "Quit closes this menu only. It does not change the hub."
+        let running = "Quit closes this menu only. The hub keeps running."
+        var failed = snapshot(read: .answered(status(running: false, state: "no_answer")))
+        failed.failing = true
+        let cases = [
+            QuitCase(failed, .failing, neutral),
+            QuitCase(snapshot(read: .failed), .unavailable, neutral),
+            QuitCase(snapshot(read: .answered(status(running: false))), .starting, neutral),
+            QuitCase(snapshot(read: .checking), .checking, neutral),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "port_taken"))), .portTaken, neutral),
+            QuitCase(snapshot(loaded: false, read: .notAsked), .stopped, "Quit closes this menu only. The hub is not running."),
+            QuitCase(snapshot(read: .answered(status())), .answering, running),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "not_ready"))), .notReady, running),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "migrating"))), .migrating, running)
+        ]
+        for item in cases {
+            let (state, readiness, note) = (item.state, item.readiness, item.note)
+            #expect(state.readiness == readiness)
+            #expect(entry(HubMenuPlan.make(state, now: now), .quitNote)?.title == note, "\(readiness)")
+        }
     }
 
     @Test func anActionUnderWayIsNamedAndNothingElseCanBeStartedBesideIt() {

@@ -216,7 +216,7 @@ import TrackexStore
 
 /// DEC-060: the background uploader reads the batch again after its last suspension, so a point an undo
 /// removed while the upload was being prepared is never submitted.
-@Suite("Import undo while a background upload is prepared", .serialized)
+@Suite("Import undo while a background upload is prepared", .serialized, .stopsUploadRigs)
 struct OutboxUndoDuringUploadTests {
     private func gpx(from start: TimeInterval, count: Int) -> [Point] {
         outboxTrack(from: start, count: count).map { p in

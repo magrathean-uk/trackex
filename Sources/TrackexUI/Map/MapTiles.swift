@@ -102,15 +102,32 @@ extension MapModel {
     }
 
     /// A level read for a period.
-    struct Slot: Equatable {
+    struct Slot: Hashable {
         var level: Int
         var period: TrackPeriod
+    }
+
+    /// A slot being read, and the recovery epoch it was asked for in.
+    struct PendingRead: Hashable {
+        var recoveryEpoch: Int
+        var slot: Slot
     }
 
     var wantedSlot: Slot { Slot(level: wantedLevel, period: wantedPeriod) }
 
     /// True when `level` holds `period` (a level read for today alone does not stand in for the history).
     func holds(_ slot: Slot) -> Bool { loaded[slot.level]?.value.period == slot.period }
+
+    /// True when a read of `slot` ends after the wanted period has arrived at its level: a level holds one period, and
+    /// the late answer for the other one must not replace it.
+    func isOvertaken(_ slot: Slot) -> Bool {
+        slot.period != wantedPeriod && holds(Slot(level: slot.level, period: wantedPeriod))
+    }
+
+    /// True while the wanted slot is being read and `slot` was asked for another period.
+    func isBeingReplaced(_ slot: Slot) -> Bool {
+        slot.period != wantedPeriod && inFlight.contains(PendingRead(recoveryEpoch: recoveryEpoch, slot: wantedSlot))
+    }
 
     /// The summary's box around the whole history while the routes are drawn from tiles and the hub sent one
     /// (the view's first fit); nil otherwise, when the fit walks the loaded days.
@@ -159,11 +176,12 @@ extension MapModel {
         // One choice across the layers (#296): the nearest visible line within the tolerance wins whichever layer
         // draws it, in metres on the same plane, and near ties keep the newest day. Per layer only each day's
         // nearest distance is kept, so the work follows the lines and tiles under the tap, not the history.
+        let today = MapTileMode.today()
         let drawn = MapHitTest.hits(
-            at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: MapTileMode.today()),
-            clipCircles: clipCircles)
+            at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: today), clipCircles: clipCircles)
             + RouteTileHitTest.hits(
-                at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
+                at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles,
+                hiding: hubCopiesHidden(today: today))
         if let day = MapHitTest.choose(drawn, toleranceMetres: toleranceMetres) { return day }
         return MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap, clipCircles: clipCircles)
     }

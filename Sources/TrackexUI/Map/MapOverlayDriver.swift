@@ -40,8 +40,11 @@ public final class MapOverlayDriver {
     private var preparation: Task<Void, Never>?
     /// The detached build and comparison behind `preparation`, cancelled with it (APP-10).
     private(set) var preparationWork: Task<Prepared?, Never>?
-    /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`.
+    /// The bounds of every route, for the first fit: set with each content swap asked for with `wantsBounds`, and
+    /// dropped with the drawing they belong to. The camera takes them through `firstFitBounds`.
     public private(set) var fitBounds: MKMapRect?
+    /// The days whose hub copy the tile renderer was last told to leave out, so the return control asks about the same ink.
+    private(set) var hiddenDays: Set<LocalDay> = []
     /// The box of the lines on the phone for `tileModeBounds`, worked out with the content off the main actor: those
     /// it strokes itself, or every loaded line while the hub sent no box of its own.
     private(set) var localBounds = MKMapRect.null
@@ -67,10 +70,11 @@ public final class MapOverlayDriver {
             let clipCircles = model.clipCircles
             // With tiles on, the glow overlay gets today and the pending points only, never the history.
             let days = model.locallyDrawnDays(today: MapTileMode.today())
+            hiddenDays = model.hubCopiesHidden(today: MapTileMode.today())
             tileRenderer?.show(
                 enabled: tiled, clipCircles: clipCircles, revision: revision,
                 generation: model.drawGeneration + model.tileRepaints,
-                hiddenDays: model.hubCopiesHidden(today: MapTileMode.today()))
+                hiddenDays: hiddenDays)
             // With tiles on, the bounds come from the hub's tile summary, or are walked without an index from a hub
             // without it.
             let loaded = tiled && model.tileSummaryBounds == nil ? model.allDays + model.visiblePending : nil
@@ -85,6 +89,8 @@ public final class MapOverlayDriver {
             if !sameBase, previousBase == nil || previousBase?.generation != nextBase.generation
                 || previousBase?.tiled != nextBase.tiled {
                 apply(.empty, changedAreas: nil, localBounds: .null)
+                // A first fit still waiting for the controls' size must not frame what was just withdrawn.
+                fitBounds = nil
             }
             let previous = content
             let work = Task.detached(priority: .userInitiated) { () -> Prepared? in
@@ -112,6 +118,13 @@ public final class MapOverlayDriver {
                 self.onApplied?()
             }
         }
+    }
+
+    /// The box the first fit may frame now, nil while there is none: only under confirmed rules, and only while the
+    /// drawing it was worked out for is the model's latest, so routes withdrawn since are never framed.
+    func firstFitBounds(_ model: MapModel) -> MKMapRect? {
+        guard model.rulesConfirmed, requested == model.contentRevision, let fitBounds, !fitBounds.isNull else { return nil }
+        return fitBounds
     }
 
     private func cancelPreparation() {

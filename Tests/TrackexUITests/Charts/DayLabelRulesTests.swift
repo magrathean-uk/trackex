@@ -55,11 +55,12 @@ struct DayLabelRulesTests {
         #expect(SpeedBandScale.preciseEdgeLabels(locale: uk) == ["4.3", "9.3", "21.7", "55.9"])
         let metric = Locale(identifier: "de_DE")
         #expect(SpeedBandScale.preciseEdgeLabels(locale: metric) == ["7", "15", "35", "90"])
-        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, locale: uk) }
+        let ukEdges = SpeedBandScale.preciseEdgeLabels(locale: uk), metricEdges = SpeedBandScale.preciseEdgeLabels(locale: metric)
+        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, edges: ukEdges, locale: uk) }
             == ["Under 4.3 mph", "4.3 to <9.3 mph", "9.3 to <21.7 mph", "21.7 to <55.9 mph", "55.9+ mph"])
-        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, locale: metric) }
+        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, edges: metricEdges, locale: metric) }
             == ["Under 7 km/h", "7 to <15 km/h", "15 to <35 km/h", "35 to <90 km/h", "90+ km/h"])
-        #expect(SpeedBandRows.rowSpoken(.fast, locale: uk) == "Fast, 55.9 miles per hour and over")
+        #expect(SpeedBandRows.rowSpoken(.fast, edges: ukEdges, locale: uk) == "Fast, 55.9 miles per hour and over")
     }
 
     @Test("A displayed edge is within rounding of the true edge, and classifies the speeds either side")

@@ -48,12 +48,17 @@ extension TrackexAppUITests {
         XCTAssertTrue(sample.waitForExistence(timeout: 10), "The following first-run tests start at Welcome")
     }
 
-    /// A first run through all eight pages (`walkOnboarding`), pairing on Connect, ending on the tab bar.
-    func pairAndFinishOnboarding(_ app: XCUIApplication, invite: String, shots: Bool = false) {
+    /// A first run through all eight pages (`walkOnboarding`), pairing on Connect, ending on the tab bar. Page 7
+    /// may be left out only with `zonesSettled`: a fresh or reset install has still to be asked about its zones,
+    /// with or without Health.
+    func pairAndFinishOnboarding(
+        _ app: XCUIApplication, invite: String, shots: Bool = false, zonesSettled: Bool = false
+    ) {
         let (typed, seen) = walkOnboarding(app, invite: invite, shots: shots)
         XCTAssertTrue(waitForTab(app, "tab.map", "Map", timeout: 10), "first run ends on the Map tab")
         XCTAssertTrue(typed, "Connect paired by pasting the invitation")
-        XCTAssertTrue(seen.isSuperset(of: [1, 2, 3, 4, 5, 6, 8]), "every page was shown (\(seen.sorted()))")
+        let required: Set<Int> = zonesSettled ? [1, 2, 3, 4, 5, 6, 8] : [1, 2, 3, 4, 5, 6, 7, 8]
+        XCTAssertTrue(seen.isSuperset(of: required), "every page was shown (\(seen.sorted()))")
     }
 
     /// Takes each first-run page shown ("Step N of 8" on `onboarding.progress`) with the pinned actions

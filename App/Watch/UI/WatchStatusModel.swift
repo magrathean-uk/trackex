@@ -50,8 +50,9 @@ final class WatchStatusModel {
     /// The watch has asked the phone whether it is near and is waiting for the answer.
     var checkingForPhone: Bool { tracker.policy.isTakeoverPending }
     var lastHeard: Date? { tracker.policy.lastHeartbeat }
-    /// Every point the phone has not acknowledged: not yet sent, or sent and waiting for the acknowledgement.
-    var waitingPoints: Int { tracker.unacknowledgedPoints }
+    /// Every point the phone has not acknowledged: not yet sent, or sent and waiting for the acknowledgement. Nil
+    /// until the queue has been read, which can be late or fail: then nothing may be said to be handed over.
+    var waitingPoints: Int? { tracker.unacknowledgedPoints }
     /// Accepted fixes a failed write left only in memory, waiting for a storage retry.
     var unsavedPoints: Bool { tracker.recorder.isFailing }
 
@@ -113,6 +114,8 @@ final class WatchStatusModel {
     func pressFromComplication(_ url: URL) {
         // The launch that opened the app may not have run its start yet; the stored state is the one from before.
         tracker.start()
+        // A stored state not read yet would compare the face with a fresh one and drop the tap.
+        guard !tracker.waitsForState(.complication(url)) else { return }
         adoptShiftedBoot()
         let action = ComplicationPress.action(
             shown: ComplicationPress.shownState(in: url), blockedShown: ComplicationPress.blockedShown(in: url),
@@ -129,7 +132,6 @@ final class WatchStatusModel {
             _ = tracker.startedInForeground
             _ = tracker.unacknowledgedPoints
             _ = tracker.recorder.isFailing
-            _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
             _ = tracker.notificationAccess
             _ = tracker.policy.phoneAbsent
@@ -265,9 +267,11 @@ enum ComplicationMirror {
 
     /// The reload happens when the state or the blocked status changes, or the waiting count goes
     /// between none and some; the complication reads the exact count at its next refresh.
-    static func write(status: WatchStatus, waiting: Int = 0) {
+    /// `waiting` nil, a queue not read yet, keeps what was last mirrored.
+    static func write(status: WatchStatus, waiting: Int?) {
         guard let defaults = UserDefaults(suiteName: suite) else { return }
         let blocked = status.blocked?.mirrored
+        let waiting = waiting ?? defaults.integer(forKey: waitingKey)
         let changed = ComplicationReload.needed(
             old: .init(
                 state: defaults.string(forKey: stateKey), blocked: defaults.string(forKey: blockedKey),

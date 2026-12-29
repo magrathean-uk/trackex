@@ -1,5 +1,7 @@
+import Combine
 import SwiftUI
 import TrackexCore
+import TrackexStore
 import TrackexTracking
 import TrackexUI
 import TrackexWatchSync
@@ -40,14 +42,13 @@ struct SettingsRoot: View {
     @State private var resetPreflight = ResetPreflight(phone: .unavailable)
     @State private var taps = 0
     @State private var watchSummary = StatusWatchSummary.load()
-    @State private var watchBatchesWaiting: Int?
-    @State private var watchReads = 0
-    @State private var zoneCount: Int?
+    @State private var counts = SettingsCounts()
     @State private var backgroundRefresh = BackgroundRefresh.current
+    @State private var zoneRefusal = ZoneRestore.backup?.status.refusal
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
-    private var stopCause: MapStopCause? {
+    var stopCause: MapStopCause? {
         MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
     }
 
@@ -89,34 +90,43 @@ struct SettingsRoot: View {
         }
         .task {
             refresh()
-            await model.refreshNotificationAnswer()
+            await refreshPermissions(.settingsEntered)
             await model.router.refresh()
-            await readZoneCount()
-            await readWatchBatches()
         }
         // Again after pairing: until then there was no hub to ask.
         .task(id: model.router.isPaired) { await readHistory() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
             refresh()
+            count(.foreground)
             Task { await readHistory() }
-            Task { await model.refreshNotificationAnswer() }
+            Task { await refreshPermissions(.settingsActivated) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             backgroundRefresh = BackgroundRefresh.current
         }
         .onReceive(NotificationCenter.default.publisher(for: ReceivedWatchContextStore.didChange)) { _ in
             watchSummary = StatusWatchSummary.load()
-            Task { await readWatchBatches() }
+            count(.watchContext)
         }
         // A commit of watch batches moves the phone's acknowledged sequence without a new watch context, and a batch
         // the zones drop entirely does not change the outbox either.
         .onReceive(NotificationCenter.default.publisher(for: PhoneWatchReceiver.didAcknowledge)) { _ in
             watchSummary = StatusWatchSummary.load()
-            Task { await readWatchBatches() }
+            count(.watchAcknowledged)
         }
-        .onChange(of: model.outboxStatus) { Task { await readWatchBatches() } }
-        .onAppear { Task { await readZoneCount() } }
+        // Posted on the backup's queue. A merge that ends a refusal may also have added zones.
+        .onReceive(NotificationCenter.default.publisher(for: ZoneBackup.refusalDidChange).receive(on: DispatchQueue.main)) { _ in
+            zoneRefusal = ZoneRestore.backup?.status.refusal
+            count(.zonesClosed)
+        }
+        .onChange(of: model.outboxStatus) { count(.outboxChanged) }
+        // A change made while this page was not shown posted to nobody.
+        .onAppear {
+            zoneRefusal = ZoneRestore.backup?.status.refusal
+            count(.appeared)
+        }
+        .onChange(of: model.zonesSettled) { count(.zonesSettled) }
     }
 
     private static let headerID = "settings.header"
@@ -124,18 +134,21 @@ struct SettingsRoot: View {
     private func refresh() {
         backgroundRefresh = BackgroundRefresh.current
         watchSummary = StatusWatchSummary.load()
-        Task { await readWatchBatches() }
-        model.refreshRuntimeStop()
-        Task { await model.refreshRuntimeStopChecked() }
     }
 
-    /// Only the latest read publishes, so one that waited on the store never overwrites a newer count.
-    private func readWatchBatches() async {
-        watchReads += 1
-        let read = watchReads
-        let count = await StatusWatchSummary.batchesWaiting(sink: model.environment.pointSink)
-        guard read == watchReads else { return }
-        watchBatchesWaiting = count
+    private func refreshPermissions(_ event: PermissionRefresh) async {
+        let model = model
+        await event.run(
+            checkStop: { await model.refreshRuntimeStopChecked() },
+            readNotifications: { await model.refreshNotificationAnswer() })
+    }
+
+    /// Tells `counts` what happened; it reads what that event can have changed.
+    private func count(_ event: SettingsCounts.Event) {
+        let sink = model.environment.pointSink, zones = model.environment.zones
+        counts.handle(event, reading: .init(
+            zones: { try? await zones.zones().count },
+            watchBatches: { await StatusWatchSummary.batchesWaiting(sink: sink) }))
     }
 
     /// Only while the map has not reported where its history came from (`HistoryCheck`).
@@ -144,18 +157,13 @@ struct SettingsRoot: View {
         await model.historyCheck.read(DaysUITest.history(model.environment.history))
     }
 
-    private func readZoneCount() async {
-        zoneCount = try? await model.environment.zones.zones().count
-    }
-
     // MARK: Sections
 
     private var tracking: some View {
         SettingsSection("Tracking") {
-            SettingsRow(symbol: "applewatch", title: "Watch", value: watchSummary, page: .watch)
+            WatchSummaryRow(status: watchSummary)
                 .accessibilityIdentifier("settings.watch")
-            SettingsRow(symbol: "circle.dashed", title: "Zones", value: zonesValue, page: .zones)
-                .accessibilityIdentifier("settings.zones")
+            zonesRows
             if !model.zonesSettled {
                 ZoneRestoreCard(
                     zones: model.environment.zones, addZones: { path.append(.zones) },
@@ -183,13 +191,6 @@ struct SettingsRoot: View {
             _ = await model.permissions.requestNotifications()
             await model.refreshNotificationAnswer()
         }
-    }
-
-    private var zonesValue: String {
-        // "Restoring", not the restore card's own title right under this row.
-        if !model.zonesSettled { return "Restoring" }
-        guard let zoneCount else { return "Unavailable" }
-        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 
     private var data: some View {
@@ -288,13 +289,13 @@ struct SettingsRoot: View {
         #if DEBUG
         case .magraFixtures: MagraFixturesScreen(title: "Magra fixtures")
         #endif
-        case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: watchBatchesWaiting)
+        case .upload: StatusUploadDetail(model: model, history: history, watchBatchesWaiting: counts.watchBatches)
         case .hub: StatusHubDetail(model: model)
         case .watch: FeatureHost.entry(WatchFeature.self, model.environment)
         case .zones:
             FeatureHost.entry(ZonesFeature.self, model.environment)
                 .toolbar(.hidden, for: .tabBar)
-                .onDisappear { Task { await readZoneCount() } }
+                .onDisappear { count(.zonesClosed) }
         case .diagnostics, .licences, .licence, .importData: plainDestination(page)
         case let .chooseDay(purpose):
             ChooseDayScreen(model: model, purpose: purpose)
@@ -314,7 +315,7 @@ extension SettingsRoot {
         let status = model.outboxStatus
         let leading = StatusHeadline(
             status, history: history, trackingKnown: true, pairingLoss: model.router.pairingLoss,
-            watchBatchesWaiting: watchBatchesWaiting, historyFailure: model.historyCheck.failure)
+            watchBatchesWaiting: counts.watchBatches, historyFailure: model.historyCheck.failure)
         return SettingsSection("Sync and hub") {
             SettingsRow(
                 symbol: "link", title: "Hub",
@@ -358,37 +359,25 @@ extension SettingsRoot {
         path = [.hub]
     }
 
-    // MARK: Tracking card
+    // MARK: Zones
 
-    var trackingState: TrackingCard.State {
-        if model.services.demo.isOn { return .sample }
-        let live = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning)
-        let lastSaved = model.trackingEvidence.lastSavedAt
-        if let stopCause {
-            // A restart in progress, or one that got no location, shows its own state for a runtime stop. A
-            // Location setting that blocks tracking stays Stopped: a restart cannot fix it.
-            if stopCause == .paused, live == .starting || live == .restartStalled { return .live(live, lastSaved: lastSaved) }
-            return .stopped(stopCause)
+    @ViewBuilder private var zonesRows: some View {
+        let warning = ZonesRowWarning.text(zoneRefusal, settled: model.zonesSettled)
+        SettingsRow(
+            symbol: "circle.dashed", title: "Zones", value: zonesValue,
+            symbolTint: warning == nil ? nil : MagraColor.warning,
+            valueSymbol: warning == nil ? nil : "exclamationmark.triangle.fill",
+            spoken: warning == nil ? nil : "\(zonesValue), \(ZoneRestoreText.refusedTitle)", page: .zones)
+        .accessibilityIdentifier("settings.zones")
+        if let warning {
+            SettingsRowNote(text: warning, identifier: "settings.zonesRefused")
         }
-        if !model.zonesSettled { return .restoring }
-        if location == nil { return .checking }
-        if model.zoneSleeping { return .sleeping }
-        return .live(live, lastSaved: lastSaved)
     }
 
-    /// A confirmed runtime stop re-arms tracking; Location never asked is requested; any other permission cause
-    /// opens the system settings.
-    var fix: () -> Void {
-        // A stalled restart re-arms again; nothing else leaves a Fix on a card that is not stopped.
-        let model = model
-        let stalled = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning) == .restartStalled
-        let action = stopCause?.fixAction ?? (stalled ? MapStopCause.FixAction.rearm : nil)
-        return {
-            switch action {
-            case .rearm?: Task { await model.rearmTracking() }
-            case .requestLocation?: Task { await model.requestLocationAndStart() }
-            case .openSystemSettings?, nil: PermissionRequester.openSystemSettings()
-            }
-        }
+    private var zonesValue: String {
+        // "Restoring", not the restore card's own title right under this row.
+        if !model.zonesSettled { return "Restoring" }
+        guard let zoneCount = counts.zones else { return "Unavailable" }
+        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 }

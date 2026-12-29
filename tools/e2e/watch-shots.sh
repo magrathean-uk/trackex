@@ -83,7 +83,7 @@ cleanup() {
     wait "$child_pid" 2>/dev/null
   fi
   [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
   if [ "$status" -eq 0 ] && [ "$ok" = 1 ]; then
     rm -rf "$work"
     echo "watch-shots: pass"
@@ -135,13 +135,8 @@ udid="$(xcrun simctl list devices available | grep -F "    $SIM_NAME (" | head -
   | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)"
 if [ -z "$udid" ]; then
   # The newest watchOS runtime and, among the device types it supports, an Ultra (G's watch) if there is one.
-  read -r runtime devtype <<<"$(xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
-r=[x for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith("watchOS-")]
-r.sort(key=lambda x: x["identifier"])
-if not r: print(""); raise SystemExit
-t=[d["identifier"] for d in r[-1].get("supportedDeviceTypes", [])]
-u=[i for i in t if "Ultra" in i]
-print(r[-1]["identifier"], (u or t or [""])[-1])')"
+  read -r runtime devtype <<<"$(xcrun simctl list runtimes available -j \
+    | python3 -I -B "$ROOT/tools/e2e/newest_runtime.py" watchOS --device-type)"
   [ -n "$runtime" ] || fail "no watchOS simulator runtime is installed"
   [ -n "$devtype" ] || fail "no Apple Watch simulator device type is available"
   udid="$(xcrun simctl create "$SIM_NAME" "$devtype" "$runtime")" || fail "could not create simulator $SIM_NAME"
@@ -225,8 +220,12 @@ echo "watch-shots: settled at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 rm -f -- "$OUT"/design-watch.png "$OUT"/design-watch-location-off.png "$OUT"/design-watch-tracking.png \
   "$OUT"/design-complication-{circular,corner,rectangular,inline}.png
 xcrun simctl install "$udid" "$app" || fail "could not install $app"
-old_data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data 2>/dev/null || true)"
-[ -z "$old_data" ] || rm -f -- "$old_data"/Documents/design-complication-*.png
+# A reused device can hold an earlier run's images: find the folder and see them gone before anything is rendered.
+data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data)" && [ -n "$data" ] || fail "could not find the app data folder"
+rm -f -- "$data"/Documents/design-complication-*.png || fail "could not remove the old complication images"
+for family in circular corner rectangular inline; do
+  [ ! -e "$data/Documents/design-complication-$family.png" ] || fail "the old $family complication image is still there"
+done
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts >/dev/null \
   || fail "could not launch $WATCH_ID"
 pause 10
@@ -252,7 +251,6 @@ xcrun simctl terminate "$udid" "$WATCH_ID" >/dev/null 2>&1 || true
 xcrun simctl launch "$udid" "$WATCH_ID" -trackex-skip-permission-prompts -trackex-render-complications >/dev/null \
   || fail "could not launch $WATCH_ID to render the complications"
 pause 10
-data="$(xcrun simctl get_app_container "$udid" "$WATCH_ID" data)" || fail "could not find the app data folder"
 for family in circular corner rectangular inline; do
   f="$data/Documents/design-complication-$family.png"
   [ -s "$f" ] || fail "the app did not render the $family complication"

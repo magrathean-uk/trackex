@@ -4,10 +4,15 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TOOL = Path(__file__).resolve().parent.parent / "reset_check.py"
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(TOOL.parent))
+import reset_check  # noqa: E402
 HUB = "127.0.0.1:54321"
 
 
@@ -67,6 +72,35 @@ class ResetCheckTests(unittest.TestCase):
     def test_a_file_that_names_the_old_hub_fails(self):
         (self.container / "Library/Caches/replies.bin").write_bytes(b"\x00https://" + HUB.encode() + b"/v1/days")
         self.check(1, "Library/Caches/replies.bin still names the old hub")
+
+    def test_a_mark_is_found_wherever_it_lies_in_a_large_file(self):
+        mark, chunk = HUB.encode(), reset_check.CHUNK_BYTES
+        size = 3 * chunk
+        path = self.container / "Library/Caches/large.bin"
+        for at in (0, chunk - len(mark), chunk - len(mark) + 1, chunk - 1, chunk, 2 * chunk - 3, size - len(mark)):
+            with self.subTest(at=at):
+                data = bytearray(size)
+                data[at:at + len(mark)] = mark
+                path.write_bytes(data)
+                self.assertEqual(reset_check.marked_files(self.container, ["x", HUB]),
+                                 ["Library/Caches/large.bin still names the old hub"])
+        path.write_bytes(bytes(size))
+        self.assertEqual(reset_check.marked_files(self.container, [HUB]), [])
+
+    def test_scanning_holds_a_chunk_not_the_file(self):
+        for name in ("one.bin", "two.bin"):
+            (self.container / "Library/Caches" / name).write_bytes(bytes(8 * 1024 * 1024))
+        tracemalloc.start()
+        try:
+            self.assertEqual(reset_check.marked_files(self.container, [HUB]), [])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1024 * 1024)
+
+    def test_no_marks_reads_nothing(self):
+        with mock.patch.object(reset_check.os, "walk", side_effect=AssertionError("walked")):
+            self.assertEqual(reset_check.marked_files(self.container, []), [])
 
     def test_no_container_is_bad_input(self):
         run = subprocess.run([sys.executable, "-I", "-B", str(TOOL), str(self.container / "missing")],

@@ -86,17 +86,29 @@ import TrackexStore
         withExtendedLifetime(temporary) {}
     }
 
-    @Test func aReplayPassesThroughAZoneAddedAfterTheExit() async throws {
+    /// The unconfirmed fix lies in the zone, and the next one far beyond it. Without the replay the route from 0 to
+    /// 100 s would still cross the zone, but would reach it only at 20 s.
+    @Test(arguments: [true, false])
+    func aReplayPassesThroughAZoneAddedAfterTheExit(zoneAdded: Bool) async throws {
         let temporary = try TemporaryStore(), store = temporary.store
         let atExit = await runUntilExit(storesLast: false, second: Fix.event(at: 10, north: 300), store: store)
+        #expect(atExit.stored?.pending?.flatMap(\.points).map(\.timestamp) == [Fix.time(10)])
         let zone = Fix.zone(north: 300, radius: 100)
-        try await store.zoneStore.save(Zone(id: UUID(), name: "zone", circle: zone))
+        if zoneAdded { try await store.zoneStore.save(Zone(id: UUID(), name: "zone", circle: zone)) }
 
         await run([Fix.event(at: 100, north: 1000)], store: store, state: atExit, launch: .location)
         let stored = try await store.pendingPoints()
+        defer { withExtendedLifetime(temporary) {} }
+        guard zoneAdded else {
+            #expect(stored.map(\.timestamp) == [0, 10, 100].map(Fix.time), "without a zone, each once and in order")
+            #expect(stored.allSatisfy { !$0.synthetic && !$0.breakBefore })
+            return
+        }
         #expect(!stored.contains { ZoneSet(circles: [zone]).contains($0) })
+        try #require(stored.map(\.synthetic) == [false, true, true, false], "the zone's edge going in and coming out")
         #expect(stored.filter { !$0.synthetic }.map(\.timestamp) == [0, 100].map(Fix.time))
-        #expect(stored.filter(\.breakBefore).count == 1, "the route is interrupted where the zone lies")
-        withExtendedLifetime(temporary) {}
+        #expect(stored[1].timestamp > Fix.time(0) && stored[1].timestamp < Fix.time(10), "on the way to the replayed fix")
+        #expect(stored[2].timestamp > Fix.time(10) && stored[2].timestamp < Fix.time(100))
+        #expect(stored.map(\.breakBefore) == [false, false, true, false], "the route is interrupted where the zone lies")
     }
 }

@@ -18,6 +18,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
+use tokio::sync::oneshot;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("trackex-tls-{tag}-{}", std::process::id()));
@@ -142,7 +143,7 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
         let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
-    first.server_config().unwrap();
+    first.server_config();
     // A later start reuses the identity, so the pin devices hold stays valid.
     let again = tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
     assert_eq!(again.pin(), pin);
@@ -245,7 +246,7 @@ fn auth_tls_concurrent_initialisers_wait_and_share_one_identity() {
     );
     let loaded = tls::load(&cert, &key).unwrap();
     assert_eq!(loaded.pin(), pins[0]);
-    loaded.server_config().unwrap();
+    loaded.server_config();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -428,7 +429,7 @@ fn auth_tls_prefers_hybrid_and_accepts_x25519_fallback() {
     let hub = Served::start("hybrid");
     let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
     let identity = tls::load(&cert, &key).unwrap();
-    let config = identity.server_config().unwrap();
+    let config = identity.server_config();
     let groups: Vec<_> = config
         .crypto_provider()
         .kx_groups
@@ -762,8 +763,34 @@ fn auth_tls_pair_back_off_never_refuses_a_valid_invitation() {
     assert_eq!(reply_status(&after), 401, "{after}");
 }
 
-/// Serves the hub's app on a loopback listener with `peers`, on its own runtime thread.
-fn serve_in_process(tag: &str, peers: hub::server::Peers) -> (SocketAddr, String, PathBuf) {
+/// A hub app served on its own runtime thread. Dropping it, also while a failed assertion
+/// unwinds, shuts the server down, joins the thread and then removes the scratch directory.
+/// Declare it before any client, so that the client closes first.
+struct InProcess {
+    addr: SocketAddr,
+    pin: String,
+    dir: PathBuf,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl Drop for InProcess {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            // A server that has already ended has dropped the receiver.
+            let _ = stop.send(());
+        }
+        let ended = self.thread.take().map(thread::JoinHandle::join);
+        let _ = std::fs::remove_dir_all(&self.dir);
+        // A second panic while unwinding would abort the whole test binary.
+        if !thread::panicking() {
+            assert!(!matches!(ended, Some(Err(_))), "the server thread failed");
+        }
+    }
+}
+
+/// Serves the hub's app on a loopback listener with `peers`.
+fn serve_in_process(tag: &str, peers: hub::server::Peers) -> InProcess {
     serve_in_process_with(tag, peers, hub::server::HEADER_READ_TIMEOUT)
 }
 
@@ -771,16 +798,17 @@ fn serve_in_process_with(
     tag: &str,
     peers: hub::server::Peers,
     header_timeout: Duration,
-) -> (SocketAddr, String, PathBuf) {
+) -> InProcess {
     let dir = scratch(tag);
     let db = dir.join("hub.sqlite");
     let (cert, key) = tls::paths_for(&db);
     let identity = tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
     let pin = identity.pin();
-    let config = identity.server_config().unwrap();
+    let config = identity.server_config();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    thread::spawn(move || {
+    let (stop, stopped) = oneshot::channel::<()>();
+    let thread = thread::spawn(move || {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async move {
             hub::server::serve_tls_with_header_timeout(
@@ -788,23 +816,68 @@ fn serve_in_process_with(
                 config,
                 peers,
                 hub::cli::app(db),
-                std::future::pending::<()>(),
+                async move {
+                    let _ = stopped.await;
+                },
                 header_timeout,
             )
             .await
             .unwrap();
         });
     });
-    (addr, pin, dir)
+    InProcess {
+        addr,
+        pin,
+        dir,
+        stop: Some(stop),
+        thread: Some(thread),
+    }
+}
+
+/// The guard closes the listener and removes its files, after a success and while unwinding.
+#[test]
+fn auth_tls_an_in_process_server_stops_with_its_guard() {
+    const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\r\n";
+    let answering = |tag: &str| {
+        let server = serve_in_process(tag, hub::server::Peers::All);
+        // The listener is already bound, so the request waits for the server thread.
+        let reply = https(server.addr, &server.pin, HEALTH).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        assert!(std::net::TcpListener::bind(server.addr).is_err());
+        server
+    };
+    let gone = |addr: SocketAddr, dir: &Path| {
+        assert!(
+            std::net::TcpListener::bind(addr).is_ok(),
+            "the listener is still open"
+        );
+        assert!(!dir.exists(), "the scratch files were left");
+    };
+
+    let server = answering("guard-success");
+    let (addr, dir) = (server.addr, server.dir.clone());
+    drop(server);
+    gone(addr, &dir);
+
+    let mut left = None;
+    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let server = answering("guard-unwind");
+        left = Some((server.addr, server.dir.clone()));
+        panic!("a forced failure");
+    }));
+    assert!(failed.is_err());
+    let (addr, dir) = left.expect("the server did not start");
+    gone(addr, &dir);
 }
 
 #[test]
 fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
     const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\r\n";
-    let (addr, pin, dir) = serve_in_process(
+    let server = serve_in_process(
         "peer-private",
         hub::server::Peers::Only(hub::config::is_private_peer),
     );
+    let (addr, pin) = (server.addr, server.pin.clone());
     let deadline = Instant::now() + Duration::from_secs(10);
     let reply = loop {
         match https(addr, &pin, HEALTH) {
@@ -816,12 +889,13 @@ fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
         }
     };
     assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(server);
 
     fn nobody(_: IpAddr) -> bool {
         false
     }
-    let (addr, _, dir) = serve_in_process("peer-refused", hub::server::Peers::Only(nobody));
+    let server = serve_in_process("peer-refused", hub::server::Peers::Only(nobody));
+    let addr = server.addr;
     // The listener is bound before the thread starts, so the connection itself always succeeds. The
     // client sends nothing: only a filter that comes before the handshake ends it at once.
     for _ in 0..3 {
@@ -833,7 +907,6 @@ fn auth_tls_peer_filter_closes_refused_sources_before_the_handshake() {
             other => panic!("a refused peer was not closed: {other:?}"),
         }
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `serve` takes its filter from here: a LAN hub closes public source addresses, and a hub bound to a
@@ -854,12 +927,12 @@ fn a_lan_hub_refuses_public_source_addresses() {
 /// headers is disconnected at the header deadline instead of holding the connection open.
 #[test]
 fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
-    let (addr, pin, dir) = serve_in_process_with(
+    let server = serve_in_process_with(
         "header-deadline",
         hub::server::Peers::All,
         Duration::from_secs(1),
     );
-    let mut tls = tls_client(addr, &pin);
+    let mut tls = tls_client(server.addr, &server.pin);
     // The request line and one header, never the blank line that ends them.
     tls.write_all(b"GET /healthz HTTP/1.1\r\nHost: hub\r\n")
         .unwrap();
@@ -877,7 +950,6 @@ fn auth_tls_stalled_http1_headers_are_cut_off_at_the_deadline() {
         );
     }
     assert!(waited < Duration::from_secs(6), "closed after {waited:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A pinned TLS client on `addr` (retrying while the server thread starts).
@@ -913,12 +985,12 @@ fn tls_client(addr: SocketAddr, pin: &str) -> StreamOwned<ClientConnection, TcpS
 /// never timed out, because the protocol detector reads before the header timer exists.
 #[test]
 fn auth_tls_a_handshake_followed_by_silence_is_cut_off_at_the_deadline() {
-    let (addr, pin, dir) = serve_in_process_with(
+    let server = serve_in_process_with(
         "silence-deadline",
         hub::server::Peers::All,
         Duration::from_secs(1),
     );
-    let mut tls = tls_client(addr, &pin);
+    let mut tls = tls_client(server.addr, &server.pin);
     while tls.conn.is_handshaking() {
         tls.conn.complete_io(&mut tls.sock).unwrap();
     }
@@ -936,18 +1008,18 @@ fn auth_tls_a_handshake_followed_by_silence_is_cut_off_at_the_deadline() {
         );
     }
     assert!(waited < Duration::from_secs(6), "closed after {waited:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The deadline is for the headers only: a valid 1,000-point upload whose headers arrive at once
 /// and whose body takes longer than the deadline still succeeds.
 #[test]
 fn auth_tls_a_slow_body_after_prompt_headers_is_not_cut_off() {
-    let (addr, pin, dir) =
+    let server =
         serve_in_process_with("slow-body", hub::server::Peers::All, Duration::from_secs(1));
+    let (addr, pin) = (server.addr, server.pin.clone());
     // A paired device: the server thread has created the database by the time the first pairing
     // request is answered, so the invitation goes in through the store like the CLI's would.
-    let db = dir.join("hub.sqlite");
+    let db = server.dir.join("hub.sqlite");
     let deadline = Instant::now() + Duration::from_secs(10);
     let store = loop {
         match Store::open(&db) {
@@ -1012,5 +1084,4 @@ fn auth_tls_a_slow_body_after_prompt_headers_is_not_cut_off() {
     let mut reply = String::new();
     tls.read_to_string(&mut reply).unwrap();
     assert_eq!(reply_status(&reply), 200, "{reply}");
-    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -132,14 +132,10 @@ public struct LocalDay: Sendable, Hashable, Comparable, Codable, CustomStringCon
     public let month: Int
     public let day: Int
 
-    /// Nil unless the values form a real Gregorian date.
+    /// Nil unless the values form a real Gregorian date (`CivilTime.isDate`), the same rule that `Point.day` and the
+    /// timestamp reader follow.
     public init?(year: Int, month: Int, day: Int) {
-        var components = DateComponents()
-        components.year = year
-        components.month = month
-        components.day = day
-        let calendar = Calendar(identifier: .gregorian)
-        guard (1...9999).contains(year), components.isValidDate(in: calendar) else { return nil }
+        guard CivilTime.isDate(year: year, month: month, day: day) else { return nil }
         self.year = year
         self.month = month
         self.day = day

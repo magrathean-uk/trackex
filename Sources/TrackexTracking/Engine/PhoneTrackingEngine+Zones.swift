@@ -49,19 +49,46 @@ extension PhoneTrackingEngine {
 
     // MARK: Zone observation
 
-    /// Opens the recording's zone observation; its snapshots apply only while its generation is current.
+    /// Opens the recording's zone observation; its first list was read after the recording started.
     func observeZones() {
         endObservation()
-        observationEnded = false
-        let owner = generation
+        openZoneObservation()
+        recordingObservesZones = true
+    }
+
+    /// Replaces the zone observation. There is one at a time, for the life of the engine, and it alone gives the
+    /// zones to the recording and to the saved journal and stay: with two, a list one of them delivered late could
+    /// put back a saved stay that a zone from the other had just covered. A list a retired observation still
+    /// delivers is ignored; the new one reads the store afterwards, so it is never older. The retired list no longer
+    /// authorises a write: the journal is owed until the new observation's first list.
+    func openZoneObservation() {
+        zoneObserver?.cancel()
+        journalZones = nil
+        zoneObservations += 1
+        let number = zoneObservations
         let updates = zoneStore.updates()
         zoneObserver = Task { [weak self] in
             for await list in updates {
-                guard let self, self.generation == owner else { return }
-                self.apply(list)
+                guard let self, self.zoneObservations == number else { return }
+                if self.recordingObservesZones { self.apply(list) } else { self.noteJournalZones(list) }
             }
-            guard let self, self.generation == owner else { return }
-            self.observationDidEnd()
+            guard let self, self.zoneObservations == number else { return }
+            // Before the recording goes on: a zone may be saved from now on without this engine seeing it.
+            self.journalZones = nil
+            if self.recordingObservesZones { self.observationDidEnd() }
+            self.reopenZoneObservation()
+        }
+    }
+
+    /// The store ended the observation (a failed read): after a pause another one follows the zones for the saved
+    /// journal, the stay and a recording still running, which goes on without zones until its first list; no fix or stay
+    /// is saved until then.
+    func reopenZoneObservation() {
+        let number = zoneObservations, pause = zoneObservationPause
+        zoneObserver = Task { [weak self] in
+            try? await Task.sleep(for: pause)
+            guard let self, self.zoneObservations == number else { return }
+            self.openZoneObservation()
         }
     }
 
@@ -86,10 +113,11 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// The observation ended: its snapshot is no longer current, and a sleep it owned wakes.
+    /// The observation ended: its snapshot is no longer current, and a sleep it owned wakes. The recording keeps
+    /// following, so the reopened observation's lists reach it. Its events do not wait for one: the list is empty,
+    /// not nil.
     func observationDidEnd() {
-        snapshot = nil
-        observationEnded = true
+        snapshot = []
         zones = ZoneSet(circles: [])
         resumeSnapshotWaiters()
         probing = nil
@@ -106,16 +134,16 @@ extension PhoneTrackingEngine {
         }
     }
 
+    /// The recording no longer follows the zones; the observation goes on for the saved journal and stay.
     func endObservation() {
-        zoneObserver?.cancel()
-        zoneObserver = nil
+        recordingObservesZones = false
         snapshot = nil
         zones = ZoneSet(circles: [])
         resumeSnapshotWaiters()
     }
 
     func awaitSnapshot() async {
-        guard snapshot == nil, !observationEnded, zoneObserver != nil else { return }
+        guard snapshot == nil, recordingObservesZones else { return }
         await withCheckedContinuation { snapshotWaiters.append($0) }
     }
 

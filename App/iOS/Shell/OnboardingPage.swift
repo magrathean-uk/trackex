@@ -2,7 +2,7 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-// The shared first-run page (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html): Back and
+// The shared first-run page follows the first-run section of docs/design/DESIGN.md. Back and
 // the segmented progress in the safe top inset; the hero tile, title, body and grouped content scrolling
 // together; the system's prominent glass button and a borderless secondary action in a bar pinned above the
 // home indicator, with the scroll edge effect under them. Every page
@@ -58,6 +58,17 @@ enum OnboardingBack {
     case flow
     case action(@MainActor () -> Void)
     case hidden
+}
+
+/// The delayed focus on a page's heading. A title change or leaving the page cancels the task, and a cancelled
+/// wait must not move VoiceOver.
+@MainActor
+enum OnboardingHeadingFocus {
+    static func request(after wait: @MainActor () async throws -> Void, focus: @MainActor () -> Void) async {
+        do { try await wait() } catch { return }
+        guard !Task.isCancelled else { return }
+        focus()
+    }
 }
 
 /// The page container. `hero` is usually `OnboardingHeroTile(symbol:)` (the `symbol:` initialiser); Welcome
@@ -158,8 +169,8 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         }
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
-            try? await Task.sleep(for: MagraDuration.confirmation)
-            headingFocused = true
+            await OnboardingHeadingFocus.request(
+                after: { try await Task.sleep(for: MagraDuration.confirmation) }, focus: { headingFocused = true })
         }
         // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
         .onChange(of: headerKey, initial: true) {
@@ -277,96 +288,6 @@ struct OnboardingHeroTile: View {
             .symbolRenderingMode(.hierarchical)
             .foregroundStyle(.tint)
             .accessibilityHidden(true)
-    }
-}
-
-/// Grouped facts: the system's group box with dividers between its rows (`OnboardingFactRow`, or any row view).
-struct OnboardingFactGroup<Content: View>: View {
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        GroupBox {
-            VStack(spacing: 0) {
-                Group(subviews: content) { rows in
-                    ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
-                        if index > 0 { Divider() }
-                        row
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// The colour of a fact row's symbol: the accent for plain facts, a status colour where a state is reported
-/// (the connection test and loading stages).
-enum OnboardingFactTone: Sendable {
-    case accent, good, bad, pending
-
-    var color: Color {
-        switch self {
-        case .accent: .accentColor
-        case .good: MagraColor.success
-        case .bad: MagraColor.danger
-        case .pending: MagraColor.text3
-        }
-    }
-}
-
-/// One row of an `OnboardingFactGroup`: an optional symbol, a title, an optional detail line and an optional
-/// trailing accessory (a Copy button). The symbol is decorative; title and detail read as one element.
-struct OnboardingFactRow<Accessory: View>: View {
-    let symbol: String?
-    let title: String
-    let detail: String?
-    let tone: OnboardingFactTone
-    let accessory: Accessory
-
-    init(symbol: String?, title: String, detail: String? = nil, tone: OnboardingFactTone = .accent,
-         @ViewBuilder accessory: () -> Accessory) {
-        self.symbol = symbol
-        self.title = title
-        self.detail = detail
-        self.tone = tone
-        self.accessory = accessory()
-    }
-
-    var body: some View {
-        // The symbol sits on the title's line, not halfway down a row whose detail wraps.
-        HStack(alignment: .firstTextBaseline, spacing: MagraSpace.m) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(MagraType.label)
-                    .foregroundStyle(tone.color)
-                    .frame(minWidth: MagraSpace.xl)
-                    .accessibilityHidden(true)
-            }
-            VStack(alignment: .leading, spacing: MagraSpace.xs) {
-                Text(title)
-                    .font(MagraType.cardTitle)
-                    .foregroundStyle(MagraColor.text)
-                if let detail {
-                    Text(detail)
-                        .font(MagraType.footnote)
-                        .foregroundStyle(MagraColor.text2)
-                }
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            accessory
-        }
-        .padding(.vertical, MagraSpace.s)
-    }
-}
-
-extension OnboardingFactRow where Accessory == EmptyView {
-    init(symbol: String?, title: String, detail: String? = nil, tone: OnboardingFactTone = .accent) {
-        self.init(symbol: symbol, title: title, detail: detail, tone: tone) { EmptyView() }
     }
 }
 

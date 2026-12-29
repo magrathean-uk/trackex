@@ -1,12 +1,15 @@
 #!/bin/bash
 # Stub for `xcodebuild` used by testflight-test.sh and install-device-test.sh.
 # It logs each call to $STUB_LOG. `build` writes the iPhone app with its
-# embedded Watch app under <derivedDataPath>/Build/Products/<config>-iphoneos.
-# `archive` writes an archive whose iPhone app and embedded Watch
-# app carry the CURRENT_PROJECT_VERSION and TRACKEX_COMMIT overrides it was
+# embedded Watch app and the widget in that under
+# <derivedDataPath>/Build/Products/<config>-iphoneos.
+# `archive` writes an archive whose three products carry the CURRENT_PROJECT_VERSION and TRACKEX_COMMIT overrides it was
 # given; `-exportArchive` zips that app into Trackex.ipa. Export runs with a
 # system-only PATH, so this stub uses absolute tool paths.
 #   STUB_NO_WATCH=1   the archive lacks the embedded Watch app
+#   STUB_WIDGET       what is wrong with the widget of a build or an archive:
+#                     none (it is missing), id, build or commit
+#   STUB_EXPORT_WIDGET the same for the exported package alone
 #   STUB_EXPORT_BUILD the exported package carries this build number instead
 #   STUB_BUILD_FAIL   signin: `build` fails as Xcode does without an account
 #                     for the team; compile: `build` fails with a compile error
@@ -19,6 +22,26 @@ plist() { # plist <file> <bundle id> <build> <commit>
   /usr/bin/plutil -insert CFBundleIdentifier -string "$2" "$1"
   /usr/bin/plutil -insert CFBundleVersion -string "$3" "$1"
   /usr/bin/plutil -insert TrackexCommit -string "$4" "$1"
+}
+
+widget_in() { echo "$1/Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"; }
+widget_fault() { # widget_fault <iPhone app> <fault>
+  local info
+  info="$(widget_in "$1")/Info.plist"
+  case "$2" in
+    "") ;;
+    none) /bin/rm -rf "$(widget_in "$1")" ;;
+    id) /usr/bin/plutil -replace CFBundleIdentifier -string com.magrathean.trackex.watchkitapp.other "$info" ;;
+    build) /usr/bin/plutil -replace CFBundleVersion -string 9 "$info" ;;
+    commit) /usr/bin/plutil -replace TrackexCommit -string 0000000 "$info" ;;
+  esac
+}
+products() { # products <iPhone app> <build> <commit>
+  plist "$1/Info.plist" com.magrathean.trackex "$2" "$3"
+  [ "${STUB_NO_WATCH:-0}" != 1 ] || return 0
+  plist "$1/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$2" "$3"
+  plist "$(widget_in "$1")/Info.plist" com.magrathean.trackex.watchkitapp.widget "$2" "$3"
+  widget_fault "$1" "${STUB_WIDGET:-}"
 }
 
 mode="" archive="" export_path="" build="" commit="" derived="" config=Debug
@@ -47,16 +70,12 @@ case "$mode" in
     esac
     app="$derived/Build/Products/$config-iphoneos/Trackex.app"
     /bin/rm -rf "$app"
-    plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
-    [ "${STUB_NO_WATCH:-0}" = 1 ] || \
-      plist "$app/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$build" "$commit"
+    products "$app" "$build" "$commit"
     ;;
   archive)
     app="$archive/Products/Applications/Trackex.app"
     /bin/mkdir -p "$archive/dSYMs"
-    plist "$app/Info.plist" com.magrathean.trackex "$build" "$commit"
-    [ "${STUB_NO_WATCH:-0}" = 1 ] || \
-      plist "$app/Watch/TrackexWatch.app/Info.plist" com.magrathean.trackex.watchkitapp "$build" "$commit"
+    products "$app" "$build" "$commit"
     ;;
   export)
     stage="$export_path/stage"
@@ -65,6 +84,7 @@ case "$mode" in
     if [ -n "${STUB_EXPORT_BUILD:-}" ]; then
       /usr/bin/plutil -replace CFBundleVersion -string "$STUB_EXPORT_BUILD" "$stage/Payload/Trackex.app/Info.plist"
     fi
+    widget_fault "$stage/Payload/Trackex.app" "${STUB_EXPORT_WIDGET:-}"
     (cd "$stage" && /usr/bin/zip -qry "$export_path/Trackex.ipa" Payload)
     ;;
   *) echo "xcodebuild-stub: unexpected call" >&2; exit 3 ;;

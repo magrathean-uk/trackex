@@ -47,7 +47,7 @@ extension TrackexAppUITests {
             zoom = metresPerPoint(of: map) ?? zoom
             let glow = settledRoute(app, map: map, window: window, name: "map-zoom-\(step)-\(direction)")
             print("ui-test: zoom step \(step) \(direction) zoom \(zoom ?? -1) glow pixels \(glow.count)")
-            let minimum = (zoom ?? 0) < 500 ? Self.minimumRoutePixels : Self.minimumDistantRoutePixels
+            let minimum = Self.minimumPixels(atZoom: zoom ?? 0)
             XCTAssertGreaterThanOrEqual(glow.count, minimum,
                                         "the route is drawn in the clear map area at zoom step \(step) (\(direction))")
             if glow.count > 0 { lastGlow = glow.centre }
@@ -66,29 +66,31 @@ extension TrackexAppUITests {
         }
     }
 
-    /// Rendering settled: the route pixel count of the clear map area is the same on three polls in a row; the
-    /// wait ends on that condition (or the timeout), not on a fixed delay. The last screenshot is attached.
+    /// Rendering settled (`RouteSettling`): the route pixel count of the clear map area is the same on three polls
+    /// in a row; the wait ends on that condition (or the timeout), not on a fixed delay. The last polled screenshot
+    /// is attached.
     private func settledRoute(_ app: XCUIApplication, map: XCUIElement, window: XCUIElement,
-                              name: String) -> (count: Int, centre: CGPoint) {
-        var screenshot = app.screenshot()
+                              name: String) -> RouteScan {
         let controls = controlFrames(app)
-        var glow = glowPixels(in: screenshot, region: mapRegion(of: window), excluding: controls)
-        var previous = -1, repeats = 0
-        let settled = NSPredicate { _, _ in
-            screenshot = app.screenshot()
-            glow = self.glowPixels(in: screenshot, region: self.mapRegion(of: window), excluding: controls)
-            repeats = glow.count == previous ? repeats + 1 : 0
-            previous = glow.count
-            // Three equal polls in a row: on a loaded host a half-drawn tile can hold still for one poll.
-            return glow.count > 0 && repeats >= 2
+        let settling = RouteSettling<XCUIScreenshot> {
+            let screenshot = app.screenshot()
+            let region = RoutePixelScanner.mapRegion(of: window.frame)
+            return (screenshot, RoutePixelScanner.scan(screenshot, region: region, excluding: controls))
         }
+        // Three equal polls in a row: on a loaded host a half-drawn tile can hold still for one poll.
+        let settled = NSPredicate { _, _ in settling.poll() }
         let wait = XCTWaiter().wait(for: [expectation(for: settled, evaluatedWith: map)], timeout: 15)
-        let shot = XCTAttachment(data: screenshot.pngRepresentation, uniformTypeIdentifier: "public.png")
+        let capture = settling.last()
+        let shot = XCTAttachment(data: capture.shot.pngRepresentation, uniformTypeIdentifier: "public.png")
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
         XCTAssertEqual(wait, .completed, "\(name): the route never settled")
-        return glow
+        return capture.scan
+    }
+
+    private static func minimumPixels(atZoom metresPerPoint: Double) -> Int {
+        metresPerPoint < 500 ? minimumRoutePixels : minimumDistantRoutePixels
     }
 
     /// Fewer route pixels than this in the clear map area is not a drawn route (stray anti-aliasing only).
@@ -102,13 +104,6 @@ extension TrackexAppUITests {
         return Double(value[range.upperBound...])
     }
 
-    /// The part of the window that is map only: the status area at the top and the tab bar with the home
-    /// indicator at the bottom are left out, so no control colour can count as a route.
-    private func mapRegion(of window: XCUIElement) -> CGRect {
-        let frame = window.frame
-        return CGRect(x: frame.minX, y: frame.minY + 70, width: frame.width, height: frame.height - 70 - 120)
-    }
-
     /// Frames of the controls drawn over the map (buttons, switches, segmented pickers, the speed key), whose colours
     /// are close to the route's, so a map without its route never passes on a visible control.
     private func controlFrames(_ app: XCUIApplication) -> [CGRect] {
@@ -117,52 +112,5 @@ extension TrackexAppUITests {
         let legend = app.descendants(matching: .any).matching(identifier: "map.speedLegend")
         return (queries + [legend]).flatMap { $0.allElementsBoundByIndex.filter(\.exists).map(\.frame) }
             .filter { !$0.isEmpty }
-    }
-
-    /// Pixels of the route on the screen, and a route pixel near their middle in points: bright, saturated pixels. The map under
-    /// the veil is muted and dark with no points of interest, so none of its pixels is both; the route's five
-    /// speed bands (`TrackexRoute.speedStops`) and the amber glow, and their blends where strokes overlap, cover most
-    /// of the hue circle (B4 added a green and a lime), so no hue is ruled out.
-    private func glowPixels(
-        in screenshot: XCUIScreenshot, region: CGRect, excluding controls: [CGRect]
-    ) -> (count: Int, centre: CGPoint) {
-        guard let image = screenshot.image.cgImage else { return (0, .zero) }
-        let scale = CGFloat(image.width) / screenshot.image.size.width
-        let width = image.width, height = image.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
-            guard let context = CGContext(
-                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return (0, .zero) }
-        var found: [(x: Int, y: Int)] = []
-        let minX = max(0, Int(region.minX * scale)), maxX = min(width, Int(region.maxX * scale))
-        let minY = max(0, Int(region.minY * scale)), maxY = min(height, Int(region.maxY * scale))
-        let blocked = controls.map {
-            CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale).insetBy(dx: -4, dy: -4)
-        }
-        for y in minY..<max(minY, maxY) {
-            let row = blocked.filter { CGFloat(y) >= $0.minY && CGFloat(y) < $0.maxY }
-            for x in minX..<max(minX, maxX) {
-                if row.contains(where: { CGFloat(x) >= $0.minX && CGFloat(x) < $0.maxX }) { continue }
-                let index = (y * width + x) * 4
-                let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
-                let high = max(red, green, blue), low = min(red, green, blue)
-                if high > 110, high - low > 60 { found.append((x, y)) }
-            }
-        }
-        guard !found.isEmpty else { return (0, .zero) }
-        // The centre is the route pixel nearest the centroid: two strokes far apart have their centroid on bare
-        // map, and a double tap there can zoom the route off screen.
-        let meanX = found.reduce(0) { $0 + $1.x } / found.count, meanY = found.reduce(0) { $0 + $1.y } / found.count
-        let nearest = found.min { lhs, rhs in
-            (lhs.x - meanX) * (lhs.x - meanX) + (lhs.y - meanY) * (lhs.y - meanY)
-                < (rhs.x - meanX) * (rhs.x - meanX) + (rhs.y - meanY) * (rhs.y - meanY)
-        } ?? (meanX, meanY)
-        return (found.count, CGPoint(x: CGFloat(nearest.x) / scale, y: CGFloat(nearest.y) / scale))
     }
 }

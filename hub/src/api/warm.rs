@@ -54,6 +54,11 @@ pub struct Warmer {
     hurried: AtomicBool,
     /// Asks the visit index build for another round.
     index: Notify,
+    /// Test counts of refused day selections and of passes that ran out of work.
+    #[cfg(test)]
+    refused: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    passes: std::sync::atomic::AtomicUsize,
 }
 
 impl Warmer {
@@ -73,11 +78,16 @@ impl Warmer {
             return false;
         }
         *tried += 1;
+        self.keep_hint(day.to_owned());
+        true
+    }
+
+    /// Queues `day` (again) for a repair.
+    fn keep_hint(&self, day: String) {
         self.hinted
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(day.to_owned());
-        true
+            .insert(day);
     }
 
     /// Waits, after a nudge, for the moment to start the pass: once nothing has nudged for `quiet`,
@@ -237,8 +247,11 @@ async fn run(state: ApiState) {
         loop {
             let hint = warmer.take_hint();
             let after = before.clone();
+            let wanted = hint.clone();
             let next = state
-                .with_store(move |store| next_cold(store.conn(), hint.as_deref(), after.as_deref()))
+                .with_store(move |store| {
+                    next_cold(store.conn(), wanted.as_deref(), after.as_deref())
+                })
                 .await;
             if next.is_ok()
                 && let Some(line) = pause.admitted()
@@ -250,6 +263,12 @@ async fn run(state: ApiState) {
                 Ok(None) if warmer.has_hints() => continue,
                 Ok(None) => break,
                 Err(e) => {
+                    // Nothing was selected, so the repair is still owed.
+                    if let Some(day) = hint {
+                        warmer.keep_hint(day);
+                    }
+                    #[cfg(test)]
+                    warmer.refused.fetch_add(1, Ordering::SeqCst);
                     if let Some(line) = pause.refused(&e.message) {
                         log_stderr(&line);
                     }
@@ -284,6 +303,8 @@ async fn run(state: ApiState) {
             }
             tokio::time::sleep(STEP_PAUSE).await;
         }
+        #[cfg(test)]
+        warmer.passes.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -351,6 +372,78 @@ mod tests {
             warmer.retry_later(&mut tries, "2026-06-13"),
             "another day has its own budget"
         );
+    }
+
+    /// Issue #137: the store refuses the first selection (the file is not a database), then
+    /// recovers. No second nudge arrives, the repair still completes and the warmer goes idle.
+    /// Level 0 rows exist, so only the hint can lead to this day.
+    #[tokio::test]
+    async fn a_refused_store_step_keeps_the_repair_hint() {
+        use crate::api::ApiState;
+        use crate::geo::day::{rebuild_day, warm_lines};
+        use crate::store::points::{NewPoint, Source, insert_point};
+        use crate::store::{Store, geometry};
+
+        let dir = std::env::temp_dir().join(format!("trackex-warm-hint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (ready, database) = (dir.join("ready.sqlite"), dir.join("hub.sqlite"));
+        let day = "2026-06-14";
+        {
+            let store = Store::open(&ready).unwrap();
+            for i in 0..3 {
+                let point = NewPoint {
+                    device_id: "d".into(),
+                    ts_ms: 1_781_420_400_000 + i * 20_000,
+                    utc_offset_min: 0,
+                    lat: 50.0,
+                    lon: 10.0 + i as f64 * 0.001,
+                    altitude: None,
+                    horizontal_accuracy: 5.0,
+                    speed: 5.0,
+                    course: -1.0,
+                    source: Source::Phone,
+                    event: None,
+                    synthetic: false,
+                    break_before: false,
+                    keep: false,
+                    import_run: None,
+                };
+                insert_point(store.conn(), &point).unwrap();
+            }
+            rebuild_day(store.conn(), day).unwrap();
+            geometry::put(store.conn(), day, 0, "unreadable", 2).unwrap();
+        }
+        std::fs::write(&database, "not a database ".repeat(100)).unwrap();
+
+        let state = ApiState::with_clock_and_warmer(database.clone(), Arc::new(|| 0));
+        state.nudge_warmer(vec![day.to_owned()]);
+        let warmer = state.warmer().unwrap();
+        timeout(LONG / 60, async {
+            while warmer.refused.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first selection was never refused");
+        assert_eq!(warmer.passes.load(Ordering::SeqCst), 0);
+        // Atomic, so no open ever meets a missing file and creates an empty store.
+        std::fs::rename(&ready, &database).unwrap();
+
+        timeout(LONG / 60, async {
+            while warmer.passes.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the warmer did not become idle");
+        assert!(!warmer.has_hints());
+        let repaired = state
+            .with_store(move |store| warm_lines(store.conn(), day, 0))
+            .await
+            .unwrap();
+        assert_eq!(repaired.map(|lines| lines.len()), Some(1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A held history logs the pause once, not every retry, and the resumption once.

@@ -33,12 +33,13 @@ import TrackexCore
     }
 
     @Test func aHiddenStretchNeverMakesADayNearer() {
-        // The older line runs through the mask beside the tap and leaves it 30 m away; the newer is visible 20 m away.
+        // The older line runs under the mask 17 m from the tap and leaves it 30 m to the east; the newer is 33 m away.
         let zone = ZoneCircle(centre: p(0, 0), radiusMetres: 100)
-        let through = track(older, [(-30, 105), (30, 105), (30, 300)])
-        let beside = track(newer, [(-300, 130), (300, 130)])
-        // Tap 110 m north: the older line's visible part starts at its rim crossing, further than the newer line.
+        let through = track(older, [(-30, 95), (30, 95), (30, 300)])
+        let beside = track(newer, [(-300, 145), (300, 145)])
+        // The visible part of the older line, 30 m away, ties with the newer line (15 m of slack), and the newest wins.
         #expect(hit(p(0, 112), [through, beside], zone: [zone], tolerance: 60) == newer)
+        #expect(hit(p(0, 112), [through, beside], zone: [], tolerance: 60) == older, "17 m away without the mask")
     }
 
     @Test func nearestVisibleLineWinsAndNearTiesKeepTheNewestDay() {
@@ -69,16 +70,6 @@ import TrackexCore
         return ((c.longitude + 180) / 360 * size, (1 - log(tan(radians) + 1 / cos(radians)) / .pi) / 2 * size)
     }
 
-    private func detail(_ key: RouteTileKey, days: [LocalDay], _ segments: [[Int]]) -> RouteTile {
-        var data = Data()
-        for s in segments {
-            for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), 0])
-        }
-        return RouteTile(key: key, segments: data, days: days, stride: 12)
-    }
-
     private struct Home {
         var key: RouteTileKey, px: Int, py: Int
     }
@@ -89,30 +80,45 @@ import TrackexCore
         return Home(key: key, px: Int(w.x) - Int(key.x) * 512, py: Int(w.y) - Int(key.y) * 512)
     }
 
-    @Test func aStandInAncestorIsHitOnlyInsideTheQuadrantsItStandsIn() {
-        let spot = home()
-        let (key, px, py) = (spot.key, spot.px, spot.py)
-        let parent = key.ancestor(levels: 1)!
-        let w = world(tap, z: zoom)
-        let ppx = Int(w.x / 2) - Int(parent.x) * 512, ppy = Int(w.y / 2) - Int(parent.y) * 512
-        let coarse = detail(parent, days: [older], [[ppx - 10, ppy, ppx + 10, ppy, 0, 0]])
-        // Only the tap's own tile is wanted; the sibling child is loaded, so the ancestor stands in for the other three
-        // quadrants but not for the tap's.
-        let sibling = parent.children.first { $0 != key }!
-        let near = detail(key, days: [newer], [[px - 20, py + 15, px + 20, py + 15, 0, 1]])
-        var cache: [RouteTileKey: RouteTile] = [parent: coarse, key: near]
-        // The tile itself is in memory: it wins and the ancestor is not drawn there.
-        #expect(RouteTileHitTest.day(at: tap, toleranceMetres: tolerance, tiles: { cache[$0] }, clipCircles: []) == newer)
-        cache[key] = nil
-        cache[sibling] = detail(sibling, days: [newer], [[1, 1, 2, 2, 0, 1]])
-        // The tap's quadrant is not loaded: the ancestor stands in and is hit.
-        #expect(RouteTileHitTest.day(at: tap, toleranceMetres: tolerance, tiles: { cache[$0] }, clipCircles: []) == older)
+    @Test func aStandInAncestorIsHitOnlyInsideTheQuadrantsItStandsIn() throws {
+        // A tap 8 pixels west of the line between two tiles of one parent, so both are wanted.
+        let parent = try #require(home().key.ancestor(levels: 1))
+        let west = try #require(RouteTileKey(z: zoom, x: parent.x * 2, y: parent.y * 2))
+        let east = try #require(RouteTileKey(z: zoom, x: parent.x * 2 + 1, y: parent.y * 2))
+        let size = Double(Int64(1) << zoom) * 512
+        let boundaryTap = Coordinate(
+            latitude: atan(sinh(.pi * (1 - 2 * (Double(west.y) * 512 + 200) / size))) * 180 / .pi,
+            longitude: (Double(west.x) * 512 + 504) / size * 360 - 180)
+        let middle = LocalDay("2026-06-11")!
+        // In the parent's pixels, half as fine, the tap is at (252, 100): one line under it, one across the boundary.
+        let coarse = RouteTileFixture.detail(parent, days: [middle, older], [
+            [246, 100, 254, 100, 1, 0], [259, 90, 259, 110, 0, 0]
+        ])
+        let near = RouteTileFixture.detail(west, days: [newer], [[490, 206, 511, 206, 0, 1]])
+        var cache: [RouteTileKey: RouteTile] = [parent: coarse, west: near]
+        func hits() -> [LocalDay] {
+            RouteTileHitTest.hits(at: boundaryTap, toleranceMetres: tolerance, tiles: { cache[$0] }, clipCircles: [])
+                .map(\.day).sorted()
+        }
+        func day() -> LocalDay? {
+            RouteTileHitTest.day(at: boundaryTap, toleranceMetres: tolerance, tiles: { cache[$0] }, clipCircles: [])
+        }
+        // The parent stands in for the missing eastern tile alone: its line under the tap is not drawn.
+        #expect(hits() == [middle, newer])
+        #expect(day() == newer, "the detailed tile's line, 6 pixels away")
+        // Without the detailed tile the parent stands in there too.
+        cache[west] = nil
+        #expect(hits() == [older, middle])
+        #expect(day() == older)
+        // With the eastern tile loaded instead, the parent is drawn in the west alone.
+        cache[east] = RouteTileFixture.detail(east, days: [newer], [[400, 400, 410, 410, 0, 1]])
+        #expect(hits() == [older])
     }
 
     @Test func aTileSegmentUnderAMaskIsNotHitAndTheVisibleOneIs() {
         let spot = home()
         let (key, px, py) = (spot.key, spot.px, spot.py)
-        let tile = detail(key, days: [older, newer], [
+        let tile = RouteTileFixture.detail(key, days: [older, newer], [
             [px - 5, py + 6, px + 5, py + 6, 0, 1],  // 6 m south of the tap, hidden by the zone below
             [px - 40, py - 18, px + 40, py - 18, 1, 1]  // 18 m north, visible
         ])
@@ -132,7 +138,7 @@ import TrackexCore
     @Test func tilesAndLocalLinesAreComparedTogetherNearestFirst() {
         let spot = home()
         let (key, px, py) = (spot.key, spot.px, spot.py)
-        let hubNear = detail(key, days: [older], [[px - 20, py + 2, px + 20, py + 2, 0, 1]])
+        let hubNear = RouteTileFixture.detail(key, days: [older], [[px - 20, py + 2, px + 20, py + 2, 0, 1]])
         let cache = [key: hubNear]
         let local = [DayTrack(date: newer, lines: [TrackLine(
             coordinates: [Coordinate(latitude: tap.latitude + 0.00012, longitude: tap.longitude - 0.001),

@@ -32,9 +32,47 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private var batches: [Int: Data] = [:]
     private var failSaves = false
     private var writesLeft: Int?
+    private var failingBatch: Int?
     private(set) var mainWrites = 0
     private(set) var batchWrites = 0
     private(set) var setAsideCount = 0
+    private var mainWasSetAside = false
+    private var highWater: Int?
+    private(set) var highWaterWrites = 0
+    private var failHighWater = false
+    private(set) var keptAside: [Data] = []
+    private var witness: WatchQueueWitness?
+    private(set) var witnessWrites = 0
+    let keepsWitness: Bool
+
+    /// `witnessed` stands for the watch, which keeps a witness outside the queue's folder (#88).
+    init(witnessed: Bool = false) { keepsWitness = witnessed }
+
+    func loadWitness() throws -> WatchQueueWitness? { lock.withLock { witness } }
+
+    func saveWitness(_ value: WatchQueueWitness) throws {
+        try lock.withLock {
+            try allowWrite()
+            witnessWrites += 1
+            witness = value
+        }
+    }
+
+    /// Replaces the witness; nil stands for a queue that never had one.
+    func setWitness(_ value: WatchQueueWitness?) { lock.withLock { witness = value } }
+
+    /// Everything in the queue's folder, as a copy of it holds: the witness is not part of it.
+    struct Folder {
+        fileprivate let data: Data?
+        fileprivate let batches: [Int: Data]
+        fileprivate let highWater: Int?
+    }
+
+    func copyFolder() -> Folder { lock.withLock { Folder(data: data, batches: batches, highWater: highWater) } }
+
+    func restore(_ folder: Folder) {
+        lock.withLock { (data, batches, highWater) = (folder.data, folder.batches, folder.highWater) }
+    }
 
     func load() throws -> Data? { lock.withLock { data } }
 
@@ -51,6 +89,7 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     func saveBatch(_ data: Data, seq: Int) throws {
         try lock.withLock {
             try allowWrite()
+            if seq == failingBatch { throw ScriptedFailure() }
             batchWrites += 1
             batches[seq] = data
         }
@@ -68,8 +107,11 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
             try allowWrite()
             data = nil
             setAsideCount += 1
+            mainWasSetAside = true
         }
     }
+
+    func hasSetAsideMain() throws -> Bool { lock.withLock { mainWasSetAside } }
 
     func setAsideBatch(seq: Int) throws {
         try lock.withLock {
@@ -78,6 +120,37 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
             setAsideCount += 1
         }
     }
+
+    func loadHighWater() throws -> Int? { lock.withLock { highWater } }
+
+    func saveHighWater(_ seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            if failHighWater { throw ScriptedFailure() }
+            highWaterWrites += 1
+            highWater = seq
+        }
+    }
+
+    func keepMainAside() throws {
+        try lock.withLock {
+            try allowWrite()
+            if let data { keptAside.append(data) }
+        }
+    }
+
+    func keepBatchAside(seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            if let batch = batches[seq] { keptAside.append(batch) }
+        }
+    }
+
+    /// Replaces the high-water mark; nil stands for a queue that never had one.
+    func setHighWater(_ value: Int?) { lock.withLock { highWater = value } }
+
+    /// Fails every save of the high-water mark until reset; other writes go through.
+    func failHighWaterSaves(_ value: Bool) { lock.withLock { failHighWater = value } }
 
     /// Replaces a stored batch, as an older build or a damaged file would have left it.
     func setBatch(_ data: Data?, seq: Int) { lock.withLock { batches[seq] = data } }
@@ -92,6 +165,9 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
 
     /// Lets `count` more writes or removals through, then fails every one until reset with nil.
     func failWrites(after count: Int?) { lock.withLock { writesLeft = count } }
+
+    /// Fails every save of batch `seq` until reset with nil; other writes go through.
+    func failSaves(ofBatch seq: Int?) { lock.withLock { failingBatch = seq } }
 
     private func allowWrite() throws {
         if failSaves { throw ScriptedFailure() }

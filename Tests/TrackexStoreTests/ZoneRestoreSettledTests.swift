@@ -10,66 +10,86 @@ import TrackexCore
 @Suite struct ZoneRestoreSettledTests {
     /// DEC-062: only a store this build created empty waits; an upgraded store is settled at once, zones or not.
     @Test func anUpgradedStoreWithoutZonesIsSettledAtOnce() throws {
+        let owners = BackupOwners()
         let queue = try DatabaseQueue()
         try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
         let store = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
         #expect(try !store.isFreshInstall())
-        let (_, backup) = try phone(MemoryVault(), store: store)
+        let (_, backup) = try owners.phone(MemoryVault(), store: store)
         #expect(backup.status == .init(backup: .empty, settled: true, zoneCount: 0))
     }
 
     @Test func aFreshStoreStaysUnsettledAcrossRelaunchesUntilTheOwnerChooses() throws {
+        let owners = BackupOwners()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("trackex.sqlite").path
         let vault = MemoryVault()
         #expect(try PhoneStore(path: path).isFreshInstall())
-        let (_, first) = try phone(vault, store: try PhoneStore(path: path))
-        #expect(!first.settled)
-        let (_, relaunched) = try phone(vault, store: try PhoneStore(path: path))
-        #expect(!relaunched.settled)
+        do {
+            let (_, first) = try owners.phone(vault, store: try PhoneStore(path: path))
+            #expect(!first.settled)
+        }
+        owners.release()
+        do {
+            let (_, relaunched) = try owners.phone(vault, store: try PhoneStore(path: path))
+            #expect(!relaunched.settled)
+        }
+        owners.release()
         // "Start without zones" (or "No zones to restore"), kept by the caller.
-        let (_, chosen) = try phone(vault, store: try PhoneStore(path: path), noZones: true)
+        let (_, chosen) = try owners.phone(vault, store: try PhoneStore(path: path), noZones: true)
         #expect(chosen.settled)
     }
 
     /// N22 fix 3: saving a zone on a fresh install is not a choice. Its own write read back from the item is not an
     /// adoption either; only "Done adding zones" (or the other choices, kept by the caller) settles it.
     @Test func savingAZoneOnAFreshInstallDoesNotSettleUntilTheOwnerIsDone() async throws {
+        let owners = BackupOwners()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("trackex.sqlite").path
         let vault = MemoryVault()
-        let (store, backup) = try phone(vault, store: try PhoneStore(path: path))
-        try await store.zoneStore.save(backupZone("Work"))
-        #expect(!backup.settled && vault.kept?.zones.count == 1)
-        #expect(!backup.sync().settled)
-        let (_, relaunched) = try phone(vault, store: try PhoneStore(path: path))
-        #expect(!relaunched.settled)
-        let (_, done) = try phone(vault, store: try PhoneStore(path: path), noZones: true)
+        do {
+            let (store, backup) = try owners.phone(vault, store: try PhoneStore(path: path))
+            try await store.zoneStore.save(backupZone("Work"))
+            #expect(!backup.settled && vault.kept?.zones.count == 1)
+            #expect(!backup.sync().settled)
+        }
+        owners.release()
+        do {
+            let (_, relaunched) = try owners.phone(vault, store: try PhoneStore(path: path))
+            #expect(!relaunched.settled)
+        }
+        owners.release()
+        let (_, done) = try owners.phone(vault, store: try PhoneStore(path: path), noZones: true)
         #expect(done.settled)
     }
 
     /// An adopted snapshot settles for good: the relaunch finds the same records here and in the item.
     @Test func anAdoptedSnapshotStaysSettledAfterARelaunch() throws {
+        let owners = BackupOwners()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("trackex.sqlite").path
         let vault = MemoryVault(ZoneSnapshot(records: [ZoneRecord(zone: backupZone("Home"), version: 2, modifiedMs: 1)]))
-        let (_, first) = try phone(vault, store: try PhoneStore(path: path))
-        #expect(first.settled)
-        let (_, relaunched) = try phone(vault, store: try PhoneStore(path: path))
+        do {
+            let (_, first) = try owners.phone(vault, store: try PhoneStore(path: path))
+            #expect(first.settled)
+        }
+        owners.release()
+        let (_, relaunched) = try owners.phone(vault, store: try PhoneStore(path: path))
         #expect(relaunched.settled)
     }
 
     /// N22 fix 3: edits run one at a time. A save that stalls in the Keychain and a later save of the same zone end
     /// with the later edit both in SQLite and in the item.
     @Test func twoOverlappingSavesKeepTheLaterEditInTheStoreAndTheItem() async throws {
+        let owners = BackupOwners()
         let vault = MemoryVault()
-        let (store, _) = try phone(vault, store: try upgradedStore())
+        let (store, _) = try owners.phone(vault, store: try upgradedStore())
         let zone = backupZone("A")
         try await store.zoneStore.save(zone)
         let entered = Mutex(false), release = DispatchSemaphore(value: 0)
@@ -94,9 +114,10 @@ import TrackexCore
     /// DEC-062 item 3: the edit's version is above the item's record of that zone, so a newer remote record that
     /// this phone has not merged yet never wins over a fresh local edit.
     @Test func aFreshEditWinsOverANewerRemoteRecordOfTheSameZone() async throws {
+        let owners = BackupOwners()
         let vault = MemoryVault()
         let a = backupZone("A"), b = backupZone("B", metresNorth: 600)
-        let (store, backup) = try phone(vault)
+        let (store, backup) = try owners.phone(vault)
         try await store.zoneStore.save(a)
         try await store.zoneStore.save(b)
         // Another phone edited both three times; this phone has not synced since.
@@ -128,7 +149,6 @@ import TrackexCore
         let home = backupZone("Home")
         let vault = MemoryVault(ZoneSnapshot(records: [ZoneRecord(zone: home, version: 1, modifiedMs: 1)]))
         let backup = ZoneBackup(store: store, vault: vault)
-        livingBackups.withLock { $0.append(backup) }
         let seen = PublishedZones()
         backup.onSettled { if let zones = try? store.zoneStore.snapshot().zones { seen.set(zones) } }
         backup.sync()
@@ -138,47 +158,87 @@ import TrackexCore
         #expect(seen.value == [home])
     }
 
-    /// What a store write attempted from inside a stalled vault read did.
+    /// What a store write attempted from inside a stalled vault call did.
     private enum ProbeOutcome: Sendable, Equatable {
         /// The worker thread never ran: the machine was too busy, which says nothing about the writer.
         case neverStarted
-        /// The worker ran and its write did not complete: it waited on the writer, which the stalled read holds.
+        /// The worker ran and its write did not finish: it waited on the writer, which the stalled caller holds.
         case blockedOnWriter
+        /// The write finished by throwing.
+        case failed
         case completed
     }
 
-    /// Runs a store write on its own thread while the caller (the vault read) is stalled, and tells apart a
-    /// worker that never started from one waiting on the writer. Both waits are bounds on a lost event, not
-    /// budgets: a loaded machine delays "started", never turns it into "blocked".
-    private static func probeWrite(_ store: PhoneStore, seconds: Double = 60) -> ProbeOutcome {
+    /// Runs a store write on its own thread while the caller (a vault call) is stalled, and tells apart a worker
+    /// that never started, one waiting on the writer and a write that failed. The default waits are bounds on a lost
+    /// event, not budgets: a loaded machine delays "started", never turns it into "blocked".
+    private static func probeWrite(
+        _ store: PhoneStore, sql: String = "SELECT 1", completionSeconds: Double = 60
+    ) -> ProbeOutcome {
         let started = DispatchSemaphore(value: 0), done = DispatchSemaphore(value: 0)
+        let result = Mutex(ProbeOutcome.failed)
         let thread = Thread {
             started.signal()
-            try? store.writer.write { db in try db.execute(sql: "SELECT 1") }
+            do {
+                try store.writer.write { db in try db.execute(sql: sql) }
+                result.withLock { $0 = .completed }
+            } catch {}
             done.signal()
         }
         thread.start()
-        guard started.wait(timeout: .now() + seconds) == .success else { return .neverStarted }
-        return done.wait(timeout: .now() + seconds) == .success ? .completed : .blockedOnWriter
+        guard started.wait(timeout: .now() + 60) == .success else { return .neverStarted }
+        guard done.wait(timeout: .now() + completionSeconds) == .success else { return .blockedOnWriter }
+        return result.withLock { $0 }
     }
 
     /// DEC-062 item 4: the Keychain is read and written outside the store's write transaction, so a Keychain
-    /// stall never holds tracking writes. Ordering, not elapsed time: a write started while the read is stalled
-    /// completes before the read is let go.
+    /// stall never holds tracking writes. Ordering, not elapsed time: a write started while a read or a save is
+    /// stalled completes before the vault call is let go.
     @Test func keychainCallsRunOutsideTheStoreTransaction() async throws {
+        let owners = BackupOwners()
         let vault = MemoryVault()
-        let (store, backup) = try phone(vault)
-        let outcomes = Mutex<[ProbeOutcome]>([])
-        let probe: @Sendable () -> Void = {
-            let outcome = Self.probeWrite(store)
-            outcomes.withLock { $0.append(outcome) }
+        let (store, backup) = try owners.phone(vault)
+        let outcomes = Mutex<[String: ProbeOutcome]>([:])
+        func probe(_ name: String) -> @Sendable () -> Void {
+            {
+                let outcome = Self.probeWrite(store)
+                outcomes.withLock { $0[name] = outcome }
+            }
         }
-        vault.afterNextLoad(probe)
+        vault.afterNextLoad(probe("edit load"))
+        vault.beforeNextSave(probe("edit save"))
         try await store.zoneStore.save(backupZone("A"))
-        #expect(outcomes.withLock { $0 } == [.completed], "save: a write completes while the vault read is stalled")
-        vault.afterNextLoad(probe)
+        #expect(outcomes.withLock { $0 } == ["edit load": .completed, "edit save": .completed])
+
+        // An item that lacks this phone's zone, so the sync has something to save.
+        outcomes.withLock { $0 = [:] }
+        vault.put(ZoneSnapshot(records: []))
+        vault.afterNextLoad(probe("sync load"))
+        vault.beforeNextSave(probe("sync save"))
         backup.sync()
-        #expect(outcomes.withLock { $0 } == [.completed, .completed], "sync: a write completes while the vault read is stalled")
+        #expect(outcomes.withLock { $0 } == ["sync load": .completed, "sync save": .completed])
+    }
+
+    /// The control for the test above: with the writer held around a vault call, its probe reports it blocked.
+    @Test(arguments: [false, true])
+    func theWriteProbeSeesAVaultCallInsideAStoreTransaction(duringSave: Bool) throws {
+        let store = try PhoneStore.inMemory()
+        let vault = MemoryVault()
+        let outcome = Mutex<ProbeOutcome?>(nil)
+        let probe: @Sendable () -> Void = {
+            let seen = Self.probeWrite(store, completionSeconds: 1)
+            outcome.withLock { $0 = seen }
+        }
+        if duringSave { vault.beforeNextSave(probe) } else { vault.afterNextLoad(probe) }
+        try store.writer.write { _ in
+            if duringSave { try vault.save(ZoneSnapshot(records: [])) } else { _ = try vault.load() }
+        }
+        #expect(outcome.withLock { $0 } == .blockedOnWriter)
+    }
+
+    @Test func theWriteProbeReportsAFailedWrite() throws {
+        let store = try PhoneStore.inMemory()
+        #expect(Self.probeWrite(store, sql: "SELECT * FROM no_such_table") == .failed)
     }
 }
 

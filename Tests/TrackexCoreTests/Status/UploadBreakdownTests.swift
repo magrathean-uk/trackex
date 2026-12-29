@@ -21,6 +21,25 @@ import Testing
         #expect(breakdown.watchExplanation == nil)
     }
 
+    @Test func theQueueIsCalledEmptyOnlyWhenBothCountsAreKnown() {
+        let waiting = OutboxStatus(pendingPoints: 4, queuedOperations: 1, lastUploadAt: t0)
+        let held = OutboxStatus(
+            pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3, lastUploadAt: t0)
+        let deleting = OutboxStatus(queuedOperations: 1, pendingDeletions: 1, lastDeletionAcknowledgedAt: t0 + 60)
+        for watch in [2, 0, nil] as [Int?] {
+            for status in [nil, OutboxStatus(), waiting, held, deleting] as [OutboxStatus?] {
+                let breakdown = UploadBreakdown(watchBatchesWaiting: watch, outbox: status)
+                let note = breakdown.watchExplanation
+                #expect((note != nil) == (watch == 2))
+                #expect((note?.contains("is empty") == true) == (watch == 2 && status == OutboxStatus()))
+                #expect((note?.contains("could not be read") == true) == (watch == 2 && status == nil))
+                #expect(breakdown.deletionRow.value == (status.map { "\($0.pendingDeletions)" } ?? "Unavailable"))
+                #expect((breakdown.phoneRow.value == "Unavailable") == (status == nil))
+            }
+        }
+        #expect(UploadBreakdown(watchBatchesWaiting: 2, outbox: deleting).lastAcknowledgement == t0 + 60)
+    }
+
     @Test func aPhoneReceiptClearsTheWatchWaitWhileTheHubUploadStillWaits() {
         let breakdown = UploadBreakdown(
             watchBatchesWaiting: 0, outbox: OutboxStatus(pendingPoints: 40, queuedOperations: 1))

@@ -183,8 +183,30 @@ private enum Kind: String, CaseIterable {
         #expect(try WatchPayloadCodec.decodeWatchContext(Data(once.utf8)).lastSeq == 3)
         let twice = #"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3,"last_seq":2,"acked_seq":2}"#
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodeWatchContext(Data(twice.utf8)) }
-        let nested = #"{"lat":1,"lon":2,"radius_m":100,"lat":1}"#
-        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodePoint(Data(nested.utf8)) }
+
+        let head = #"{"schema":1,"heartbeat_at":"2026-06-16T10:20:00Z","zones":[{"lat":1,"lon":2,"radius_m":150"#
+        let tail = #"}],"mode":"a","stale_after_s":180,"config_version":1,"ack":null}"#
+        #expect(try WatchPayloadCodec.decodePhoneContext(Data((head + tail).utf8)).zones.map(\.centre.latitude) == [1])
+        let repeated = head + #","lat":1"#
+        #expect(throws: WatchPayloadError("duplicate member \"lat\" at byte \(repeated.utf8.count)")) {
+            try WatchPayloadCodec.decodePhoneContext(Data((repeated + tail).utf8))
+        }
+    }
+
+    /// The refusal names every unknown and missing member, sorted, for both context schemas.
+    @Test func aRefusalNamesTheUnknownAndMissingMembers() {
+        let id = "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"
+        let refusals = [
+            (#"{"schema":1,"install_id":"\#(id)","watch_state":"full","last_seq":3,"acked_seq":3}"#,
+             #"members: unknown ["acked_seq"], missing [] at []"#),
+            (#"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3}"#,
+             #"members: unknown [], missing ["acked_seq"] at []"#),
+            (#"{"schema":2,"zeta":1,"alpha":1,"watch_state":"full","acked_seq":3}"#,
+             #"members: unknown ["alpha", "zeta"], missing ["install_id", "last_seq"] at []"#)
+        ]
+        for (body, message) in refusals {
+            #expect(throws: WatchPayloadError(message)) { try WatchPayloadCodec.decodeWatchContext(Data(body.utf8)) }
+        }
     }
 
     @Test func envelopeCarriesOneDataMember() throws {
@@ -193,5 +215,27 @@ private enum Kind: String, CaseIterable {
         #expect(try WatchPayloadCodec.body(of: dictionary) == body)
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": "text"]) }
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ["payload": body, "extra": 1]) }
+    }
+
+    /// #74: each member is valid, but the local date falls after 9999-12-31, so the phone has no day for the point.
+    /// The batch is refused before anything is stored or acknowledged, and the Watch cannot send one either.
+    @Test func aPointWithoutACalendarDateIsRefusedBothWays() throws {
+        var point = Point(
+            timestamp: Date(epochMilliseconds: 253_402_297_199_999), utcOffsetMinutes: 60, latitude: 10, longitude: -30,
+            altitude: nil, horizontalAccuracy: 5, speed: 5, course: 0, source: .watch)
+        func batch() -> WatchBatch { WatchBatch(installID: UUID(), seq: 1, points: [point]) }
+        let body = try WatchPayloadCodec.encode(batch())
+        #expect(try WatchPayloadCodec.decodeBatch(body).points == [point])
+        let text = try #require(String(bytes: body, encoding: .utf8))
+        let late = text.replacingOccurrences(of: "9999-12-31T22:59:59.999Z", with: "9999-12-31T23:00:00Z")
+        #expect(late != text)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodeBatch(Data(late.utf8)) }
+        point.timestamp = Date(epochMilliseconds: 253_402_297_200_000)
+        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(batch()) }
+        // So the Watch never keeps such a fix, not even the one a takeover starts at.
+        for exitTakeover in [false, true] {
+            var spacing = PointSpacing()
+            #expect(FixAdmission.keep(point, exitTakeover: exitTakeover, spacing: &spacing) == nil)
+        }
     }
 }

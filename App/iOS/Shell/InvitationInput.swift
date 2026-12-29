@@ -1,6 +1,7 @@
 import CoreImage
 import Foundation
 import ImageIO
+import Observation
 import TrackexCore
 import TrackexHubClient
 
@@ -97,5 +98,66 @@ enum InvitationInput {
             ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
         else { throw Failure.noCode }
         return detector.features(in: CIImage(cgImage: image)).compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+    }
+}
+
+/// The current invitation input of one pairing screen. Retry Save and the photo's progress belong to the input
+/// that started them: newer input (Back, an edit, a paste, a scan or a photo) retires both.
+@MainActor @Observable final class PairingInput {
+    private var turn = InvitationInputTurn()
+    private var retryTurn: UInt64?
+    private var photoRead: Task<Void, Never>?
+    private(set) var isReadingPhoto = false
+
+    /// The turn a pairing or a retry starts from; its outcome is for that input only.
+    var current: UInt64 { turn.current }
+
+    func isCurrent(_ started: UInt64) -> Bool { turn.isCurrent(started) }
+
+    /// Only for the input whose grant could not be saved.
+    var offersRetrySave: Bool { retryTurn == turn.current }
+
+    /// Records how a pairing or retry ended; an outcome for replaced input changes nothing.
+    func offerRetrySave(_ offered: Bool, for started: UInt64) {
+        guard isCurrent(started) else { return }
+        retryTurn = offered ? started : nil
+    }
+
+    /// Newer input: cancels the photo being read and clears its progress.
+    func replace() {
+        cancelPhoto()
+        _ = turn.next()
+    }
+
+    func cancelPhoto() {
+        photoRead?.cancel()
+        photoRead = nil
+        isReadingPhoto = false
+    }
+
+    /// Reads a photo as the newest input. The turn is taken before this returns, so input made before the read
+    /// starts is still newer. `finished` is not called once the read is replaced or cancelled.
+    @discardableResult
+    func readPhoto(
+        _ read: @escaping @MainActor () async throws -> InvitationCandidates.Choice,
+        finished: @escaping @MainActor (Result<InvitationCandidates.Choice, any Error>) -> Void
+    ) -> Task<Void, Never> {
+        replace()
+        isReadingPhoto = true
+        let task = Task {
+            let result: Result<InvitationCandidates.Choice, any Error>
+            do {
+                result = .success(try await read())
+            } catch {
+                result = .failure(error)
+            }
+            // Every replacement cancels this task, so a late result stops here and leaves newer progress alone.
+            guard !Task.isCancelled else { return }
+            isReadingPhoto = false
+            if case let .failure(error) = result, error is CancellationError { return }
+            finished(result)
+        }
+        photoRead = task
+        return task
     }
 }

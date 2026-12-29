@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for tools/e2e: day-check.sh against a scratch hub with a stand-in op-cached (pass, every failure
-# path, nothing written, bearer never printed), and the e2e-upload.sh checks failing on seeded faults.
+# path, nothing written, bearer never printed), the TrackexE2E commands' own input checks (test_commands.py), and
+# the e2e-upload.sh checks failing on seeded faults.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -29,6 +30,12 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+if python3 -I -B "$ROOT/tools/e2e/tests/test_commands.py"; then
+  pass "TrackexE2E command checks"
+else
+  fail "TrackexE2E command checks"
+fi
 
 # Scratch hub on a free loopback port.
 port="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
@@ -108,6 +115,10 @@ if [ -z "$(ls -A "$work/cwd")" ]; then pass "day-check wrote no file"; else fail
 # e2e-upload.sh: usage, and each check fails on a seeded fault.
 "$ROOT/tools/e2e/e2e-upload.sh" --bogus >/dev/null 2>&1
 if [ $? -eq 2 ]; then pass "e2e-upload rejects an unknown flag"; else fail "e2e-upload accepted --bogus"; fi
+"$ROOT/tools/e2e/e2e-upload.sh" "" >/dev/null 2>&1
+if [ $? -eq 2 ]; then pass "e2e-upload rejects an empty argument"; else fail "e2e-upload accepted an empty argument"; fi
+"$ROOT/tools/e2e/e2e-upload.sh" --deletions --deletions >/dev/null 2>&1
+if [ $? -eq 2 ]; then pass "e2e-upload rejects a repeated flag"; else fail "e2e-upload accepted --deletions twice"; fi
 fault() {
   local name="$1" value="$2" text="$3"
   shift 3
@@ -121,6 +132,7 @@ fault() {
 fault "upload fails when the hub holds an extra point" extra-hub-point "hub holds 10001 points, expected exactly 10000"
 fault "deletions fail when the deleted day has a point" resurrect-day "points of deleted day" --deletions
 fault "deletions fail when the circle has a point" resurrect-area "points inside the deleted circle" --deletions
+fault "deletions fail when an unaffected point left both stores" lose-survivor "782 points, expected 783" --deletions
 
 if [ "$failures" -ne 0 ]; then echo "$failures test(s) failed" >&2; exit 1; fi
 echo "all tools/e2e tests passed"

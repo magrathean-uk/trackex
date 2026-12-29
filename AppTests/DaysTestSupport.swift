@@ -19,6 +19,7 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         var daysError: HubError?
         var recoveryHeld = false
         var tracksFail = false
+        var tracksIncomplete = false
         var circlesFail = false
         var circles: [ZoneCircle] = []
         var purged: [PurgedArea] = []
@@ -46,6 +47,10 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
     }
     var recoveryHeld: Bool { get { lock.withLock { state.recoveryHeld } } set { lock.withLock { state.recoveryHeld = newValue } } }
     var tracksFail: Bool { get { lock.withLock { state.tracksFail } } set { lock.withLock { state.tracksFail = newValue } } }
+    /// Answers a tracks read as the hub does while it is still building some of the days.
+    var tracksIncomplete: Bool {
+        get { lock.withLock { state.tracksIncomplete } } set { lock.withLock { state.tracksIncomplete = newValue } }
+    }
     var circlesFail: Bool { get { lock.withLock { state.circlesFail } } set { lock.withLock { state.circlesFail = newValue } } }
     var refuseLongRanges: Bool {
         get { lock.withLock { state.refuseLongRanges } } set { lock.withLock { state.refuseLongRanges = newValue } }
@@ -83,11 +88,23 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         }
     }
 
+    /// The civil days from `start` to `end`, both counted, in the proleptic Gregorian calendar as the hub counts
+    /// them (Foundation's Gregorian calendar turns Julian before 1582).
+    private static func inclusiveDays(from start: LocalDay, to end: LocalDay) -> Int {
+        func number(_ date: LocalDay) -> Int {
+            // Years counted from March, so that a leap day is the last day of its year.
+            let year = date.month > 2 ? date.year : date.year - 1
+            let dayOfYear = (153 * ((date.month + 9) % 12) + 2) / 5 + date.day - 1
+            return year * 365 + year / 4 - year / 100 + year / 400 + dayOfYear
+        }
+        return number(end) - number(start) + 1
+    }
+
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
         let (hold, refuse) = lock.withLock {
             state.windows.append((start, end))
             defer { state.holdIndex = false }
-            return (state.holdIndex, state.refuseLongRanges && end.year - start.year > 10)
+            return (state.holdIndex, state.refuseLongRanges && Self.inclusiveDays(from: start, to: end) > 3660)
         }
         if hold { await park() }
         if refuse { throw HubError.rejected(status: 400, code: "invalid_query", message: "at most 3660 days") }
@@ -125,11 +142,14 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         let inPeriod = tracks.filter { track in
             switch period {
             case let .year(year): track.date.year == year
+            case let .month(year, month): track.date.year == year && track.date.month == month
             case let .day(day): track.date == day
-            default: true
+            case .all: true
             }
         }
-        return HistoryValue(value: TrackSet(period: period, level: level, days: inPeriod), origin: .hub, fetchedAt: Date())
+        return HistoryValue(
+            value: TrackSet(period: period, level: level, days: inPeriod), origin: .hub, fetchedAt: Date(),
+            incomplete: tracksIncomplete)
     }
 
     func clipCircles() async throws -> [ZoneCircle] {

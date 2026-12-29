@@ -226,6 +226,14 @@ counter_last "failed build records no number" 7
 run_case "compile failure is a failure" 1 "xcodebuild build failed" STUB_BUILD_FAIL=compile --
 run_case "build without the watch app refuses" 1 "Watch/TrackexWatch.app/Info.plist" STUB_NO_WATCH=1 --
 not_logged "app without the watch app is not installed" "device install"
+widget="Trackex.app/Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"
+run_case "build without the widget refuses" 1 "$widget/Info.plist" STUB_WIDGET=none --
+not_logged "app without the widget is not installed" "device install"
+run_case "widget with another bundle ID refuses" 1 "$widget: bundle ID is 'com.magrathean.trackex.watchkitapp.other'" STUB_WIDGET=id --
+run_case "widget of another build refuses" 1 "$widget: build number is '9', expected '13'" STUB_WIDGET=build --
+run_case "widget of another commit refuses" 1 "$widget: TrackexCommit is '0000000', expected '$sha'" STUB_WIDGET=commit --
+not_logged "app with a wrong widget is not installed" "device install"
+counter_last "a refused widget records no number" 7
 run_case "wrong signing team refuses" 1 "not signed by team NPSQV9WYS5" STUB_TEAM=XXXXXXXXXX --
 not_logged "wrongly signed app is not installed" "device install"
 
@@ -294,6 +302,14 @@ preflight_never "build failure"
 run_case "preflight build without the watch app is the lead's" 1 "FAIL Release build: the built app is wrong: missing" \
   STUB_NO_WATCH=1 -- --preflight
 said "missing watch app names the file" "Watch/TrackexWatch.app/Info.plist"
+run_case "preflight build without the widget is the lead's" 1 "FAIL Release build: the built app is wrong: missing" \
+  STUB_WIDGET=none -- --preflight
+said "missing widget names the file" "$widget/Info.plist"
+for fault in "id|bundle ID is 'com.magrathean.trackex.watchkitapp.other'" "build|build number is '9', expected '13'" \
+  "commit|TrackexCommit is '0000000', expected '$sha'"; do
+  run_case "preflight build with a wrong widget is the lead's: ${fault%%|*}" 1 "$widget: ${fault#*|}" \
+    STUB_WIDGET="${fault%%|*}" -- --preflight
+done
 
 touch "$repo/stray.txt"
 run_case "preflight lead and G problems: lead first" 1 "preflight: not ready; lead to fix: working tree; G to fix: signing identity, Xcode account;" \
@@ -332,6 +348,16 @@ echo "1.2 ddd 2026-01-04T00:00:00Z" >>"$counter"
 run_case "preflight unreadable counter is the lead's" 1 "FAIL build counter: could not read the earlier build numbers" -- --preflight
 seed_counter
 
+# A Package.resolved that cannot be saved (here a link to nothing) stops the run before the build, and says so.
+echo Package.resolved >>"$repo/.git/info/exclude"
+ln -s nowhere "$repo/Package.resolved"
+run_case "preflight names a Package.resolved it cannot save" 1 \
+  "FAIL Release build: could not save Package.resolved, so nothing was built. lead: check the disk" -- --preflight
+not_logged "preflight without the saved file builds nothing" "xcodebuild"
+run_case "install names a Package.resolved it cannot save" 1 "FAIL: could not save Package.resolved, so nothing was built" --
+not_logged "install without the saved file builds nothing" "xcodebuild"
+rm "$repo/Package.resolved"
+
 bad="$work/repo-bad"
 git init -q -b main "$bad"
 mkdir -p "$bad/Config"
@@ -345,6 +371,10 @@ sed -i '' 's/^TEAM_ID=.*/TEAM_ID=team/' "$bad/Config/Release.env"
 run_case "preflight malformed team is the lead's" 1 "lacks WATCH_BUNDLE_ID TEAM_ID (not a 10-character team ID: team)" \
   TRACKEX_ROOT="$bad" -- --preflight
 said "malformed team skips the identity check" "skip signing identity: needs TEAM_ID"
+grep -v '^WIDGET_BUNDLE_ID=' "$src/Config/Release.env" >"$bad/Config/Release.env"
+run_case "preflight without the widget's ID is the lead's" 1 "FAIL config: Config/Release.env lacks WIDGET_BUNDLE_ID. lead:" \
+  TRACKEX_ROOT="$bad" -- --preflight
+not_logged "config without the widget's ID builds nothing" "xcodebuild"
 
 run_case "preflight with --device is usage" 2 "usage:" -- --preflight --device x
 run_case "preflight with --build-number is usage" 2 "usage:" -- --build-number 50 --preflight
@@ -362,6 +392,120 @@ if [ -z "$(tail -n 1 "$counter" | grep -v '^7 ')" ]; then pass "the refused run 
 kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 run_case "a lock left by a process that has gone is taken over" 0 "build: 13 commit: $sha" --
 if [ ! -e "$work/builds/trackex/device/install.lock" ]; then pass "the lock is released at exit"; else flunk "the lock is released at exit"; fi
+
+# A counter in any of these states gives two installs rising numbers, and both stay recorded. A last line without its
+# newline must not take the next record onto itself.
+record='12 bbb 2026-01-02T00:00:00Z'
+for state in "empty|" "terminated|$record\n" "unterminated|$record" \
+  "commented|# build commit utc\n\n$record\n# a note\n" "unterminated comment|$record\n# a note"; do
+  name="${state%%|*}"
+  printf '%b' "${state#*|}" >"$counter"
+  first=13
+  [ "$name" != empty ] || first=1
+  run_case "first install, $name counter" 0 "build: $first commit: $sha" --
+  run_case "second install, $name counter" 0 "build: $((first + 1)) commit: $sha" --
+  if [ "$(grep -cE "^($first|$((first + 1))) $sha [^ ]+Z\$" "$counter")" -eq 2 ]; then
+    pass "both records are whole lines, $name counter"
+  else
+    flunk "both records are whole lines, $name counter"
+  fi
+done
+
+# Malformed records, among them two joined on one line, stop the run and leave the file as it is.
+for bad_line in "12 bbb 2026-01-02T00:00:00Z13 ccc 2026-01-03T00:00:00Z" "12" "12 bbb" "x bbb 2026-01-02T00:00:00Z"; do
+  printf '%s' "$bad_line" >"$counter"
+  run_case "malformed counter refuses: $bad_line" 1 "could not read the earlier build numbers" --
+  not_logged "malformed counter builds nothing: $bad_line" "xcodebuild"
+  if [ "$(cat "$counter")" = "$bad_line" ]; then pass "malformed counter is untouched: $bad_line"; else flunk "malformed counter was changed: $bad_line"; fi
+done
+seed_counter
+
+# The lock itself, with its functions taken out of the script. A contender takes the lock, says so, and holds it
+# until the file "leave" appears. The stand-in for rm lines up two runs that remove the same lock directory: the first
+# waits for the second to decide the same, and the second waits until the first is inside.
+race="$work/race"
+lock="$race/trackex/device/install.lock"
+mkdir -p "$race/bin"
+cat >"$race/bin/rm" <<EOF
+#!/bin/sh
+if [ "\$1" = -rf ] && [ "\$2" = "$lock" ]; then
+  if mkdir "$race/first" 2>/dev/null; then want="$race/second"; else : >"$race/second"; want="$race/inside"; fi
+  i=0; while [ ! -e "\$want" ] && [ "\$i" -lt 100 ]; do /bin/sleep 0.05; i=\$((i + 1)); done
+fi
+exec /bin/rm "\$@"
+EOF
+chmod +x "$race/bin/rm"
+{
+  echo 'set -euo pipefail'
+  echo 'fail() { echo "FAIL: $*" >&2; exit 1; }'
+  echo 'trackex_restore_package_resolved() { :; }'
+  grep '^install_lock=' "$script"
+  for f in in_lock_guard acquire_install_lock release_install_lock end_install; do
+    sed -n "/^$f() {\$/,/^}\$/p" "$script"
+  done
+  echo 'acquire_install_lock'
+  echo ': >"$RACE/inside"; : >"$RACE/in.$1"'
+  echo 'i=0; while [ ! -e "$RACE/leave" ] && [ "$i" -lt 600 ]; do /bin/sleep 0.05; i=$((i + 1)); done'
+} >"$race/contender.sh"
+contend() { # contend <name>: starts a contender in the background
+  RACE="$race" CLEAN_DEV_BUILDS="$race" PATH="$race/bin:$PATH" bash "$race/contender.sh" "$1" >"$race/$1.log" 2>&1 &
+}
+wait_for() { # wait_for <command>...: until it succeeds, for at most 20 seconds
+  local i=0
+  until "$@"; do
+    [ "$i" -lt 400 ] || return 1
+    /bin/sleep 0.05
+    i=$((i + 1))
+  done
+}
+settled() { [ -e "$race/in.$1" ] || ! kill -0 "$2" 2>/dev/null; }
+stale_lock() {
+  rm -rf "$race/trackex" "$race/first" "$race/second" "$race/inside" "$race/leave" "$race"/in.*
+  mkdir -p "$lock"
+  true &
+  local gone=$!
+  wait "$gone"
+  echo "$gone" >"$lock/pid"
+}
+
+stale_lock
+contend a; a=$!
+contend b; b=$!
+wait_for settled a "$a" || flunk "contender a neither entered nor stopped"
+wait_for settled b "$b" || flunk "contender b neither entered nor stopped"
+entered=0
+for f in "$race"/in.*; do [ ! -e "$f" ] || entered=$((entered + 1)); done
+if [ "$entered" -eq 1 ]; then
+  pass "one of two runs behind a stale lock proceeds"
+else
+  flunk "$entered of two runs behind a stale lock proceeded, want 1"
+  cat "$race/a.log" "$race/b.log"
+fi
+if grep -qF "another install-device.sh run" "$race/a.log" "$race/b.log"; then
+  pass "the other one says that a run holds the lock"
+else
+  flunk "the other one does not say that a run holds the lock"
+fi
+: >"$race/leave"
+wait "$a" "$b"
+if [ ! -e "$lock" ]; then pass "the run that proceeded releases the lock"; else flunk "the lock was left behind"; fi
+
+# An old owner that cleans up late: the lock has since passed to another process, and stays.
+stale_lock
+contend a; a=$!
+wait_for [ -e "$race/in.a" ] || flunk "the old owner did not take the stale lock"
+/bin/sleep 60 &
+newer=$!
+echo "$newer" >"$lock/pid"
+: >"$race/leave"
+wait "$a"
+if [ "$(cat "$lock/pid" 2>/dev/null)" = "$newer" ]; then
+  pass "a late clean-up leaves the newer owner's lock"
+else
+  flunk "a late clean-up removed the newer owner's lock"
+fi
+kill "$newer" 2>/dev/null; wait "$newer" 2>/dev/null
+rm -rf "$lock"
 
 # Usage.
 run_case "missing CLEAN_DEV_BUILDS refuses" 1 "CLEAN_DEV_BUILDS is not set" CLEAN_DEV_BUILDS= --

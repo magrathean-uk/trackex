@@ -57,6 +57,11 @@ extension RouteTileStore {
     /// transitions atomically make old replies unable to repopulate cache state.
     @discardableResult
     func installRecovery(_ recovery: RouteTileRecovery, ifEpoch expectedEpoch: Int? = nil) -> Bool {
+        // With the disk writes, so no write lands between the new boundary and the removal of the old files.
+        diskWrites.withLock { installRecoveryLocked(recovery, ifEpoch: expectedEpoch) }
+    }
+
+    private func installRecoveryLocked(_ recovery: RouteTileRecovery, ifEpoch expectedEpoch: Int?) -> Bool {
         let result = state.withLock { state -> (installed: Bool, shouldClear: Bool) in
             if let expectedEpoch, state.epoch != expectedEpoch { return (false, false) }
             let previous = state.recovery
@@ -69,10 +74,10 @@ extension RouteTileStore {
             guard previous.boundary != recovery.boundary else { return (true, false) }
 
             state.epoch += 1
+            state.boundaryEpoch += 1
             state.memory.removeAll()
             state.failed.removeAll()
             state.bytes = 0
-            state.diskBytes = 0
             state.clearingDisk += 1
             state.generation = 0
             state.quietUntil = nil
@@ -90,12 +95,7 @@ extension RouteTileStore {
         guard result.installed else { return false }
         guard result.shouldClear else { return true }
 
-        let derivedFiles = ["summary-v2.bin", "summary.bin", "days.txt", "hub-deletions.txt"]
-        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
-            for file in files where file.pathExtension == "tile" || derivedFiles.contains(file.lastPathComponent) {
-                try? FileManager.default.removeItem(at: file)
-            }
-        }
+        removeUntrusted(.derived)
         state.withLock { $0.clearingDisk -= 1 }
         return true
     }

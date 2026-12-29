@@ -7,14 +7,16 @@ import TrackexCore
 @Suite @MainActor struct ZonePurgeWatcherTests {
     @Test func aStalePurgeWatcherDoesNotOverwriteTheNextZonesOffer() async throws {
         let deletions = ScriptedDeletions()
-        let model = ZoneEditorModel(store: AcceptingZones(), deletions: deletions)
+        let keeper = PurgeOfferKeeper()
+        let model = ZoneEditorModel(store: AcceptingZones(), deletions: deletions, keeper: keeper)
 
         model.beginNew(at: Coordinate(latitude: 10, longitude: 20))
         await model.saveDraft()
         let first = try #require(model.offer)
-        model.acceptPurge()
-        await until { model.offer?.outcome == .pending(phone: 3) }
+        model.acceptPurge(first)
+        try await until { keeper[first.id]?.outcome == .pending(phone: 3) }
         #expect(model.offer?.id == first.id)
+        try #require(keeper.isWatched(first.id), "the first zone's purge is followed")
 
         // A second zone is saved while the first zone's purge is still unconfirmed on the hub.
         model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
@@ -23,16 +25,20 @@ import TrackexCore
         #expect(second.id != first.id && second.outcome == .offered)
 
         deletions.continuation.yield(.confirmed(localDeleted: 3, hubDeleted: 9))
-        for _ in 0..<50 { await Task.yield() }
+        deletions.continuation.finish()
+        // The watcher leaves the keeper only after it has read every update, so both offers are final here.
+        try await until { !keeper.isWatched(first.id) }
 
+        #expect(keeper[first.id]?.outcome == .confirmed(phone: 3, hub: 9))
+        #expect(keeper[second.id]?.outcome == .offered)
+        #expect(keeper[second.id]?.ticket == nil)
         #expect(model.offer?.id == second.id)
-        #expect(model.offer?.outcome == .offered)
     }
 
-    private func until(_ condition: () -> Bool) async {
-        let deadline = Date().addingTimeInterval(10)
-        while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }
-        #expect(condition(), "timed out")
+    private func until(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(condition(), "timed out")
     }
 }
 

@@ -95,13 +95,7 @@ pub async fn day(
     let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
         let operation_id = managed_operation_id(&headers)?;
         let bytes = body_bytes(body).await?;
-        let own = if bytes.is_empty() {
-            Vec::new()
-        } else {
-            let Json(body) = Json::<ManagedDay>::from_bytes(&bytes)
-                .map_err(|e| ApiError::invalid_body(e.body_text()))?;
-            body.own_operations
-        };
+        let own = parse_managed_day(&bytes)?;
         let authorisation = authorisation(&headers, own, &device.device_id)?;
         let receipt = state
             .with_recovery_store(admission, move |store, witness, head| {
@@ -159,8 +153,7 @@ pub async fn area(
     let bytes = body_bytes(body).await?;
     let (deleted, receipt_fields) = if let Some(Extension(admission)) = admission {
         let operation_id = managed_operation_id(&headers)?;
-        let Json(body) = Json::<ManagedArea>::from_bytes(&bytes)
-            .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+        let body = parse_managed_area(&bytes)?;
         let circle = check_circle(Circle {
             lat: body.lat,
             lon: body.lon,
@@ -252,18 +245,10 @@ async fn area_beside_requests(
     before_ms: Option<i64>,
 ) -> Result<usize, ApiError> {
     for _ in 0..AREA_READS {
-        let mut read = state
+        let read = state
             .with_snapshot(move |conn| AreaRead::new(conn, circle, before_ms))
             .await?;
-        let deleted = with_delete_transaction(state, device, move |tx| {
-            if !read.still_holds(tx, circle, before_ms)? {
-                return Ok(None);
-            }
-            let effects = apply_plan(tx, Target::Area(circle), before_ms, read.plan)?;
-            Ok(Some(effects.removed.len()))
-        })
-        .await?;
-        if let Some(deleted) = deleted {
+        if let Some(deleted) = area_attempt(state, device, circle, before_ms, read).await? {
             return Ok(deleted);
         }
     }
@@ -277,10 +262,45 @@ async fn area_beside_requests(
     .await
 }
 
+/// Applies `read` when it still holds under the writer lock; `None` when it was superseded, in
+/// which case nothing is written and no WAL cleanup is requested.
+async fn area_attempt(
+    state: &ApiState,
+    device: &Device,
+    circle: Circle,
+    before_ms: Option<i64>,
+    mut read: AreaRead,
+) -> Result<Option<usize>, ApiError> {
+    with_checked_delete(
+        state,
+        device,
+        move |tx| {
+            if !read.still_holds(tx, circle, before_ms)? {
+                return Ok(None);
+            }
+            let effects = apply_plan(tx, Target::Area(circle), before_ms, read.plan)?;
+            Ok(Some(effects.removed.len()))
+        },
+        Option::is_some,
+    )
+    .await
+}
+
 async fn with_delete_transaction<T: Send + 'static>(
     state: &ApiState,
     device: &Device,
     delete: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, ApiError> {
+    with_checked_delete(state, device, delete, |_| true).await
+}
+
+/// Runs `delete` under the writer lock after checking the grant. The transaction is committed and
+/// the WAL truncated only when `wrote` says the result changed something.
+async fn with_checked_delete<T: Send + 'static>(
+    state: &ApiState,
+    device: &Device,
+    delete: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError> + Send + 'static,
+    wrote: fn(&T) -> bool,
 ) -> Result<T, ApiError> {
     let hash = device.bearer_hash();
     let clock = state.clock();
@@ -295,8 +315,10 @@ async fn with_delete_transaction<T: Send + 'static>(
                 return Ok(None);
             }
             let result = delete(&tx)?;
-            tx.commit()?;
-            crate::store::truncate_wal(store.conn());
+            if wrote(&result) {
+                tx.commit()?;
+                crate::store::truncate_wal(store.conn());
+            }
             Ok(Some(result))
         })
         .await?
@@ -396,6 +418,7 @@ fn require_object(bytes: &[u8]) -> Result<(), ApiError> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DayRequest {
+    #[serde(default, deserialize_with = "present_cutoff")]
     before_ms: Option<i64>,
 }
 
@@ -406,14 +429,48 @@ struct AreaRequest {
     lat: f64,
     lon: f64,
     radius_m: f64,
+    #[serde(default, deserialize_with = "present_cutoff")]
     before_ms: Option<i64>,
 }
 
+/// A `before_ms` member that is present must be an integer: `null` is not the same as leaving it
+/// out, which would widen the deletion to every point.
+fn present_cutoff<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(d).map(Some)
+}
+
+/// The greatest `before_ms` the schema allows (`defs.schema.json`).
+const MAX_CUTOFF_MS: i64 = 9_007_199_254_740_991;
+
 fn check_cutoff(before_ms: Option<i64>) -> Result<Option<i64>, ApiError> {
     match before_ms {
-        Some(ms) if ms < 0 => Err(ApiError::invalid_body("before_ms must not be negative")),
+        Some(ms) if !(0..=MAX_CUTOFF_MS).contains(&ms) => {
+            Err(ApiError::invalid_body("before_ms out of range"))
+        }
         other => Ok(other),
     }
+}
+
+/// A managed day deletion's own operations; an empty body lists none.
+fn parse_managed_day(bytes: &[u8]) -> Result<Vec<String>, ApiError> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    require_object(bytes)?;
+    let Json(body) =
+        Json::<ManagedDay>::from_bytes(bytes).map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    Ok(body.own_operations)
+}
+
+/// A managed area deletion's body, before the range rules of [`check_circle`]. An empty body is
+/// left to the decoder, which reports it as it always has.
+fn parse_managed_area(bytes: &[u8]) -> Result<ManagedArea, ApiError> {
+    if !bytes.is_empty() {
+        require_object(bytes)?;
+    }
+    let Json(body) = Json::<ManagedArea>::from_bytes(bytes)
+        .map_err(|e| ApiError::invalid_body(e.body_text()))?;
+    Ok(body)
 }
 
 /// An empty body is no cutoff; otherwise `{"before_ms": <integer ms>}`.
@@ -658,8 +715,8 @@ fn apply_plan(
     }
     for day in &plan.days {
         geometry::clear_day(tx, day)?;
-        tiles::retake_bounds(tx, day)?;
     }
+    tiles::retake_bounds_batch(tx, plan.days.iter().map(String::as_str))?;
     // A new purged run breaks edges of every install and source whose end times touch or span it
     // (issue #270), on whatever local day they lie, so each such day loses its built lines,
     // summary and tiles. Such an edge has both ends within SEGMENT_GAP_MS of the run.
@@ -812,7 +869,9 @@ impl AreaRead {
 
     /// Whether the plan also holds for the history `conn` (the deletion's transaction) sees: no
     /// point was removed since, and each point stored since lies outside the circle with edges
-    /// that need no flag the plan does not set. The days of those points are judged again as drawn.
+    /// that need no flag the plan does not set, between points the plan decided nothing about
+    /// that the new point could undo (see [`Scan::feed_added`]). The days of those points are
+    /// judged again as drawn.
     fn still_holds(
         &mut self,
         conn: &Connection,
@@ -824,7 +883,10 @@ impl AreaRead {
         }
         let none = BTreeSet::new();
         let mut added = Scan::new(Target::Area(circle), &none, before_ms);
-        let days = added.feed_added(conn, self.newest)?;
+        let (days, disturbed) = added.feed_added(conn, self.newest, &self.plan)?;
+        if disturbed {
+            return Ok(false);
+        }
         let added = added.into_plan();
         let unplanned = |ids: &[i64], planned: &[i64]| ids.iter().any(|id| !planned.contains(id));
         if added.deleted.iter().any(|(id, ..)| *id > self.newest)
@@ -911,12 +973,21 @@ impl<'a> Scan<'a> {
     }
 
     /// Feeds each point stored after row `newest` between its two neighbours in its source, every
-    /// such triple as a sequence of its own; returns the local days of those points.
+    /// such triple as a sequence of its own; returns the local days of those points, and whether
+    /// one of them disturbs what `decided` (the plan read up to `newest`) rests on.
+    ///
+    /// A new point disturbs the plan when an older neighbour of it is removed (the edge to the
+    /// next kept point beyond the removed run is not in the triple, and a point inside a run
+    /// splits its purged interval), holds a planned `keep` (the edge that earned it may be gone),
+    /// or follows it with a planned break (the crossing edge may be gone). Each would leave a
+    /// permanent flag or interval that a fresh scan does not make, or miss one that it does. A
+    /// run of new points reaches its older neighbours at its two ends.
     fn feed_added(
         &mut self,
         conn: &Connection,
         newest: i64,
-    ) -> Result<BTreeSet<String>, StoreError> {
+        decided: &Plan,
+    ) -> Result<(BTreeSet<String>, bool), StoreError> {
         let added: Vec<Row> = conn
             .prepare(&format!("SELECT {COLUMNS} FROM points WHERE id > ?1"))?
             .query_map([newest], Row::from_sql)?
@@ -931,6 +1002,11 @@ impl<'a> Scan<'a> {
              WHERE source = ?1 AND ts_ms >= ?2 AND (ts_ms > ?2 OR device_id > ?3)
              ORDER BY ts_ms, device_id LIMIT 1"
         ))?;
+        let removed: BTreeSet<i64> = decided.deleted.iter().map(|(id, ..)| *id).collect();
+        let breaks: BTreeSet<i64> = decided.set_break.iter().copied().collect();
+        let keeps: BTreeSet<i64> = decided.set_keep.iter().copied().collect();
+        let held =
+            |row: &Row| row.id <= newest && (removed.contains(&row.id) || keeps.contains(&row.id));
         let mut days = BTreeSet::new();
         for row in added {
             let previous = before
@@ -939,13 +1015,20 @@ impl<'a> Scan<'a> {
             let next = after
                 .query_row(params![row.source, row.ts_ms, row.device_id], Row::from_sql)
                 .optional()?;
+            if previous.as_ref().is_some_and(held)
+                || next
+                    .as_ref()
+                    .is_some_and(|n| held(n) || breaks.contains(&n.id))
+            {
+                return Ok((days, true));
+            }
             days.insert(row.day.clone());
             for row in previous.into_iter().chain([row]).chain(next) {
                 self.feed(row);
             }
             self.restart();
         }
-        Ok(days)
+        Ok((days, false))
     }
 
     fn is_protected(protected: &BTreeSet<PointKey>, row: &Row) -> bool {
@@ -1176,6 +1259,10 @@ fn guard_drawn_edges(
 }
 
 #[cfg(test)]
+#[path = "delete_tests.rs"]
+mod delete_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::geo::EARTH_RADIUS_M;
@@ -1360,8 +1447,9 @@ mod tests {
             ("far away", Some((40_000, 5_000.0)), None, true),
             ("inside the circle", Some((40_000, 0.0)), None, false),
             ("an edge across it", Some((40_000, -300.0)), None, false),
-            // It lies between a kept point and one the plan removes: nothing new to decide.
-            ("beside a removed point", Some((5_000, -400.0)), None, true),
+            // Its edge to the next kept point passes the removed one, so it needs its own `keep`
+            // and the first point no longer does.
+            ("beside a removed point", Some((5_000, -400.0)), None, false),
             ("a removal", None, Some(30_000), false),
         ] {
             let t = TempStore::new("area-read");

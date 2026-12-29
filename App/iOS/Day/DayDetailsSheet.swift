@@ -31,13 +31,16 @@ struct DayDetailsSheet: View {
                 }
                 if purpose == .delete { deleteSection(coverage) }
                 exportSection(coverage)
-                Section {
-                    DayFigureRows(stats: model.stats)
-                } footer: {
-                    // What the totals count when zones or deleted areas filter the line the map draws (#306).
-                    if let note = coverage.figuresNote { Text(note).accessibilityIdentifier("day.figuresNote") }
+                // Withdrawn figures are left out, for VoiceOver too; the line at the top says why.
+                if model.readings == .shown {
+                    Section {
+                        DayFigureRows(stats: model.stats)
+                    } footer: {
+                        // What the totals count when zones or deleted areas filter the line the map draws (#306).
+                        if let note = coverage.figuresNote { Text(note).accessibilityIdentifier("day.figuresNote") }
+                    }
                 }
-                DaySpeedChart(model: model)
+                if model.readings != .withdrawn { DaySpeedChart(model: model) }
                 if purpose != .delete { deleteSection(coverage) }
             }
             // The sheet's own glass shows between the groups at the medium height.
@@ -75,6 +78,13 @@ struct DayDetailsSheet: View {
     /// No GPX of the sample ever leaves the phone (item 12G), so it can never be imported as real history.
     private var exportAllowed: Bool { model.canExport && !DemoMode.isOnNow }
 
+    /// Whether no reload will allow the export again: the day is being deleted, is deleted or could not be read
+    /// (history held for recovery included). False while it loads again after a rule change.
+    private static func exportBlocked(_ model: DayModel) -> Bool {
+        if case .failed = model.phase { return true }
+        return model.dayIsGone || model.deletion == .running || DemoMode.isOnNow
+    }
+
     /// Share the points available here. Progress while the file is made; a second tap cannot start another.
     @ViewBuilder private func exportSection(_ coverage: DayCoverage) -> some View {
         if exportAllowed, !model.points.isEmpty {
@@ -88,7 +98,8 @@ struct DayDetailsSheet: View {
                                 clipCircles: rules.circles, purgedAreas: rules.purgedAreas, revision: rules.revision)
                         },
                         revisionNow: { [model] in model.rulesRevisionNow() },
-                        allowed: { [model] in model.canExport && !DemoMode.isOnNow })
+                        allowed: { [model] in model.canExport && !DemoMode.isOnNow },
+                        blocked: { [model] in Self.exportBlocked(model) })
                 } label: {
                     if gpx.busy {
                         HStack(spacing: MagraSpace.s) {

@@ -69,8 +69,38 @@ import TrackexCore
         let queue = try WatchBatchQueue(persistence: persistence)
         let batches = await queue.batchesToSend(outstanding: [])
         for batch in batches { #expect(try WatchPayloadCodec.encode(batch).count <= WatchBatchQueue.maxBodyBytes) }
-        let sent = Set(batches.flatMap(\.points).map(\.timestamp))
-        #expect(sent == Set((precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]).map(\.timestamp)))
+        let clean = try await WatchBatchQueue(persistence: oversized()).batchesToSend(outstanding: [])
+        #expect(batches.map(\.seq) == clean.map(\.seq) && batches.map(\.points) == clean.map(\.points))
+        #expect(await queue.lastSeq == clean.count)
+    }
+
+    /// The app ends three times when the new batches count already and the whole one is not yet shortened.
+    @Test func aSplitStoppedBeforeItsLastWriteAgainAndAgainAddsNoCopies() async throws {
+        let clean = try await WatchBatchQueue(persistence: oversized()).batchesToSend(outstanding: [])
+        let persistence = try await oversized()
+        persistence.failSaves(ofBatch: 1)
+        for _ in 0..<3 {
+            #expect(throws: ScriptedFailure.self) { _ = try WatchBatchQueue(persistence: persistence) }
+            #expect(persistence.storedBatchSeqs == clean.map(\.seq))
+        }
+        persistence.failSaves(ofBatch: nil)
+        let queue = try WatchBatchQueue(persistence: persistence)
+        let batches = await queue.batchesToSend(outstanding: [])
+        #expect(batches.map(\.seq) == clean.map(\.seq) && batches.map(\.points) == clean.map(\.points))
+        #expect(await queue.unacknowledgedPointCount == 502)
+        #expect(await queue.lastSeq == clean.count)
+    }
+
+    /// One of the new batches is damaged before the split resumes: the whole batch still has its points.
+    @Test func aResumedSplitAddsOnlyThePointsNoOtherBatchHolds() async throws {
+        let persistence = try await oversized()
+        persistence.failSaves(ofBatch: 1)
+        _ = try? WatchBatchQueue(persistence: persistence)
+        persistence.failSaves(ofBatch: nil)
+        persistence.setBatch(Data([1]), seq: 4)
+        let queue = try WatchBatchQueue(persistence: persistence)
+        let sent = await queue.batchesToSend(outstanding: []).flatMap(\.points)
+        #expect(times(sent) == times(precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]))
     }
 
     /// The phone already holds 2 and 3 behind the refused batch 1. It stores every point once and closes the sequence.
@@ -186,28 +216,28 @@ import TrackexCore
 
     // MARK: A counter that went back
 
-    /// An older copy of the queue comes back after the phone committed five batches. The next points reuse numbers the
-    /// phone has already seen; its acknowledgement must not delete them, and they must reach it.
-    @Test func anAcknowledgementAboveTheCounterDeletesNothingAndStartsANewInstall() async throws {
-        let h = try await ReceiverHarness()
+    /// An older copy of the queue comes back after the phone committed two batches, with no high-water mark and no
+    /// witness (a copy from an earlier build). The next point takes the number 2 again: opening has already renewed the
+    /// install, so the phone's acknowledgement of the old 2 cannot delete it.
+    @Test func aCopyWithoutAWitnessTakesANewInstallBeforeANumberIsReused() async throws {
+        let h = try await ReceiverHarness(witnessed: true)
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(0)]))
         try await h.deliverLatestContext()
         let olderCopy = try #require(try h.watchStorage.load())
-        for second in 1..<5 {
-            try await h.transfer(try await h.seal([watchPoint(second)]))
-            try await h.deliverLatestContext()
-        }
+        try await h.transfer(try await h.seal([watchPoint(1)]))
+        try await h.deliverLatestContext()
         let install = await h.watch.installID
 
         h.watchStorage.setMain(olderCopy)
+        h.watchStorage.setHighWater(nil)
+        h.watchStorage.setWitness(nil)
         try h.restartWatch()
         let reused = try await h.seal([watchPoint(100)])
-        #expect(reused.seq == 2 && reused.installID == install)
-        try await h.transfer(reused)
+        #expect(reused.seq == 2 && reused.installID != install)
         try await h.deliverLatestContext()
-        #expect(await h.watch.installID != install)
-        #expect(await h.watch.unacknowledgedPointCount == 1, "the phone took it for a repeat")
+        #expect(await h.watch.unacknowledgedPointCount == 1, "the old acknowledgement covers nothing new")
+        try await h.transfer(reused)
 
         // What the watch app does after a context: it sends the batch again and publishes its context.
         try await h.resendUnacknowledged()
@@ -238,6 +268,7 @@ import TrackexCore
 
         h.watchStorage.setMain(olderMain)
         h.watchStorage.setBatch(olderBatch, seq: waiting.seq)
+        h.watchStorage.setHighWater(nil)
         try h.restartWatch()
         try await h.deliverLatestContext()
         #expect(await h.watch.installID != waiting.installID)
@@ -271,6 +302,8 @@ import TrackexCore
         h.watchStorage.setMain(Data([1]))
         try h.restartWatch()
         try await h.transfer(try await h.seal([watchPoint(20)]))
+        // The new install counts on from the old one, so the floor tells the phone where it starts.
+        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
         #expect(try await h.pending().map(\.breakBefore) == [false, true])
     }
 }

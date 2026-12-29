@@ -104,16 +104,12 @@ struct MapRoot: View {
             // Days pulled to refresh or a day was deleted from another tab: read the geometry again.
             Task { await model.reloadIfStale(maxAge: 0) }
         }
-        .onChange(of: shellStatus.outbox?.lastUploadAt) {
-            // New points reached the hub: show them, without waiting for the next foreground.
+        .onChange(of: MapUploadChange(shellStatus.outbox)) { previous, current in
+            // Points reached the hub, a deletion was acknowledged, or a point was committed on this phone (the hub may
+            // be offline, so no upload follows): show it without waiting for the next foreground. One value, so an
+            // upload is one refresh; the throttle would answer a second with another read a minute later.
             guard scenePhase == .active else { return }
-            Task { await model.refreshAfterUpload() }
-        }
-        .onChange(of: shellStatus.outbox?.pendingPoints) {
-            // A point committed on this phone (the hub may be offline, so no upload follows): draw it on the
-            // pending layer. Shares the upload refresh's one-a-minute throttle and trailing refresh.
-            guard scenePhase == .active else { return }
-            Task { await model.refreshAfterUpload() }
+            Task { await model.refresh(after: previous, to: current) }
         }
         .onChange(of: ImportRuntime.shared(for: environment).model.finishedRuns) {
             // Any finished import run (Health from launch, background delivery or the button, or a file)
@@ -200,7 +196,7 @@ struct MapRoot: View {
         case .ready:
             if model.rules == .unavailable { return "Routes hidden, privacy rules unavailable" }
             if model.loadFailed { return String(model.staleNotice.caption.dropLast()) }
-            let count = model.visibleDayCount
+            guard let count = model.spokenDayCount else { return "Routes waiting for the hub to confirm the latest change" }
             if count == 0 { return model.isConfirmedEmpty ? "No recorded days" : "History not confirmed" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
             if model.isStale { return "\(days), saved history" }

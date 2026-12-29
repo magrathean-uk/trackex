@@ -54,6 +54,54 @@ struct ChartsDayRefreshTests {
         #expect(rig.model.canExport)
     }
 
+    /// The figures and the chart of an earlier read are not shown while the day is read again under new rules, nor
+    /// after that failed; a saved copy, a failed refresh and a day without points still are.
+    @Test func readingsAreWithdrawnWithTheDayTheyCameFrom() async {
+        let rig = make()
+        #expect(rig.model.readings == .reading)
+        await rig.model.load()
+        #expect(rig.model.readings == .shown)
+
+        await rig.history.holdNextDay()
+        let again = Task { await rig.model.load() }
+        await rig.history.waitUntilDayHeld()
+        #expect(rig.model.chart != nil && rig.model.stats.pointCount > 0, "the old values are still in the model")
+        #expect(rig.model.readings == .reading)
+        await rig.history.setFailClip(true)
+        await rig.history.releaseDay()
+        await again.value
+        #expect(rig.model.chart != nil)
+        #expect(rig.model.readings == .withdrawn)
+
+        await rig.history.setFailClip(false)
+        await rig.history.setOrigin(.cache, cause: .unreachable, partial: true)
+        await rig.model.load()
+        #expect(rig.model.fromCache && rig.model.readings == .shown)
+        await rig.history.setFailing(true)
+        await rig.model.refresh()
+        #expect(rig.model.refreshFailed && rig.model.readings == .shown)
+
+        let empty = make(points: [])
+        await empty.model.load()
+        #expect(empty.model.points.isEmpty && empty.model.readings == .shown)
+    }
+
+    @Test func readingsAreWithdrawnWhileTheDayIsDeletedAndAfter() async {
+        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
+        let model = DayModel(day: day, history: ChartsHistory(points: ChartsFixture.steady), deletions: deletions)
+        await model.load()
+        await deletions.setFailDelete(true)
+        let failing = model.confirmDelete()
+        #expect(model.readings == .withdrawn)
+        #expect(model.coverage.coverage == "Deleting this day.", "the emptied sheet says why")
+        await failing?.value
+        #expect(model.readings == .shown, "nothing was deleted")
+        #expect(model.coverage.coverage != "Deleting this day.")
+        await deletions.setFailDelete(false)
+        await model.confirmDelete()?.value
+        #expect(model.dayIsGone && model.readings == .withdrawn)
+    }
+
     @Test func recoveryHoldWithdrawsThePreviouslyDisplayedRoute() async {
         let rig = make()
         await rig.model.load()

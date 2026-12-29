@@ -21,9 +21,9 @@ final class PartialTiles: RouteTileProviding, Sendable {
 
 /// APP-10: work started by the all-time map ends with it, or when superseded.
 @Suite struct MapLifetimeTests {
-    /// The retry is scheduled and still asleep when the map goes away: stopping cancels it, and it ends without
-    /// invalidating anything. Ordered by events (the retry registered, then stop, then the retry finished); had
-    /// stop left it running, awaiting it would run into the repaint and fail here.
+    /// The retry is held at `retryWoke` while the map goes away, so it cannot repaint first, however slowly this
+    /// test runs. The gate ignores cancellation and only the test opens it: stopping must have cancelled the held
+    /// retry, and once released it must end without invalidating anything.
     @Test func aPartialTileRetryScheduledBeforeTheMapWentAwayDoesNotRepaintIt() async throws {
         let tiles = PartialTiles()
         let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
@@ -35,12 +35,27 @@ final class PartialTiles: RouteTileProviding, Sendable {
         let context = try #require(CGContext(
             data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let held = Mutex(false)
+        let (release, continuation) = AsyncStream<Void>.makeStream()
+        // One task reads the stream and every woken retry awaits that task, which a cancelled retry cannot cut short.
+        let gate = Task.detached { for await _ in release {} }
+        // Releases the retry also when a requirement below throws.
+        defer { continuation.finish() }
+        renderer.retryWoke.withLock { hook in
+            hook = {
+                held.withLock { $0 = true }
+                await gate.value
+            }
+        }
         renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
-        try await requireEvent("the load scheduled a retry") { !renderer.pendingRetries.isEmpty }
-        #expect(invalidated.withLock { $0 }.isEmpty, "the retry is still waiting out its minimum delay")
+        try await requireEvent("a retry woke and is held") { held.withLock { $0 } }
+        #expect(invalidated.withLock { $0 }.isEmpty, "a held retry has not repainted")
 
         let pending = renderer.pendingRetries
+        try #require(!pending.isEmpty)
         renderer.stopLoading()
+        #expect(pending.allSatisfy { $0.isCancelled }, "stopping cancels the retries it had scheduled")
+        continuation.finish()
         for retry in pending { await retry.value }
         #expect(renderer.pendingRetries.isEmpty, "stopping empties the retry registry")
         #expect(invalidated.withLock { $0 }.isEmpty, "a stopped renderer is not drawn again")

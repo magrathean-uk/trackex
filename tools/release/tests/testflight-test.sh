@@ -41,6 +41,8 @@ passed=0
 failed=0
 out="$work/out"
 log="$work/log"
+pass() { passed=$((passed + 1)); echo "PASS $1"; }
+flunk() { failed=$((failed + 1)); echo "FAIL $1"; }
 
 # run_case <name> <expected exit> <expected output fragment> [VAR=value ...] -- <args>
 run_case() {
@@ -61,10 +63,9 @@ run_case() {
   ) > "$out" 2>&1
   rc=$?
   if [ "$rc" -eq "$want_rc" ] && grep -qF -- "$want_text" "$out"; then
-    passed=$((passed + 1)); echo "PASS $name"
+    pass "$name"
   else
-    failed=$((failed + 1))
-    echo "FAIL $name: exit $rc (want $want_rc), output lacks '$want_text':"
+    flunk "$name: exit $rc (want $want_rc), output lacks '$want_text':"
     sed 's/^/    /' "$out"
   fi
 }
@@ -72,18 +73,18 @@ run_case() {
 # logged <name> <fragment>: the last case made a call containing this fragment.
 logged() {
   if grep -qF -- "$2" "$log"; then
-    passed=$((passed + 1)); echo "PASS $1"
+    pass "$1"
   else
-    failed=$((failed + 1)); echo "FAIL $1: call log lacks '$2':"; sed 's/^/    /' "$log"
+    flunk "$1: call log lacks '$2':"; sed 's/^/    /' "$log"
   fi
 }
 
 # not_logged <name> <fragment>: the last case made no call containing this fragment.
 not_logged() {
   if grep -qF -- "$2" "$log"; then
-    failed=$((failed + 1)); echo "FAIL $1: call log has '$2':"; sed 's/^/    /' "$log"
+    flunk "$1: call log has '$2':"; sed 's/^/    /' "$log"
   else
-    passed=$((passed + 1)); echo "PASS $1"
+    pass "$1"
   fi
 }
 
@@ -98,14 +99,14 @@ logged "uploads the exported package" "builds upload --app app-1 --ipa $work/bui
 not_logged "adds the build to no TestFlight group" "add-groups"
 not_logged "never submits for review" "submit"
 if grep -qF "scripts/upload-dsyms.sh trackex '$work/builds/trackex/release/13." "$out"; then
-  passed=$((passed + 1)); echo "PASS skipped dSYMs end with the command that sends them later"
+  pass "skipped dSYMs end with the command that sends them later"
 else
-  failed=$((failed + 1)); echo "FAIL skipped dSYMs end with the command that sends them later"
+  flunk "skipped dSYMs end with the command that sends them later"
 fi
 if [ -z "$(git -C "$repo" status --porcelain)" ]; then
-  passed=$((passed + 1)); echo "PASS tree stays clean"
+  pass "tree stays clean"
 else
-  failed=$((failed + 1)); echo "FAIL tree stays clean"
+  flunk "tree stays clean"
 fi
 run_case "explicit higher build number is used" 0 "build: 40 commit: $sha" -- upload --build-number 40
 run_case "first build of a new app is 1" 0 "build: 1 commit: $sha" STUB_BUILDS= -- upload
@@ -148,6 +149,27 @@ run_case "non-numeric build number is refused" 1 "build number must be a positiv
 run_case "exported package with another build number refuses" 1 "build number is '9', expected '13'" \
   STUB_EXPORT_BUILD=9 -- upload
 not_logged "mismatched package is not uploaded" "builds upload"
+# The widget inside the Watch app, first in the archive, then in the exported package of an archive that is right.
+widget="Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"
+for fault in "none|/Info.plist" "id|: bundle ID is 'com.magrathean.trackex.watchkitapp.other', expected 'com.magrathean.trackex.watchkitapp.widget'" \
+  "build|: build number is '9', expected '13'" "commit|: TrackexCommit is '0000000', expected '$sha'"; do
+  text="${fault#*|}"
+  run_case "archive refused for its widget: ${fault%%|*}" 1 "Products/Applications/Trackex.app/$widget$text" \
+    STUB_WIDGET="${fault%%|*}" -- upload
+  not_logged "nothing is exported: ${fault%%|*}" "exportArchive"
+  run_case "package refused for its widget: ${fault%%|*}" 1 "ipa/Payload/Trackex.app/$widget$text" \
+    STUB_EXPORT_WIDGET="${fault%%|*}" -- upload
+  not_logged "that package is not uploaded: ${fault%%|*}" "builds upload"
+done
+# The candidate check in check-appstore-readiness.sh lists the same products, no fewer and no more.
+. "$here/../bundle-check.sh"
+ours="$(printf '%s\n' Trackex.app "Trackex.app/$watch_app_path" "Trackex.app/$widget_path" | sort)"
+theirs="$(sed -n '/^    product_bundles = {$/,/^    }$/s/^ *"\([^"]*\)": .*/\1/p' "$src/scripts/check-appstore-readiness.sh" | sort)"
+if [ "$ours" = "$theirs" ]; then
+  pass "the candidate check names the same products"
+else
+  flunk "the candidate check names other products than bundle-check.sh"
+fi
 
 # Other refusals.
 run_case "missing app record points to setup" 1 "no App Store Connect app record for com.magrathean.trackex" \

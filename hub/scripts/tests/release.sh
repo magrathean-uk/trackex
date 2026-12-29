@@ -43,13 +43,21 @@ grep -q 'doc/trackex-hub/NOTICE"' "$hub_dir/scripts/build-deb.sh" \
 for doc in README install-mac install-debian install-docker pairing away-from-home maintenance; do
   [ -s "$repo_dir/docs/hub/$doc.md" ] || fail "docs/hub/$doc.md is missing"
 done
-for f in "$repo_dir"/docs/hub/*.md "$hub_dir/README.md"; do
-  dir="$(dirname "$f")"
-  while IFS= read -r link; do
-    target="${link%%#*}"
-    [ -z "$target" ] || [ -e "$dir/$target" ] || fail "$(basename "$f") links to a missing $target"
-  done < <(grep -o '](\([^)]*\))' "$f" | sed 's/^](\(.*\))$/\1/' | grep -v '^[a-z]*:' || true)
-done
+links() { # <markdown file>: the target of every link, one per line
+  grep -o '](\([^)]*\))' "$1" | sed 's/^](\(.*\))$/\1/' || true
+}
+links_resolve() { # <markdown file...>: every relative link leads to a file beside its guide
+  local f link target missing=0
+  for f in "$@"; do
+    while IFS= read -r link; do
+      target="${link%%#*}"
+      [ -z "$target" ] || [ -e "$(dirname "$f")/$target" ] \
+        || { echo "$(basename "$f") links to a missing $target" >&2; missing=1; }
+    done < <(links "$f" | grep -v '^[a-z]*:' || true)
+  done
+  return "$missing"
+}
+links_resolve "$repo_dir"/docs/hub/*.md "$hub_dir/README.md" || fail "a guide has a dead link"
 grep -qi 'never put a proxy' "$repo_dir/docs/hub/away-from-home.md" || fail "away-from-home.md does not forbid a proxy"
 grep -q 'TRACKEX_PUBLISH_ADDRESS' "$repo_dir/docs/hub/install-docker.md" || fail "install-docker.md does not explain the publish address"
 pass "notices bundled in the Mac app and the .deb; guides present and linked"
@@ -90,6 +98,12 @@ for f in "trackex_hub-$v-py3-none-macosx_13_0_arm64.macosx_13_0_universal2.macos
   "trackex_hub-$v-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64.whl" \
   "trackex_hub-$v-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64.whl" \
   "trackex_hub-$v.tar.gz"; do echo "$f" > "$out/$f"; done
+cd "$out" || exit 1
+case "${STUB_WHEELS:-}" in
+  "missing "*) rm -- *"${STUB_WHEELS#* }"* ;;
+  "empty "*) for f in *"${STUB_WHEELS#* }"*; do : > "$f"; done ;;
+  double) echo second > "trackex_hub-$v-py3-none-macosx_14_0_arm64.macosx_14_0_universal2.macosx_14_0_x86_64.whl" ;;
+esac
 EOF
 cat > "$stubs/docker" <<'EOF'
 #!/bin/sh
@@ -156,6 +170,10 @@ if [ "${1:-}" = "--output-guard-only" ]; then
   exit
 fi
 
+# The Mac release and the PyPI version check have their own stub-only tests.
+"$hub_dir/scripts/tests/release-macos.sh" || fail "tests/release-macos.sh"
+python3 -I -B "$hub_dir/scripts/tests/pypi-version.py" || fail "tests/pypi-version.py"
+
 sums_cover_all() { # <dir>: SHA256SUMS verifies and lists every file but itself
   local dir="$1" listed actual
   (cd "$dir" && shasum -a 256 -c --quiet SHA256SUMS) || return 1
@@ -190,10 +208,19 @@ grep -q '^commit: 0123456789abcdef0123456789abcdef01234567$' "$rel/RELEASE.txt" 
 cmp -s "$rel/THIRD-PARTY-NOTICES.md" "$repo_dir/docs/legal/hub-third-party-notices.md" || fail "third-party notices differ"
 grep -q '^build-deb amd64$' "$tmp/calls" && grep -q '^build-deb arm64$' "$tmp/calls" || fail "both Debian packages not built"
 grep -q "^build-wheels --out $rel/.work.[A-Za-z0-9]*/pypi$" "$tmp/calls" || fail "the PyPI wheels were not built"
-grep -q "uv publish $rel/trackex_hub-$version\\*" "$tmp/log" || fail "the PyPI upload command is not printed"
+# The wheels and sdist built here are never what gets published (hub/README.md): the only upload command
+# names the original workflow artefacts.
+[ "$(grep -o 'uv publish[^;]*' "$tmp/log")" = "uv publish <missing files from the original artefact>" ] \
+  || fail "the instructions publish something other than the original artefacts: $(grep 'publish' "$tmp/log")"
+grep -q "never upload the wheels or sdist built here" "$tmp/log" \
+  && grep -q "failed before any upload: rerun the failed job" "$tmp/log" \
+  && grep -q "download the original workflow artefact trackex-hub-$version and upload only the missing files" "$tmp/log" \
+  && grep -q "replace the wheels and sdist here with the files from PyPI" "$tmp/log" \
+  || fail "the PyPI publication instructions are incomplete"
 grep -q "read -rs UV_PUBLISH_TOKEN;" "$tmp/log" && ! grep -q "UV_PUBLISH_TOKEN=" "$tmp/log" \
   || fail "the PyPI upload command puts the token on the command line"
-grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not name the PyPI files"
+grep -q '^pypi: trackex_hub-.* not for upload; use the original workflow artefacts' "$rel/RELEASE.txt" \
+  || fail "RELEASE.txt does not send PyPI publication to the original artefacts"
 pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
 # The Docker kit holds the build context, compose, the guides and the notices, and was built.
@@ -210,11 +237,53 @@ for f in Dockerfile compose.yaml .dockerignore Cargo.toml Cargo.lock rust-toolch
   docs/install-docker.md docs/pairing.md; do
   grep -qx -- "$f" "$tmp/kit" || fail "Docker kit lacks $f"
 done
+top="$(cut -d/ -f1 "$tmp/kit" | grep -v '^$' | LC_ALL=C sort -u | tr '\n' ' ')"
+[ "$top" = ".dockerignore Cargo.lock Cargo.toml Dockerfile LICENSE NOTICE README.md THIRD-PARTY-NOTICES.md compose.yaml docs examples migrations packaging rust-toolchain.toml src " ] \
+  || fail "Docker kit holds something else at its top: $top"
+[ "$(grep '^docs/.' "$tmp/kit" | LC_ALL=C sort)" = "$(cd "$repo_dir" && printf '%s\n' docs/hub/*.md | sed 's|^docs/hub/|docs/|' | LC_ALL=C sort)" ] \
+  || fail "Docker kit does not hold exactly the hub guides"
 ! grep -qE '(^|/)(target|\.git)/|\.sqlite|config\.toml$' "$tmp/kit" || fail "Docker kit carries build output or data"
 grep -q "^docker build -q -t trackex-hub:local -t trackex-hub:$version .*/trackex-hub-docker-$version$" "$tmp/calls" \
   || fail "the image was not built from the kit"
 grep -q "^docker save trackex-hub:$version trackex-hub:local$" "$tmp/calls" || fail "the image was not saved"
 pass "Docker kit: build context, compose, guides and notices; the image is built from it"
+
+# A reader of the unpacked kit can follow every link: a relative one leads to a file in the kit, and
+# one to a file of the repository names the kit's commit and a file that is there. A link to a branch
+# or another commit would lead to another version of the text.
+unpacked="$tmp/unpacked-kit/trackex-hub-docker-$version"
+repository="https://github.com/magrathean-uk/trackex"
+published="$repository/blob/0123456789abcdef0123456789abcdef01234567"
+published_resolve() { # <markdown file...>: every link into the repository's files is such a link
+  local f link target missing=0
+  for f in "$@"; do
+    while IFS= read -r link; do
+      target="${link#"$published"/}"
+      target="${target%%#*}"
+      [ "$target" != "$link" ] && [ -e "$repo_dir/$target" ] \
+        || { echo "$(basename "$f") links to $link, not to a file of the kit's commit" >&2; missing=1; }
+    done < <(links "$f" | grep -E "^$repository/(blob|tree|raw)/" || true)
+  done
+  return "$missing"
+}
+links_resolve "$unpacked/README.md" "$unpacked"/docs/*.md || fail "Docker kit: a guide has a dead link"
+published_resolve "$unpacked"/docs/*.md || fail "Docker kit: a guide links to a wrong file on GitHub"
+# The check itself: a branch, another commit and a file that is not there are all refused.
+for wrong in "$repository/blob/main/docs/hub/README.md" "$repository/blob/89abcdef/docs/hub/README.md" "$published/docs/nope.md"; do
+  echo "[wrong]($wrong)" > "$tmp/wrong.md"
+  ! published_resolve "$tmp/wrong.md" 2>/dev/null || fail "the link check accepts $wrong"
+done
+kit_links() { grep -qF "]($published/$2" "$unpacked/docs/$1" || fail "Docker kit: $1 does not link to $2"; }
+kit_links install-docker.md docs/releases/verification.md#verifying-a-release
+kit_links maintenance.md docs/api/restore-recovery.md
+kit_links configuration.md docs/guides/troubleshooting.md#the-hub-will-not-start
+kit_links README.md CHANGELOG.md
+# Nothing but those links differs from the guides in the repository.
+for f in "$repo_dir"/docs/hub/*.md; do
+  sed -e "s|]($published/docs/|](../|g" -e "s|]($published/|](../../|g" "$unpacked/docs/$(basename "$f")" \
+    | cmp -s - "$f" || fail "Docker kit: $(basename "$f") differs from the repository's in more than its links"
+done
+pass "Docker kit: every link in its guides leads to a file in the kit or to the published commit"
 
 # 4b. Developer ID but no notary profile: the same, naming the profile.
 STUB_DEVID=1 run "$rel"
@@ -249,7 +318,22 @@ STUB_DEVID=1 STUB_PROFILE=1 STUB_MAC_FAIL=1 run "$rel"
   || fail "Mac failure: SHA256SUMS written or RELEASE.txt not marked unfinished"
 pass "a failing Mac release fails without SHA256SUMS"
 
-# 4e. Dirty tree, docker down and a foreign --out are refused before any build.
+# 4e. One file per platform and one sdist, none empty: anything else stops the release.
+wheels_refused() { # <STUB_WHEELS> <text>
+  STUB_WHEELS="$1" run "$rel"
+  [ "$code" = 1 ] && grep -qF -- "$2" "$tmp/log" || fail "wheels ($1): exit $code: $(cat "$tmp/log")"
+  [ ! -e "$rel/SHA256SUMS" ] && grep -q '^status: unfinished' "$rel/RELEASE.txt" \
+    || fail "wheels ($1): SHA256SUMS written or RELEASE.txt not marked unfinished"
+}
+for platform in universal2 manylinux2014_x86_64 manylinux2014_aarch64 .tar.gz; do
+  wheels_refused "missing $platform" "build-wheels.sh left no trackex_hub-$version"
+  wheels_refused "empty $platform" "build-wheels.sh left an empty trackex_hub-$version"
+done
+wheels_refused double "build-wheels.sh left 2 files for trackex_hub-$version-py3-none-macosx_*universal2*.whl, expected one"
+grep -q 'macosx_13_0_x86_64.whl trackex_hub-.*macosx_14_0_x86_64.whl$' "$tmp/log" || fail "wheels (double): the two files are not named"
+pass "a missing, empty or second wheel for a platform and a missing or empty sdist stop the release"
+
+# 4f. Dirty tree, docker down and a foreign --out are refused before any build.
 STUB_DIRTY=1 run "$tmp/rel-dirty"
 [ "$code" = 1 ] && grep -q "uncommitted changes" "$tmp/log" && [ ! -s "$tmp/calls" ] || fail "dirty tree: exit $code"
 STUB_DIRTY=1 run "$tmp/rel-dirty" --allow-dirty

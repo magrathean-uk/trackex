@@ -109,13 +109,46 @@ fn box_ids(conn: &Connection, day: &str) -> Result<Vec<i64>, StoreError> {
 /// Takes the boxes of `day` again from its remaining points (none: no row). The deletion paths
 /// call it after the tiles of the old boxes were forgotten; inserts only widen them (the trigger).
 pub fn retake_bounds(conn: &Connection, day: &str) -> Result<(), StoreError> {
-    let mut del = conn.prepare_cached("DELETE FROM day_bounds WHERE id = ?1")?;
-    for id in box_ids(conn, day)? {
-        del.execute(params![id])?;
+    retake_bounds_batch(conn, [day])
+}
+
+/// [`retake_bounds`] for every one of `days`, then [`clear_spare_cells`] once at the end instead of
+/// once a day, all or nothing (a savepoint, so it also works inside a transaction): no box is taken
+/// out without the bytes it left being cleared before the commit.
+pub fn retake_bounds_batch<'a>(
+    conn: &Connection,
+    days: impl IntoIterator<Item = &'a str>,
+) -> Result<(), StoreError> {
+    in_savepoint(conn, "retake_bounds", || {
+        let mut del = conn.prepare_cached("DELETE FROM day_bounds WHERE id = ?1")?;
+        let mut retake = conn.prepare_cached(RETAKE_SQL)?;
+        let mut taken = false;
+        for day in days {
+            for id in box_ids(conn, day)? {
+                del.execute(params![id])?;
+            }
+            retake.execute(params![day])?;
+            taken = true;
+        }
+        if taken {
+            clear_spare_cells(conn)?;
+        }
+        Ok(())
+    })
+}
+
+/// Runs `work` in the savepoint `name`, released when it succeeds and rolled back when it fails.
+fn in_savepoint(
+    conn: &Connection,
+    name: &str,
+    work: impl FnOnce() -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+    let done = work().and_then(|()| Ok(conn.execute_batch(&format!("RELEASE {name}"))?));
+    if done.is_err() {
+        let _ = conn.execute_batch(&format!("ROLLBACK TO {name}; RELEASE {name}"));
     }
-    conn.prepare_cached(RETAKE_SQL)?.execute(params![day])?;
-    clear_spare_cells(conn)?;
-    Ok(())
+    done
 }
 
 /// Overwrites the unused end of every node of the `day_bounds` R*Tree and returns how many nodes
@@ -363,18 +396,13 @@ pub fn put_within(
     payload: &[u8],
     budget: Budget,
 ) -> Result<(), StoreError> {
-    conn.execute_batch("SAVEPOINT tile_put")?;
-    match put_and_evict(conn, (z, x, y), etag, payload, budget) {
-        Ok(()) => {
-            conn.execute_batch("RELEASE tile_put")?;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO tile_put; RELEASE tile_put");
-            Err(e)
-        }
-    }
+    in_savepoint(conn, "tile_put", || {
+        put_and_evict(conn, (z, x, y), etag, payload, budget)
+    })
 }
+
+/// Most tiles one eviction step looks at and takes out.
+const EVICTION_BATCH: i64 = 256;
 
 fn put_and_evict(
     conn: &Connection,
@@ -393,18 +421,40 @@ fn put_and_evict(
     )?
     .execute(params![z, x, y, etag, payload])?;
     loop {
-        let (rows, bytes) = cache_size(conn)?;
+        let size = cache_size(conn)?;
         // The tile just put is the newest, so it goes last: only when it alone is over budget.
-        if rows <= budget.rows && bytes <= budget.bytes {
+        if size.0 <= budget.rows && size.1 <= budget.bytes {
             return Ok(());
         }
-        let over = (rows - budget.rows).max(1);
+        let oldest: Vec<i64> = conn
+            .prepare_cached("SELECT length(payload) FROM tiles ORDER BY stored LIMIT ?1")?
+            .query_map(params![EVICTION_BATCH], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if oldest.is_empty() {
+            return Ok(());
+        }
         conn.prepare_cached(
             "DELETE FROM tiles WHERE (z, x, y) IN
                  (SELECT z, x, y FROM tiles ORDER BY stored LIMIT ?1)",
         )?
-        .execute(params![over.min(256)])?;
+        .execute(params![
+            i64::try_from(eviction_count(&oldest, size, budget)).expect("at most a batch")
+        ])?;
     }
+}
+
+/// How many of the oldest tiles, of payload `lengths` (oldest first), must go for a cache of
+/// `(rows, bytes)` to be within `budget` in both; all of them when that is not enough.
+fn eviction_count(lengths: &[i64], (mut rows, mut bytes): (i64, i64), budget: Budget) -> usize {
+    lengths
+        .iter()
+        .take_while(|&&length| {
+            let over = rows > budget.rows || bytes > budget.bytes;
+            rows -= 1;
+            bytes -= length;
+            over
+        })
+        .count()
 }
 
 /// The stored tiles and their payload bytes, from the totals migration 10 keeps.
@@ -511,7 +561,9 @@ mod tests {
             let d: Vec<u8> = conn.query_row(ROOT_NODE_SQL, [], |r| r.get(0)).unwrap();
             u16::from_be_bytes([d[0], d[1]])
         };
-        // A grid of 1/8-degree cells on one day, in a pseudo-random order.
+        // A grid of 1/8-degree cells on one day, in a pseudo-random order, in one transaction:
+        // only this setup, so the later insert and delete are still committed one by one.
+        let grid = conn.unchecked_transaction().unwrap();
         for i in 0..6_000i64 {
             let j = (i * 7_919) % 6_000;
             insert(
@@ -521,6 +573,7 @@ mod tests {
                 1_000 + i,
             );
         }
+        grid.commit().unwrap();
         assert!(depth() >= 2, "tree depth {}", depth());
         assert_eq!(root_bounds(conn).unwrap(), Some(scan()));
         // The outermost day: far from the grid in both directions.
@@ -538,3 +591,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+#[path = "tile_tests.rs"]
+mod batch_tests;

@@ -8,7 +8,7 @@ import TrackexStore
 /// The build 14 pilot: 189 of 201 batches sat in their background task until the stale rescue sent them in
 /// process. While the process runs, a batch is now sent in process and the background session only takes
 /// what a suspension would cut off.
-@Suite("Outbox: in-process sending first, the background session on suspension", .serialized)
+@Suite("Outbox: in-process sending first, the background session on suspension", .serialized, .stopsUploadRigs)
 struct OutboxInProcessFirstTests {
     @Test func aBatchFormedWhileRunningIsAcknowledgedWithNoBackgroundTask() async throws {
         let certificate = try StubCertificate.hub.get()

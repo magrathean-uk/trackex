@@ -39,6 +39,42 @@ import Testing
         #expect(LocalDay(civilDayNumber: LocalDay("9999-12-31")!.civilDayNumber + 1) == nil)
     }
 
+    /// Every supported date, counted on from the first one by the month lengths alone, so neither direction is only
+    /// checked against the other. The tile summary and a point must also agree on it.
+    @Test func everySupportedDateConvertsBothWaysAndMatchesThePointsDay() throws {
+        var number = LocalDay("0001-01-01")!.civilDayNumber
+        #expect(number == -719_162)
+        #expect(LocalDay(civilDayNumber: number - 1) == nil)
+        var wrong: [String] = []
+        for year in 1...9999 {
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            for (index, length) in [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31].enumerated() {
+                for day in 1...length {
+                    let date = LocalDay(civilDayNumber: number)
+                    if date?.year != year || date?.month != index + 1 || date?.day != day || date?.civilDayNumber != number {
+                        wrong.append("\(year)-\(index + 1)-\(day)")
+                    }
+                    number += 1
+                }
+            }
+        }
+        #expect(wrong.isEmpty, "\(wrong.count) wrong, first \(wrong.first ?? "")")
+        #expect(LocalDay(civilDayNumber: number) == nil)
+        for text in ["1900-02-28", "1900-03-01", "1969-12-31", "1970-01-01", "2000-02-29", "2100-02-28", "2100-03-01"] {
+            let day = try #require(LocalDay(text))
+            let midnight = Int64(day.civilDayNumber) * 86_400_000
+            for offset in [-840, 0, 840] {
+                // Local midnight, and the last millisecond before the next one, at the point's own offset.
+                for instant in [midnight, midnight + 86_399_999] {
+                    let point = Point(
+                        timestamp: Date(epochMilliseconds: instant - Int64(offset) * 60_000), utcOffsetMinutes: offset,
+                        latitude: 50, longitude: 10, altitude: nil, horizontalAccuracy: 5, speed: 1, course: 0, source: .phone)
+                    #expect(point.day == day, "\(text) at \(offset)")
+                }
+            }
+        }
+    }
+
     @Test func fourHundredThousandDaysDecodeFromASmallReply() throws {
         // Blocker 6 (review of d436696): 400,000 drawable days were 5.2 MB of date strings, past the phone's cap.
         let span = 400_000

@@ -90,6 +90,34 @@ import TrackexWatchSync
         #expect(try marker.pending() == nil)
     }
 
+    /// Coming back to the app while its data is erased counts nothing: neither now nor for the setup, later.
+    @Test func openingTheAppDuringAResetCountsNothing() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let marker = ResetMarker(url: directory.appendingPathComponent("reset.json"))
+        try marker.save(WatchErase())
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var counted = 0
+        let launcher = ShellLauncher(
+            openStore: { _ in try PhoneStore.inMemory() }, assemble: { _ in throw EndAssembly() }, marker: marker,
+            makeReset: { _, marker, request in
+                ResetTrackex(marker: marker, request: request) { step in
+                    if step == .eraseFiles { for await _ in gate {} }
+                    return step == .eraseWatch ? .noWatch : nil
+                }
+            },
+            countActivation: { counted += 1 })
+
+        launcher.start(reason: .user)
+        launcher.sceneBecameActive()
+        #expect(launcher.reset != nil && counted == 0)
+        open.finish()
+        #expect(await LaunchMigrationTests.eventually { launcher.reset == nil })
+        #expect(counted == 0, "the end of the reset owes no count")
+        launcher.sceneBecameActive()
+        #expect(counted == 1)
+    }
+
     @Test func anUnwritableMarkerStopsBeforeErasure() async throws {
         let directory = try LaunchMigrationTests.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -27,6 +27,8 @@ mod journal_tests;
 mod lost_volume_tests;
 #[cfg(all(test, unix))]
 mod migrate_tests;
+#[cfg(all(test, unix))]
+mod reference_tests;
 
 use rusqlite::{Connection, OptionalExtension, types::ValueRef};
 use serde::{Deserialize, Serialize};

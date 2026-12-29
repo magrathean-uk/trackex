@@ -44,6 +44,101 @@ import TrackexWatchSync
         }
     }
 
+    // MARK: A row left on screen (#73)
+
+    /// A clock the test moves: a wait ends at once and takes the time it asked for, or `drift` as well.
+    @MainActor private final class Clock {
+        var now: Date
+        var drift: [TimeInterval] = []
+        var waits: [TimeInterval] = []
+
+        init(_ now: Date) { self.now = now }
+
+        func wait(_ seconds: TimeInterval) {
+            waits.append(seconds)
+            now += seconds + (drift.isEmpty ? 0 : drift.removeFirst())
+        }
+    }
+
+    @MainActor private func shown(_ status: WatchPhoneStatus, _ clock: Clock) async -> [String] {
+        var texts: [String] = []
+        await status.follow(now: { clock.now }, wait: { clock.wait($0) }, show: { texts.append(status.rowText(now: $0)) })
+        return texts
+    }
+
+    /// Heard just under twelve hours ago, then nothing: no new report, no notification and no change of scene.
+    @Test @MainActor func aRowLeftOnScreenTurnsIntoLastKnownByItself() async {
+        for (state, word) in [(WatchState.full, "Tracking"), (.zoneSleep, "In a zone")] {
+            let status = report(state, heard: now.addingTimeInterval(60 - threshold))
+            let clock = Clock(now)
+            #expect(await shown(status, clock) == [word, "\(word), last known"])
+            #expect(clock.waits == [61], "one wait, to just after the threshold")
+            #expect(status.rowText(now: clock.now) == status.stateText(now: clock.now), "the page says the same")
+        }
+    }
+
+    @Test @MainActor func atTheThresholdTheStateIsStillCurrent() async {
+        let clock = Clock(now)
+        let status = report(.full, heard: now.addingTimeInterval(-threshold))
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [1])
+    }
+
+    @Test @MainActor func aRowWithNothingToWaitForNeverWaits() async {
+        let clock = Clock(now)
+        #expect(await shown(report(.full, heard: nil), clock) == ["Tracking, last known"])
+        #expect(await shown(report(.zoneSleep, heard: now.addingTimeInterval(-threshold - 1)), clock) == ["In a zone, last known"])
+        for state in [WatchState.dormant, .stopped, .idle, .needsReArm] {
+            let status = report(state, heard: now)
+            #expect(await shown(status, clock) == [status.stateWord])
+        }
+        #expect(clock.waits.isEmpty)
+    }
+
+    @Test @MainActor func aClockSetBackMeanwhileIsWaitedOutAgain() async {
+        let clock = Clock(now)
+        clock.drift = [-600]
+        let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
+        #expect(await shown(status, clock) == ["Tracking", "Tracking", "Tracking, last known"])
+        #expect(clock.waits == [61, 600])
+    }
+
+    /// The app comes back with the clock set back past the limit: the row starts again, and waits for it once more.
+    @Test @MainActor func startedAgainARowForgetsThatTheReportWasOld() async {
+        let clock = Clock(now)
+        let status = report(.full, heard: now.addingTimeInterval(-threshold - 3_600))
+        #expect(await shown(status, clock) == ["Tracking, last known"])
+        clock.now -= 7_200
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [3_601])
+    }
+
+    /// A report already last known when it was followed, then a clock set back: followed again (the row does that on
+    /// foreground and on a clock change) it is current, and turns last known at its own expiry.
+    @Test @MainActor func followedAgainAfterTheClockWentBackItWaitsForTheRightExpiry() async {
+        let status = report(.full, heard: now.addingTimeInterval(-threshold - 60))
+        let clock = Clock(now)
+        #expect(await shown(status, clock) == ["Tracking, last known"])
+        #expect(clock.waits.isEmpty)
+        clock.now = now.addingTimeInterval(-600)
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [541])
+    }
+
+    /// Leaving Settings or a newer report cancels the wait; the old report must not speak again.
+    @Test @MainActor func aCancelledRowSaysNothingMore() async {
+        let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
+        var times = 0
+        let row = Task { @MainActor in
+            await status.follow(now: { now }, wait: { _ in try await Task.sleep(for: .seconds(3_600)) }, show: { _ in times += 1 })
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while times == 0, ContinuousClock.now < deadline { await Task.yield() }
+        row.cancel()
+        await row.value
+        #expect(times == 1)
+    }
+
     // MARK: Handover on the wrist (#293)
 
     @Test func coldStartRestoreAndPolicyOnlyContextsNeverCreateAHandoverTime() {
@@ -86,6 +181,18 @@ import TrackexWatchSync
         #expect(WatchCaption.lines(phone: "Phone with you", handover: receipt, unsaved: false)
                 == ["Phone with you", receipt ?? ""])
         #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false) == ["Phone with you"])
+    }
+
+    /// Until the queue has been read the count is unknown: nothing is said to be handed over, and nothing to wait.
+    @Test func anUnreadQueueClaimsNothing() {
+        let now = Date(timeIntervalSince1970: 1_781_604_000)
+        #expect(WatchCaption.handover(waiting: nil, last: now, now: now) == nil)
+        #expect(WatchCaption.handover(waiting: nil, last: nil, now: now) == nil)
+        #expect(WatchCaption.handover(waiting: nil, unsaved: true, last: now, now: now) == "Recent points not saved yet")
+        #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false, waiting: nil) == ["Phone with you"])
+        #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false, waiting: nil, notificationsOff: true)
+            == ["Phone with you", WatchCaption.allowNotifications])
+        #expect(WatchCaption.handover(waiting: 0, last: now, now: now)?.hasPrefix("All handed over") == true)
     }
 
     // MARK: Complication faces (#294)

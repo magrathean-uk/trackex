@@ -91,12 +91,17 @@ private func coordinates(in data: Data) throws -> [Coordinate] {
         #expect(pending.first { $0.timestamp == second[2].timestamp }?.breakBefore == true)
     }
 
+    /// #168: the repair at open keeps the outside fix and the break owed after it, and the repaired batch is then
+    /// acknowledged and repeated like any other.
     @Test func openingTheStoreScrubsAHeldBatchAnOlderBuildWrote() async throws {
         let database = try TempDatabase()
+        let outside = makePoint(100, metresNorth: 300, source: .watch)
+        let covered = makePoint(110, metresNorth: 480, source: .watch)
+        let raw = [outside, covered]
+        #expect(!set.contains(outside) && set.contains(covered))
         do {
             let store = try database.open()
             try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
-            let raw = [makePoint(100, metresNorth: 300, source: .watch), makePoint(110, metresNorth: 480, source: .watch)]
             try await store.writer.write { db in
                 try db.execute(
                     sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, 2, ?, ?)",
@@ -104,9 +109,41 @@ private func coordinates(in data: Data) throws -> [Coordinate] {
             }
         }
         let store = try database.open()
-        let rows = try await store.writer.read { db in try Data.fetchAll(db, sql: "SELECT points FROM watch_held") }
-        #expect(rows.count == 1)
-        for row in rows { #expect(try coordinates(in: row).allSatisfy { !set.contains($0) }) }
+        func heldPayloads() async throws -> [Data] {
+            try await store.writer.read { db in try Data.fetchAll(db, sql: "SELECT points FROM watch_held") }
+        }
+        let rows = try await heldPayloads()
+        try #require(rows.count == 1)
+        let repaired = try HeldBatch.decoded(rows[0])
+        #expect(repaired.points == [outside], "the outside fix is kept exactly, with no break before it")
+        #expect(repaired.breakAfter, "the covered fix after it leaves a break owed")
+        let found = try coordinates(in: rows[0])
+        #expect(found.count == 1 && found.allSatisfy { !set.contains($0) }, "no covered coordinates")
+
+        // Sent again while still held: not acknowledged, and the repaired payload is unchanged.
+        let early = try await store.pointSink.commit(raw, origin: watchOrigin(2), endOfStream: true)
+        #expect(early.repeatedBatch && early.ackedSeq == 0 && early.stored == 0)
+        #expect(try await heldPayloads() == rows)
+        #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 0)
+
+        let first = makePoint(0, source: .watch)
+        let closing = try await store.pointSink.commit([first], origin: watchOrigin(1), endOfStream: true)
+        #expect(closing.ackedSeq == 2 && closing.stored == 2)
+        #expect(try await heldPayloads().isEmpty)
+
+        for (seq, batch) in [(1, [first]), (2, raw)] {
+            let retry = try await store.pointSink.commit(batch, origin: watchOrigin(seq), endOfStream: true)
+            #expect(retry.repeatedBatch && retry.ackedSeq == 2 && retry.stored == 0)
+        }
+        #expect(try store.rowCount("point") == 2)
+
+        // Its edge from the outside fix stays clear of the zone, so only the owed break can mark it.
+        let next = makePoint(200, metresNorth: 250, source: .watch)
+        _ = try await store.pointSink.commit([next], origin: watchOrigin(3), endOfStream: true)
+        let pending = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        #expect(pending.map(\.timestamp) == [first, outside, next].map(\.timestamp))
+        #expect(pending.map(\.breakBefore) == [false, false, true])
+        #expect(pending.allSatisfy { !set.contains($0) })
     }
 
     @Test func aBreakOwedByADeletedAreaSurvivesARestart() async throws {

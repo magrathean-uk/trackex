@@ -316,6 +316,88 @@ async fn contract_fixture_round_trip() {
     assert_eq!(status, 200, "{body}");
 }
 
+/// The largest undo the contract allows tombstones every key it names, none of them stored yet.
+#[tokio::test]
+async fn a_maximum_size_undo_tombstones_every_key() {
+    let hub = Hub::start("delete-keys-maximum").await;
+    let read = |name: &str| std::fs::read_to_string(repo_root().join(name)).unwrap();
+    let batch = read("fixtures/overland/valid/overland-batch--import-sources.json");
+    let gpx_undo = read("fixtures/hub/valid/delete-keys--gpx-import.json");
+    let health_undo = read("fixtures/hub/valid/delete-keys--health-1000.json");
+    let named = |body: &str| -> Vec<i64> {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        body["timestamps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                hub::api::ingest::parse_timestamp(t.as_str().unwrap())
+                    .unwrap()
+                    .0
+            })
+            .collect()
+    };
+    let health = named(&health_undo);
+    assert_eq!(health.len(), 1000);
+    let mut want: Vec<(String, String, i64)> =
+        [("gpx", named(&gpx_undo)), ("health", health.clone())]
+            .into_iter()
+            .flat_map(|(source, keys)| {
+                keys.into_iter()
+                    .map(move |ts| ("import".to_owned(), source.to_owned(), ts))
+            })
+            .collect();
+    want.sort();
+    let conn = hub.db();
+    let tombstones = || -> Vec<(String, String, i64)> {
+        conn.prepare(
+            "SELECT device_id, source, ts_ms FROM deleted_keys ORDER BY device_id, source, ts_ms",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+
+    let (status, body) = post(&hub, "/v1/ingest/overland", &batch, true).await;
+    assert_eq!(status, 200, "{body}");
+    for (undo, expected) in [(&gpx_undo, (2, 0)), (&health_undo, (0, 0))] {
+        let (status, body) = post_keys(&hub, undo, true).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(reply(&body), expected);
+    }
+    assert_eq!(tombstones(), want);
+
+    // Replaying both undos and the batch changes nothing.
+    for undo in [&gpx_undo, &health_undo] {
+        let (status, body) = post_keys(&hub, undo, true).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(reply(&body), (0, 0));
+    }
+    let (status, body) = post(&hub, "/v1/ingest/overland", &batch, true).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(tombstones(), want);
+    assert_eq!(count(&conn, "gpx"), 1);
+    assert_eq!(count(&conn, "health"), 3);
+
+    // The last key arrives late beside a point the undo did not name: only that one is stored.
+    let last = *health.iter().max().unwrap();
+    let mut late = track("health", last, 1);
+    late.extend(track("health", last + 1000, 1));
+    hub.ingest(&run_features(&late, RUN_H)).await;
+    assert_eq!(count(&conn, "health"), 4);
+    let stored = |ts: i64| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM points WHERE source = 'health' AND ts_ms = ?1",
+            params![ts],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!((stored(last), stored(last + 1000)), (0, 1));
+}
+
 /// DEC-060: an undo carrying another run's token (or an old row with no token) deletes nothing,
 /// tombstones nothing and reports the rows as kept.
 #[tokio::test]
@@ -770,4 +852,63 @@ async fn undo_after_a_purge_never_joins_through_the_cleared_circle() {
         .await
         .json();
     assert_eq!((days.days[0].distance_m, days.days[0].duration_s), (0.0, 0));
+}
+
+/// A point an older hub stored in year 0000 is removed by the shared key fixture. An impossible
+/// date in that year changes nothing, and no new point may be sent there.
+#[tokio::test]
+async fn a_year_zero_key_removes_an_old_point_and_no_new_one_gets_there() {
+    let hub = Hub::start("delete-keys-year-zero").await;
+    let fixture = |path: &str| std::fs::read_to_string(repo_root().join(path)).unwrap();
+    let leap = fixture("fixtures/hub/valid/delete-keys--year-zero.json");
+    let impossible = fixture("fixtures/hub/invalid/delete-keys--year-zero-bad-date.json");
+    // 0000-02-29T12:00:00Z, 307 days less twelve hours before 0001-01-01.
+    let ts = -62_135_596_800_000_i64 - 307 * 86_400_000 + 43_200_000;
+    assert_eq!(format_utc_ms(ts), "0000-02-29T12:00:00Z");
+    let conn = hub.db();
+    // Ingest refuses such a point, so it goes straight into the store, as an older hub left it.
+    conn.execute(
+        "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
+         horizontal_accuracy, speed, course, source, synthetic, break_before, keep, import_run)
+         VALUES ('import', ?1, 0, '0000-02-29', 50.0, 10.0, 5.0, 5.0, -1.0, 'gpx', 0, 0, 0, 'R1')",
+        params![ts],
+    )
+    .unwrap();
+    let tombstones = |conn: &Connection| -> Vec<(String, i64, String)> {
+        let mut stmt = conn
+            .prepare("SELECT device_id, ts_ms, source FROM deleted_keys")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+
+    let (status, body) = post_keys(&hub, &impossible, true).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("\"code\":\"invalid_body\""), "{body}");
+    assert_eq!(count(&conn, "gpx"), 1);
+    assert!(tombstones(&conn).is_empty());
+
+    let (status, body) = post_keys(&hub, &leap, true).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(reply(&body), (1, 0));
+    assert_eq!(count(&conn, "gpx"), 0);
+    assert_eq!(
+        tombstones(&conn),
+        [("import".to_owned(), ts, "gpx".to_owned())]
+    );
+
+    // The same instant, and the shared year-zero batch, are still refused as new points.
+    let same = r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10,50]},"properties":{"timestamp":"0000-02-29T12:00:00Z","trackex_source":"gpx","trackex_import_run":"R1"}}]}"#;
+    let shared = fixture("fixtures/overland/invalid/overland-batch--utc-year-zero.json");
+    for batch in [same, shared.as_str()] {
+        let (status, body) = post(&hub, "/v1/ingest/overland", batch, true).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("\"code\":\"invalid_body\""), "{body}");
+    }
+    let points: i64 = conn
+        .query_row("SELECT count(*) FROM points", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(points, 0);
 }

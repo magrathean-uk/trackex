@@ -60,6 +60,9 @@ actor MapStubHistory: HistoryReading {
     func setFailing(_ failing: Bool) { self.failing = failing }
     /// Replies mix saved days with the hub's, or leave days out (`HistoryValue.incomplete`).
     func setIncomplete(_ incomplete: Bool) { self.incomplete = incomplete }
+    /// The held tracks read throws `error` once released, instead of answering.
+    func failHeldTracks(_ error: any Error) { heldError = error }
+    private var heldError: (any Error)?
     /// A day deleted on the phone, next in store order. Reads already returned keep it; later reads drop it.
     func deleteDay(_ day: LocalDay) {
         deletionSequence += 1
@@ -77,7 +80,10 @@ actor MapStubHistory: HistoryReading {
         }
         return held != nil
     }
+    /// Answers the held read, or takes back a hold no read has reached yet: a read that comes after the test stopped
+    /// waiting must not park with nobody left to release it.
     func release() {
+        holdNext = false
         held?.resume()
         held = nil
     }
@@ -105,6 +111,10 @@ actor MapStubHistory: HistoryReading {
         if holdNext {
             holdNext = false
             await withCheckedContinuation { held = $0 }
+            if let error = heldError {
+                heldError = nil
+                throw error
+            }
         }
         return value
     }
@@ -140,7 +150,9 @@ actor MapStubHistory: HistoryReading {
     /// The next day-deletions read answers with what is stored now, but only after `releaseDeletions()`.
     func holdDeletionsRead() { holdNextDeletions = true }
     var isHoldingDeletions: Bool { heldDeletions != nil }
+    /// As `release()`, for the day-deletions read only.
     func releaseDeletions() {
+        holdNextDeletions = false
         heldDeletions?.resume()
         heldDeletions = nil
     }

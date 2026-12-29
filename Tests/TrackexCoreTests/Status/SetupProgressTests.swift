@@ -115,10 +115,43 @@ import Testing
         #expect(OutboxReadiness(OutboxStatus(pendingPoints: 3, queuedOperations: 1)) == .waiting(points: 3, operations: 1))
         #expect(OutboxReadiness(OutboxStatus(pendingPoints: 3, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 2))
             == .refused(points: 2, operations: 1))
+        let waitingAndHeld = OutboxStatus(
+            pendingPoints: 5, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 2,
+            quarantineReasons: [OutboxStatus.deletedAreaCode], deletedAreaPoints: 2)
+        #expect(OutboxReadiness(waitingAndHeld) == .waiting(points: 3, operations: 1))
         let causes = [OutboxReadiness.unknown, .waiting(points: 1, operations: 1), .refused(points: 1, operations: 1)]
             .map { $0.failureCause }
         #expect(Set(causes.compactMap { $0 }).count == 3)
         #expect(OutboxReadiness.empty.failureCause == nil)
+    }
+
+    @Test func locallyHeldPointsAreNotCountedAsRefused() {
+        // Two refused, three of a deleted area and four the hub could not prove it may take.
+        let mixed = OutboxStatus(
+            pendingPoints: 9, quarantinedOperations: 3, quarantinedPoints: 9,
+            quarantineReasons: ["invalid_body", OutboxStatus.deletedAreaCode, OutboxStatus.unprovedInputCode],
+            deletedAreaPoints: 3, unprovedPoints: 4)
+        #expect(OutboxReadiness(mixed) == .refused(points: 2, operations: 3))
+        #expect(OutboxReadiness(mixed).failureCause == "The hub refused 2 points")
+    }
+
+    @Test func purelyLocalHoldsReportNoRefusal() {
+        for reason in [OutboxStatus.deletedAreaCode, OutboxStatus.unprovedInputCode] {
+            let held = OutboxStatus(
+                pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3, quarantineReasons: [reason],
+                deletedAreaPoints: reason == OutboxStatus.deletedAreaCode ? 3 : 0,
+                unprovedPoints: reason == OutboxStatus.unprovedInputCode ? 3 : 0)
+            #expect(!held.hasHubRefusal)
+            #expect(OutboxReadiness(held) == .held(points: 3, operations: 1))
+            #expect(OutboxReadiness(held).failureCause == "This iPhone is holding back 3 points")
+        }
+        let changed = OutboxStatus(quarantinedOperations: 1, quarantineReasons: ["history_recovery_changed"])
+        #expect(OutboxReadiness(changed).failureCause == "This iPhone is holding back an upload")
+        let changedUndo = OutboxStatus(
+            quarantinedOperations: 1, quarantineReasons: ["history_recovery_changed"], quarantinedUndos: 1)
+        #expect(!changedUndo.hasHubRefusal)
+        let refusedDelete = OutboxStatus(quarantinedOperations: 1, quarantineReasons: ["invalid_request"])
+        #expect(OutboxReadiness(refusedDelete) == .refused(points: 0, operations: 1))
     }
 
     // MARK: Failed step

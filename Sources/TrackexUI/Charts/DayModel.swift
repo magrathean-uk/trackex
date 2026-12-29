@@ -66,6 +66,7 @@ public final class DayModel {
     public internal(set) var nextDay: LocalDay?
     /// True while no reading of the days list has answered since a hold or a failure took the neighbours away.
     @ObservationIgnored var neighboursMissing = false
+    @ObservationIgnored var today: @MainActor () -> LocalDay = { DaysSummary.today() }  // Tests set another date.
 
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false
@@ -76,15 +77,15 @@ public final class DayModel {
     public var unitsLocale: Locale = .autoupdatingCurrent {
         didSet {
             guard unitsLocale != oldValue, chart != nil else { return }
-            chart = SpeedChartModel.make(points: DisplayedPoints.displayed(points), locale: unitsLocale)
+            showChart(of: DisplayedPoints.displayed(points))
         }
     }
 
     /// The day's points as read, before any deleted area was applied: what tells a real trip end from one a
     /// purge made (APP-01).
     @ObservationIgnored private var recorded: [Point] = []
-    /// The point the chart reads at a scrub position, made with it.
-    @ObservationIgnored private var scrubPoint: (@Sendable (Double) -> Point?)?
+    /// The samples the chart reads at a scrub position, made with it and replaced with it.
+    @ObservationIgnored private(set) var chartReadings: SpeedChartModel.Readings?
     let history: any HistoryReading
     private let deletions: any DeletionCoordinator
     private let diagnostics: (any DiagnosticsLog)?
@@ -130,15 +131,21 @@ public final class DayModel {
         routeIndex = DayRouteIndex(
             revision: .init(day: day, rules: rules.revision, generation: routeGeneration), lines: lines)
         tripMarks = DayTripMark.marks(of: shown, recorded: recorded, areas: rules.purgedAreas)
+        showChart(of: shown)
+        scrubPlace = nil
+    }
+
+    /// Replaces the chart and its samples together, so the old samples are released. A units change keeps `scrubPlace`:
+    /// the finger is still on the same moment.
+    private func showChart(of shown: [Point]) {
         let prepared = SpeedChartModel.prepare(points: shown, locale: unitsLocale)
         chart = prepared?.chart
-        scrubPoint = prepared?.point
-        scrubPlace = nil
+        chartReadings = prepared?.readings
     }
 
     /// Follows the finger on the speed chart, in hours since the day's first point; nil when it lifts.
     public func scrub(to hours: Double?) {
-        let point = hours.flatMap { scrubPoint?($0) }
+        let point = hours.flatMap { chartReadings?.point(at: $0) }
         let place = point.flatMap { DayScrubPlace($0, zones: clipCircles, areas: purgedAreas) }
         if place != scrubPlace { scrubPlace = place }
     }

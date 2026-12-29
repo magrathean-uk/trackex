@@ -79,11 +79,8 @@ final class ImportModel {
     /// file imports. The map reads the history again when this changes.
     var finishedRuns: Int { healthTracker.finishedRuns + fileTracker.finishedRuns + undoCount }
 
-    /// The newest imports, each with "Undo import" (IMP-12); read on screen and after every import or undo. One more
-    /// than the screen lists at first, so it knows whether there are others.
-    var runs: [ImportRun] = []
-    /// Set by "Show All" under Recent imports.
-    var showsAllRuns = false
+    /// The newest imports, each with "Undo import" (IMP-12); read on screen and after every import or undo.
+    let history = ImportRunHistory()
     /// Undos done in this process.
     var undoCount = 0
     /// Whether imports may run (DEC-055); read when the screen opens and after every gate answer.
@@ -120,8 +117,8 @@ final class ImportModel {
     private func apply(_ update: HealthImportUpdate) {
         healthTracker.apply(update)
         // A cancelled run gets its report line here, whatever started it; the screen's own runs that
-        // were not cancelled are reported by `importHealth`.
-        if case let .imported(r) = update.outcome, r.cancelled {
+        // were not cancelled are reported by `importHealth`. One stopped before it knew its routes has no line.
+        if case let .imported(r) = update.outcome, r.cancelled, r.routesSeen > 0 {
             addReport(healthLine(r))
         }
         if let outcome = update.outcome {
@@ -223,7 +220,18 @@ final class ImportModel {
     /// Import on the Health preview: imports exactly the previewed routes. While another import runs the
     /// preview stays for a later Import and nothing is recorded.
     func confirmHealthPreview() async {
-        guard !refusedForSample(), await zonesReady() else { return }
+        await ImportConfirmation.health(
+            previews,
+            ready: {
+                guard !self.refusedForSample() else { return false }
+                return await self.zonesReady()
+            },
+            commit: { await self.importConfirmedHealth() }
+        ).value
+    }
+
+    private func importConfirmedHealth() async {
+        guard !refusedForSample() else { return }
         let busy = healthRunning || fileRunning || undoRunning
         guard let plan = previews.takeHealth(blocked: busy) else {
             if busy, previews.health != nil {

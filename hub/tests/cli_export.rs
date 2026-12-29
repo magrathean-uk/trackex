@@ -205,6 +205,17 @@ fn export_takes_two_dates_in_order_and_one_file() {
     }
 }
 
+/// The name and segments of each track, in the order written.
+fn tracks(gpx: &str) -> Vec<(&str, Vec<Vec<i64>>)> {
+    gpx.split("<trk>")
+        .skip(1)
+        .map(|track| {
+            let name = track.split_once("<name>").unwrap().1;
+            (name.split_once("</name>").unwrap().0, stretches(track))
+        })
+        .collect()
+}
+
 /// The segments are the drawn ones: split at a stored break, at a gap, around a visit and where a
 /// deleted point lay, and without a point a better source hides.
 #[test]
@@ -230,7 +241,24 @@ fn export_writes_the_drawn_stretches_of_each_day_in_the_range() {
             p
         }));
     }
-    for p in day.iter().chain(&others) {
+    // Two fixes at each place where the local date of a point is not its UTC date: inside and
+    // outside each end of the range. Given as seconds after `T0` and the offset in minutes.
+    let straddling: Vec<NewPoint> = [
+        (-27_000, 60),  // 06-13 23:30 UTC, 06-14 00:30 local: included
+        (-23_400, -60), // 06-14 00:30 UTC, 06-13 23:30 local: excluded
+        (145_800, 60),  // 06-15 23:30 UTC, 06-16 00:30 local: excluded
+        (149_400, -60), // 06-16 00:30 UTC, 06-15 23:30 local: included
+    ]
+    .into_iter()
+    .flat_map(|(start, offset)| {
+        [start, start + 10].map(|t| {
+            let mut p = point(t, Source::Phone);
+            p.utc_offset_min = offset;
+            p
+        })
+    })
+    .collect();
+    for p in day.iter().chain(&others).chain(&straddling) {
         assert!(insert_point(conn, p).unwrap());
     }
     // The phone deleted a point between the fixes at 30 and 40 seconds.
@@ -242,20 +270,27 @@ fn export_writes_the_drawn_stretches_of_each_day_in_the_range() {
 
     let gpx = hub.export("2026-06-14", "2026-06-15");
     let next = DAY_MS / 1000;
+    // One track a local day, each with its segments in time order.
     assert_eq!(
-        stretches(&gpx),
+        tracks(&gpx),
         vec![
-            vec![0, 10],
-            vec![20, 30],
-            vec![40],
-            vec![700],
-            vec![720],
-            vec![next, next + 10]
+            (
+                "Trackex 2026-06-14",
+                vec![
+                    vec![-27_000, -26_990],
+                    vec![0, 10],
+                    vec![20, 30],
+                    vec![40],
+                    vec![700],
+                    vec![720],
+                ]
+            ),
+            (
+                "Trackex 2026-06-15",
+                vec![vec![next, next + 10], vec![149_400, 149_410]]
+            ),
         ]
     );
-    assert_eq!(gpx.matches("<trk>").count(), 2, "one track a day");
-    assert!(gpx.contains("<name>Trackex 2026-06-14</name>"));
-    assert!(gpx.contains("<name>Trackex 2026-06-15</name>"));
     assert!(gpx.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\""));
     assert!(gpx.ends_with("</trk>\n</gpx>\n"));
     assert!(gpx.contains(
@@ -301,6 +336,55 @@ fn export_makes_a_private_file_and_never_replaces_one() {
         "an existing file stays"
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), written);
+}
+
+/// A directory that can be written but not opened cannot be synced: the export is still made and
+/// named on standard output, and the warning does not repeat where it went.
+#[test]
+fn a_failed_directory_sync_warns_without_the_destination() {
+    let hub = Hub::new();
+    let store = Store::open(&hub.db).unwrap();
+    insert_point(store.conn(), &point(0, Source::Phone)).unwrap();
+    let dir = hub.dir.join("unlisted-destination");
+    private_dir(&dir);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o300)).unwrap();
+    // A privileged user opens it all the same, so no sync fails there.
+    if fs::File::open(&dir).is_ok() {
+        eprintln!("skipped: this user can open a directory without read permission");
+        return;
+    }
+    let file = dir.join("june.gpx");
+    let path = file.to_str().unwrap();
+    let out = hub.run(&[
+        "export",
+        "--from",
+        "2026-06-14",
+        "--to",
+        "2026-06-14",
+        "--out",
+        path,
+    ]);
+    // Restored before anything can fail, so the scratch directory can be removed.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(out.status.success(), "the export failed");
+    assert!(
+        text(&out.stdout).trim() == path,
+        "standard output must name the file"
+    );
+    let warnings = text(&out.stderr);
+    assert!(
+        warnings.contains("a power cut could still lose its name: "),
+        "the warning and its cause are missing"
+    );
+    assert!(
+        !warnings.contains("unlisted-destination") && !warnings.contains("june.gpx"),
+        "the warning names the destination"
+    );
+    assert!(
+        stretches(&fs::read_to_string(&file).unwrap()) == vec![vec![0]],
+        "the export is incomplete"
+    );
 }
 
 /// A managed hub exports a history it can prove and nothing else: a point that reached the database

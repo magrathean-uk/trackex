@@ -161,6 +161,52 @@ fn pruning_removes_deleted_coordinates_and_keeps_what_newer_packages_need() {
     assert!(stage(&f, &base, "from-older").is_err());
 }
 
+/// Batches that add nothing share one content-addressed file. It is one missing file however many
+/// inputs refer to it, and the cutoff stays the last of them.
+#[test]
+fn a_shared_missing_delta_is_counted_once_across_the_pruning_boundary() {
+    let f = fixture();
+    let (mut conn, mut witness) = open(&f);
+    let deltas = &f.recovery.deltas;
+    let same = [point(1, 47.5)];
+    witness
+        .accept_input(&mut conn, deltas, "input-1", &same)
+        .unwrap();
+    let shared = witness
+        .accept_input(&mut conn, deltas, "input-2", &same)
+        .unwrap()
+        .delta_digest;
+    drop((witness, conn));
+    let package = snapshot(&f, "base");
+    let (mut conn, mut witness) = open(&f);
+    for id in ["input-3", "input-4"] {
+        let receipt = witness.accept_input(&mut conn, deltas, id, &same).unwrap();
+        assert_eq!(receipt.delta_digest, shared);
+    }
+    drop((witness, conn));
+    cli(&f, &["prune-deltas", package.to_str().unwrap()]).unwrap();
+
+    let (mut conn, mut witness) = open(&f);
+    let other = witness
+        .accept_input(&mut conn, deltas, "input-5", &[point(2, 47.6)])
+        .unwrap()
+        .delta_digest;
+    assert_eq!(witness.replay_gaps().unwrap(), Vec::<String>::new());
+
+    // Revisions 2 to 4 share the file; revision 2 is on the pruned side of the package.
+    std::fs::remove_file(deltas.join(&shared)).unwrap();
+    let gaps = witness.replay_gaps().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].starts_with("1 accepted input files"), "{gaps:?}");
+    assert!(gaps[0].contains("before revision 4 "), "{gaps:?}");
+
+    std::fs::remove_file(deltas.join(&other)).unwrap();
+    let gaps = witness.replay_gaps().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert!(gaps[0].starts_with("2 accepted input files"), "{gaps:?}");
+    assert!(gaps[0].contains("before revision 5 "), "{gaps:?}");
+}
+
 /// A stage killed on its way leaves a private copy of the history that only its name gives away.
 #[test]
 fn stages_left_by_a_killed_run_are_named() {

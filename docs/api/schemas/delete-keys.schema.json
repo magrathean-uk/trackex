@@ -19,7 +19,7 @@
     "timestamps": {
       "type": "array",
       "items": {
-        "$ref": "defs.schema.json#/$defs/utc_timestamp"
+        "$ref": "defs.schema.json#/$defs/legacy_key_timestamp"
       },
       "minItems": 1,
       "maxItems": 1000

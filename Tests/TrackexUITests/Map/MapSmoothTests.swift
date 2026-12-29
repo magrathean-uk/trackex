@@ -97,7 +97,7 @@ import TrackexCore
         let before = GlowOverlayContent(days: [DayTrack(date: day, lines: [home, away])], clipCircles: [], revision: 1)
         let grown = line([(20, 20), (20.01, 20.01), (20.02, 20.02)])
         let after = GlowOverlayContent(days: [DayTrack(date: day, lines: [home, grown])], clipCircles: [], revision: 2)
-        let areas = try? #require(after.changedAreas(from: before))
+        let areas = after.changedAreas(from: before)
         // The grown line's old and new bounds; the untouched line is not repainted.
         #expect(areas?.count == 2)
         let homeBounds = before.entries[0].bounds
@@ -219,25 +219,44 @@ nonisolated(nonsending) func requireEvent(_ what: String, seconds: Double = 60, 
     private let a = RouteTileKey(z: 12, x: 100, y: 200)!
     private let b = RouteTileKey(z: 12, x: 101, y: 200)!
 
-    @Test func draggedRequestsLoadAsOneBatchThenPrefetchOneLevelEachWay() async {
+    @Test func draggedRequestsLoadAsOneBatchThenPrefetchOneLevelEachWay() async throws {
         let scheduler = RouteTileLoadScheduler(cached: { _ in nil })
+        defer { scheduler.stop() }
         let recorder = LoadRecorder()
         scheduler.cameraMoved(toZoom: 12)
         scheduler.request([a], drawn: [a]) { await recorder.load($0) }
         scheduler.request([b, a], drawn: [b]) { await recorder.load($0) }
-        await waitUntil { recorder.all.count >= 2 }
+        try await requireEvent("the batch and its prefetch loaded") { recorder.all.count >= 2 }
         let batches = recorder.all
         #expect(batches.first == [a, b], "one batch for both draws, each key once")
-        // The warm lane: the shared parent, then the eight children.
+        // The warm lane: the shared parent, then the eight children, nine keys and each once.
         let parent = a.ancestor(levels: 1)!
         #expect(batches.count == 2)
-        #expect(batches.last?.first == parent)
-        #expect(Set(batches.last ?? []) == Set([parent] + a.children + b.children))
-        scheduler.stop()
+        let warm = batches[1]
+        #expect(warm.count == 9)
+        #expect(warm.first == parent)
+        #expect(Set(warm) == Set([parent] + a.children + b.children))
     }
 
-    @Test func aCameraMoveDropsPendingAndRunningLoadsOfFarZooms() async {
+    @Test func thePrefetchLeavesOutAChildInMemory() async throws {
+        let inMemory = a.children[2]
+        let scheduler = RouteTileLoadScheduler(cached: { key in
+            key == inMemory ? RouteTile(key: key, segments: RouteTileSegment.bytes([])) : nil
+        })
+        defer { scheduler.stop() }
+        let recorder = LoadRecorder()
+        scheduler.cameraMoved(toZoom: 12)
+        scheduler.request([a], drawn: [a]) { await recorder.load($0) }
+        try await requireEvent("the batch and its prefetch loaded") { recorder.all.count >= 2 }
+        let warm = recorder.all[1]
+        #expect(warm.count == 4)
+        #expect(warm.first == a.ancestor(levels: 1))
+        #expect(Set(warm.dropFirst()) == Set(a.children.filter { $0 != inMemory }))
+    }
+
+    @Test func aCameraMoveDropsPendingAndRunningLoadsOfFarZooms() async throws {
         let scheduler = RouteTileLoadScheduler(cached: { _ in nil })
+        defer { scheduler.stop() }
         let recorder = LoadRecorder()
         recorder.hold.withLock { $0 = true }
         scheduler.cameraMoved(toZoom: 12)
@@ -257,9 +276,8 @@ nonisolated(nonsending) func requireEvent(_ what: String, seconds: Double = 60, 
         let near = RouteTileKey(z: 15, x: 800, y: 1_600)!
         scheduler.request([b, near], drawn: [near]) { await recorder.load($0) }
         scheduler.cameraMoved(toZoom: 16)
-        await waitUntil { recorder.all.count >= 2 }
+        try await requireEvent("the near key loaded") { recorder.all.count >= 2 }
         #expect(recorder.all[1] == [near], "the z12 key was dropped before its batch")
-        scheduler.stop()
     }
 
     @Test func stoppingCancelsEveryLoadAndIgnoresLaterRequests() async {

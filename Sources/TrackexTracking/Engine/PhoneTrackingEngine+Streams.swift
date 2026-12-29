@@ -125,6 +125,7 @@ extension PhoneTrackingEngine {
         pause.note(event)
         pipelineUntouched = false
         let stayBefore = pipeline.stay
+        let owedBefore = pipeline.owesBreak
         let wasStationary = pipeline.isStationary
         let step = pipeline.handle(event, now: time, zones: zones)
         for line in step.diagnostics { diagnostics.record(line) }
@@ -133,8 +134,9 @@ extension PhoneTrackingEngine {
         }
         let commits = !step.points.isEmpty || step.endsStream
         // A step that commits saves its stay with the commit, in one write, so the checkpoint never runs
-        // ahead of the marker that goes with it (#143).
-        if pipeline.stay != stayBefore, !commits { persist() }
+        // ahead of the marker that goes with it (#143). Without a commit, a changed stay or owed break is saved
+        // now: the process may end before anything else writes (#164, #187).
+        if !commits, pipeline.stay != stayBefore || pipeline.owesBreak != owedBefore { persist() }
         if pipeline.isStationary != wasStationary { noteActivity() }
         if let fix = step.usableFix {
             noteUsable(fix, sleepZones: step.sleepZones, in: run)
@@ -190,7 +192,10 @@ extension PhoneTrackingEngine {
             probing = nil
             if let cause = disposition.reopen {
                 let replacement = reopen(cause: cause)
+                // A restore returns to this candidate, so the fixes this drain retained are checked against it
+                // now, as an ordinary drain checks them before it sleeps.
                 if carried != nil, let candidate = disposition.validCandidate {
+                    guard !heedUnheardExit(in: disposition, from: candidate) else { return }
                     carried?.candidate = candidate
                     carried?.run = replacement
                     probing = carried
@@ -212,15 +217,23 @@ extension PhoneTrackingEngine {
             reopen(cause: invalidated ? "sleep_invalidated" : "sleep_cleared")
             return
         }
-        if let unheard = disposition.unheard
-            .filter({ $0.timestamp > candidate.fixTime && Self.isConfidentlyOutside($0, candidate.circles) })
-            .max(by: { $0.timestamp < $1.timestamp }) {
-            recordUnheardExit()
-            newestEvidence = max(newestEvidence ?? unheard.timestamp, unheard.timestamp)
+        if heedUnheardExit(in: disposition, from: candidate) {
             reopen(cause: "unheard_exit")
             return
         }
         enterSleep(candidate)
+    }
+
+    /// Whether a fix nobody heard during the drain is newer than the candidate and confidently outside it. If so,
+    /// evidence moves forward to the newest such fix. All retained fixes count, so a later coarse one hides none.
+    private func heedUnheardExit(in disposition: Disposition, from candidate: SleepCandidate) -> Bool {
+        let exits = disposition.unheard.filter {
+            $0.timestamp > candidate.fixTime && Self.isConfidentlyOutside($0, candidate.circles)
+        }
+        guard let time = exits.map(\.timestamp).max() else { return false }
+        recordUnheardExit()
+        newestEvidence = max(newestEvidence ?? time, time)
+        return true
     }
 
     /// The stream finished on its own (the live stream gave up after its bounded restarts): release the

@@ -13,18 +13,23 @@ import TrackexCore
             timestamp: arrival.addingTimeInterval(-age))
     }
 
+    /// The fields as `WatchTracker.receivedAnswer` makes them: from the proof in the event it hands the policy.
+    private func logged(_ answer: PresenceAnswer, watch: PresenceAnswer.Fix) -> [String: DiagnosticsValue]? {
+        guard case let .presenceAnswer(_, _, proven) = answer.policyEvent(watch: watch, at: arrival) else { return nil }
+        return PresenceAnswer.proximityFields(proven: proven)
+    }
+
     @Test func aStalePhoneFixNearbyIsNotLoggedAsProven() {
         let watch = fix(northMetres: 0, age: 1)
         let answer = PresenceAnswer(pingID: UUID(), fix: fix(northMetres: 100, age: 60))
         #expect(!answer.provesNear(watch: watch, at: arrival))
-        #expect(answer.proximityFields(watch: watch, at: arrival) == ["proximity_proven": .bool(false)])
+        #expect(logged(answer, watch: watch) == ["proximity_proven": .bool(false)])
     }
 
     @Test func aCurrentPhoneFixNearbyIsLoggedAsProven() {
         let watch = fix(northMetres: 0, age: 1)
         let answer = PresenceAnswer(pingID: UUID(), fix: fix(northMetres: 100, age: 5))
-        #expect(answer.proximityFields(watch: watch, at: arrival) == ["proximity_proven": .bool(true)])
-        #expect(PresenceAnswer(pingID: UUID(), fix: nil).proximityFields(watch: watch, at: arrival)
-            == ["proximity_proven": .bool(false)])
+        #expect(logged(answer, watch: watch) == ["proximity_proven": .bool(true)])
+        #expect(logged(PresenceAnswer(pingID: UUID(), fix: nil), watch: watch) == ["proximity_proven": .bool(false)])
     }
 }

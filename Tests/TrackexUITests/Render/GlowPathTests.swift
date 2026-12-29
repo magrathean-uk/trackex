@@ -49,6 +49,11 @@ struct GlowPathTests {
         #expect(result.lines == 100)
         #expect(result.points.first == CGPoint(x: 0, y: 0))
         #expect(result.points.last == CGPoint(x: 10_000, y: 0))
+        // An end one unit past the last step is closer than the minimum step and is still kept.
+        let offStep = elements(GlowRenderCore.path(
+            of: dense + [CGPoint(x: 10_001, y: 0)], within: all, minimumStep: 100))
+        #expect(offStep.lines == 101)
+        #expect(offStep.points.last == CGPoint(x: 10_001, y: 0))
     }
 
     @Test("A zoomed-out tile under a large history strokes a bounded number of vertices")

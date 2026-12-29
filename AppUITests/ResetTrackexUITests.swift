@@ -51,6 +51,11 @@ extension TrackexAppUITests {
             .press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)))
         let enabled = NSPredicate(format: "isEnabled == true")
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: enabled, evaluatedWith: add)], timeout: 10), .completed)
+        // The name the new zone gets (`ZoneEditorModel.defaultName`), absent until it is saved.
+        let rows = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "Zone [0-9]+, .*"))
+        let name = "Zone \(rows.count + 1), "
+        let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertFalse(saved.exists, "no row for the zone before it is saved")
         add.tap()
         let save = app.buttons["zones.save"]
         let editor = app.descendants(matching: .any)["zones.editor"].firstMatch
@@ -60,7 +65,11 @@ extension TrackexAppUITests {
             sleep(1)
         }
         save.tap()
-        XCTAssertTrue(app.navigationBars["Zones"].waitForExistence(timeout: 10), "the zone is saved")
+        let offer = app.alerts["Delete or keep the points inside this zone?"]
+        XCTAssertTrue(offer.waitForExistence(timeout: 10), "saving a new zone offers to remove the points inside it")
+        offer.buttons["Keep Points"].tap()
+        XCTAssertTrue(app.navigationBars["Zones"].waitForExistence(timeout: 10), "Save returns to the list")
+        XCTAssertTrue(saved.waitForExistence(timeout: 10), "the zone is saved and listed before the reset")
         goBack(app, from: "Zones")
     }
 }

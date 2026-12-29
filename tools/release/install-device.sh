@@ -23,7 +23,10 @@
 #
 # Build counter: $TRACKEX_BUILDS_FILE, required: a file outside the repository
 # with one `<build> <commit> <UTC time>` line per build. It has no default, so a
-# wrong place cannot start the numbers again from 1 unnoticed.
+# wrong place cannot start the numbers again from 1 unnoticed. Blank lines and
+# lines starting with # are skipped; any other line without exactly those three
+# fields stops the run. A last line without its newline is ended before the new
+# one is added.
 # A build number is recorded once its build succeeds and is never reused.
 # Build output goes under $CLEAN_DEV_BUILDS/trackex/device.
 # Exit codes: 0 done, 1 failure, 2 usage, 3 a step needs G.
@@ -62,6 +65,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
 . "$here/../../scripts/package-resolved-guard.sh"
+. "$here/bundle-check.sh"
 builds_file="${TRACKEX_BUILDS_FILE:-}"
 
 # conf_value <KEY>: the value of KEY in Config/Release.env, empty when absent
@@ -90,7 +94,7 @@ require_clean_tree() {
 highest_build() {
   [ -f "$builds_file" ] || { echo 0; return; }
   awk '/^[[:space:]]*(#|$)/ { next }
-       $1 !~ /^[0-9]+$/ { bad = 1; exit }
+       NF != 3 || $1 !~ /^[0-9]+$/ { bad = 1; exit }
        { if ($1 + 0 > max) max = $1 + 0 }
        END { if (bad) exit 1; print max + 0 }' "$builds_file"
 }
@@ -105,21 +109,6 @@ counter_writable() {
   d="$(dirname "$builds_file")"
   while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
   [ -d "$d" ] && [ -w "$d" ] && [ -x "$d" ]
-}
-
-# plist_value <file> <key>
-plist_value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || true; }
-
-# check_bundle <app dir> <bundle id> <build> <commit>: the bundle carries this identity.
-check_bundle() {
-  local info="$1/Info.plist" got
-  [ -f "$info" ] || fail "missing $info"
-  got="$(plist_value "$info" CFBundleIdentifier)"
-  [ "$got" = "$2" ] || fail "$1: bundle ID is '$got', expected '$2'"
-  got="$(plist_value "$info" CFBundleVersion)"
-  [ "$got" = "$3" ] || fail "$1: build number is '$got', expected '$3'"
-  got="$(plist_value "$info" TrackexCommit)"
-  [ "$got" = "$4" ] || fail "$1: TrackexCommit is '$got', expected '$4'"
 }
 
 # Device fields, read from the `properties` dictionary with the deprecated
@@ -260,38 +249,55 @@ signin_failure() {
 derived="${CLEAN_DEV_BUILDS:-}/trackex/xcode-device"
 
 # One run at a time per build root: the build number is chosen, built, installed and recorded under a lock
-# (a directory, which `mkdir` creates or refuses in one step), and the run that holds it is the only one using
-# the shared derived data and the generated project. A lock whose process has gone is taken over.
+# (a directory with the holder's process id), and the run that holds it is the only one using the shared derived
+# data and the generated project. A lock whose process has gone is taken over.
 install_lock="${CLEAN_DEV_BUILDS:-}/trackex/device/install.lock"
+
+# in_lock_guard <sh text>: runs the text, with the lock as $1 and this run's process id as $2, while no other run can
+# look at or change the lock. lockf holds the guard file only for that long and the system drops it when its holder
+# dies, so it never goes stale. -k keeps the file: removing it would let two runs lock two different files.
+in_lock_guard() {
+  lockf -k -t 30 "$install_lock.guard" /bin/sh -c "$1" sh "$install_lock" "$$"
+}
+
+# Looking at the holder and taking its place are one step under the guard, so two runs cannot both take over a lock.
 acquire_install_lock() {
   mkdir -p "$(dirname "$install_lock")" || fail "cannot create $(dirname "$install_lock")"
-  local holder tries=0
-  while ! mkdir "$install_lock" 2>/dev/null; do
-    holder="$(cat "$install_lock/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-      fail "another install-device.sh run (process $holder) is using $CLEAN_DEV_BUILDS/trackex; wait for it to finish"
-    fi
-    # No live holder: a run that was killed, or one that has made the directory but not yet written its
-    # process id. Give the second a moment, then take the lock over.
-    tries=$((tries + 1))
-    if [ "$tries" -gt 3 ]; then
-      rm -rf "$install_lock"
-      tries=0
-    else
-      sleep 1
-    fi
-  done
-  echo "$$" >"$install_lock/pid"
-  trap 'rm -rf "$install_lock"; trackex_restore_package_resolved' EXIT
+  local holder rc=0
+  holder="$(in_lock_guard '
+    holder="$(cat "$1/pid" 2>/dev/null)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then echo "$holder"; exit 3; fi
+    mkdir -p "$1" && echo "$2" >"$1/pid"')" || rc=$?
+  [ "$rc" -ne 3 ] \
+    || fail "another install-device.sh run (process $holder) is using $CLEAN_DEV_BUILDS/trackex; wait for it to finish"
+  [ "$rc" -eq 0 ] || fail "cannot take the install lock $install_lock"
+  trap end_install EXIT
+}
+
+# Removes the lock only while it still names this run: a lock that another run has taken since is left alone.
+release_install_lock() {
+  in_lock_guard '[ "$(cat "$1/pid" 2>/dev/null)" != "$2" ] || { rm -f "$1/pid" && rmdir "$1"; }'
+}
+
+# The EXIT trap of the run that holds the lock. Package.resolved goes back before the lock does, so the next run
+# cannot save the build's version as the original; a failed restore fails the run.
+end_install() {
+  local status=$?
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
+  release_install_lock || echo "warning: could not release the install lock $install_lock" >&2
+  exit "$status"
 }
 
 # release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
-# the install's Release build of the iPhone app with its embedded Watch app.
+# the install's Release build of the iPhone app with its embedded Watch app. When Package.resolved could not be saved
+# or put back, build_trouble says so, since the build itself is then not what failed. build_status is the build's own.
+build_trouble="" build_status=0
 release_build() {
   local blog="$1" team="$2" build="$3" commit="$4"
   shift 4
   local rc=0
-  trackex_guard_package_resolved
+  # The callers test this function's status, which switches off "set -e" in here, and show the log when it fails.
+  trackex_guard_package_resolved >"$blog" 2>&1 || { build_trouble="could not save Package.resolved, so nothing was built"; return 1; }
   xcodebuild build \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
     -destination 'generic/platform=iOS' \
@@ -300,7 +306,11 @@ release_build() {
     "$@" -quiet \
     CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
     CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1 || rc=$?
-  trackex_restore_package_resolved
+  build_status="$rc"
+  if ! trackex_restore_package_resolved && [ "$rc" -eq 0 ]; then
+    build_trouble="the build succeeded, but Package.resolved could not be put back"
+    rc=1
+  fi
   return "$rc"
 }
 
@@ -371,7 +381,7 @@ preflight() {
     cfg_ok=0
     pf_fail lead config "Config/Release.env is missing. lead: restore it from main"
   else
-    for k in TEAM_ID BUNDLE_ID WATCH_BUNDLE_ID; do
+    for k in TEAM_ID BUNDLE_ID WATCH_BUNDLE_ID WIDGET_BUNDLE_ID; do
       v="$(conf_value "$k")"
       [ -n "$v" ] || keys+=("$k")
     done
@@ -381,7 +391,7 @@ preflight() {
       team=""
     fi
     if [ ${#keys[@]} -eq 0 ]; then
-      pf ok config "Config/Release.env has TEAM_ID $team, BUNDLE_ID and WATCH_BUNDLE_ID"
+      pf ok config "Config/Release.env has TEAM_ID $team, BUNDLE_ID, WATCH_BUNDLE_ID and WIDGET_BUNDLE_ID"
     else
       cfg_ok=0
       pf_fail lead config "Config/Release.env lacks ${keys[*]}. lead: restore the values from main"
@@ -448,11 +458,14 @@ preflight() {
     if ! (cd "$ROOT" && xcodegen generate --quiet) >"$work/xcodegen.log" 2>&1; then
       tail -n 20 "$work/xcodegen.log" >&2
       pf_fail lead "Release build" "xcodegen generate failed; log: $work/xcodegen.log. lead: fix project.yml"
-    elif ! release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; then
+    elif release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; [ -n "$build_trouble" ]; then
+      tail -n 30 "$blog" >&2
+      pf_fail lead "Release build" "$build_trouble. lead: check the disk and Package.resolved, then run --preflight again"
+    elif [ "$build_status" -ne 0 ]; then
       tail -n 30 "$blog" >&2
       pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
-    elif ! msg="$( (check_bundle "$app" "$(conf_value BUNDLE_ID)" "$build" "$commit" \
-      && check_bundle "$app/Watch/TrackexWatch.app" "$(conf_value WATCH_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
+    elif ! msg="$( (check_products "$app" "$(conf_value BUNDLE_ID)" "$(conf_value WATCH_BUNDLE_ID)" \
+      "$(conf_value WIDGET_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
       pf_fail lead "Release build" "the built app is wrong: ${msg#FAIL: }. lead: fix project.yml"
     elif after="$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>&1)" && [ -n "$after" ] && [ -z "$dirty" ]; then
       pf_fail lead "Release build" "the build left the working tree dirty (first: $(printf '%s\n' "$after" | head -n 1 | cut -c4-)). lead: ignore or stop tracking the generated files"
@@ -509,10 +522,11 @@ main() {
   fi
 
   require_clean_tree
-  local commit bundle watch_bundle team highest build
+  local commit bundle watch_bundle widget_bundle team highest build
   commit="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" || fail "no HEAD commit"
   bundle="$(conf BUNDLE_ID)"
   watch_bundle="$(conf WATCH_BUNDLE_ID)"
+  widget_bundle="$(conf WIDGET_BUNDLE_ID)"
   team="$(conf TEAM_ID)"
 
   highest="$(highest_build)" || fail "could not read the earlier build numbers in $builds_file"
@@ -550,18 +564,21 @@ main() {
         "Open Xcode > Settings > Accounts and sign in with the Apple Account that belongs to team $team." \
         "Select the team there and click Download Manual Profiles if it offers it."
     fi
-    fail "xcodebuild build failed; full log: $blog"
+    fail "${build_trouble:-xcodebuild build failed}; full log: $blog"
   fi
   require_clean_tree
 
   local app="$derived/Build/Products/Release-iphoneos/Trackex.app"
-  check_bundle "$app" "$bundle" "$build" "$commit"
-  check_bundle "$app/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
+  check_products "$app" "$bundle" "$watch_bundle" "$widget_bundle" "$build" "$commit"
   codesign -dvv "$app" 2>&1 | grep "^TeamIdentifier=$team\$" >/dev/null \
     || fail "the built app is not signed by team $team"
 
   # The number is used from here on, whatever happens to the install.
   mkdir -p "$(dirname "$builds_file")"
+  # A last line without its newline would take the new record onto its own, and the new number would be chosen again.
+  if [ -s "$builds_file" ] && [ -n "$(tail -c 1 "$builds_file")" ]; then
+    printf '\n' >>"$builds_file"
+  fi
   printf '%s %s %s\n' "$build" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$builds_file"
 
   say "installing on the iPhone '$phone_name'"

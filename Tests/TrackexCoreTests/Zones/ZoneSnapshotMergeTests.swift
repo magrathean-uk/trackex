@@ -51,6 +51,20 @@ import Testing
         #expect(kept.zones.map(\.name) == ["y3"])
     }
 
+    /// The merge itself never truncates to the zone limit: the store and the backup refuse the union.
+    @Test func aUnionOverTheZoneLimitKeepsEveryRecordOnceInOrder() throws {
+        let shared = (0..<99).map { Self.live(UUID(), "s\($0)", version: 1, at: 1) }
+        let gone = ZoneRecord.tombstone(id: Self.x, version: 2, modifiedMs: 2)
+        let a = ZoneSnapshot(records: shared + [Self.live(UUID(), "a", version: 1, at: 1), gone])
+        let b = ZoneSnapshot(records: shared + [Self.live(UUID(), "b", version: 1, at: 1)])
+        let merged = ZoneSnapshotMerge.merge(a, b)
+        #expect(a.activeZoneCount == 100 && b.activeZoneCount == 100)
+        #expect(merged.activeZoneCount == 101)
+        #expect(merged.records.count == 102 && merged.record(Self.x) == gone)
+        #expect(merged.records.map(\.id.uuidString) == merged.records.map(\.id.uuidString).sorted())
+        #expect(merged == ZoneSnapshotMerge.merge(b, a))
+    }
+
     @Test func decodeRefusesAnythingButAWholeSnapshot() throws {
         let snapshot = ZoneSnapshot(records: [Self.live(Self.x, "x", version: 1, at: 1), .tombstone(id: Self.y, version: 2, modifiedMs: 3)])
         #expect(try ZoneSnapshot.decode(snapshot.encoded()) == snapshot)

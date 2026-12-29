@@ -50,14 +50,65 @@ import TrackexCore
         let hub = TileHub()
         await hub.setReachable(false)
         let directory = TempDirectory()
-        try FileManager.default.createDirectory(at: directory.url, withIntermediateDirectories: true)
-        let file = directory.url.appendingPathComponent("10-426-483.tile")
-        try (Data([0, 0]) + tilePayload(keyA, segments: 2)).write(to: file)
+        // The deletion metadata first: without it the refresh clears the folder before any file is read.
+        _ = await makeStore(hub, directory).refresh()
+        let untagged = directory.url.appendingPathComponent("10-426-483.tile")
+        try (Data([0, 0]) + tilePayload(keyA, segments: 2)).write(to: untagged)
+        let tagged = directory.url.appendingPathComponent("10-427-483.tile")
+        try (Data([3, 0]) + Data(#""b""#.utf8) + tilePayload(keyB, segments: 2)).write(to: tagged)
         let tiles = makeStore(hub, directory)
         _ = await tiles.refresh()
-        #expect(await tiles.load([keyA]).isEmpty)
+        #expect(await tiles.load([keyA, keyB]) == [keyB])
+        #expect(tiles.cachedTile(keyB)?.segmentCount == 2)
+        #expect(FileManager.default.fileExists(atPath: tagged.path))
         #expect(tiles.cachedTile(keyA) == nil)
-        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(!FileManager.default.fileExists(atPath: untagged.path))
+    }
+
+    /// The memory cost charges each day of a v2 tile its size in memory, not the 10 bytes it takes on the wire.
+    @Test func theMemoryLimitsCountEveryDayAtItsStride() async {
+        let hub = TileHub()
+        let keyD = RouteTileKey(z: 10, x: 429, y: 483)!
+        await hub.set(keyA, segments: 100, etag: "\"a\"")
+        await hub.setDetail(keyB, days: 0)
+        await hub.setDetail(keyC, days: 100)
+        await hub.setDetail(keyD, days: 100)
+        let v1 = 100 * 8 + 64
+        let empty = 64
+        let heavy = 12 + 100 * MemoryLayout<LocalDay>.stride + 64
+
+        // Two day-heavy tiles and an empty one, one byte over.
+        let deletions = DeletionBox()
+        let directory = TempDirectory()
+        let tiles = makeStore(
+            hub, directory, limits: .init(bytes: 2 * heavy + empty - 1, entries: 10), deletions: deletions)
+        _ = await tiles.refresh()
+        _ = await tiles.load([keyC])
+        #expect(tiles.memoryUsage.bytes == heavy)
+        _ = await tiles.load([keyB])
+        #expect(tiles.memoryUsage.bytes == heavy + empty)
+        _ = tiles.cachedTile(keyC)
+        _ = await tiles.load([keyD])
+        #expect(tiles.cachedTile(keyB) == nil, "the least recently used goes")
+        #expect(tiles.memoryUsage.bytes == 2 * heavy)
+
+        _ = tiles.cachedTile(keyD)
+        _ = tiles.cachedTile(keyC)
+        _ = await tiles.load([keyA])
+        #expect(tiles.cachedTile(keyD) == nil)
+        #expect(tiles.cachedTile(keyC) != nil)
+        #expect(tiles.memoryUsage.bytes == heavy + v1)
+
+        deletions.state.withLock { $0 = RouteTileDeletionState(fingerprint: "1", hasUnconfirmed: false) }
+        _ = await tiles.refresh()
+        #expect(tiles.memoryUsage.entries == 0)
+        #expect(tiles.memoryUsage.bytes == 0)
+
+        let counted = makeStore(hub, TempDirectory(), limits: .init(bytes: 1 << 30, entries: 2))
+        for key in [keyA, keyB, keyC] { _ = await counted.load([key]) }
+        #expect(counted.memoryUsage.entries == 2)
+        #expect(counted.cachedTile(keyA) == nil)
+        #expect(counted.memoryUsage.bytes == empty + heavy)
     }
 
     @Test func theDiskCacheIsCappedAndEvictsTheLeastRecentlyUsedTile() async throws {
@@ -88,5 +139,27 @@ import TrackexCore
         #expect(tiles.cachedTile(keyB) != nil)
         // A relaunch counts the folder again.
         #expect(makeStore(hub, directory).diskUsage == 2 * size)
+    }
+}
+
+extension TileHub {
+    /// A payload v2 tile for `key`: `days` days (at most 100) and one segment, or the empty tile when 0.
+    fileprivate func setDetail(_ key: RouteTileKey, days: Int) {
+        var data = Data()
+        func append(_ value: some FixedWidthInteger) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
+        append(UInt32(2))
+        append(UInt32(days == 0 ? 0 : 1))
+        if days > 0 {
+            for v in [UInt32(key.z), UInt32(key.x), UInt32(key.y), UInt32(days)] { append(v) }
+            for index in 0..<days {
+                let day = LocalDay(year: 2025, month: 1 + index / 25, day: 1 + index % 25)!
+                data.append(contentsOf: Array(day.description.utf8))
+            }
+            append(UInt32(1))
+            for v in [Int16(1), 1, 2, 2] { append(v) }
+            append(UInt16(0))
+            data.append(contentsOf: [0, 1])
+        }
+        tiles[key] = (data, "\"v2-\(key)\"")
     }
 }

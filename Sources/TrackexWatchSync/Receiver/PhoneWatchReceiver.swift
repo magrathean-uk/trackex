@@ -61,8 +61,8 @@ public actor PhoneWatchReceiver {
     private let installs: any WatchInstallStoring
     private let diagnostics: (any DiagnosticsLog)?
     private let now: @Sendable () -> Date
-    private let inbox: AsyncStream<WatchInbound>
-    private let inboxInput: AsyncStream<WatchInbound>.Continuation
+    private let inbox: AsyncStream<WatchDelivery>
+    private let inboxInput: AsyncStream<WatchDelivery>.Continuation
     private let appState = AppStateSource()
     private let answerSender = AnswerSenderSource()
     private let holdTime: @Sendable (@Sendable () async -> Void) async -> Void
@@ -80,12 +80,17 @@ public actor PhoneWatchReceiver {
         self.installs = installs
         self.diagnostics = diagnostics
         self.now = now
-        (inbox, inboxInput) = AsyncStream.makeStream(of: WatchInbound.self, bufferingPolicy: .unbounded)
+        (inbox, inboxInput) = AsyncStream.makeStream(of: WatchDelivery.self, bufferingPolicy: .unbounded)
     }
 
     /// Queues a delivery; safe from the WatchConnectivity delegate queue, before or after `run` starts.
     public nonisolated func deliver(_ inbound: WatchInbound) {
-        inboxInput.yield(inbound)
+        deliver(WatchDelivery(inbound))
+    }
+
+    /// `deliver(_:)` for a delivery the caller has already decoded.
+    public nonisolated func deliver(_ delivery: WatchDelivery) {
+        inboxInput.yield(delivery)
     }
 
     /// Where the `received` line's `app_state` comes from; set once by the app before deliveries arrive.
@@ -106,29 +111,31 @@ public actor PhoneWatchReceiver {
 
     /// Call once per process launch: publishes the launch context, then handles every delivery in
     /// arrival order until `finishInbox`. A failure is recorded and the next delivery is handled.
-    /// `zonesAsOf` is as for `launch`.
-    public func run(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async {
+    /// `zonesAsOf` and `unless` are as for `launch`; `launched` runs once the launch context went out or failed.
+    public func run(
+        zones: [ZoneCircle]?, zonesAsOf: Int64? = nil, unless: @Sendable (PhoneContext) -> Bool = { _ in false },
+        launched: @Sendable () -> Void = {}
+    ) async {
         guard !Task.isCancelled else { return }
         do {
-            try await launch(zones: zones, zonesAsOf: zonesAsOf)
+            try await launch(zones: zones, zonesAsOf: zonesAsOf, unless: unless)
         } catch {
             record(.heartbeat, ["direction": .string("sent"), "failed": .bool(true), "op": .string("launch"),
                                 "error": .string("\(error)")])
         }
-        for await inbound in inbox {
+        launched()
+        for await delivery in inbox {
             guard !Task.isCancelled else { return }
-            switch inbound {
-            case .batch(let body):
+            switch delivery.payload {
+            case .batch(let batch):
                 do {
-                    try await receive(payload: body)
+                    try await receive(batch.get().value)
                 } catch {
                     record(.transfer, ["direction": .string("received"), "committed": .bool(false),
                                        "error": .string("\(error)")])
                 }
-            case .watchContext(let body):
-                await receive(watchContext: body)
-            case .storedWatchContext(let body):
-                await receive(watchContext: body, replay: true)
+            case .watchContext(let context, let replay):
+                await receive(context, replay: replay)
             case .presencePing(let ping):
                 await answer(ping)
             }
@@ -141,20 +148,25 @@ public actor PhoneWatchReceiver {
     ///
     /// `zonesAsOf` is the publisher's `zonesGeneration` read before the `zones` snapshot; nil reads it on
     /// entry. A zone update published meanwhile (during the acknowledgement read) wins over the snapshot.
+    /// `unless` is as for `PhoneContextPublisher.launch`.
     @discardableResult
-    public func launch(zones: [ZoneCircle]?, zonesAsOf: Int64? = nil) async throws -> PhoneContext {
+    public func launch(
+        zones: [ZoneCircle]?, zonesAsOf: Int64? = nil, unless: @Sendable (PhoneContext) -> Bool = { _ in false }
+    ) async throws -> PhoneContext {
         var asOf = zonesAsOf
         if asOf == nil { asOf = await publisher.zonesGeneration }
-        guard let installID = installs.load() else { return try await publisher.launch(zones: zones, zonesAsOf: asOf) }
+        guard let installID = installs.load() else {
+            return try await publisher.launch(zones: zones, zonesAsOf: asOf, unless: unless)
+        }
         let acked: Int
         do {
             acked = try await sink.ackedSeq(installID: installID)
         } catch {
-            _ = try? await publisher.launch(zones: zones, zonesAsOf: asOf)
+            _ = try? await publisher.launch(zones: zones, zonesAsOf: asOf, unless: unless)
             throw error
         }
         return try await publisher.launch(
-            zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked), zonesAsOf: asOf)
+            zones: zones, ack: WatchAck(installID: installID, ackedSeq: acked), zonesAsOf: asOf, unless: unless)
     }
 
     /// Decodes and receives one `transferUserInfo` body.
@@ -192,9 +204,13 @@ public actor PhoneWatchReceiver {
     /// raises the stored `acked_seq` to it (`applyFloor`); a failure is recorded and changes nothing. `replay` marks a
     /// context the phone already had (`WatchInbound.storedWatchContext`).
     public func receive(watchContext body: Data, replay: Bool = false) async {
+        await receive(Result { try WatchPayloadCodec.decodeWatchContext(body) }, replay: replay)
+    }
+
+    private func receive(_ decoded: Result<WatchContext, any Error>, replay: Bool) async {
         let context: WatchContext
         do {
-            context = try WatchPayloadCodec.decodeWatchContext(body)
+            context = try decoded.get()
         } catch {
             record(.heartbeat, ["direction": .string("watch_context"), "error": .string("\(error)")])
             return
@@ -251,8 +267,8 @@ public actor PhoneWatchReceiver {
     /// that arrived before a crash or a store reset is not lost (WatchConnectivity does not redeliver an
     /// unchanged context). As a replay it applies only to its own install.
     public nonisolated func deliverStored(_ stored: ReceivedWatchContext?) {
-        guard let stored, stored.ackedSeq != nil, let body = try? WatchPayloadCodec.encode(stored.context) else { return }
-        deliver(.storedWatchContext(body))
+        guard let stored, stored.ackedSeq != nil, let delivery = WatchDelivery(stored: stored.context) else { return }
+        deliver(delivery)
     }
 
     /// A presence ping: first the answer, which echoes the ping id and carries the phone's last known fix so

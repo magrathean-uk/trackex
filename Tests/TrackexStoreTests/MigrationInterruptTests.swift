@@ -132,6 +132,53 @@ import TrackexCore
         }
     }
 
+    private func landingRows(at path: String) throws -> [String] {
+        let queue = try DatabaseQueue(path: path)
+        return try queue.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM outbox_operation ORDER BY id").map(\.description)
+        }
+    }
+
+    @Test func anInterruptedLandingIndexUpgradeKeepsTheHistoryAndCompletesOnTheNextOpen() throws {
+        let temporary = try TempDatabase()
+        do {
+            let queue = try DatabaseQueue(path: temporary.path)
+            try Schema.migrator.migrate(queue, upTo: Schema.deletionEvidenceMigration)
+            try queue.write { db in
+                // An ended window, a pending cancellation, the legacy sentinel, no window and a waiting delete.
+                try db.execute(sql: """
+                    INSERT INTO outbox_operation (kind, state, created_ms, landing_until_ms) VALUES
+                        ('batch', 'acknowledged', 1, 1000), ('batch', 'acknowledged', 2, -2),
+                        ('batch', 'in_flight', 3, -1), ('batch', 'queued', 4, NULL), ('delete', 'queued', 5, NULL)
+                    """)
+            }
+        }
+        let before = try Self.schema(at: temporary.path)
+        let rows = try landingRows(at: temporary.path)
+        #expect(rows.count == 5)
+
+        let reached = Mutex<[Int]>([])
+        #expect(throws: Interrupted.self) {
+            try PhoneStore(path: temporary.path, migrationCommit: { index in
+                reached.withLock { $0.append(index) }
+                throw Interrupted()
+            })
+        }
+        #expect(reached.withLock { $0 } == [0])
+        let after = try Self.schema(at: temporary.path)
+        #expect(after.sql == before.sql, "the index is rolled back")
+        #expect(after.applied == before.applied)
+        #expect(try landingRows(at: temporary.path) == rows)
+
+        for _ in 0..<2 {
+            let store = try temporary.open()
+            #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
+            try store.close()
+            #expect(try Self.schema(at: temporary.path).sql.contains { $0.contains(Schema.landingIndex) })
+            #expect(try landingRows(at: temporary.path) == rows)
+        }
+    }
+
     private func verifyReferences(_ store: PhoneStore) throws {
         try store.writer.read { db in
             let point = try Int.fetchOne(db, sql: """

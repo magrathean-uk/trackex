@@ -1,6 +1,6 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -28,19 +28,18 @@ pub fn put(
 /// The geometry of `day` at `level` and its vertex count, if built.
 pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u32)>, StoreError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT geojson, vertex_count FROM day_geometry WHERE day = ?1 AND level = ?2",
-            params![day, level],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?
+        .query_row(params![day, level], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?)
 }
 
+pub(crate) const HAS_SQL: &str = "SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2";
+
 /// True when `day` has geometry at `level`; reads no geometry text.
 pub fn has(conn: &Connection, day: &str, level: u8) -> Result<bool, StoreError> {
-    Ok(conn
-        .prepare_cached("SELECT 1 FROM day_geometry WHERE day = ?1 AND level = ?2")?
-        .exists(params![day, level])?)
+    Ok(conn.prepare_cached(HAS_SQL)?.exists(params![day, level])?)
 }
 
 /// True when `day` has geometry and line boxes at `level` (what a tile read needs); reads
@@ -80,15 +79,26 @@ pub fn cold_days(
     before: Option<&str>,
     limit: usize,
 ) -> Result<Vec<String>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT d.day FROM day_index d
-         WHERE d.point_count > 0 AND (?1 IS NULL OR d.day < ?1)
-           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
-         ORDER BY d.day DESC LIMIT ?2",
-    )?;
+    let mut stmt = conn.prepare_cached(&cold_days_sql(before.is_some()))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let rows = stmt.query_map(params![before, limit], |r| r.get(0))?;
+    let day = |r: &Row<'_>| r.get(0);
+    let rows = match before {
+        Some(before) => stmt.query_map(params![limit, before], day)?,
+        None => stmt.query_map(params![limit], day)?,
+    };
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The query of [`cold_days`]: `?1` limit and, when `bounded`, `?2` the day to stay below. The
+/// bound is a plain comparison, so the key is sought instead of every newer day being read.
+pub fn cold_days_sql(bounded: bool) -> String {
+    let bound = if bounded { "AND d.day < ?2" } else { "" };
+    format!(
+        "SELECT d.day FROM day_index d
+         WHERE d.point_count > 0 {bound}
+           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
+         ORDER BY d.day DESC LIMIT ?1"
+    )
 }
 
 /// Removes everything derived from the points of `day`: its stored summary and what
@@ -154,42 +164,85 @@ pub fn days_spanning(
     Ok(days)
 }
 
-/// The local days whose derived Watch breaks a new privacy gap of `device` at `after_ms` can
-/// change: the day of the install's first later Watch point, and every day holding a Watch point
-/// of the install on each side of the gap. A local day spans at most 52 hours of UTC (offsets run
-/// from -14:00 to +14:00), so its later points lie within that of the gap.
+/// The local days whose derived Watch breaks the privacy gap of `device` at `after_ms` changes:
+/// those of [`watch_gap_flips`].
 pub fn watch_gap_days(
     conn: &Connection,
     device: &str,
     after_ms: i64,
 ) -> Result<BTreeSet<String>, StoreError> {
+    let flips = watch_gap_flips(conn, device, after_ms)?;
+    Ok(flips.into_iter().map(|(day, _)| day).collect())
+}
+
+/// The Watch points (day and time) that break only because of the gap of `device` at `after_ms`,
+/// whether or not it is stored yet. Each local day has at most one candidate, its first Watch point
+/// of the install after the gap: the install's first later point, or one with an earlier point of
+/// its day on the other side of the gap. A local day spans at most 52 hours of UTC (offsets run
+/// from -14:00 to +14:00), so the latter lies within that of the gap. A candidate that is already
+/// broken, by its stored flag or by another gap, does not change.
+pub(crate) fn watch_gap_flips(
+    conn: &Connection,
+    device: &str,
+    after_ms: i64,
+) -> Result<Vec<(String, i64)>, StoreError> {
     const DAY_SPAN_MS: i64 = 52 * 3_600_000;
-    let mut days = BTreeSet::new();
-    let successor: Option<String> = conn
+    let candidate = |row: &Row<'_>| -> rusqlite::Result<(String, (i64, bool))> {
+        Ok((
+            row.get::<_, String>(0)?,
+            (row.get::<_, i64>(1)?, row.get::<_, bool>(2)?),
+        ))
+    };
+    // By day: the candidate's time and stored flag.
+    let mut candidates = BTreeMap::new();
+    let successor = conn
         .prepare_cached(
-            "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2
-             ORDER BY ts_ms LIMIT 1",
+            "SELECT day, ts_ms, break_before FROM points
+             WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1",
         )?
-        .query_row(params![device, after_ms], |row| row.get(0))
+        .query_row(params![device, after_ms], candidate)
         .optional()?;
-    days.extend(successor);
+    candidates.extend(successor);
+    // With `min`, SQLite takes `break_before` from the row that holds the minimum.
     let mut stmt = conn.prepare_cached(
-        "SELECT DISTINCT q.day FROM points AS q
+        "SELECT q.day, min(q.ts_ms), q.break_before FROM points AS q
          WHERE q.device_id=?1 AND q.source='watch' AND q.ts_ms>?2 AND q.ts_ms<=?3
            AND EXISTS (
                SELECT 1 FROM points AS p
                WHERE p.day=q.day AND p.ts_ms<=?2 AND p.device_id=q.device_id
                  AND p.source='watch'
-           )",
+           )
+         GROUP BY q.day",
     )?;
     let rows = stmt.query_map(
         params![device, after_ms, after_ms.saturating_add(DAY_SPAN_MS)],
-        |row| row.get::<_, String>(0),
+        candidate,
     )?;
-    for day in rows {
-        days.insert(day?);
+    for row in rows {
+        let (day, first) = row?;
+        candidates.entry(day).or_insert(first);
     }
-    Ok(days)
+    // Another gap breaks the candidate when it lies at or after the earlier point of its day, or
+    // without one the install's previous point, and before the candidate.
+    let mut other = conn.prepare_cached(
+        "SELECT 1 FROM watch_privacy_gap
+         WHERE device_id=?1 AND t_ms<>?2 AND t_ms<?3 AND t_ms>=coalesce(
+             (SELECT ts_ms FROM points
+              WHERE day=?4 AND ts_ms<?3 AND device_id=?1 AND source='watch'
+              ORDER BY ts_ms DESC LIMIT 1),
+             (SELECT ts_ms FROM points
+              WHERE device_id=?1 AND source='watch' AND ts_ms<?3
+              ORDER BY ts_ms DESC LIMIT 1),
+             -9223372036854775808
+         )",
+    )?;
+    let mut flips = Vec::new();
+    for (day, (ts_ms, stored_break)) in candidates {
+        if !stored_break && !other.exists(params![device, after_ms, ts_ms, day])? {
+            flips.push((day, ts_ms));
+        }
+    }
+    Ok(flips)
 }
 
 /// Ascending `keys` grouped so that each key lies no more than two `SEGMENT_GAP_MS` after the
@@ -329,21 +382,25 @@ pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreEr
     day_points_page(conn, day, 0, i64::MAX)
 }
 
-/// Every point of `day` with its row id, in interface 3 rule 2 order. `break_before` is the
-/// stored flag only, never a derived Watch break: a later Watch fix can move that one away.
+/// The query of [`day_points_with_ids`]: `?1` day. The columns of [`POINT_COLUMNS`] with the
+/// stored break flag, then the row id; the Watch privacy gaps are not read.
+pub fn day_points_with_ids_sql() -> String {
+    format!(
+        "SELECT device_id, ts_ms, utc_offset_min, lat, lon, altitude, horizontal_accuracy,
+             speed, course, source, event, synthetic, break_before, keep, id
+         FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}"
+    )
+}
+
+/// Every point of `day` with its row id, in interface 3 rule 2 order, for a deletion.
+/// `break_before` is the stored flag only, never a derived Watch break: a later Watch fix can
+/// move that one away.
 pub fn day_points_with_ids(
     conn: &Connection,
     day: &str,
 ) -> Result<Vec<(i64, NewPoint)>, StoreError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {POINT_COLUMNS}, id, break_before FROM points WHERE day = ?1
-         ORDER BY {POINT_ORDER}"
-    ))?;
-    let rows = stmt.query_map(params![day], |r| {
-        let mut point = point_from_row(r)?;
-        point.break_before = r.get(15)?;
-        Ok((r.get(14)?, point))
-    })?;
+    let mut stmt = conn.prepare_cached(&day_points_with_ids_sql())?;
+    let rows = stmt.query_map(params![day], |r| Ok((r.get(14)?, point_from_row(r)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
@@ -425,6 +482,19 @@ pub fn next_day(
         .prepare_cached(&next_day_sql(op))?
         .query_row(params![lower, to], |r| r.get(0))
         .optional()?)
+}
+
+/// The query of a `GET /v1/tracks` walk with the lower-bound comparison `op` (`>` or `>=`): `?1`
+/// lower bound, `?2` to, `?3` level. Each day with points in turn: the day, its point count and
+/// the vertex count of its geometry at the level, null when that is not built. It is read a row at
+/// a time and has no limit, so the walk stops it where the page ends.
+pub fn track_days_sql(op: &str) -> String {
+    format!(
+        "SELECT d.day, d.point_count, g.vertex_count FROM day_index d
+         LEFT JOIN day_geometry g ON g.day = d.day AND g.level = ?3
+         WHERE d.day {op} ?1 AND d.day <= ?2 AND d.point_count > 0
+         ORDER BY d.day"
+    )
 }
 
 /// One stored `GET /v1/days` entry.

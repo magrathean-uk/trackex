@@ -18,6 +18,13 @@ extension WatchTracker {
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
+        retryStateLoad()
+        guard !stateLoadPending else {
+            // WatchConnectivity keeps the context too, for a launch after this process.
+            deferred.add(context: body, atLaunch: atLaunch)
+            completeConnectivityTasksIfIdle()
+            return
+        }
         let now = Date()
         let context: PhoneContext
         do {
@@ -71,20 +78,21 @@ extension WatchTracker {
     func acknowledge(_ ack: WatchAck?) async -> Int {
         guard let ack, let queue = openedQueue() else { return 0 }
         var deleted = 0
+        let install = await queue.installID
         do {
-            let install = await queue.installID
             deleted = try await queue.acknowledge(ack)
-            if await queue.installID != install {
-                record(.alert, ["type": .string("queue_rolled_back"), "acked_seq": .int(ack.ackedSeq)])
-                // What went out under the old install counts for nothing now.
-                syncThrottle = WatchSyncThrottle()
-            }
             if deleted > 0 {
                 record(.transfer, ["direction": .string("acked"), "acked_seq": .int(ack.ackedSeq), "batches_deleted": .int(deleted)])
                 onReceipt?(deleted)
             }
         } catch {
             record(.transfer, ["direction": .string("ack_failed"), "error": .string("\(error)")])
+        }
+        // The install may have changed even when the final counter write failed.
+        if await queue.installID != install {
+            record(.alert, ["type": .string("queue_rolled_back"), "acked_seq": .int(ack.ackedSeq)])
+            // What went out under the old install counts for nothing now.
+            syncThrottle = WatchSyncThrottle()
         }
         await refreshQueueCounts()
         return deleted
@@ -130,13 +138,14 @@ extension WatchTracker {
     func resend(
         reason: String = "resend", after reply: PhoneContextAck? = nil, flushing: Bool = false, throttled: Bool = false
     ) async -> Bool {
+        // Until the stored state is read the zones are unknown, so nothing may go out.
+        guard !stateLoadPending else { return false }
         guard let queue = openedQueue() else { return true }
         // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build, or
-        // under zones a context brought while this waited on the queue (round 3 blocker 4). The one exception is a
-        // sealed batch the zones cover entirely: it cannot be empty, so it goes out whole and the phone drops its
-        // points on commit (`WatchBatchQueue.reconcile`), so the phone's own check is needed. The zones are checked
-        // again after the last await, and nothing here awaits between that check and `link.send`. When the
-        // reconcile cannot be saved, or the zones keep changing, nothing is sent now.
+        // under zones a context brought while this waited on the queue (round 3 blocker 4). A sealed batch the zones
+        // cover entirely is removed and never sent (`WatchBatchQueue.reconcile`); the floor passes its number. The
+        // zones are checked again after the last await, and nothing here awaits between that check and `link.send`.
+        // When the reconcile cannot be saved, or the zones keep changing, nothing is sent now.
         let selected: [WatchBatch]?
         do {
             selected = try await WatchBatchQueue.batchesUnderCurrentZones(
@@ -219,7 +228,6 @@ extension WatchTracker {
     func refreshQueueCounts() async {
         guard let queue else { return }
         pendingPoints = await queue.pendingPointCount
-        unacknowledgedSeqs = await queue.unacknowledgedSeqs
         unacknowledgedPoints = await queue.unacknowledgedPointCount
     }
 

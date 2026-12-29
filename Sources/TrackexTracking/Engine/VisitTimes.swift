@@ -17,7 +17,8 @@ enum VisitTimes {
     /// Whether an arrival can open a stay: none older than `lastOutput`, the last point or marker made, or, before
     /// there is one, older than `maximumArrivalAge`.
     static func isPlausibleArrival(_ time: Date, after lastOutput: Date?, now: Date) -> Bool {
-        if let lastOutput { return time >= lastOutput }
+        // Compared as stored, to the millisecond: an arrival within the last output's millisecond is not older.
+        if let lastOutput { return time.epochMilliseconds >= lastOutput.epochMilliseconds }
         return now.timeIntervalSince(time) <= maximumArrivalAge
     }
 }

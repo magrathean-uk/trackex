@@ -40,6 +40,21 @@ final class ProgressLog: @unchecked Sendable {
     func add(_ p: HealthImportProgress) { lock.withLock { stored.append(p) } }
 }
 
+/// Every stretch of background time, with the number of commits made when it began and when it ended.
+final class GrantLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    var events: [String] { lock.withLock { stored } }
+    private func add(_ event: String) { lock.withLock { stored.append(event) } }
+
+    func backgroundTime(_ sink: FlakyAfterSink) -> @Sendable () async -> @Sendable () async -> Void {
+        { @Sendable in
+            self.add("begin \(sink.attempts)")
+            return { @Sendable in self.add("end \(sink.attempts)") }
+        }
+    }
+}
+
 final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
@@ -70,21 +85,15 @@ final class Counter: @unchecked Sendable {
         var ids: [UUID]
     }
 
-    static func run(concurrency: Int, progress: ProgressLog? = nil, background: Counter? = nil)
+    static func run(concurrency: Int, progress: ProgressLog? = nil, grants: GrantLog? = nil)
         async throws -> Outcome {
         let store = try PhoneStore.inMemory()
         let (health, ids) = savedHealth()
         let slow = SlowHealth(health)
-        var backgroundTime: (@Sendable () async -> @Sendable () async -> Void)?
-        if let background {
-            backgroundTime = { @Sendable in
-                background.add()
-                return { @Sendable in }
-            }
-        }
+        let sink = FlakyAfterSink(store.pointSink, failAt: 0)
         let importer = HealthRouteImporter(
-            source: slow, state: store, sink: store.pointSink, utcOffsetMinutes: { _ in 60 }, concurrency: concurrency,
-            backgroundTime: backgroundTime)
+            source: slow, state: store, sink: sink, utcOffsetMinutes: { _ in 60 }, concurrency: concurrency,
+            backgroundTime: grants?.backgroundTime(sink))
         let report = try await importer.run { progress?.add($0) }
         let points = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
         return Outcome(report: report, points: points, store: store, source: slow, ids: ids)
@@ -92,8 +101,8 @@ final class Counter: @unchecked Sendable {
 
     @Test func manyWorkoutsImportConcurrentlyWithTheSameResultAsOneAtATime() async throws {
         let progress = ProgressLog()
-        let background = Counter()
-        let outcome = try await Self.run(concurrency: 6, progress: progress, background: background)
+        let grants = GrantLog()
+        let outcome = try await Self.run(concurrency: 6, progress: progress, grants: grants)
         let (report, points, store, slow) = (outcome.report, outcome.points, outcome.store, outcome.source)
         let ids = outcome.ids
         let total = Self.workouts * Self.pointsPerWorkout
@@ -103,8 +112,7 @@ final class Counter: @unchecked Sendable {
         #expect(points.count { $0.breakBefore } == Self.workouts)
         for id in ids { #expect(try await store.isRouteImported(id)) }
         #expect(slow.peak > 1 && slow.peak <= 6)
-        #expect(background.count == (Self.workouts + HealthRouteImporter.routesPerChunk - 1)
-            / HealthRouteImporter.routesPerChunk)
+        #expect(grants.events == ["begin 0", "end 24", "begin 24", "end 48", "begin 48", "end 60"])
 
         let steps = progress.all
         #expect(steps.first == HealthImportProgress(done: 0, total: Self.workouts, pointsRead: 0))
@@ -122,16 +130,26 @@ final class Counter: @unchecked Sendable {
         let (health, ids) = Self.savedHealth()
         // The store fails once, part-way through: the routes committed before it stay recorded.
         let flaky = FlakyAfterSink(store.pointSink, failAt: 25)
+        let grants = GrantLog()
         let first = HealthRouteImporter(
-            source: health, state: store, sink: flaky, utcOffsetMinutes: { _ in 60 }, concurrency: 6)
+            source: health, state: store, sink: flaky, utcOffsetMinutes: { _ in 60 }, concurrency: 6,
+            backgroundTime: grants.backgroundTime(flaky))
         await #expect(throws: HealthImportError.self) { try await first.run() }
         #expect(try await store.healthAnchor() == nil)
+        // The failed stretch ends too.
+        #expect(grants.events == ["begin 0", "end 24", "begin 24", "end 25"])
         // Reads abandoned by the stopped run can still finish. Model the next
         // launch with the same workout IDs and its own source instrumentation.
         let (resumed, _) = Self.savedHealth(ids: ids)
         var remaining = Set<UUID>()
         for id in ids where try await !store.isRouteImported(id) { remaining.insert(id) }
-        let report = try await makeImporter(resumed, store).run()
+        let recovery = FlakyAfterSink(store.pointSink, failAt: 0)
+        let recoveryGrants = GrantLog()
+        let second = HealthRouteImporter(
+            source: resumed, state: store, sink: recovery, utcOffsetMinutes: { _ in 60 },
+            backgroundTime: recoveryGrants.backgroundTime(recovery))
+        let report = try await second.run()
+        #expect(recoveryGrants.events == ["begin 0", "end 24", "begin 24", "end 36"])
         #expect(report.routesAlreadyImported == 24 && report.routesImported == Self.workouts - 24)
         #expect(resumed.pointReads.count == Self.workouts - 24)
         #expect(Set(resumed.pointReads) == remaining)
@@ -139,12 +157,14 @@ final class Counter: @unchecked Sendable {
     }
 }
 
-/// A sink whose `failAt`th commit throws once.
+/// A sink whose `failAt`th commit throws once (0: none does).
 final class FlakyAfterSink: PointSink, @unchecked Sendable {
     private let inner: any PointSink
     private let lock = NSLock()
     private var commits = 0
     private let failAt: Int
+    /// Commits asked for, the failed one included.
+    var attempts: Int { lock.withLock { commits } }
 
     init(_ inner: any PointSink, failAt: Int) {
         self.inner = inner

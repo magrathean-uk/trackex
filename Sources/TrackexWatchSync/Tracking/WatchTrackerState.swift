@@ -18,17 +18,20 @@ public struct TrackerSnapshot: Codable, Sendable {
     /// Where the distance signal measures from while the phone is absent; set where the phone was last
     /// heard, moved by each signal.
     public var motionAnchor: MotionAnchor?
-    /// Where the phone was left: where the watch was at the last fresh phone heartbeat (the watch's own
-    /// position; no phone position is ever stored).
-    public var phonePosition: MotionAnchor?
     /// The open outing's identifier, nil between outings.
     public var outingID: String?
 
     public var zones: ZoneSet { ZoneSet(circles: phoneZones) }
 
+    /// Nothing is tracked, yet the filter state is that of a running stretch: the stretch ended without its last
+    /// point released and its route break noted (`ZoneFiltering.finishStretch` leaves neither).
+    public var hasUnfinishedStretch: Bool {
+        !policy.isTracking && (filterState.held != nil || filterState.previousRaw != nil)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case policy, phoneZones, appliedConfigVersion, boot, zoneSleep, filterState, reArm
-        case motionAnchor, phonePosition, outingID
+        case motionAnchor, outingID
     }
 
     public init() {}
@@ -44,13 +47,12 @@ public struct TrackerSnapshot: Codable, Sendable {
         reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
         // A file an older build wrote may hold positions inside a zone: they are dropped on open.
         motionAnchor = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor), phoneZones)
-        phonePosition = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition), phoneZones)
         filterState = StoredFilterState(filterState.state.withoutInterior(zones: phoneZones))
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
     }
 
-    /// Positions inside a zone stay in memory only (round 2 review): the motion anchor and where the phone was
-    /// left are written to the file only when no zone covers them.
+    /// Positions inside a zone, or possibly inside one, stay in memory only: the motion anchor is written to the
+    /// file only when the zones do not withhold it (`ZoneSet.withholds`).
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(policy, forKey: .policy)
@@ -61,12 +63,11 @@ public struct TrackerSnapshot: Codable, Sendable {
         try c.encode(StoredFilterState(filterState.state.withoutInterior(zones: phoneZones)), forKey: .filterState)
         try c.encode(reArm, forKey: .reArm)
         try c.encodeIfPresent(Self.persistable(motionAnchor, phoneZones), forKey: .motionAnchor)
-        try c.encodeIfPresent(Self.persistable(phonePosition, phoneZones), forKey: .phonePosition)
         try c.encodeIfPresent(outingID, forKey: .outingID)
     }
 
     private static func persistable(_ anchor: MotionAnchor?, _ zones: [ZoneCircle]) -> MotionAnchor? {
-        guard let anchor, !ZoneSet(circles: zones).contains(anchor.coordinate) else { return nil }
+        guard let anchor, !ZoneSet(circles: zones).withholds(anchor.point) else { return nil }
         return anchor
     }
 }
@@ -147,21 +148,33 @@ public enum TrackerPaths {
 
     public static var state: URL { support.appendingPathComponent("tracker-state.json") }
     public static var sync: URL { support.appendingPathComponent("watch-sync.json") }
+    /// The queue's witness (#88): beside the folder, so that a copy of the folder does not carry it.
+    public static var syncWitness: URL { support.deletingLastPathComponent().appendingPathComponent("watch-sync-witness.json") }
     public static var diagnostics: URL { support.appendingPathComponent("diagnostics", isDirectory: true) }
 }
 
 public struct MotionAnchor: Codable, Equatable, Sendable {
     public let latitude: Double
     public let longitude: Double
+    /// Metres; nil when unknown, also in a file from an older build. Unknown is withheld whenever there is a zone.
+    public let accuracy: Double?
 
-    public init(latitude: Double, longitude: Double) {
+    public init(latitude: Double, longitude: Double, accuracy: Double? = nil) {
         self.latitude = latitude
         self.longitude = longitude
+        self.accuracy = accuracy
     }
 
     public init(_ fix: WatchFix) {
-        self.init(latitude: fix.latitude, longitude: fix.longitude)
+        self.init(latitude: fix.latitude, longitude: fix.longitude, accuracy: fix.horizontalAccuracy)
     }
 
     public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
+
+    /// The anchor as the admission rule reads a Watch position; the time plays no part in it.
+    fileprivate var point: Point {
+        Point(
+            timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 0, latitude: latitude, longitude: longitude,
+            altitude: nil, horizontalAccuracy: accuracy ?? -1, speed: -1, course: -1, source: .watch)
+    }
 }

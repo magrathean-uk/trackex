@@ -179,6 +179,7 @@ extension StoreOutbox {
     /// Before a delete or an import undo is sent (round 3): while an upload ahead of it may still land, by the stored
     /// deadline, it is not sent at all and a flush is scheduled for then; the same after a relaunch.
     func waitForLandings(_ operation: Int64) async throws {
+        try await reconcileCancellations()
         guard let until = try await store.landingDeadline(beforeDelete: operation) else { return }
         let wait = max(0, until.timeIntervalSince(now()))
         diagnostics.record("delete_held", operation: operation, fields: ["seconds": .double(wait)])

@@ -17,6 +17,27 @@ def version(manifest):
     return tuple(map(int, value.split(".")))
 
 
+def platform(filename, value):
+    """The release slot a file fills, or None when it fills none."""
+    if filename == f"trackex_hub-{value}.tar.gz":
+        return "sdist"
+    prefix, suffix = f"trackex_hub-{value}-py3-none-", ".whl"
+    if not filename.startswith(prefix) or not filename.endswith(suffix):
+        return None
+    tags = filename[len(prefix) : -len(suffix)].split(".")
+    if all(t.startswith("macosx_") for t in tags) and any(t.endswith("_universal2") for t in tags):
+        return "macOS universal2"
+    for arch in ("x86_64", "aarch64"):
+        if all(re.fullmatch(rf"(?:manylinux|musllinux)[0-9_]*_{arch}", t) for t in tags) and any(
+            t.startswith("manylinux") for t in tags
+        ):
+            return f"Linux {arch}"
+    return None
+
+
+EXPECTED = ("Linux aarch64", "Linux x86_64", "macOS universal2", "sdist")
+
+
 def release(old, new, project):
     if new == old:
         return ""
@@ -25,10 +46,18 @@ def release(old, new, project):
     value = ".".join(map(str, new))
     files = project["releases"].get(value)
     if files is not None:
-        if len(files) != 4 or sum(f["packagetype"] == "bdist_wheel" for f in files) != 3 or sum(
-            f["packagetype"] == "sdist" for f in files
-        ) != 1:
-            raise ValueError("Incomplete PyPI release. Check the original artefacts before resuming.")
+        found = []
+        for f in files:
+            slot = platform(f["filename"], value)
+            kind = "sdist" if slot == "sdist" else "bdist_wheel"
+            found.append(slot if slot and f["packagetype"] == kind else f"unexpected {f['filename']}")
+        if sorted(found) != sorted(EXPECTED):
+            missing = [slot for slot in EXPECTED if slot not in found]
+            extra = sorted(slot for slot in set(found) if slot not in EXPECTED or found.count(slot) > 1)
+            raise ValueError(
+                f"Incomplete PyPI release (missing: {', '.join(missing) or 'none'}; unexpected or "
+                f"duplicated: {', '.join(extra) or 'none'}). Check the original artefacts before resuming."
+            )
         return ""
     latest = tuple(map(int, project["info"]["version"].split(".")))
     if new <= latest:

@@ -10,8 +10,11 @@
 #[path = "support/synth.rs"]
 mod synth;
 
+use hub::geo::gaps::DeletedGaps;
+use hub::geo::segments::{displayed, segments};
 use hub::geo::{TOLERANCES_M, edge_circle_gap, simplify::simplify};
-use hub::store::points::{NewPoint, Source};
+use hub::store::points::{Event, NewPoint, Source};
+use std::cell::Cell;
 use synth::*;
 
 const DAY: &str = "2026-06-14";
@@ -40,36 +43,64 @@ fn fixture_points() -> Vec<Point> {
     fixture::<Detail>("day-detail--zone-day.json").points
 }
 
-async fn tracks(hub: &Hub, day: &str, level: u8) -> Tracks {
+thread_local! {
+    /// (tracks, day detail) reads of this test; each test runs on a thread of its own.
+    static READS: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
+async fn tracks_reply(hub: &Hub, day: &str, level: u8) -> Reply {
+    READS.set((READS.get().0 + 1, READS.get().1));
     hub.get(&format!("/v1/tracks?period=day&at={day}&level={level}"))
         .await
-        .json()
 }
 
 async fn detail(hub: &Hub, day: &str) -> Vec<Point> {
+    READS.set((READS.get().0, READS.get().1 + 1));
     hub.get(&format!("/v1/days/{day}"))
         .await
         .json::<Detail>()
         .points
 }
 
+/// What [`assert_guarantees`] read, for further checks of the same stored state.
+struct Checked {
+    points: Vec<Point>,
+    /// Levels 0 to 3.
+    levels: Vec<Tracks>,
+    level3_tag: String,
+}
+
+impl Checked {
+    /// Lines over all levels.
+    fn lines(&self) -> usize {
+        self.levels
+            .iter()
+            .flat_map(|t| &t.features)
+            .map(|f| f.geometry.coordinates.len())
+            .sum()
+    }
+}
+
 /// Every level of `day` avoids every circle and never joins across a break.
-async fn assert_guarantees(hub: &Hub, day: &str, circles: &[Circle], what: &str) -> usize {
+async fn assert_guarantees(hub: &Hub, day: &str, circles: &[Circle], what: &str) -> Checked {
     let points = detail(hub, day).await;
-    let mut lines = 0;
+    let mut levels = Vec::new();
+    let mut level3_tag = None;
     for level in 0..4 {
-        let t = tracks(hub, day, level).await;
+        let reply = tracks_reply(hub, day, level).await;
+        let t: Tracks = reply.json();
         for c in circles {
             assert_no_line_enters(&t, c, what);
         }
         assert_no_join_across_breaks(&t, &points, what);
-        lines += t
-            .features
-            .iter()
-            .map(|f| f.geometry.coordinates.len())
-            .sum::<usize>();
+        levels.push(t);
+        level3_tag = reply.etag;
     }
-    lines
+    Checked {
+        points,
+        levels,
+        level3_tag: level3_tag.expect("a final reply has a tag"),
+    }
 }
 
 fn assert_close(a: f64, b: f64, eps: f64, what: &str) {
@@ -119,27 +150,20 @@ async fn hand_computed_day_matches_the_fixtures_and_keeps_the_guarantees() {
     assert_close(g.distance_m, w.distance_m, 0.1, "distance_m");
     assert_eq!(g.max_speed_mps, w.max_speed_mps);
     assert_eq!(days.cursor, None);
-    assert_eq!(detail(&hub, DAY).await, points);
-
-    // Tracks at levels 0 and 3.
-    assert_tracks_match(
-        &tracks(&hub, DAY, 0).await,
-        &fixture("tracks--zone-day-level0.json"),
-    );
-    assert_tracks_match(
-        &tracks(&hub, DAY, 3).await,
-        &fixture("tracks--zone-day-level3.json"),
-    );
 
     // Zone Z crossing and the detour around deleted circle D, at every level.
     let circles = [zone_z(), circle_d()];
-    assert_guarantees(&hub, DAY, &circles, "fixture day").await;
+    let first = assert_guarantees(&hub, DAY, &circles, "fixture day").await;
+    assert_eq!(first.points, points);
+
+    // Tracks at levels 0 and 3.
+    assert_tracks_match(&first.levels[0], &fixture("tracks--zone-day-level0.json"));
+    assert_tracks_match(&first.levels[3], &fixture("tracks--zone-day-level3.json"));
 
     // Overlapping phone and health points: only the phone line is drawn.
     let health: Vec<&Point> = points.iter().filter(|p| p.source == "health").collect();
     assert_eq!(health.len(), 3);
-    for level in 0..4 {
-        let t = tracks(&hub, DAY, level).await;
+    for (level, t) in first.levels.iter().enumerate() {
         for f in &t.features {
             assert!(f.properties.lines.iter().all(|l| l.source == "phone"));
             for v in f.geometry.coordinates.iter().flatten() {
@@ -152,11 +176,7 @@ async fn hand_computed_day_matches_the_fixtures_and_keeps_the_guarantees() {
     }
     // The raw health points stay stored and listed.
     assert_eq!(
-        detail(&hub, DAY)
-            .await
-            .iter()
-            .filter(|p| p.source == "health")
-            .count(),
+        first.points.iter().filter(|p| p.source == "health").count(),
         3
     );
 
@@ -177,13 +197,8 @@ async fn hand_computed_day_matches_the_fixtures_and_keeps_the_guarantees() {
             );
         }
     };
-    let before = tracks(&hub, DAY, 3).await;
-    assert_keep_drawn(&before, "before the rebuild");
-    let tag = hub
-        .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
-        .await
-        .etag
-        .unwrap();
+    let before = &first.levels[3];
+    assert_keep_drawn(before, "before the rebuild");
     // 18:00Z and later, after the fixture's last point.
     let trip: Vec<String> = (0..10)
         .map(|i| {
@@ -196,19 +211,21 @@ async fn hand_computed_day_matches_the_fixtures_and_keeps_the_guarantees() {
         })
         .collect();
     hub.ingest(&trip).await;
-    let rebuilt = hub
-        .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
-        .await;
-    assert_ne!(rebuilt.etag.as_ref(), Some(&tag), "the day was not rebuilt");
-    assert_eq!(detail(&hub, DAY).await.len(), points.len() + trip.len());
-    assert_guarantees(&hub, DAY, &circles, "fixture day after a rebuild").await;
-    let after = tracks(&hub, DAY, 3).await;
+    let rebuilt = assert_guarantees(&hub, DAY, &circles, "fixture day after a rebuild").await;
+    assert_ne!(
+        rebuilt.level3_tag, first.level3_tag,
+        "the day was not rebuilt"
+    );
+    assert_eq!(rebuilt.points.len(), points.len() + trip.len());
+    let after = &rebuilt.levels[3];
     assert_eq!(
         after.features[0].geometry.coordinates.len(),
         before.features[0].geometry.coordinates.len() + 1,
         "the later trip is one new line"
     );
-    assert_keep_drawn(&after, "after the rebuild");
+    assert_keep_drawn(after, "after the rebuild");
+    // One read of each level and of the detail for each of the two stored states.
+    assert_eq!(READS.get(), (8, 2));
 }
 
 /// The keep points of segment C: the phone points from the `left` point to the end of the
@@ -229,17 +246,10 @@ fn segment_c_keep_points(points: &[Point]) -> Vec<Point> {
 
 #[test]
 fn detour_chord_would_cross_the_deleted_circle_without_keep() {
-    // Segment C of the fixture: from the `left` point to the end of the detour around D.
     let d = circle_d();
     let points = fixture_points();
-    let start = points
+    let day: Vec<NewPoint> = points
         .iter()
-        .position(|p| p.event.as_deref() == Some("left"))
-        .unwrap();
-    let seg: Vec<NewPoint> = points[start..]
-        .iter()
-        .filter(|p| p.source == "phone")
-        .take(21)
         .map(|p| NewPoint {
             device_id: "d".into(),
             ts_ms: ts_ms(p),
@@ -250,29 +260,50 @@ fn detour_chord_would_cross_the_deleted_circle_without_keep() {
             horizontal_accuracy: p.horizontal_accuracy,
             speed: p.speed,
             course: p.course,
-            source: Source::Phone,
-            event: None,
+            source: match p.source.as_str() {
+                "phone" => Source::Phone,
+                "health" => Source::Health,
+                other => panic!("unexpected source {other}"),
+            },
+            event: p.event.as_deref().map(|e| match e {
+                "arrived" => Event::Arrived,
+                "left" => Event::Left,
+                other => panic!("unexpected event {other}"),
+            }),
             synthetic: p.synthetic,
-            break_before: false,
+            break_before: p.break_before,
             keep: p.keep,
             import_run: None,
         })
         .collect();
-    assert_eq!(seg.iter().filter(|p| p.keep).count(), 5);
-    let idx: Vec<usize> = (0..seg.len()).collect();
-    let enters = |kept: &[usize]| {
-        kept.windows(2).any(|w| {
-            let (a, b) = (&seg[w[0]], &seg[w[1]]);
-            edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (d.lat, d.lon), d.radius_m) < -0.1
-        })
+    // Segment C as production cuts it: the `left` marker is no vertex, so it starts at the next
+    // point and ends with the detour around D.
+    let left = day
+        .iter()
+        .position(|p| matches!(p.event, Some(Event::Left)))
+        .unwrap();
+    let seg = segments(&day, &displayed(&day), &DeletedGaps::default())
+        .into_iter()
+        .find(|seg| seg[0] > left)
+        .unwrap();
+    assert_eq!((seg[0], seg.len()), (left + 1, 20));
+    assert_eq!(seg.iter().filter(|&&i| day[i].keep).count(), 5);
+    // The least distance of the drawn edges from the rim of D, negative inside it.
+    let nearest = |points: &[NewPoint], kept: &[usize]| {
+        kept.windows(2)
+            .map(|w| {
+                let (a, b) = (&points[w[0]], &points[w[1]]);
+                edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (d.lat, d.lon), d.radius_m)
+            })
+            .fold(f64::INFINITY, f64::min)
     };
     // Every raw edge avoids D.
-    assert!(!enters(&idx));
-    // With the flags, no level enters D; without them, level 3 draws a chord through it.
+    assert!(nearest(&day, &seg) >= -0.1);
+    // With the flags, no level enters D; without them, level 3 draws a chord 20 m into it.
     for tol in TOLERANCES_M {
-        assert!(!enters(&simplify(&seg, &idx, tol)));
+        assert!(nearest(&day, &simplify(&day, &seg, tol)) >= -0.1);
     }
-    let unconstrained: Vec<NewPoint> = seg
+    let unconstrained: Vec<NewPoint> = day
         .iter()
         .cloned()
         .map(|mut p| {
@@ -280,7 +311,11 @@ fn detour_chord_would_cross_the_deleted_circle_without_keep() {
             p
         })
         .collect();
-    assert!(enters(&simplify(&unconstrained, &idx, TOLERANCES_M[3])));
+    let entry = nearest(
+        &unconstrained,
+        &simplify(&unconstrained, &seg, TOLERANCES_M[3]),
+    );
+    assert!((-21.0..=-19.0).contains(&entry), "{entry}");
 }
 
 /// Zone Z moved `dy` metres north.
@@ -351,7 +386,7 @@ async fn constructed_zone_tracks_never_cross_or_join_and_survive_rebuilds() {
     let mut previous_lines = 0;
     let mut previous_tag: Option<String> = None;
     for (what, raw, zones) in &scenarios {
-        let filtered = zone_filter(raw, zones);
+        let filtered = synthetic_zone_cut(raw, zones);
         assert!(filtered.iter().any(|p| p.break_before), "{what}: no break");
         // The track starting inside Z has no point before its first rim point.
         if *what == "starts inside a zone" {
@@ -360,17 +395,14 @@ async fn constructed_zone_tracks_never_cross_or_join_and_survive_rebuilds() {
         let features: Vec<String> = filtered.iter().map(|p| feature(p, "phone-1")).collect();
         hub.ingest(&features).await;
         // Each ingest rebuilds the day: earlier scenarios keep their guarantees too.
-        let lines = assert_guarantees(&hub, DAY, &all, what).await;
+        let checked = assert_guarantees(&hub, DAY, &all, what).await;
+        let lines = checked.lines();
         assert!(
             lines > previous_lines,
             "{what}: the rebuilt day has no new line"
         );
         previous_lines = lines;
-        let tag = hub
-            .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
-            .await
-            .etag
-            .unwrap();
+        let tag = checked.level3_tag;
         assert_ne!(Some(&tag), previous_tag.as_ref(), "{what}: unchanged tag");
         previous_tag = Some(tag);
     }
@@ -512,7 +544,8 @@ async fn deleted_circles_are_never_entered_also_after_a_rebuild() {
         let reply = delete_area(&hub, c).await;
         assert!(reply.starts_with(r#"{"deleted":"#), "{what}: {reply}");
         deleted.push(*c);
-        let points = detail(&hub, DAY).await;
+        let checked = assert_guarantees(&hub, DAY, &deleted, what).await;
+        let points = &checked.points;
         assert!(
             points.iter().all(|p| edge_circle_gap(
                 (p.lat, p.lon),
@@ -523,12 +556,7 @@ async fn deleted_circles_are_never_entered_also_after_a_rebuild() {
             "{what}: a point is still inside"
         );
         assert!(points.iter().any(|p| p.break_before), "{what}: no break");
-        assert_guarantees(&hub, DAY, &deleted, what).await;
-        let tag = hub
-            .get(&format!("/v1/tracks?period=day&at={DAY}&level=3"))
-            .await
-            .etag
-            .unwrap();
+        let tag = checked.level3_tag.clone();
         assert_ne!(Some(&tag), previous_tag.as_ref(), "{what}: not rebuilt");
         previous_tag = Some(tag);
     }

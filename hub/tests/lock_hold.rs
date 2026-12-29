@@ -3,6 +3,8 @@
 //! whole read. So did the drawing of a cold route tile. A second request is now served while they
 //! run: a one-point ingest every few milliseconds during the read must never wait for most of it.
 
+#[path = "support/overlap.rs"]
+mod overlap;
 #[path = "support/synth.rs"]
 mod synth;
 
@@ -15,37 +17,56 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 /// Runs `path` and, until it answers, one-point ingests one after another: the read's time and
-/// reply with the longest any ingest waited.
+/// reply with the longest any ingest waited. At least one ingest must run inside the read.
+///
+/// Every ingest sends the same, already stored point: it takes the writer's path without moving
+/// the data revision, which would leave a tracks read without a validator.
 async fn read_with_ingests(hub: Arc<Hub>, path: &str) -> (Duration, Reply, Duration) {
+    // 2019-06-01T10:00:00Z: before every day the reads look at.
+    let batch = [feature(
+        &phone_point(1_559_383_200_000, 47.0, 19.0),
+        "probe",
+    )];
+    hub.ingest(&batch).await;
+    let stored = data_revision(&hub);
+    hub.ingest(&batch).await;
+    assert_eq!(data_revision(&hub), stored, "the probe changes the history");
+
     let done = Arc::new(AtomicBool::new(false));
     let probe = {
         let (hub, done) = (Arc::clone(&hub), Arc::clone(&done));
         tokio::spawn(async move {
-            // 2019-06-01T10:00:00Z: before every day the reads look at.
-            let mut ts = 1_559_383_200_000_i64;
-            let mut worst = Duration::ZERO;
-            let mut probes = 0;
+            let mut ingests = Vec::new();
             while !done.load(Ordering::SeqCst) {
                 let started = Instant::now();
-                hub.ingest(&[feature(&phone_point(ts, 47.0, 19.0), "probe")])
-                    .await;
-                worst = worst.max(started.elapsed());
-                probes += 1;
-                ts += 1_000;
+                hub.ingest(&batch).await;
+                ingests.push((started, Instant::now()));
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            (worst, probes)
+            ingests
         })
     };
     // The probe starts first, so the read never waits for it.
     tokio::time::sleep(Duration::from_millis(20)).await;
     let started = Instant::now();
     let reply = read(&hub, path).await;
-    let elapsed = started.elapsed();
+    let finished = Instant::now();
     done.store(true, Ordering::SeqCst);
-    let (worst, probes) = probe.await.unwrap();
-    println!("{path}: read {elapsed:?}, {probes} ingests, longest ingest {worst:?}");
+    let ingests = probe.await.unwrap();
+    let elapsed = finished - started;
+    let during = overlap::within(&ingests, (started, finished));
+    let worst = overlap::longest(&ingests);
+    println!("{path}: read {elapsed:?}, {during} ingests inside it, longest ingest {worst:?}");
+    assert!(during > 0, "no ingest ran during the {elapsed:?} read");
     (elapsed, reply, worst)
+}
+
+fn data_revision(hub: &Hub) -> i64 {
+    hub.db()
+        .query_row("SELECT data_revision FROM tile_summary_state", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
 }
 
 /// `GET path`; a tile's binary body comes back as an empty text.

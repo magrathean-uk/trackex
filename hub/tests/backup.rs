@@ -1,11 +1,10 @@
 //! `backup::snapshot`: a `VACUUM INTO` copy holding exactly the points written before it.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use hub::backup;
 use hub::store::Store;
-use hub::store::points::{NewPoint, Source, insert_point};
+use hub::store::points::{Event, NewPoint, Source, day_key, insert_point};
 use rusqlite::{Connection, OpenFlags};
 
 /// A scratch directory under the routed temporary directory, removed on drop.
@@ -46,24 +45,102 @@ fn point(ts_ms: i64) -> NewPoint {
     }
 }
 
-fn timestamps(conn: &Connection) -> BTreeSet<i64> {
-    let mut stmt = conn.prepare("SELECT ts_ms FROM points").unwrap();
-    stmt.query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
+/// Every stored point with its local day, in the order of its key (device, time, source).
+fn stored(conn: &Connection) -> Vec<(NewPoint, String)> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT device_id, ts_ms, utc_offset_min, lat, lon, altitude, horizontal_accuracy,
+                    speed, course, source, event, synthetic, break_before, keep, import_run, day
+             FROM points ORDER BY device_id, ts_ms, source",
+        )
+        .unwrap();
+    stmt.query_map([], |row| {
+        let source = match row.get::<_, String>(9)?.as_str() {
+            "phone" => Source::Phone,
+            "watch" => Source::Watch,
+            "gpx" => Source::Gpx,
+            other => panic!("unexpected source {other}"),
+        };
+        let event = row
+            .get::<_, Option<String>>(10)?
+            .map(|event| match event.as_str() {
+                "arrived" => Event::Arrived,
+                "left" => Event::Left,
+                other => panic!("unexpected event {other}"),
+            });
+        let point = NewPoint {
+            device_id: row.get(0)?,
+            ts_ms: row.get(1)?,
+            utc_offset_min: row.get(2)?,
+            lat: row.get(3)?,
+            lon: row.get(4)?,
+            altitude: row.get(5)?,
+            horizontal_accuracy: row.get(6)?,
+            speed: row.get(7)?,
+            course: row.get(8)?,
+            source,
+            event,
+            synthetic: row.get(11)?,
+            break_before: row.get(12)?,
+            keep: row.get(13)?,
+            import_run: row.get(14)?,
+        };
+        Ok((point, row.get(15)?))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// What [`stored`] reads once exactly `points` are stored.
+fn expected(points: &[NewPoint]) -> Vec<(NewPoint, String)> {
+    let mut rows: Vec<_> = points
+        .iter()
+        .map(|p| (p.clone(), day_key(p.ts_ms, p.utc_offset_min)))
+        .collect();
+    rows.sort_by(|(a, _), (b, _)| {
+        (&a.device_id, a.ts_ms, a.source.as_str()).cmp(&(&b.device_id, b.ts_ms, b.source.as_str()))
+    });
+    rows
 }
 
 const NOW: i64 = 1_781_420_570_000; // 2026-06-14T07:02:50Z
+
+/// Points that share instants: a phone and a Watch fix at one time on the same local day, and at
+/// another on different local days, and an imported fix at that time too.
+fn overlapping_points() -> Vec<NewPoint> {
+    let mut points: Vec<NewPoint> = (0..50).map(|i| point(NOW + i * 1000)).collect();
+    let mut watch = point(NOW);
+    watch.device_id = "fixture-watch".to_owned();
+    watch.source = Source::Watch;
+    watch.lat = 50.001;
+    watch.altitude = Some(12.5);
+    watch.event = Some(Event::Arrived);
+    watch.break_before = true;
+    points.push(watch);
+    // Eight hours behind UTC it is still 13 June; the phone's fix at this instant is on the 14th.
+    let mut west = point(NOW + 1000);
+    west.device_id = "fixture-watch".to_owned();
+    west.source = Source::Watch;
+    west.utc_offset_min = -480;
+    points.push(west);
+    let mut imported = point(NOW + 1000);
+    imported.device_id = "import".to_owned();
+    imported.source = Source::Gpx;
+    imported.keep = true;
+    imported.import_run = Some("synthetic-run".to_owned());
+    points.push(imported);
+    points
+}
 
 #[test]
 fn backup_snapshot_holds_exactly_the_points_written_before_it() {
     let dir = TempDir::new("points");
     let database = dir.0.join("hub.sqlite");
     let mut store = Store::open(&database).unwrap();
-    let before: BTreeSet<i64> = (0..50).map(|i| NOW + i * 1000).collect();
-    for ts in &before {
-        assert!(insert_point(store.conn(), &point(*ts)).unwrap());
+    let before = overlapping_points();
+    for p in &before {
+        assert!(insert_point(store.conn(), p).unwrap());
     }
 
     let pending = store.conn_mut().transaction().unwrap();
@@ -75,14 +152,14 @@ fn backup_snapshot_holds_exactly_the_points_written_before_it() {
     assert_eq!(snap, out.join("trackex-20260614T070250Z.sqlite"));
 
     pending.commit().unwrap();
-    assert_eq!(timestamps(store.conn()).len(), 80);
+    assert_eq!(stored(store.conn()).len(), before.len() + 30);
 
     let copy = Connection::open_with_flags(&snap, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
     let integrity: String = copy
         .query_row("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
-    assert_eq!(timestamps(&copy), before);
+    assert_eq!(stored(&copy), expected(&before));
     let journal: String = copy
         .query_row("PRAGMA journal_mode", [], |row| row.get(0))
         .unwrap();
@@ -105,6 +182,70 @@ fn backup_snapshot_holds_exactly_the_points_written_before_it() {
             0o700,
             "the output directory is created private"
         );
+    }
+}
+
+/// The comparison the snapshot test relies on: a row lost, gained or exchanged is a difference,
+/// also where another row keeps its instant in the set.
+#[test]
+fn backup_comparison_tells_apart_points_at_one_instant() {
+    let dir = TempDir::new("identity");
+    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
+    let points = overlapping_points();
+    for p in &points {
+        assert!(insert_point(store.conn(), p).unwrap());
+    }
+    let wanted = expected(&points);
+    assert_eq!(stored(store.conn()), wanted);
+    let days_at = |ts_ms| {
+        wanted
+            .iter()
+            .filter(|(p, _)| p.ts_ms == ts_ms)
+            .map(|(_, day)| day.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        days_at(NOW + 1000),
+        ["2026-06-14", "2026-06-13", "2026-06-14"]
+    );
+
+    let remove_phone = |conn: &Connection, ts_ms: i64| {
+        let removed = conn
+            .execute(
+                "DELETE FROM points WHERE source = 'phone' AND ts_ms = ?1",
+                [ts_ms],
+            )
+            .unwrap();
+        assert_eq!(removed, 1);
+    };
+    let add_watch = |conn: &Connection| {
+        let mut extra = point(NOW + 2000);
+        extra.device_id = "fixture-watch".to_owned();
+        extra.source = Source::Watch;
+        assert!(insert_point(conn, &extra).unwrap());
+    };
+    type Change<'a> = (&'static str, &'a dyn Fn(&Connection));
+    let changes: [Change<'_>; 4] = [
+        // The Watch row at `NOW` keeps that instant in the copy.
+        ("omission", &|conn| remove_phone(conn, NOW)),
+        ("addition", &add_watch),
+        ("substitution", &|conn| {
+            remove_phone(conn, NOW + 2000);
+            add_watch(conn);
+        }),
+        ("changed field", &|conn| {
+            conn.execute(
+                "UPDATE points SET lat = 50.5 WHERE source = 'watch' AND ts_ms = ?1",
+                [NOW],
+            )
+            .unwrap();
+        }),
+    ];
+    for (name, change) in changes {
+        let tx = store.conn().unchecked_transaction().unwrap();
+        change(&tx);
+        assert_ne!(stored(&tx), wanted, "{name}");
+        tx.rollback().unwrap();
     }
 }
 

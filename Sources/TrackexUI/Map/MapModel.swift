@@ -87,7 +87,9 @@ public final class MapModel {
     /// Deletion checks that refused tiles; a tile refresh that waited across one does not turn them back on.
     @ObservationIgnored var tilesRefused = 0
     @ObservationIgnored var recoveryEpoch = 0
-    var inFlight: Set<Int> = []
+    /// The track reads running. Keyed by recovery epoch and slot, so a read from before a recovery boundary, whose
+    /// answer is dropped, does not stop the read that replaces it.
+    var inFlight: Set<PendingRead> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
     private var refreshQueued = false
@@ -259,7 +261,8 @@ public final class MapModel {
     }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
-    /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
+    /// map shows the saved copy (so the offline note clears as soon as the hub answers) or holds routes back (the
+    /// hub may have confirmed the deletion while the app was away). It does nothing
     /// while a day is open (closing the day reloads), and while the first load or another read is in
     /// flight, except that `maxAge: 0` (for example after an upload) queues one more reload for when
     /// that read ends, so the points it was meant to show are not missed.
@@ -269,7 +272,7 @@ public final class MapModel {
             if maxAge == 0 { await queueReload() }
             return
         }
-        if rulesConfirmed, !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
+        if rulesConfirmed, !isStale, !routesHeldForTiles, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
         await reload()
     }
 
@@ -288,7 +291,7 @@ public final class MapModel {
         await backgroundRefresh()
     }
 
-    /// An import run finished: read the history once, whatever the minute's throttle says.
+    /// An import run finished, or the hub confirmed a deletion: read the history once, whatever the minute's throttle says.
     public func refreshAfterImport() async {
         await backgroundRefresh()
     }

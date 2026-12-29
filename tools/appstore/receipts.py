@@ -3,10 +3,13 @@
 
   receipts.py export <xcresulttool attachments dir> <originals dir>
       Copies each PNG attachment whose name starts with "appstore-" byte for byte to <originals>/<name>.png.
+      Two attachments with one name are refused before anything is copied.
   receipts.py receipts <originals dir> <receipts.json> --build B --commit C --device D --runtime R --kind K
       Adds one entry per PNG in <originals dir> to receipts.json: path, pixel size, bytes, SHA-256, capture
       time (file modification, UTC), app build, source commit, simulator and kind (iphone or watch). Entries
       of the same kind are replaced; others stay, so the iPhone and Watch runs share one file.
+
+tools/appstore/stage_screenshots.py runs both into a staging folder and publishes the result.
 
 Only the standard library: the PNG size comes from the IHDR chunk.
 """
@@ -34,8 +37,7 @@ def png_size(path):
 def export(raw, out):
     with open(os.path.join(raw, "manifest.json")) as f:
         manifest = json.load(f)
-    os.makedirs(out, exist_ok=True)
-    names = []
+    found, duplicates = {}, set()
     for test in manifest:
         for item in test.get("attachments", []):
             exported, suggested = item["exportedFileName"], item["suggestedHumanReadableName"]
@@ -46,16 +48,22 @@ def export(raw, out):
             name = match.group(1) if match else os.path.splitext(suggested)[0]
             if not re.fullmatch(r"appstore-[A-Za-z0-9-]+", name):
                 continue
-            shutil.copyfile(os.path.join(raw, exported), os.path.join(out, name + ".png"))
-            names.append(name + ".png")
-    if not names:
+            if name + ".png" in found:
+                duplicates.add(name)
+            found[name + ".png"] = exported
+    if duplicates:
+        raise SystemExit("export: more than one attachment named " + ", ".join(sorted(duplicates)))
+    if not found:
         raise SystemExit("export: the run holds no appstore-* PNG attachment")
-    for name in sorted(names):
+    os.makedirs(out, exist_ok=True)
+    for name in sorted(found):
+        shutil.copyfile(os.path.join(raw, found[name]), os.path.join(out, name))
         print("export: " + os.path.join(out, name))
-    return sorted(names)
+    return sorted(found)
 
 
-def receipts(originals, path, build, commit, device, runtime, kind):
+def receipts(originals, path, build, commit, device, runtime, kind, published=None):
+    """`published` is the folder the pictures will be in, when `originals` is a staging folder."""
     entries = []
     for name in sorted(os.listdir(originals)):
         if not name.lower().endswith(".png"):
@@ -66,7 +74,7 @@ def receipts(originals, path, build, commit, device, runtime, kind):
             digest = hashlib.sha256(f.read()).hexdigest()
         mtime = datetime.datetime.fromtimestamp(os.path.getmtime(full), datetime.timezone.utc)
         entries.append({
-            "file": os.path.abspath(full),
+            "file": os.path.abspath(os.path.join(published or originals, name)),
             "kind": kind,
             "scene": os.path.splitext(name)[0],
             "width": width,

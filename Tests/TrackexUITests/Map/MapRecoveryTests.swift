@@ -76,4 +76,32 @@ import TrackexCore
         await model.reload()
         #expect(model.recoveryEpoch > epoch)
     }
+
+    /// A zoom read from before a recovery does not stop the read that replaces it, and its late answer is dropped:
+    /// the map used to stay at loading with nothing being read.
+    @Test func anOldZoomReadDoesNotBlockItsReplacementAfterARecovery() async {
+        let old = MapFixture.days(["2025-01-01", "2025-01-02"])
+        let current = MapFixture.days(["2025-03-01", "2025-03-02", "2025-03-03"])
+        let history = MapStubHistory(levels: [MapSimplification.coarsest: old, 0: old])
+        let tiles = StubTiles(RouteTileRefresh(
+            tilesAllowed: false, pending: [], recovery: .managed(identity: "fixture", generation: 2, revision: 8)))
+        let model = MapModel(history: history, zones: nil, tiles: tiles)
+        await model.load()
+
+        await history.holdNextTracks()
+        let zoom = Task { await model.zoomChanged(metresPerPoint: 1) }
+        #expect(await history.waitUntilHolding())
+
+        await history.setDays(current, level: 0)
+        tiles.answer.withLock { $0.recovery = .managed(identity: "fixture", generation: 3, revision: 9) }
+        await model.reload()
+        await history.release()
+        await zoom.value
+
+        #expect(await history.trackCalls.map(\.level) == [MapSimplification.coarsest, 0, 0], "one replacement read")
+        #expect(model.phase == .ready)
+        #expect(model.displayedLevel == 0)
+        #expect(model.allDays == current)
+        #expect(!model.isFetching)
+    }
 }

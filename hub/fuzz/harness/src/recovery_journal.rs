@@ -4,7 +4,8 @@
 //!
 //! Properties checked on top of "never panics":
 //! * parsing then serialising a record keeps its hash, and an `InputDelta` serialises stably;
-//! * a journal that verifies against the head of its last record is returned whole;
+//! * a journal that verifies against the head of its last record is returned whole: the same
+//!   records, in the same order, with the same serialisation;
 //! * truncation never loses a committed record silently: every shorter prefix of a verified
 //!   journal is refused against the full journal's head, and is accepted against its own last
 //!   record's head exactly when that record is settled (a commit or an abort);
@@ -34,6 +35,23 @@ fn encode(records: &[Record]) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "version": 1, "records": records })).unwrap()
 }
 
+/// Fails unless `actual` holds the records of `expected`, in order, each serialising to the same
+/// bytes. An equal count is not enough: a reordered or changed journal is not the one verified.
+pub(crate) fn assert_same_records(actual: &[Record], expected: &[Record], context: &str) {
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "{context}: record count differs"
+    );
+    for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            serde_json::to_vec(a).unwrap(),
+            serde_json::to_vec(e).unwrap(),
+            "{context}: record {i} differs"
+        );
+    }
+}
+
 /// Truncation properties of a journal that verifies against the head of its last record.
 pub fn check_prefixes(records: &[Record], full_head: &TrustedHead) {
     if records.len() > MAX_PREFIX_CHECK {
@@ -51,7 +69,7 @@ pub fn check_prefixes(records: &[Record], full_head: &TrustedHead) {
         if records[k - 1].state.is_settled() {
             let j =
                 verdict.unwrap_or_else(|e| panic!("settled prefix of {k} records refused: {e:?}"));
-            assert_eq!(j.records.len(), k, "settled prefix lost records");
+            assert_same_records(&j.records, &records[..k], "settled prefix");
         } else {
             assert_eq!(
                 verdict.err(),
@@ -91,7 +109,7 @@ pub fn recovery_journal(data: &[u8]) {
     };
     let verdict = verify_journal(Some(&head), Some(data));
     if let (Ok(verified), Some(parsed)) = (&verdict, &parsed) {
-        assert_eq!(verified.records.len(), parsed.records.len());
+        assert_same_records(&verified.records, &parsed.records, "verified journal");
         check_prefixes(&parsed.records, &head);
     }
     if let Some(parsed) = parsed.filter(|j| !j.records.is_empty()) {
@@ -102,13 +120,68 @@ pub fn recovery_journal(data: &[u8]) {
             data.len() - 1,
         ] {
             if let Ok(j) = verify_journal(Some(&head), Some(&data[..cut])) {
-                assert_eq!(
-                    j.records.len(),
-                    parsed.records.len(),
-                    "a byte-truncated journal ({cut} of {} bytes) verified with fewer records",
+                let context = format!(
+                    "a byte-truncated journal ({cut} of {} bytes) verified",
                     data.len()
                 );
+                assert_same_records(&j.records, &parsed.records, &context);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub::recovery::RecordState;
+
+    use super::*;
+
+    fn record(revision: u64) -> Record {
+        Record {
+            identity: "test-identity".into(),
+            generation: 0,
+            revision,
+            predecessor: None,
+            digest: format!("{:064x}", revision + 1),
+            state: RecordState::Committed,
+            receipt: None,
+            deletion_receipt: None,
+            input_receipt: None,
+            migration_receipt: None,
+        }
+    }
+
+    #[test]
+    fn identical_records_pass() {
+        let records = [record(0), record(1)];
+        assert_same_records(&records, &records.clone(), "test");
+    }
+
+    #[test]
+    #[should_panic(expected = "test: record 0 differs")]
+    fn reordered_records_of_equal_count_fail() {
+        assert_same_records(&[record(1), record(0)], &[record(0), record(1)], "test");
+    }
+
+    #[test]
+    #[should_panic(expected = "test: record 1 differs")]
+    fn a_changed_record_of_equal_count_fails() {
+        let mut changed = record(1);
+        changed.digest = ZERO.into();
+        assert_same_records(&[record(0), changed], &[record(0), record(1)], "test");
+    }
+
+    #[test]
+    #[should_panic(expected = "test: record count differs")]
+    fn a_missing_record_fails() {
+        assert_same_records(&[record(0)], &[record(0), record(1)], "test");
+    }
+
+    #[test]
+    fn a_whole_journal_passes_the_oracle() {
+        // The trailing newline lets the shortest byte cut verify, so that comparison runs too.
+        let mut bytes = encode(&[record(0)]);
+        bytes.push(b'\n');
+        recovery_journal(&bytes);
     }
 }
