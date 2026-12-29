@@ -125,7 +125,7 @@ pub async fn overland(
                 if !store_auth::recognises(&tx, &hash, &*clock)? {
                     return Ok(None);
                 }
-                let (counts, _) = store_batch_tx(&tx, &batch, &gaps)?;
+                let counts = apply_batch(&tx, &batch, &gaps, None)?;
                 tx.commit()?;
                 Ok(Some(counts))
             })
@@ -279,7 +279,7 @@ pub fn store_batch_counts(
     batch: &[NewPoint],
 ) -> Result<BatchCounts, StoreError> {
     let tx = conn.transaction()?;
-    let (counts, _) = store_batch_tx(&tx, batch, &[])?;
+    let counts = apply_batch(&tx, batch, &[], None)?;
     tx.commit()?;
     Ok(counts)
 }
@@ -295,6 +295,18 @@ pub(crate) fn store_batch_tx(
         flags: Vec::new(),
         watch_privacy_gaps: Vec::new(),
     };
+    let counts = apply_batch(conn, batch, gaps, Some(&mut delta))?;
+    Ok((counts, delta))
+}
+
+/// The shared body of every ingest, inside the caller's transaction. It records the durable
+/// effects, in the order applied, only when `delta` is given: managed recovery needs them.
+fn apply_batch(
+    conn: &Connection,
+    batch: &[NewPoint],
+    gaps: &[WatchPrivacyGap],
+    mut delta: Option<&mut InputDelta>,
+) -> Result<BatchCounts, StoreError> {
     let mut days = BTreeSet::new();
     let mut changed_gap_days = BTreeSet::new();
     let mut added = 0;
@@ -306,7 +318,9 @@ pub(crate) fn store_batch_tx(
         }
         if let Some(day) = points::insert_point_day(conn, p)? {
             added += 1;
-            delta.points.push(p.clone());
+            if let Some(delta) = delta.as_deref_mut() {
+                delta.points.push(p.clone());
+            }
             days.insert(day);
             if p.source == Source::Watch {
                 watch_gap_successor_changed(conn, &p.device_id, p.ts_ms, &mut changed_gap_days)?;
@@ -314,15 +328,17 @@ pub(crate) fn store_batch_tx(
         } else if p.break_before
             && let Some(stored) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
         {
-            delta.flags.push(crate::recovery::UndoFlag {
-                device_id: p.device_id.clone(),
-                ts_ms: p.ts_ms,
-                source: p.source.as_str().into(),
-                old_break: false,
-                old_keep: stored.keep,
-                new_break: true,
-                new_keep: stored.keep,
-            });
+            if let Some(delta) = delta.as_deref_mut() {
+                delta.flags.push(crate::recovery::UndoFlag {
+                    device_id: p.device_id.clone(),
+                    ts_ms: p.ts_ms,
+                    source: p.source.as_str().into(),
+                    old_break: false,
+                    old_keep: stored.keep,
+                    new_break: true,
+                    new_keep: stored.keep,
+                });
+            }
             days.insert(stored.day);
         }
     }
@@ -331,7 +347,9 @@ pub(crate) fn store_batch_tx(
             "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
             params![gap.device_id, gap.after_ms],
         )? != 0 {
-            delta.watch_privacy_gaps.push(gap.clone());
+            if let Some(delta) = delta.as_deref_mut() {
+                delta.watch_privacy_gaps.push(gap.clone());
+            }
             changed_gap_days.extend(geometry::watch_gap_days(
                 conn,
                 &gap.device_id,
@@ -346,41 +364,56 @@ pub(crate) fn store_batch_tx(
     for day in &days {
         geometry::clear_day(conn, day)?;
     }
-    Ok((
-        BatchCounts {
-            added,
-            dropped_deleted,
-        },
-        delta,
-    ))
+    Ok(BatchCounts {
+        added,
+        dropped_deleted,
+    })
 }
 
-/// Earlier Watch input can move the derived break away from the next existing point's day.
+/// Call after the Watch point of `device` at `at` was inserted or removed. Adds the day of the
+/// install's next Watch point when that point's derived break changed. No other point of another
+/// local day can be affected; the day of the changed point is the caller's to clear.
+///
+/// The next point changes only when a gap lies from the point before `at` up to `at` (so the
+/// point at `at` takes over, or hands back, the first place after it), no gap lies from `at` up
+/// to the next point, and nothing else breaks it: neither its stored flag nor an earlier point
+/// of the install on its own day, which lies before that gap and so keeps the day's edge broken.
 pub(crate) fn watch_gap_successor_changed(
     conn: &Connection,
     device: &str,
     at: i64,
     days: &mut BTreeSet<String>,
 ) -> Result<(), StoreError> {
-    let has_gap: bool = conn
+    let day: Option<String> = conn
         .prepare_cached(
-            "SELECT EXISTS (SELECT 1 FROM watch_privacy_gap WHERE device_id=?1 AND t_ms<?2)",
+            "SELECT succ.day FROM (
+                 SELECT day, ts_ms, break_before FROM points
+                 WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1
+             ) AS succ
+             WHERE NOT succ.break_before
+               AND EXISTS (
+                   SELECT 1 FROM watch_privacy_gap AS gap
+                   WHERE gap.device_id=?1 AND gap.t_ms<?2 AND gap.t_ms >= coalesce((
+                       SELECT ts_ms FROM points
+                       WHERE device_id=?1 AND source='watch' AND ts_ms<?2
+                       ORDER BY ts_ms DESC LIMIT 1
+                   ), gap.t_ms)
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM watch_privacy_gap
+                   WHERE device_id=?1 AND t_ms>=?2 AND t_ms<succ.ts_ms
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM points AS prev
+                   WHERE prev.day=succ.day AND prev.ts_ms<succ.ts_ms
+                     AND prev.ts_ms>succ.ts_ms-187200000
+                     AND prev.device_id=?1 AND prev.source='watch'
+               )",
         )?
-        .query_row(params![device, at], |row| row.get(0))?;
-    if has_gap && let Some(day) = watch_successor_day(conn, device, at)? {
-        days.insert(day);
-    }
+        .query_row(params![device, at], |row| row.get(0))
+        .optional()?;
+    days.extend(day);
     Ok(())
-}
-
-fn watch_successor_day(
-    conn: &Connection,
-    device: &str,
-    after: i64,
-) -> Result<Option<String>, StoreError> {
-    Ok(conn.prepare_cached(
-        "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1",
-    )?.query_row(params![device, after], |row| row.get(0)).optional()?)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -745,6 +778,10 @@ impl<'de> Visitor<'de> for NoDuplicatesVisitor {
         Ok(NoDuplicates)
     }
 }
+
+#[cfg(test)]
+#[path = "ingest_tests.rs"]
+mod capture_tests;
 
 #[cfg(test)]
 mod tests {
