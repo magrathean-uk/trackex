@@ -102,15 +102,32 @@ extension MapModel {
     }
 
     /// A level read for a period.
-    struct Slot: Equatable {
+    struct Slot: Hashable {
         var level: Int
         var period: TrackPeriod
+    }
+
+    /// A slot being read, and the recovery epoch it was asked for in.
+    struct PendingRead: Hashable {
+        var recoveryEpoch: Int
+        var slot: Slot
     }
 
     var wantedSlot: Slot { Slot(level: wantedLevel, period: wantedPeriod) }
 
     /// True when `level` holds `period` (a level read for today alone does not stand in for the history).
     func holds(_ slot: Slot) -> Bool { loaded[slot.level]?.value.period == slot.period }
+
+    /// True when a read of `slot` ends after the wanted period has arrived at its level: a level holds one period, and
+    /// the late answer for the other one must not replace it.
+    func isOvertaken(_ slot: Slot) -> Bool {
+        slot.period != wantedPeriod && holds(Slot(level: slot.level, period: wantedPeriod))
+    }
+
+    /// True while the wanted slot is being read and `slot` was asked for another period.
+    func isBeingReplaced(_ slot: Slot) -> Bool {
+        slot.period != wantedPeriod && inFlight.contains(PendingRead(recoveryEpoch: recoveryEpoch, slot: wantedSlot))
+    }
 
     /// The summary's box around the whole history while the routes are drawn from tiles and the hub sent one
     /// (the view's first fit); nil otherwise, when the fit walks the loaded days.

@@ -8,13 +8,16 @@ extension MapModel {
 
     func fetch(_ level: Int, period: TrackPeriod = .all, force: Bool = false) async {
         guard tileRefresh.recovery.hold == nil else { return }
-        guard force || !holds(Slot(level: level, period: period)), !inFlight.contains(level) else { return }
-        inFlight.insert(level)
-        defer { inFlight.remove(level) }
+        let slot = Slot(level: level, period: period)
         let requestedRecoveryEpoch = recoveryEpoch
+        let read = PendingRead(recoveryEpoch: requestedRecoveryEpoch, slot: slot)
+        guard force || !holds(slot), !inFlight.contains(read) else { return }
+        inFlight.insert(read)
+        defer { inFlight.remove(read) }
         do {
             let value = try await history.tracks(period: period, level: level)
-            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            // Before the saved copy is judged: a late one for the other period must not hold what the hub has answered.
+            guard requestedRecoveryEpoch == recoveryEpoch, !isOvertaken(slot) else { return }
             if value.origin == .cache, tileRefresh.recovery.position != nil {
                 holdRecoveredHistory(.cannotVerify)
                 return
@@ -24,7 +27,7 @@ extension MapModel {
             await accept(value, at: level)
         } catch {
             guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            handleFetchFailure(error, period: period)
+            handleFetchFailure(error, slot: slot)
         }
     }
 
@@ -150,6 +153,7 @@ extension MapModel {
         tilesRefused += 1
         guard tileRefresh.tilesAllowed else { return }
         tileRefresh.tilesAllowed = false
+        syncFreshness()
         drawGeneration += 1
         contentRevision += 1
     }

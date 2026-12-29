@@ -27,7 +27,7 @@ extension MapModel {
 
     /// Takes a read in: clip, sort, index and comparison off the main actor, then a short swap on it. A deleted
     /// area learnt meanwhile is applied on the main actor instead; a recovery boundary crossed meanwhile drops
-    /// the read.
+    /// the read, and so does the wanted period having arrived at this level first (`isOvertaken`).
     func accept(_ value: HistoryValue<TrackSet>, at level: Int) async {
         let previous = drawn[level]
         let areas = purgedAreas
@@ -35,7 +35,7 @@ extension MapModel {
         let prepared = await Task.detached(priority: .userInitiated) {
             Self.prepare(value, areas: areas, previous: previous)
         }.value
-        guard epoch == recoveryEpoch else { return }
+        guard epoch == recoveryEpoch, !isOvertaken(Slot(level: level, period: value.value.period)) else { return }
         // A rule change that landed while this was read: nothing is drawn until the rules are read again.
         let superseded = rulesAreSuperseded()
         if superseded { supersedeRules() }
@@ -57,7 +57,7 @@ extension MapModel {
             if value.origin == .hub {
                 lastFetchedAt = now()
                 refreshFailedOverContent = false
-                if !value.incomplete { lastConfirmedAt = value.fetchedAt }
+                if !value.incomplete, !olderRoutesMissing(value) { lastConfirmedAt = value.fetchedAt }
             }
             if level == wantedLevel || displayedLevel == nil || displayedLevel == level {
                 show(level, redraw: !unchanged)
@@ -79,12 +79,15 @@ extension MapModel {
         return (staleCause?.mapCaption ?? "Showing saved history", false)
     }
 
-    func handleFetchFailure(_ error: Error, period: TrackPeriod) {
+    func handleFetchFailure(_ error: Error, slot: Slot) {
         if error is HistoryHeld { return holdRecoveredHistory(.cannotVerify) }
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
             return
         }
+        // A hold concerns the whole history, so it counts whatever was read. Any other failure of a read that is no
+        // longer wanted says nothing once the wanted one is there or on its way.
+        guard !isOvertaken(slot), !isBeingReplaced(slot) else { return }
         guard displayedLevel == nil else {
             // The lines already on screen stay (a failed read never blanks the map); they are marked as from an
             // earlier read, with one notice and Try Again.
@@ -92,7 +95,7 @@ extension MapModel {
             syncFreshness()
             return
         }
-        guard case .day = period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
+        guard case .day = slot.period else { return phase = .failed("History is unavailable. Check the connection to the hub.") }
         isStale = true
         staleCause = .unreachable
         // Today's read only runs with tiles on or held back; either way the first load ends here, stale, so the
