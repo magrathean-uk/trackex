@@ -282,7 +282,16 @@ acquire_install_lock() {
     fi
   done
   echo "$$" >"$install_lock/pid"
-  trap 'rm -rf "$install_lock"; trackex_restore_package_resolved' EXIT
+  trap end_install EXIT
+}
+
+# The EXIT trap of the run that holds the lock. Package.resolved goes back before the lock does, so the next run
+# cannot save the build's version as the original; a failed restore fails the run.
+end_install() {
+  local status=$?
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
+  rm -rf "$install_lock"
+  exit "$status"
 }
 
 # release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
@@ -291,7 +300,8 @@ release_build() {
   local blog="$1" team="$2" build="$3" commit="$4"
   shift 4
   local rc=0
-  trackex_guard_package_resolved
+  # The callers test this function's status, which switches off "set -e" in here, and show the log when it fails.
+  trackex_guard_package_resolved >"$blog" 2>&1 || return 1
   xcodebuild build \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
     -destination 'generic/platform=iOS' \
@@ -300,7 +310,7 @@ release_build() {
     "$@" -quiet \
     CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
     CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1 || rc=$?
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$rc" -ne 0 ] || rc=1
   return "$rc"
 }
 

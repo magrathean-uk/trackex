@@ -156,7 +156,7 @@ cleanup() {
   fi
   [ -z "$hub_pid" ] || { kill "$hub_pid" 2>/dev/null; wait "$hub_pid" 2>/dev/null; }
   [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
   if [ -n "$sampler_pid" ]; then
     kill "$sampler_pid" 2>/dev/null
     wait "$sampler_pid" 2>/dev/null

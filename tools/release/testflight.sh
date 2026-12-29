@@ -158,7 +158,7 @@ cmd_upload() {
   options="$out/ExportOptions.plist"
 
   say "archiving"
-  trackex_guard_package_resolved
+  trackex_guard_package_resolved || fail "could not save Package.resolved"
   (cd "$ROOT" && xcodegen generate --quiet) || fail "xcodegen generate failed"
   xcodebuild archive \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
@@ -172,7 +172,7 @@ cmd_upload() {
     -allowProvisioningUpdates -quiet \
     DEVELOPMENT_TEAM="$team" CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" \
     || fail "xcodebuild archive failed"
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || fail "could not restore Package.resolved"
   require_clean_tree
 
   if [ "${SKIP_DSYM_UPLOAD:-0}" != 1 ]; then
