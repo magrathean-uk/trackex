@@ -30,6 +30,32 @@ extension GRDBPointSink {
         return (kept, gaps + open.values)
     }
 
+    /// `points` without the fixes a delete removed and its tombstone cannot cover (`deleted_fix`), before anything
+    /// filters, holds or counts them. A break one carried passes to the next fix, or is `breakAfter` at the end; an
+    /// area's leave the same gaps as `tombstoneFiltered`. Reads only.
+    static func withoutDeletedFixes(
+        _ points: [Point], _ db: Database
+    ) throws -> (kept: [Point], areaGaps: [Point], breakAfter: Bool) {
+        let query = try db.cachedStatement(sql: "SELECT area FROM deleted_fix WHERE t_ms = ? AND source = ? AND day = ?")
+        var kept: [Point] = []
+        var open: [PointSource: Point] = [:]
+        var gaps: [Point] = []
+        var owed = false
+        for var p in points {
+            if let day = p.calendarDay,
+               let area = try Bool.fetchOne(query, arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, day.description]) {
+                if area { open[p.source] = p }
+                owed = owed || p.breakBefore
+                continue
+            }
+            if let gap = open.removeValue(forKey: p.source) { gaps.append(gap) }
+            if owed { p.breakBefore = true }
+            owed = false
+            kept.append(p)
+        }
+        return (kept, gaps + open.values, owed)
+    }
+
     /// The keys of undos that are decided and not yet in `undone_key`: those of an unfinished run from
     /// `undo_next_ms` on. A day or area deletion may have removed such a point already, and a later import could
     /// otherwise store its key again, under another day or place.
@@ -51,14 +77,16 @@ extension GRDBPointSink {
         }
     }
 
-    /// Finish a covered Watch tail now, so an unfinished delivery retains only
-    /// the gap and the timestamp. Leave ordinary day filtering in stream order.
+    /// Finish a covered Watch tail now, so an unfinished delivery keeps no deleted
+    /// position: only the gap or the break, and the timestamp.
     static func includingPurgedTail(
         _ points: [Point], watch: Bool, state: inout ZoneFilterState, tombstones: [Tombstone]
     ) -> [Point] {
-        guard watch, let held = state.held, tombstones.contains(where: { $0.isArea && $0.covers(held) }) else {
-            return points
-        }
+        guard watch, let held = state.held else { return points }
+        let covering = tombstones.filter { $0.covers(held) }
+        guard !covering.isEmpty else { return points }
+        // A day leaves no gap record, so the break the fix carried stays owed.
+        if !covering.contains(where: \.isArea) { state.previousRawInside = state.previousRawInside || held.breakBefore }
         state.held = nil
         return points + [held]
     }

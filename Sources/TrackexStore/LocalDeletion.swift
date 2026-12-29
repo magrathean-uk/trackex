@@ -48,6 +48,7 @@ extension PhoneStore {
         let removed: Int, latestMs: Int64?
         let day: String?, circle: ZoneCircle?
         var heldBack: [Int64: Bool] = [:]
+        try keepUnstoredEvidence(of: target, timedFrom: nowMs, db)
         switch target {
         case .day(let localDay):
             day = localDay.description
@@ -218,7 +219,7 @@ extension PhoneStore {
     /// Finds safe carriers for a withdrawn fix on either side of an ambiguous time tie.
     private static func breakCarriers(source: String, time: Int64, excluding id: Int64, zones: ZoneSet, _ db: Database) throws -> [Int64] {
         let later = try Row.fetchCursor(db, sql: """
-            SELECT id, t_ms, lat, lon FROM point WHERE source = ? AND t_ms >= ? AND id != ?
+            SELECT id, t_ms, \(resendColumns) FROM point WHERE source = ? AND t_ms >= ? AND id != ?
               AND upload_withdrawn = 0 ORDER BY t_ms
             """, arguments: [source, time, id])
         var ids: [Int64] = []
@@ -226,7 +227,7 @@ extension PhoneStore {
         while let next = try later.next() {
             let nextTime: Int64 = next["t_ms"]
             if let carrierTime, nextTime > carrierTime, carrierTime > time { break }
-            guard !zones.contains(Coordinate(latitude: next["lat"], longitude: next["lon"])) else { continue }
+            guard !isBarredFromResend(next, zones: zones) else { continue }
             ids.append(next["id"])
             carrierTime = nextTime
         }
@@ -236,10 +237,10 @@ extension PhoneStore {
     /// A Watch repair must not queue a covered or withdrawn carrier, even if it was already acknowledged.
     static func markEligibleBreak(_ id: Int64, zones: ZoneSet, _ db: Database) throws {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT source, t_ms, lat, lon, upload_withdrawn FROM point WHERE id = ?
+            SELECT t_ms, upload_withdrawn, \(resendColumns) FROM point WHERE id = ?
             """, arguments: [id]) else { return }
         let source: String = row["source"]
-        let covered = zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"]))
+        let covered = isBarredFromResend(row, zones: zones)
         guard source == PointSource.watch.rawValue, covered, !(row["upload_withdrawn"] as Bool) else {
             try markBreak(id, db)
             return

@@ -37,13 +37,13 @@ extension GRDBPointSink {
     /// Watch fix at or after it can carry its break instead.
     private static func hasNoCarrier(_ id: Int64, zones: ZoneSet, _ db: Database) throws -> Bool {
         guard let row = try Row.fetchOne(
-            db, sql: "SELECT t_ms, lat, lon, upload_withdrawn FROM point WHERE id = ? AND source = 'watch'",
+            db, sql: "SELECT t_ms, upload_withdrawn, \(PhoneStore.resendColumns) FROM point WHERE id = ? AND source = 'watch'",
             arguments: [id])
         else { return false }
-        func hidden(_ row: Row) -> Bool { zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) }
+        func hidden(_ row: Row) -> Bool { PhoneStore.isBarredFromResend(row, zones: zones) }
         guard row["upload_withdrawn"] as Bool || hidden(row) else { return false }
         let later = try Row.fetchCursor(db, sql: """
-            SELECT lat, lon FROM point WHERE source = 'watch' AND t_ms >= ? AND id != ? AND upload_withdrawn = 0
+            SELECT \(PhoneStore.resendColumns) FROM point WHERE source = 'watch' AND t_ms >= ? AND id != ? AND upload_withdrawn = 0
             """, arguments: [row["t_ms"] as Int64, id])
         while let next = try later.next() {
             if !hidden(next) { return false }
@@ -55,11 +55,33 @@ extension GRDBPointSink {
     /// otherwise with no last position, which a sampling gap before the next delivery cannot discard.
     private static func oweRepeatedBreak(_ stream: String, after: Date, zones: ZoneSet, _ db: Database) throws {
         var state = try FilterStateRows.load(stream, db)
-        if let held = state.held, held.timestamp > after, !zones.contains(held) {
+        if let held = state.held, held.timestamp > after, !zones.withholds(held) {
             state.held?.breakBefore = true
         } else {
             state = ZoneFilterState(previousRaw: nil, previousRawInside: true)
         }
         try FilterStateRows.save(state, stream: stream, db)
+    }
+}
+
+extension PhoneStore {
+    /// The columns `isBarredFromResend` reads, of a `point` row.
+    static let resendColumns = """
+        lat, lon, horizontal_accuracy, source, synthetic,
+        EXISTS (SELECT 1 FROM pending_upload u WHERE u.point_id = point.id) AS pending
+        """
+
+    /// Whether a stored point may not be queued for the hub to carry a break: it lies inside a zone, or it is not
+    /// queued already and the zones withhold it (`ZoneSet.withholds`). One still waiting to go keeps its upload.
+    static func isBarredFromResend(_ row: Row, zones: ZoneSet) -> Bool {
+        let coordinate = Coordinate(latitude: row["lat"], longitude: row["lon"])
+        if zones.contains(coordinate) { return true }
+        guard !(row["pending"] as Bool), let source = PointSource(rawValue: row["source"]) else { return false }
+        var point = Point(
+            timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 0, latitude: coordinate.latitude,
+            longitude: coordinate.longitude, altitude: nil, horizontalAccuracy: row["horizontal_accuracy"],
+            speed: -1, course: -1, source: source)
+        point.synthetic = row["synthetic"]
+        return zones.withholds(point)
     }
 }

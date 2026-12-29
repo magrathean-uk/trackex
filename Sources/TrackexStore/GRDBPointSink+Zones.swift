@@ -4,30 +4,32 @@ import TrackexCore
 
 extension GRDBPointSink {
     /// The stream's points through the stored zones with its persisted filter state (`checkpoint`): what is left,
-    /// how many raw points lay inside a zone, and the stream's new filter state. Reads only. A watch transfer ends
+    /// how many raw points the zones withheld, the stream's new filter state and whether a late batch ended in a
+    /// break. Reads only. A watch transfer ends
     /// a delivery, not the route (`acrossDeliveries`): its held point is released but the last raw point is kept,
     /// so a crossing of a phone-side zone between two transfers still gets its break (#212).
     func zoneFiltered(
         _ points: [Point], from checkpoint: FilterStateRows.Checkpoint, endOfStream: Bool,
         acrossDeliveries: Bool = false, _ db: Database
-    ) throws -> ((points: [Point], droppedInZone: Int), ZoneFilterState) {
+    ) throws -> (filtered: (points: [Point], droppedInZone: Int), state: ZoneFilterState, lateBreakOwed: Bool) {
         let zones = try GRDBZoneStore.circles(db)
         let zoneSet = ZoneSet(circles: zones)
-        let inside = points.count { zoneSet.contains($0) }
+        let inside = points.count { zoneSet.withholds($0) }
         let stored = checkpoint.state
         var state = stored
         // A watch batch older than the kept edge (one below a floor this phone never committed) is no continuation
-        // of it: it is filtered on its own and leaves the stream's edge as it was.
+        // of it: it is filtered and finished on its own, also mid-stream, and leaves the stream's edge as it was.
         let late = acrossDeliveries && Self.isLate(points, watermark: checkpoint.watermark)
         if late { state = ZoneFilterState() }
         var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
-        if endOfStream {
+        if endOfStream || late {
             filtered += acrossDeliveries
                 ? store.zoneFilter.finishDelivery(zones: zones, state: &state)
                 : store.zoneFilter.finish(zones: zones, state: &state)
         }
-        if late, endOfStream { state = stored }
-        return ((filtered, inside), state)
+        let lateBreakOwed = late && state.previousRawInside
+        if late { state = stored }
+        return ((filtered, inside), state, lateBreakOwed)
     }
 
     /// `points` without those whose local date lies outside years 1 to 9999: the `day` column cannot hold it, and
@@ -45,6 +47,25 @@ extension GRDBPointSink {
         guard owed, !late else { return kept }
         if state.held == nil { state.previousRawInside = true } else { state.held?.breakBefore = true }
         return kept
+    }
+
+    /// A late batch's trailing break goes on what follows its last fix `time`, not on the newer stream's next
+    /// point: the next stored fix of this install, or the held one when that comes first. With neither, the stream
+    /// owes it.
+    static func breakFollower(of time: Date, watchInstall: String, state: inout ZoneFilterState, _ db: Database) throws {
+        let after = time.storeMilliseconds
+        let next = try Row.fetchOne(db, sql: """
+            SELECT id, t_ms FROM point WHERE source = 'watch' AND watch_install IS ? AND t_ms > ? ORDER BY t_ms LIMIT 1
+            """, arguments: [watchInstall, after])
+        let nextMs: Int64? = next?["t_ms"]
+        if let held = state.held, held.timestamp.storeMilliseconds > after,
+           nextMs.map({ held.timestamp.storeMilliseconds < $0 }) ?? true {
+            state.held?.breakBefore = true
+        } else if let next {
+            try PhoneStore.markEligibleBreak(next["id"], zones: ZoneSet(circles: try GRDBZoneStore.circles(db)), db)
+        } else {
+            state.previousRawInside = true
+        }
     }
 
     /// Whether a watch batch starts at or before the latest raw fix its stream has taken in: one below a floor

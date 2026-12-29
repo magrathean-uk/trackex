@@ -51,17 +51,24 @@ import TrackexCore
         let twin = try await store.pointSink.preview([point], origin: watchOrigin(1, install: b))
         let twinCommit = try await store.pointSink.commit([point], origin: watchOrigin(1, install: b), endOfStream: true)
         #expect(twinCommit == PointSinkReceipt(duplicates: 1, ackedSeq: 1))
-        // `preview` has no `storedByAnotherInstall` check. When it gets one, this records no issue and fails: drop
-        // the wrapper then.
-        withKnownIssue("The preview counts another install's identical fix as new") {
-            #expect(twin.receipt.stored == twinCommit.stored)
-            #expect(twin.receipt.duplicates == twinCommit.duplicates)
-        }
+        #expect(twin.receipt.stored == twinCommit.stored)
+        #expect(twin.receipt.duplicates == twinCommit.duplicates)
+        #expect(twin.keys.isEmpty)
 
         #expect(try await store.pendingPoints() == pending)
         #expect(try store.rowCount("point") == 1)
         #expect(try await store.pointSink.ackedSeq(installID: a) == 2)
         #expect(try await store.pointSink.ackedSeq(installID: b) == 1)
+    }
+
+    /// A new install sends the same batch: neither route of one preview may count it twice.
+    @Test func aReplayToANewInstallIsADuplicateAcrossPreviewedRoutes() async throws {
+        let store = try PhoneStore.inMemory()
+        let point = makePoint(0, source: .watch)
+        let first = try await store.pointSink.preview([point], origin: watchOrigin(1, install: UUID()))
+        let replay = try await store.pointSink.preview(
+            [point], origin: watchOrigin(1, install: UUID()), excluding: Set(first.keys))
+        #expect(replay.receipt.stored == 0 && replay.receipt.duplicates == 1)
     }
 
     @Test func previewMatchesTheCommitAndWritesNothing() async throws {

@@ -26,6 +26,23 @@ extension GRDBPointSink {
             [nowMs - Int64(Self.heldLimit * 1000)], nowMs: nowMs, db)
     }
 
+    /// Writes a batch taken from the held rows, with the trailing break it was held with.
+    func write(
+        _ held: (batch: HeldBatch, acceptance: HubInputAcceptance?), key: WatchBatchKey, endOfStream: Bool,
+        into receipt: inout PointSinkReceipt, _ db: Database
+    ) throws {
+        let overtaken = try Self.isOvertaken(held.batch, key: key, db)
+        try write(held.batch.points, stream: Self.streamKey(.watch(key)), watchInstall: key.installID.uuidString,
+                  endOfStream: endOfStream, inputAcceptance: held.acceptance,
+                  breakAfterLast: held.batch.breakAfter && !overtaken, into: &receipt, db)
+    }
+
+    /// An emptied batch has no time to judge lateness by. With the one above it written already, it is older than
+    /// the stream, and that one carries the break.
+    private static func isOvertaken(_ batch: HeldBatch, key: WatchBatchKey, _ db: Database) throws -> Bool {
+        try batch.points.isEmpty && isRecorded(WatchBatchKey(installID: key.installID, seq: key.seq + 1), db)
+    }
+
     private func releaseHeld(
         where condition: String, _ arguments: StatementArguments, nowMs: Int64, _ db: Database
     ) throws -> PointSinkReceipt {
@@ -41,7 +58,8 @@ extension GRDBPointSink {
             var points = held.batch.points
             let late = try Self.isLate(points, watermark: FilterStateRows.checkpoint(stream, db).watermark)
             // Points are missing between the last batch written and this one, so no line may join them.
-            if try !Self.isRecorded(WatchBatchKey(installID: installID, seq: key.seq - 1), db) {
+            if try !Self.isRecorded(WatchBatchKey(installID: installID, seq: key.seq - 1), db),
+               try !Self.isOvertaken(held.batch, key: key, db) {
                 if late {
                     points[0].breakBefore = true
                 } else {
@@ -49,10 +67,10 @@ extension GRDBPointSink {
                 }
             }
             // A late batch is filtered on its own, so it is always finished: the stream stays where it was.
-            try write(points, stream: stream, watchInstall: install,
-                      endOfStream: late || (held.batch.endOfStream ?? true),
-                      inputAcceptance: held.acceptance, into: &receipt, db)
-            if held.batch.breakAfter, !late { try FilterStateRows.oweBreak(stream, db) }
+            var batch = held.batch
+            batch.points = points
+            try write((batch, held.acceptance), key: key,
+                      endOfStream: late || (batch.endOfStream ?? true), into: &receipt, db)
             _ = try record(key, nowMs: nowMs, db)
         }
         return receipt

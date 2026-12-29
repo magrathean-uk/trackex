@@ -20,14 +20,15 @@ struct HeldBatch: Codable, Equatable {
         case points, breakAfter = "break_after", endOfStream = "end_of_stream"
     }
 
-    /// The batch with every fix inside `zones` removed: the next fix kept carries `breakBefore` in its place, and
-    /// one dropped at the end sets `breakAfter`, so no route is joined across the gap and no position is kept.
-    func withoutInterior(_ zones: ZoneSet) -> HeldBatch {
-        guard !zones.isEmpty else { return self }
+    /// The batch with every fix `zones` withhold, or inside deleted `areas`, removed: the next fix kept carries
+    /// `breakBefore` in its place, and one dropped at the end sets `breakAfter`, so no route is joined across the gap
+    /// and no position is kept. A deleted area takes only what lies inside it, whatever the accuracy.
+    func withoutInterior(_ zones: ZoneSet, areas: ZoneSet = ZoneSet(circles: [])) -> HeldBatch {
+        guard !zones.isEmpty || !areas.isEmpty else { return self }
         var kept: [Point] = []
         var owed = false
         for var p in points {
-            if zones.contains(p) {
+            if zones.withholds(p) || areas.contains(p) {
                 owed = true
                 continue
             }
@@ -40,10 +41,14 @@ struct HeldBatch: Codable, Equatable {
 
     /// The batch without the points `tombstones` cover. A break one of them carried passes to the next point.
     func without(coveredBy tombstones: [Tombstone]) -> HeldBatch {
+        without { p in tombstones.contains { $0.covers(p) } }
+    }
+
+    func without(where removed: (Point) -> Bool) -> HeldBatch {
         var kept: [Point] = []
         var owed = false
         for var p in points {
-            if tombstones.contains(where: { $0.covers(p) }) {
+            if removed(p) {
                 owed = owed || p.breakBefore
                 continue
             }
@@ -81,7 +86,7 @@ struct HeldBatch: Codable, Equatable {
     }
 }
 
-/// Watch batches received above a gap, kept until the batches below them are committed. Fixes inside a zone are
+/// Watch batches received above a gap, kept until the batches below them are committed. Fixes a zone withholds are
 /// removed before a batch is held (round 2 review), and again from every held batch at open and on zone changes.
 enum HeldBatchRows {
     static func contains(_ key: WatchBatchKey, _ db: Database) throws -> Bool {
@@ -94,11 +99,14 @@ enum HeldBatchRows {
         _ key: WatchBatchKey, received: HeldBatch, nowMs: Int64, acceptance: HubInputAcceptance?, _ db: Database
     ) throws -> Bool {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-        var batch = received.withoutInterior(zones)
+        let live = try GRDBPointSink.withoutDeletedFixes(received.points, db)
+        var batch = HeldBatch(
+            points: live.kept, breakAfter: received.breakAfter || live.breakAfter, endOfStream: received.endOfStream
+        ).withoutInterior(zones)
         let filtered = try GRDBPointSink.tombstoneFiltered(batch.points, tombstones: Tombstone.fetchAll(db), db)
         batch.points = filtered.kept
         var queuedCarrier = false
-        for gap in filtered.areaGaps {
+        for gap in live.areaGaps + filtered.areaGaps {
             let queued = try WatchPrivacyGapRows.record(
                 install: key.installID.uuidString, after: gap.timestamp.storeMilliseconds, db)
             queuedCarrier = queuedCarrier || queued
@@ -119,9 +127,9 @@ enum HeldBatchRows {
         return queuedCarrier
     }
 
-    /// The cutoff is stored rounded up, as `bindUnpositionedInput` does: rounded to nearest, a fix just before it
-    /// would pass after the batch is released.
-    private static func firstMillisecond(notBefore date: Date) -> Int64 {
+    /// The first whole millisecond at or after a cutoff, the one rule for direct and held fixes: rounded to nearest,
+    /// a fix just before the cutoff would pass after the batch is released.
+    static func firstMillisecond(notBefore date: Date) -> Int64 {
         let nearest = date.storeMilliseconds
         return Date(storeMilliseconds: nearest) < date ? nearest + 1 : nearest
     }
@@ -134,7 +142,9 @@ enum HeldBatchRows {
             db, sql: "SELECT points FROM watch_held WHERE install_id = ? AND seq = ?", arguments: args)
         else { return }
         let stored = try HeldBatch.decoded(data)
-        let copy = received.withoutInterior(ZoneSet(circles: try GRDBZoneStore.circles(db)))
+        let live = try GRDBPointSink.withoutDeletedFixes(received.points, db)
+        let copy = HeldBatch(points: live.kept, breakAfter: received.breakAfter)
+            .withoutInterior(ZoneSet(circles: try GRDBZoneStore.circles(db)))
             .without(coveredBy: try Tombstone.fetchAll(db))
         let batch = stored.withBreaks(of: copy)
         guard batch != stored else { return }
@@ -167,11 +177,22 @@ enum HeldBatchRows {
         return (try HeldBatch.decoded(row["points"]), acceptance)
     }
 
-    /// Removes the fixes inside the current zones and `areas` from every held batch.
+    /// Removes the fixes the current zones withhold, and those inside `areas`, from every held batch.
     static func dropInterior(areas: [ZoneCircle] = [], _ db: Database) throws {
-        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db) + areas)
-        guard !zones.isEmpty else { return }
-        try rewrite(db) { $0.withoutInterior(zones) }
+        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+        let deleted = ZoneSet(circles: areas)
+        guard !zones.isEmpty || !deleted.isEmpty else { return }
+        try rewrite(db) { $0.withoutInterior(zones, areas: deleted) }
+    }
+
+    /// Every point any held batch keeps.
+    static func points(_ db: Database) throws -> [Point] {
+        try Data.fetchAll(db, sql: "SELECT points FROM watch_held").flatMap { try HeldBatch.decoded($0).points }
+    }
+
+    /// Removes the points of a local day from every held batch, whatever their time, as the delete of `point` does.
+    static func drop(day: LocalDay, _ db: Database) throws {
+        try rewrite(db) { batch in batch.without { $0.calendarDay == day } }
     }
 
     /// Removes the points day deletes cover from every held batch.
@@ -274,6 +295,29 @@ enum FilterStateRows {
             if state.held == nil, let raw = state.previousRaw, tombstones.contains(where: { $0.covers(raw) }) {
                 state.previousRaw = nil
             }
+            if state != stored { try save(state, stream: stream, db) }
+        }
+    }
+
+    /// The fixes every stored state keeps: the last raw point and the held one.
+    static func points(_ db: Database) throws -> [Point] {
+        try String.fetchAll(db, sql: "SELECT stream FROM filter_state").flatMap { stream -> [Point] in
+            let state = try? load(stream, db)
+            return [state?.previousRaw, state?.held].compactMap { $0 }
+        }
+    }
+
+    /// Removes the fixes of a local day from every stored state, whatever their time. An unreadable row is left to
+    /// `dropCovered`, which removes it.
+    static func drop(day: LocalDay, _ db: Database) throws {
+        for stream in try String.fetchAll(db, sql: "SELECT stream FROM filter_state") {
+            guard let stored = try? load(stream, db) else { continue }
+            var state = stored
+            if let held = state.held, held.calendarDay == day {
+                state.held = nil
+                state.previousRawInside = state.previousRawInside || held.breakBefore
+            }
+            if state.held == nil, state.previousRaw?.calendarDay == day { state.previousRaw = nil }
             if state != stored { try save(state, stream: stream, db) }
         }
     }

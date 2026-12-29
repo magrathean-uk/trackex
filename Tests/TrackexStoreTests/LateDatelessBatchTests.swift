@@ -7,6 +7,42 @@ import TrackexCore
 /// A batch an older build held, older than what its stream has stored since and ending in a fix without a day that
 /// carries a break (#74). Releasing it must leave the newer route whole.
 @Suite struct LateDatelessBatchTests {
+    enum Arrival: CaseIterable, Sendable { case gapClose, floorRaise, belowFloor }
+
+    /// A late batch ending in a fix a zone withholds: the break belongs on the fix that follows it, not on the
+    /// newer stream's next one. Failing conditions before: the newer stream's next point carried it, and with
+    /// `endOfStream` false the late batch also replaced the newer stream's checkpoint, losing its held point.
+    @Test(arguments: Arrival.allCases, [false, true])
+    func aLateBatchKeepsItsTrailingBreak(arrival: Arrival, endOfStream: Bool) async throws {
+        let store = try PhoneStore.inMemory()
+        let zone = ZoneCircle(centre: Coordinate(latitude: north(2_000), longitude: baseLon), radiusMetres: 50)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Synthetic", circle: zone))
+        let newer = track(from: 1_000, count: 6, startMetres: 1_000, source: .watch)
+        let older = track(from: 0, count: 2, source: .watch)
+        // Outside the rim by less than its 5 m accuracy, so no rim point is made for it on any path.
+        let late = older + [makePoint(20, metresNorth: 1_948, source: .watch)]
+        let sink = store.pointSink
+        _ = try await sink.commit(Array(newer[0..<2]), origin: watchOrigin(1), endOfStream: false)
+        switch arrival {
+        case .gapClose:
+            _ = try await sink.commit(late, origin: watchOrigin(3), endOfStream: endOfStream)
+            _ = try await sink.commit(Array(newer[2..<4]), origin: watchOrigin(2), endOfStream: false)
+        case .floorRaise:
+            _ = try await sink.commit(late, origin: watchOrigin(3), endOfStream: endOfStream)
+            _ = try await sink.raiseFloor(installID: watchInstall, ackedThrough: 3)
+            _ = try await sink.commit(Array(newer[2..<4]), origin: watchOrigin(4), endOfStream: false)
+        case .belowFloor:
+            _ = try await sink.raiseFloor(installID: watchInstall, ackedThrough: 3)
+            _ = try await sink.commit(late, origin: watchOrigin(2), endOfStream: endOfStream)
+            _ = try await sink.commit(Array(newer[2..<4]), origin: watchOrigin(4), endOfStream: false)
+        }
+        _ = try await sink.commit(Array(newer[4...]), origin: watchOrigin(arrival == .gapClose ? 4 : 5), endOfStream: true)
+
+        let pending = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        #expect(pending.map(\.timestamp) == (older + newer).map(\.timestamp))
+        #expect(pending.map(\.breakBefore) == [false, false, true, false, false, false, false, false])
+    }
+
     @Test func releasingItBreaksTheOldRouteAndNotTheNewerOne() async throws {
         let database = try TempDatabase()
         let clock = TestClock()

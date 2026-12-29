@@ -33,6 +33,21 @@ import TrackexCore
         #expect(reads.withLock { $0 } == 3)
     }
 
+    /// Failing condition before: the preview counted a removed clock-ahead fix as one it would store.
+    @Test(arguments: [false, true])
+    func aPreviewCountsARemovedFixAsDeleted(byArea: Bool) async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        let removed = makePoint(90, source: .watch)
+        let area = ZoneCircle(centre: Coordinate(latitude: north(0), longitude: baseLon), radiusMetres: 50)
+        _ = try await store.pointSink.commit([removed], origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.deleteLocally(byArea ? .area(area) : .day(day1))
+        let origin = watchOrigin(1, install: UUID())
+        let preview = try await store.pointSink.preview([removed], origin: origin)
+        let commit = try await store.pointSink.commit([removed], origin: origin, endOfStream: true)
+        #expect(preview.receipt.stored == 0 && preview.keys.isEmpty)
+        #expect(preview.receipt.droppedByTombstone == 1 && commit.droppedByTombstone == 1)
+    }
+
     /// The rows of the point table and the upload queue.
     private func contents(_ store: PhoneStore) async throws -> [String] {
         try await store.writer.read { db in

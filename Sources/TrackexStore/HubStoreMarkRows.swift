@@ -63,16 +63,36 @@ extension PhoneStore {
     }
 
     /// The cutoff a delete carries (`before_ms`): when the owner asked for it (`hubCutoff`), or for one sent again after a
-    /// restore the time of the first deletion, or none for a day still to begin (`no_cutoff`). Only while
+    /// restore the time of the first deletion, or none for a day still to begin (`no_cutoff`). A request without one
+    /// that is still to be sent once the day has begun takes one (`begunDayCutoff`). Only while
     /// a store mark is held: that mark is proof the hub sends the header and so takes the member
     /// (an older hub would refuse it). Nil for an import undo and for a delete an earlier build queued.
     public func resendCutoff(of operation: Int64) async throws -> Date? {
-        try await writer.read { db in
-            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true else { return nil }
-            let ms = try Int64.fetchOne(db, sql: "SELECT resend_before_ms FROM outbox_operation WHERE id = ?",
-                                        arguments: [operation])
+        let nowMs = clock().storeMilliseconds
+        return try await writer.read { db in
+            guard try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM hub_store_mark)") == true,
+                  let row = try Row.fetchOne(db, sql: """
+                      SELECT resend_before_ms, no_cutoff, delete_day,
+                             (SELECT MAX(deleted_ms) FROM tombstone WHERE operation_id = o.id) AS deleted_ms
+                      FROM outbox_operation o WHERE id = ?
+                      """, arguments: [operation])
+            else { return nil }
+            var ms: Int64? = row["resend_before_ms"]
+            if ms == nil, row["no_cutoff"] as Bool, let day: String = row["delete_day"], let deleted: Int64 = row["deleted_ms"] {
+                ms = try Self.begunDayCutoff(day, deletedMs: deleted, nowMs: nowMs, db)
+            }
             return ms.map(Date.init(storeMilliseconds:))
         }
+    }
+
+    /// The cutoff of a day that was deleted before it began, once it has: the deletion time, or past the last fix
+    /// removed here that was dated after it, so what has been recorded on the day since stays. Nil until it begins.
+    private static func begunDayCutoff(_ day: String, deletedMs: Int64, nowMs: Int64, _ db: Database) throws -> Int64? {
+        let latestDay = PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs))
+        guard let local = LocalDay(day), local <= latestDay else { return nil }
+        let removed = try Int64.fetchOne(db, sql: "SELECT MAX(t_ms) FROM deleted_fix WHERE day = ? AND area = 0",
+                                         arguments: [day])
+        return max(deletedMs, removed.map { $0 + 1 } ?? deletedMs)
     }
 
     /// The stored mark, for tests and diagnostics.
@@ -101,9 +121,10 @@ extension PhoneStore {
             // recorded on it. A delete an earlier build queued has no mark and takes the deletion time.
             let noCutoff: Bool = row["no_cutoff"]
             let dayText: String? = row["delete_day"]
-            let latestDay = PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs))
-            let notBegun = dayText.flatMap(LocalDay.init).map { $0 > latestDay } ?? false
-            let cutoffMs: Int64? = noCutoff && notBegun ? nil : row["cutoff_ms"]
+            var cutoffMs: Int64? = row["cutoff_ms"]
+            if noCutoff, let dayText {
+                cutoffMs = try begunDayCutoff(dayText, deletedMs: row["cutoff_ms"], nowMs: nowMs, db)
+            }
             try db.execute(sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
                                               delete_radius_m, local_deleted, resend_before_ms, no_cutoff)

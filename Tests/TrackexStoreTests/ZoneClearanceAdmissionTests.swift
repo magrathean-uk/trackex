@@ -42,6 +42,36 @@ import TrackexCore
         #expect(points.map(\.breakBefore) == [false, true])
     }
 
+    /// Failing condition before: the held row kept the uncertain position, and neither count included it.
+    @Test func aHeldBatchKeepsNoUncertainPositionAndThePreviewCountsIt() async throws {
+        let store = try PhoneStore.inMemory()
+        try await save(store)
+        let fixes = [300.0, 399, 300].enumerated().map {
+            makePoint(Double($0.offset) * 10, metresNorth: $0.element, source: .watch)
+        }
+        let preview = try await store.pointSink.preview(fixes, origin: watchOrigin(2))
+        #expect(preview.receipt.droppedInZone == 1 && preview.receipt.stored == 2)
+
+        #expect(try await store.pointSink.commit(fixes, origin: watchOrigin(2), endOfStream: true).ackedSeq == 0)
+        let held = try await store.writer.read { db in try HeldBatchRows.points(db) }
+        #expect(held.map(\.timestamp) == [fixes[0].timestamp, fixes[2].timestamp])
+        #expect(held.map(\.breakBefore) == [false, true])
+    }
+
+    /// Failing condition before: a repeated batch's break queued an acknowledged fix the zone now withholds.
+    @Test func aRepeatedBreakSendsNoUncertainPositionAgain() async throws {
+        let store = try PhoneStore.inMemory()
+        var fix = makePoint(0, metresNorth: 399, source: .watch)
+        _ = try await store.pointSink.commit([fix], origin: watchOrigin(1), endOfStream: true)
+        let batch = try #require(try await store.formBatch())
+        try await store.markInFlight(batch.id)
+        try await store.acknowledgeBatch(batch.id)
+        try await save(store)
+        fix.breakBefore = true
+        #expect(try await store.pointSink.commit([fix], origin: watchOrigin(1), endOfStream: true).repeatedBatch)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
     @Test func anImportWithoutAccuracyKeepsItsRecordedPositions() async throws {
         let store = try PhoneStore.inMemory()
         try await save(store)
