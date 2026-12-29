@@ -54,8 +54,9 @@ extension StoreOutbox {
     }
 
     /// Waits for this process's settling of the handoff marks, starting it when none has succeeded or is running.
-    /// Callers that come together share one attempt. A failed one throws for each of them, and the next caller starts
-    /// another: until one succeeds, nothing is handed off.
+    /// Callers that come together share one attempt. When it fails, the first of them gets the error and the others
+    /// `OutboxWaiting`, so that one failure backs off once; the next caller starts another. Until one succeeds nothing is
+    /// handed off.
     func settledHandoffs() async throws {
         guard !stopped else { throw CancellationError() }
         let settlement = handoffSettlement ?? Task { try await self.settleHandoffs() }
@@ -63,7 +64,8 @@ extension StoreOutbox {
         do {
             try await settlement.value
         } catch {
-            if handoffSettlement == settlement { handoffSettlement = nil }
+            guard handoffSettlement == settlement else { throw OutboxWaiting() }
+            handoffSettlement = nil
             throw error
         }
     }

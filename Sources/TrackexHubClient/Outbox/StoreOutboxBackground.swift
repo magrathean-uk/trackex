@@ -41,10 +41,10 @@ extension StoreOutbox {
         do {
             try await settledHandoffs()
         } catch {
-            // What the hub confirmed is recorded all the same. Any other end stays in flight: once the marks are
-            // settled, the retry finds its task gone and sends the batch again.
-            guard outcome == .acknowledged else {
-                failed()
+            // An unverified reply sends the batch again at once, which has to wait: it stays in flight, and the retry
+            // finds its task gone. Every other outcome hands nothing off and is recorded all the same.
+            guard outcome != .unverified else {
+                if !(error is OutboxWaiting) { failed() }
                 return
             }
         }

@@ -52,6 +52,18 @@ private final class StoreFile {
     func allowMarks() throws { try run("DROP TRIGGER refuse_marks") }
 }
 
+private struct SettlingFailed: Error {}
+
+private extension StoreOutbox {
+    /// Puts a settling in place that is still running and fails after `delay`, so that callers can join it.
+    func plantFailingSettlement(after delay: Duration) {
+        handoffSettlement = Task {
+            try? await Task.sleep(for: delay)
+            throw SettlingFailed()
+        }
+    }
+}
+
 /// At the start of a process the outbox settles which batches in flight a transport still holds. When the store cannot
 /// be read or written then, nothing is known: the settling is tried again before anything is handed off.
 @Suite("Outbox: settling the handoffs of an earlier process", .serialized)
@@ -76,10 +88,10 @@ struct OutboxHandoffSettlingTests {
         }
 
         /// An outbox with a background session in place of the rig's.
-        func outbox(_ uploader: BackgroundBatchUploader, retries: RetryRecorder) -> StoreOutbox {
+        func outbox(_ uploader: BackgroundBatchUploader) -> StoreOutbox {
             StoreOutbox(
                 store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-                now: rig.clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, sendsInProcess: { true })
+                now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader, sendsInProcess: { true })
         }
 
         func uploader(_ secureStore: InMemorySecureItemStore) -> BackgroundBatchUploader {
@@ -91,12 +103,11 @@ struct OutboxHandoffSettlingTests {
 
     @Test func aQueueThatCannotBeReadIsNotTakenForAnEmptyOne() async throws {
         let start = try await Relaunch()
-        let retries = RetryRecorder()
-        let outbox = start.outbox(start.uploader(InMemorySecureItemStore()), retries: retries)
+        let outbox = start.outbox(start.uploader(InMemorySecureItemStore()))
         try start.file.hideQueue()
         await outbox.flush()
         #expect(try start.file.handedOff() == [start.batch], "nothing was learned about the earlier transport")
-        #expect(retries.requested == [5])
+        #expect(await outbox.failures == 1)
 
         try start.file.showQueue()
         await outbox.flush(trigger: .relaunch)
@@ -125,7 +136,7 @@ struct OutboxHandoffSettlingTests {
             identity: UploadIdentity(install: outboxDeviceID))
         #expect(await uploader.isUploading(start.batch))
 
-        let outbox = start.outbox(uploader, retries: RetryRecorder())
+        let outbox = start.outbox(uploader)
         try start.file.hideQueue()
         await #expect(throws: (any Error).self) { try await outbox.settledHandoffs() }
         #expect(try start.file.handedOff() == [start.batch])
@@ -141,7 +152,7 @@ struct OutboxHandoffSettlingTests {
         try start.file.refuseMarks()
         await start.rig.outbox.flush()
         #expect(await start.rig.hub.calls.isEmpty)
-        #expect(start.rig.retries.requested == [5])
+        #expect(await start.rig.outbox.failures == 1)
         #expect(try await start.rig.store.pendingPoints().count == 1)
         await #expect(throws: (any Error).self) { try await start.rig.outbox.settledHandoffs() }
 
@@ -168,6 +179,43 @@ struct OutboxHandoffSettlingTests {
         #expect(try start.file.run("SELECT id FROM settled") == [start.batch])
     }
 
+    /// A flush and a background completion that share a failed attempt back off once, not twice.
+    @Test func aSharedFailureBacksOffOnce() async throws {
+        let start = try await Relaunch()
+        let outbox = start.rig.outbox, batch = start.batch
+        await outbox.plantFailingSettlement(after: .milliseconds(300))
+        async let flushed: Void = outbox.flush()
+        async let completed: Void = outbox.finishBackgroundUpload(batch, .unverified)
+        _ = await (flushed, completed)
+        #expect(await start.rig.outbox.failures == 1)
+        #expect(await start.rig.hub.calls.isEmpty)
+        await outbox.flush(trigger: .relaunch)
+        #expect(await start.rig.hub.calls == [.ingest(1)])
+        #expect(try await start.rig.store.pendingPoints().isEmpty)
+    }
+
+    /// An unverified reply sends the batch again itself, so it waits for the marks like every other send.
+    @Test func anUnverifiedReplySendsNothingBeforeTheMarksAreSettled() async throws {
+        let start = try await Relaunch()
+        try start.file.refuseMarks()
+        await start.rig.outbox.finishBackgroundUpload(start.batch, .unverified)
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(await start.rig.outbox.failures == 1)
+        try start.file.allowMarks()
+        await start.rig.outbox.flush(trigger: .relaunch)
+        #expect(await start.rig.hub.calls == [.ingest(1)])
+    }
+
+    /// A refusal is counted even then, or the same body could reach the hub more often than allowed.
+    @Test func anUnverifiedRefusalStillCountsWhenTheMarksCannotBeSettled() async throws {
+        let start = try await Relaunch()
+        try start.file.refuseMarks()
+        await start.rig.outbox.finishBackgroundUpload(start.batch, .unverifiedRefusal)
+        #expect(try start.file.run("SELECT unverified_count FROM outbox_operation") == [1])
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(await start.rig.outbox.failures == 1)
+    }
+
     /// The hub confirmed the batch, so it is not sent again only because the marks could not be written first.
     @Test func aConfirmedUploadIsRecordedAlthoughTheMarksCannotBeSettled() async throws {
         let start = try await Relaunch()
@@ -182,7 +230,7 @@ struct OutboxHandoffSettlingTests {
         try start.file.refuseMarks()
         await start.rig.outbox.finishBackgroundUpload(start.batch, .lost)
         #expect(await start.rig.hub.calls.isEmpty)
-        #expect(start.rig.retries.requested == [5])
+        #expect(await start.rig.outbox.failures == 1)
         try start.file.allowMarks()
         await start.rig.outbox.flush(trigger: .relaunch)
         #expect(await start.rig.hub.calls == [.ingest(1)])
@@ -197,6 +245,6 @@ struct OutboxHandoffSettlingTests {
         await start.rig.outbox.finishBackgroundUpload(start.batch, .lost)
         #expect(try start.file.handedOff() == [start.batch])
         #expect(await start.rig.hub.calls.isEmpty)
-        #expect(start.rig.retries.requested.isEmpty)
+        #expect(await start.rig.outbox.failures == 0)
     }
 }
