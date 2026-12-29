@@ -101,6 +101,44 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
+    @Test func aReturnDuringAResetLeavesNoSetupOwedAndTheErasedFolderGone() async throws {
+        let directory = try folder()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let counts = directory.appendingPathComponent("usage")
+        try FileManager.default.createDirectory(at: counts, withIntermediateDirectories: true)
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        var counted = 0
+        let damaged = NSError(domain: "GRDB.DatabaseError", code: 26)
+        let launcher = ShellLauncher(
+            openStore: { _ in throw damaged }, assemble: { _ in throw damaged },
+            marker: ResetMarker(url: directory.appendingPathComponent("reset.json")),
+            makeReset: { _, marker, request in
+                ResetTrackex(marker: marker, request: request) { step in
+                    if step == .eraseFiles {
+                        try FileManager.default.removeItem(at: counts)
+                        for await _ in gate {}
+                    }
+                    return step == .eraseWatch ? .noWatch : nil
+                }
+            },
+            countActivation: { counted += 1 })
+
+        // An activation before the store is open owes a setup count.
+        launcher.sceneBecameActive()
+        await launcher.opening?.value
+        #expect(launcher.owesSetup && counted == 1)
+
+        launcher.resetTrackex()
+        #expect(!launcher.owesSetup, "it was about the data being erased")
+        launcher.sceneBecameActive()
+        #expect(!launcher.owesSetup && counted == 1)
+        open.finish()
+        #expect(await LaunchMigrationTests.eventually { launcher.reset == nil })
+        await launcher.opening?.value
+        #expect(!launcher.owesSetup && counted == 1)
+        #expect(!FileManager.default.fileExists(atPath: counts.path))
+    }
+
     /// The next installation counts again.
     @Test func aSetupCountAfterAResetIsWritten() async throws {
         let directory = try folder()

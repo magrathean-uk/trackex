@@ -10,6 +10,12 @@ extension AppModel {
         ShellLauncher.shared.recordSetupIfDue()
     }
 
+    /// An activation: an alert the system did not accept before is tried again.
+    func reconcileAlerts() {
+        guard !resetting else { return }
+        hubAlerts.reconcile()
+    }
+
     func recordSetup() {
         TrackexTelemetry.recordSetup(
             hubPaired: router.isPaired, demo: services.demo.isOn, history: environment.history)

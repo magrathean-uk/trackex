@@ -11,6 +11,12 @@ struct StoreOpenFailure: Equatable {
     let isDamaged: Bool
 
     init(_ error: any Error) {
+        // Only a damaged history is set aside, so an unfinished move keeps that screen's choices, Reset among them.
+        if let unfinished = error as? DamagedHistory.Unfinished {
+            code = ResetLog.code(unfinished.underlying)
+            isDamaged = true
+            return
+        }
         code = ResetLog.code(error)
         // The database library's own domain, whose codes are SQLite's extended ones: the low byte is the primary code.
         let bridged = error as NSError
@@ -54,6 +60,7 @@ struct StoreOpenWatch {
     /// The folder of the store; nil in tests that do not look at it.
     let folder: URL?
     private let alert: StoreOpenAlert?
+    private let requests = Requests()
     private let isInBackground: @MainActor () -> Bool
 
     init(
@@ -75,7 +82,7 @@ struct StoreOpenWatch {
     func failed(_ error: any Error, retries: Bool) -> StoreOpenFailure {
         let failure = StoreOpenFailure(error)
         log.append(failure.code)
-        if !retries, let alert, isInBackground(), isUnlockedOnce { Task { await alert.schedule() } }
+        if !retries, let alert, isInBackground(), isUnlockedOnce { requests.add { await alert.schedule() } }
         return failure
     }
 
@@ -86,7 +93,25 @@ struct StoreOpenWatch {
             ]))
         }
         guard let alert else { return }
-        Task { await alert.remove() }
+        requests.add { await alert.remove() }
+    }
+
+    /// Waits for the notification requests made so far (tests).
+    func settled() async { await requests.last?.value }
+
+    /// Each request waits for the one before, as in `HubAlerts`: the removal of an open that succeeded must not
+    /// overtake the add of the one that failed, or the warning would stay.
+    @MainActor
+    private final class Requests {
+        private(set) var last: Task<Void, Never>?
+
+        func add<Answer: Sendable>(_ request: @escaping @Sendable () async -> Answer) {
+            let before = last
+            last = Task {
+                await before?.value
+                _ = await request()
+            }
+        }
     }
 
     /// Before the first unlock after a restart the store file cannot be read, which is no fault: it opens at the unlock.
@@ -94,25 +119,5 @@ struct StoreOpenWatch {
         guard let folder, let file = try? FileHandle(forReadingFrom: DamagedHistory.file(in: folder)) else { return false }
         defer { try? file.close() }
         return (try? file.read(upToCount: 1)) != nil
-    }
-}
-
-/// Starting again beside a history file that is damaged. Only ever on the owner's word: the file may be the only place
-/// that holds some of the points.
-enum DamagedHistory {
-    static func file(in folder: URL) -> URL { folder.appendingPathComponent("trackex.sqlite") }
-
-    /// Moves the database and SQLite's own files beside it into a folder of their own, where they stay until a reset.
-    /// The database goes last: a journal left behind would be taken for the new database's own.
-    static func setAside(in folder: URL, now: Date = Date(), manager: FileManager = .default) throws {
-        let stamp = now.formatted(.iso8601.dateSeparator(.omitted).timeSeparator(.omitted))
-        let aside = folder.appendingPathComponent("damaged-\(stamp)", isDirectory: true)
-        try manager.createDirectory(at: aside, withIntermediateDirectories: true)
-        let name = file(in: folder).lastPathComponent
-        for item in [name + "-journal", name + "-wal", name + "-shm", name] {
-            let source = folder.appendingPathComponent(item)
-            guard manager.fileExists(atPath: source.path) else { continue }
-            try manager.moveItem(at: source, to: aside.appendingPathComponent(item))
-        }
     }
 }
