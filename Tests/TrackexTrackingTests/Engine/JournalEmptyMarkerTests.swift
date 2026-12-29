@@ -89,7 +89,8 @@ import TrackexCore
             engine.stay != nil && engine.journal.isEmpty && state.stored?.stay != nil && state.stored?.pending == nil
         }
         zones.endAll()
-        await settle("the observation ended") { engine.snapshot == [] }
+        // Not `snapshot == []`: with no zones it is already empty while the list is still current.
+        await settle("the observation ended") { engine.journalZones == nil }
         let before = state.stored
 
         sink.failures.withLock { $0 = .max }
@@ -114,7 +115,8 @@ import TrackexCore
             state.stored?.pending?.flatMap(\.points).count == 1 && engine.snapshot != nil
         }
         zones.endAll()
-        await settle("the observation ended") { engine.snapshot == [] }
+        // Not `snapshot == []`: with no zones it is already empty while the list is still current.
+        await settle("the observation ended") { engine.journalZones == nil }
         let before = state.stored
 
         engine.stop()
