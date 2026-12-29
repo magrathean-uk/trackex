@@ -137,9 +137,9 @@ enum ZoneRestoreText {
     static func card(
         backup: ZoneBackup.Backup?, zoneCount: Int, refusal: ZoneBackup.Refusal? = nil
     ) -> (title: String, detail: String) {
-        if backup == .overLimit {
-            return (placesTitle, refusal.map { refusalDetail($0, settled: false) } ?? overLimitDetail)
-        }
+        // A refusal stands until a merge is applied, also while a later read of the backup fails.
+        if let refusal { return (placesTitle, refusalDetail(refusal, settled: false)) }
+        if backup == .overLimit { return (placesTitle, overLimitDetail) }
         if zoneCount > 0 { return (placesTitle, addingDetail) }
         return backup == .empty ? (placesTitle, noBackupDetail) : (title, detail)
     }

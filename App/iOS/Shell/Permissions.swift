@@ -123,13 +123,15 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     private let manager = CLLocationManager()
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private let notifications: NotificationPermission
-    /// The answer a request has just read, for the next `notificationAnswer()` only, so the caller that
-    /// publishes it does not ask iOS a second time. Never "not asked": an interrupted prompt has no answer to keep.
-    private var justAnswered: PermissionAnswer?
+    /// The answer of the latest-begun read that has returned: the only answer this hands out.
+    private var latest: (read: Int, answer: PermissionAnswer) = (0, .notAsked)
     /// The read in flight, shared by callers that arrive together (a cold entry has several).
-    private var reading: Task<PermissionAnswer, Never>?
-    /// How many requests have ended and the latest one's answer, so an older read cannot overwrite it.
-    private var requested: (count: Int, answer: PermissionAnswer?) = (0, nil)
+    private var reading: (number: Int, answer: Task<PermissionAnswer, Never>)?
+    /// How many reads have begun; a read's number orders it against the others.
+    private var reads = 0
+    /// A request has just read `latest`, so the caller that publishes it does not ask iOS a second time: true
+    /// until the next `notificationAnswer()` or the next read begins. Never after an interrupted prompt.
+    private var unpublished = false
 
     override convenience init() { self.init(notifications: .system) }
 
@@ -156,19 +158,30 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     }
 
     func notificationAnswer() async -> PermissionAnswer {
-        if let answered = justAnswered {
-            justAnswered = nil
-            return answered
+        if unpublished {
+            unpublished = false
+            return latest.answer
         }
-        let requests = requested.count
-        let notifications = notifications
-        let read = reading ?? Task { await notifications.read() }
-        reading = read
-        let answer = await read.value
-        if reading == read { reading = nil }
-        // A request ended while this read was out, so the read may be from before the answer.
-        if requests != requested.count, let newer = requested.answer { return newer }
-        return answer
+        return await readNotifications()
+    }
+
+    /// Reads iOS, or joins the read in flight, and returns the latest answer: a read that returns after a
+    /// later-begun one gets that one's answer, not its own.
+    private func readNotifications() async -> PermissionAnswer {
+        let current: (number: Int, answer: Task<PermissionAnswer, Never>)
+        if let reading {
+            current = reading
+        } else {
+            let notifications = notifications
+            reads += 1
+            current = (reads, Task { await notifications.read() })
+            reading = current
+            unpublished = false
+        }
+        let answer = await current.answer.value
+        if reading?.number == current.number { reading = nil }
+        if current.number > latest.read { latest = (current.number, answer) }
+        return latest.answer
     }
 
     /// Shows the Location prompts in Apple's order (`LocationTwoStep`) and returns once both were answered.
@@ -205,10 +218,10 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
 
     func requestNotifications() async -> PermissionAnswer {
         await notifications.ask()
-        let answer = await notifications.read()
-        requested = (requested.count + 1, answer)
+        // A read begun before the answer is not joined: it may not have it.
         reading = nil
-        justAnswered = answer == .notAsked ? nil : answer
+        let answer = await readNotifications()
+        unpublished = answer != .notAsked
         return answer
     }
 

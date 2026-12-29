@@ -34,4 +34,18 @@ import TrackexStore
         let words = ZoneRestoreText.card(backup: .overLimit, zoneCount: 2, refusal: refusal)
         #expect(words.detail == ZoneRestoreText.refusalDetail(refusal, settled: false))
     }
+
+    @Test func theCardKeepsTheRefusalWhileTheBackupCannotBeRead() {
+        let refusal = ZoneBackup.Refusal(excess: 2, fixableHere: true)
+        for backup in [.notSaved(reason: "test"), .unreadable] as [ZoneBackup.Backup] {
+            for count in [0, 2] {
+                let words = ZoneRestoreText.card(backup: backup, zoneCount: count, refusal: refusal)
+                #expect(words.title == ZoneRestoreText.placesTitle)
+                #expect(words.detail == ZoneRestoreText.refusalDetail(refusal, settled: false))
+            }
+        }
+        // A later successful merge clears the refusal, and the card goes on as usual.
+        let merged = ZoneRestoreText.card(backup: .saved, zoneCount: 2, refusal: nil)
+        #expect(merged.detail == ZoneRestoreText.addingDetail)
+    }
 }

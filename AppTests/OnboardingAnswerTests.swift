@@ -109,6 +109,26 @@ private actor Centre {
         }
     }
 
+    /// Read before the prompt, returned after a read that saw a change made after it: neither the old value nor
+    /// the prompt's answer may replace that change. The same after an interrupted prompt.
+    @Test(arguments: [PermissionAnswer.granted, nil])
+    func aLateReadDoesNotBringBackThePromptsAnswer(tapped: PermissionAnswer?) async {
+        await withCentre { centre in
+            let requester = PermissionRequester(notifications: centre.permission(answers: tapped))
+            await centre.hold()
+            let early = Task { await requester.notificationAnswer() }
+            await centre.begun()
+            await centre.stopHolding()
+            let prompted = tapped ?? .notAsked
+            #expect(await requester.requestNotifications() == prompted)
+            #expect(await requester.notificationAnswer() == prompted)
+            await centre.set(.refused)
+            #expect(await requester.notificationAnswer() == .refused)
+            await centre.release()
+            #expect(await early.value == .refused)
+        }
+    }
+
     @Test func anInterruptedPromptIsNotKeptAsAnAnswer() async {
         await withCentre { centre in
             let requester = PermissionRequester(notifications: centre.permission(answers: nil))
