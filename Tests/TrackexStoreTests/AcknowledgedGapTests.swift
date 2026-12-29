@@ -82,8 +82,10 @@ import TrackexCore
         }
         try await store.acknowledgeBatch(batch, watchPrivacyGaps: sent)
         try await store.writer.write { db in db.trace(options: []) }
-        // No position and no import run is read to confirm an upload.
-        #expect(statements.withLock { $0.contains { $0.contains("import_run") } } == false)
+        // The points of the batch are not read back, with or without their import run.
+        for column in ["point.utc_offset_min", "import_run"] {
+            #expect(statements.withLock { $0.contains { $0.contains(column) } } == false, "\(column)")
+        }
 
         // The gap at 25 lies after everything its Watch had in the batch, so nothing carries it yet.
         #expect(try await unconfirmed(store) == [gap(15), gap(25), gap(30, other)])
