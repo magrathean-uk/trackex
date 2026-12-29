@@ -89,6 +89,10 @@ import Testing
         // Wide labels: the middle one touches both neighbours, the last still clears the first.
         #expect(TrackexSeriesCanvas.keptLabels([0...110, 45...155, 90...200], gap: gap) == [0])
         #expect(TrackexSeriesCanvas.keptLabels([0...90, 60...150, 120...210], gap: gap) == [0, 2])
+        // The middle label clears the first with room to spare, so the last alone decides: one point short of the
+        // gap leaves it out, exactly the gap keeps it.
+        #expect(TrackexSeriesCanvas.keptLabels([0...40, 75...125, 132...200], gap: gap) == [0, 2])
+        #expect(TrackexSeriesCanvas.keptLabels([0...40, 75...125, 133...200], gap: gap) == [0, 1, 2])
         // Two labels closer than the gap: only the first.
         #expect(TrackexSeriesCanvas.keptLabels([0...40, 44...80], gap: gap) == [0])
     }
