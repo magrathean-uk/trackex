@@ -60,6 +60,27 @@ class ProvenanceTests(unittest.TestCase):
         self.assertIn("src/copied.rs", gone.stderr)
         self.assertIn("no Source header", gone.stderr)
 
+    def test_header_must_name_a_donor_the_path_is_listed_under(self):
+        notice = NOTICE + "other/lib | MIT | copied\nacme/mpl | MPL-2.0 | adapted into src/copied.rs\n"
+        wrong = run({"src/copied.rs": "// Source: other/lib Foo.rs\n"}, notice)
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn("its Source header names 'other/lib'", wrong.stderr)
+        self.assertIn("MPL-2.0 header missing", wrong.stderr)
+        marked = run({"src/copied.rs": "// Source: other/lib Foo.rs\n" + MPL}, notice)
+        self.assertEqual(marked.returncode, 1)
+        self.assertNotIn("MPL-2.0 header missing", marked.stderr)
+        self.assertEqual(run({"src/copied.rs": "// Source: acme/mpl Foo.rs\n" + MPL}, notice).returncode, 0)
+
+    def test_shared_provenance_is_allowed(self):
+        notice = NOTICE + "acme/lib | MIT | src/shared.rs\nother/lib | MIT | src/shared.rs\n"
+        for donor in ("acme/lib", "other/lib"):
+            self.assertEqual(run({"src/shared.rs": f"// Source: {donor} Foo.rs\n"}, notice).returncode, 0)
+        both = "// Source: acme/mpl X.rs\n// Source: acme/lib Foo.rs\n" + MPL
+        self.assertEqual(run({"src/shared.rs": both}, notice).returncode, 0)
+        unknown = run({"src/shared.rs": "// Source: acme/lib Foo.rs\n// Source: ghost/repo X.rs\n"}, notice)
+        self.assertIn("ghost/repo", unknown.stderr)
+        self.assertEqual(unknown.returncode, 1)
+
     def test_listed_file_that_is_absent_is_not_an_error(self):
         notice = NOTICE + "acme/lib | MIT | adapted into src/removed.rs\n"
         self.assertEqual(run({"a.rs": "fn main() {}\n"}, notice).returncode, 0)

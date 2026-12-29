@@ -54,6 +54,26 @@ class ListingTests(unittest.TestCase):
             self.assertEqual((got, "What's New is 4001 characters" in out), (1, True), out)
 
 
+    def test_listing_needs_a_valid_version_and_reads_no_target(self):
+        for config, code in ((f"MARKETING_VERSION = {VERSION}\n", 0), ("MARKETING_VERSION = \n", 1),
+                             ("CURRENT_PROJECT_VERSION = 1\n", 1), ("MARKETING_VERSION = 2027.1\n", 1),
+                             ("MARKETING_VERSION = 0.9.0\n", 1), (None, 1)):
+            with self.subTest(config=config), tempfile.TemporaryDirectory() as temporary:
+                environment = tree_with_listing(temporary, VERSION)
+                root = Path(environment["TRACKEX_ROOT"])
+                # Links only are removed: nothing of the checkout itself is written or deleted.
+                for name in ("App", "Sources", "project.yml", "Config"):
+                    (root / name).unlink()
+                (root / "Config").mkdir()
+                if config is not None:
+                    (root / "Config/Version.xcconfig").write_text(config)
+                got, out = self.run_check(environment, "--listing")
+                self.assertEqual(got, code, out)
+                self.assertNotIn("Traceback", out)
+                if code:
+                    self.assertIn("FAIL: Config/Version.xcconfig: MARKETING_VERSION", out)
+
+
 class PictureTests(unittest.TestCase):
     """The pictures in a disposable repository that tracks a copy of App, links kept as links."""
     LINK = "App/iOS/Watch/WatchPhoneStatus.swift"
@@ -136,6 +156,14 @@ class PictureTests(unittest.TestCase):
         blob = self.git("rev-parse", f"HEAD:{self.LINK}")
         (self.root / ".git/objects" / blob[:2] / blob[2:]).unlink()
         self.assertIn(f"the link {self.LINK} cannot be read here", self.pictures_gap(before))
+
+    def test_a_folder_of_links_or_targets_git_cannot_read_is_named(self):
+        before = self.commit("before")
+        tree = self.git("rev-parse", "HEAD:App/Watch/UI")
+        (self.root / ".git/objects" / tree[:2] / tree[2:]).unlink()
+        gap = self.pictures_gap(before)
+        self.assertIn(f"the target of the link {self.LINK} cannot be read here", gap)
+        self.assertIn("the links in App/Watch cannot be read here", gap)
 
     def test_a_link_out_of_the_repository_is_left_alone(self):
         elsewhere = self.root.parent / "elsewhere.swift"

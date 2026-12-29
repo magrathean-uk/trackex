@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fail when a Source header names a donor missing from NOTICE, an MPL file lost its header, a file NOTICE lists
-under a donor carries no Source header, or a file cannot be read."""
+under a donor carries no Source header or one naming only other donors, or a file cannot be read."""
 import os
 import re
 import sys
@@ -18,7 +18,7 @@ LISTED_PATH_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.[A-Za-z0-9]+
 
 
 def load_notice(root):
-    """The donors with their licences, and the files each row's use column names, as {path: donor}."""
+    """The donors with their licences, and the files each row's use column names, as {path: donors}."""
     donors = {}
     listed = {}
     with open(os.path.join(root, "NOTICE"), encoding="utf-8") as f:
@@ -27,7 +27,7 @@ def load_notice(root):
             if len(parts) >= 2 and parts[0] and parts[0] != "Donor":
                 donors[parts[0]] = parts[1]
                 for path in LISTED_PATH_RE.findall(" ".join(parts[2:])):
-                    listed[path] = parts[0]
+                    listed.setdefault(path, set()).add(parts[0])
     return donors, listed
 
 
@@ -57,7 +57,7 @@ def read_head(path):
 def check(root):
     errors = []
     donors, listed = load_notice(root)
-    with_header = set()
+    with_header = {}
     here = os.path.join("tools", "provenance")
     for d, dirs, files in os.walk(root):
         rel = os.path.relpath(d, root)
@@ -77,21 +77,32 @@ def check(root):
             head_text = "".join(head)
             if head_text.startswith(DEP5_MARK):
                 continue
+            named = []
             for line in head:
                 m = SOURCE_RE.match(line.strip().lstrip("/#*; "))
                 if m:
-                    donor = m.group(1).rstrip(",;:")
-                    with_header.add(rp)
-                    if donor not in donors:
-                        errors.append(f"{rp}: donor '{donor}' not in NOTICE")
-                    elif not donors[donor]:
-                        errors.append(f"{rp}: donor '{donor}' has no licence in NOTICE")
-                    elif "MPL-2.0" in donors[donor] and MPL_MARK not in head_text:
-                        errors.append(f"{rp}: MPL-2.0 header missing")
-                    break
-    for rp, donor in sorted(listed.items()):
-        if os.path.isfile(os.path.join(root, rp)) and rp not in with_header and not rp.startswith("NOTICE"):
-            errors.append(f"{rp}: listed under donor '{donor}' in NOTICE but carries no Source header")
+                    named.append(m.group(1).rstrip(",;:"))
+            if not named:
+                continue
+            with_header[rp] = set(named)
+            for donor in named:
+                if donor not in donors:
+                    errors.append(f"{rp}: donor '{donor}' not in NOTICE")
+                elif not donors[donor]:
+                    errors.append(f"{rp}: donor '{donor}' has no licence in NOTICE")
+            # A listed path keeps the terms of every donor NOTICE assigns to it, whatever its header names.
+            terms = set(named) | listed.get(rp, set())
+            if any("MPL-2.0" in donors.get(d, "") for d in terms) and MPL_MARK not in head_text:
+                errors.append(f"{rp}: MPL-2.0 header missing")
+    for rp, assigned in sorted(listed.items()):
+        if not os.path.isfile(os.path.join(root, rp)) or rp.startswith("NOTICE"):
+            continue
+        under = ", ".join(f"'{d}'" for d in sorted(assigned))
+        if rp not in with_header:
+            errors.append(f"{rp}: listed under donor {under} in NOTICE but carries no Source header")
+        elif not assigned & with_header[rp]:
+            named = ", ".join(f"'{d}'" for d in sorted(with_header[rp]))
+            errors.append(f"{rp}: listed under donor {under} in NOTICE but its Source header names {named}")
     return errors
 
 

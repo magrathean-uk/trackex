@@ -17,7 +17,8 @@
 #     for tracking) and the Watch app and widget declare none; and required-reason API categories and reasons exactly matching what the target's code calls.
 #   - Entitlements: nothing Debug-only (get-task-allow, development push or iCloud environments), HealthKit only
 #     with its purpose string.
-#   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer.
+#   - Version: MARKETING_VERSION is x.y.z and at least 1.0.0; CURRENT_PROJECT_VERSION is an integer. --listing also
+#     fails on a missing or malformed MARKETING_VERSION, and reads no target or Swift file.
 #   - docs/appstore: the privacy answer and the metadata field lengths and URLs (docs/legal/app-store-urls.md).
 #   - The listing: metadata.md holds a What's New text for MARKETING_VERSION. Its version is what says that the whole
 #     file was compared with App Store Connect, which only the owner can open. So an older or missing one is no fault of
@@ -88,6 +89,89 @@ def load_plist(path):
     return None
 
 
+# The version and the listing come first: --listing ends here, before any target or Swift file is read.
+# ---- version ----
+version_path = os.path.join(root, "Config/Version.xcconfig")
+version_cfg = read(version_path) if os.path.isfile(version_path) else ""
+mv = re.search(r"(?m)^MARKETING_VERSION = (\S+)$", version_cfg)
+pv = re.search(r"(?m)^CURRENT_PROJECT_VERSION = (\S+)$", version_cfg)
+if not mv or not re.fullmatch(r"\d+\.\d+\.\d+", mv.group(1)):
+    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y.z")
+elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0, 0):
+    fail(f"Config/Version.xcconfig: MARKETING_VERSION {mv.group(1)} is below 1.0.0")
+if not pv or not pv.group(1).isdigit():
+    fail("Config/Version.xcconfig: CURRENT_PROJECT_VERSION must be an integer")
+
+# ---- docs/appstore ----
+appstore = os.path.join(root, "docs/appstore")
+answers_path = os.path.join(appstore, "privacy-answers.md")
+if not os.path.isfile(answers_path) or "Data Not Linked to You" not in read(answers_path):
+    fail("docs/appstore/privacy-answers.md: must state Data Not Linked to You, as the manifests do")
+privacy = os.path.join(root, "PRIVACY.md")
+if os.path.isfile(privacy) and "Data Not Linked to You" not in read(privacy):
+    fail("PRIVACY.md: must state Data Not Linked to You, as the manifests and App Privacy answers do")
+if not os.path.isfile(os.path.join(appstore, "review-notes.md")):
+    fail("docs/appstore/review-notes.md: missing")
+
+gap = None
+LIMITS = {"Name": 30, "Subtitle": 30, "Promotional text": 170, "Description": 4000, "Keywords": 100,
+          "Support URL": None, "Privacy Policy URL": None, "Marketing URL": None, "Copyright": None,
+          "Primary category": None, "Secondary category": None, "Age rating": None}
+WHATS_NEW_LIMIT = 4000
+meta_path = os.path.join(appstore, "metadata.md")
+if not os.path.isfile(meta_path):
+    fail("docs/appstore/metadata.md: missing")
+else:
+    sections = {}
+    listing_version = None
+    for chunk in re.split(r"(?m)^## ", read(meta_path))[1:]:
+        head, _, body = chunk.partition("\n")
+        body = re.sub(r"(?s)<!--.*?-->", "", body).strip()
+        # A fenced block is the exact field value when present.
+        fence = re.search(r"(?s)```(?:text)?\n(.*?)\n```", body)
+        sections[head.strip()] = fence.group(1).strip() if fence else body
+        if head.strip() == "What's New":
+            # Only a fenced block is the text here, because the version line stands outside it.
+            sections["What's New"] = fence.group(1).strip() if fence else ""
+            listing_version = (re.search(r"(?m)^Version: (\d+\.\d+\.\d+)$", body) or [None, None])[1]
+    for field, limit in LIMITS.items():
+        value = sections.get(field)
+        if not value:
+            fail(f"docs/appstore/metadata.md: section '## {field}' missing or empty")
+        elif limit and len(value) > limit:
+            fail(f"docs/appstore/metadata.md: {field} is {len(value)} characters, over {limit}")
+    if sections.get("Name") and sections["Name"].split(":")[0].strip() != "Trackex":
+        fail("docs/appstore/metadata.md: Name must start with Trackex")
+    whats_new = sections.get("What's New", "")
+    if len(whats_new) > WHATS_NEW_LIMIT:
+        fail(f"docs/appstore/metadata.md: What's New is {len(whats_new)} characters, over {WHATS_NEW_LIMIT}")
+    if mv and (not whats_new or listing_version != mv.group(1)):
+        gap = (f"docs/appstore/metadata.md: What's New is for {listing_version or 'no version'}, not {mv.group(1)}, so the "
+               "listing text is not confirmed against App Store Connect")
+    keywords = sections.get("Keywords", "")
+    if ", " in keywords:
+        fail("docs/appstore/metadata.md: Keywords are comma-separated without spaces (spaces count against 100)")
+    urls = read(os.path.join(root, "docs/legal/app-store-urls.md"))
+    for field in ("Support URL", "Privacy Policy URL", "Marketing URL"):
+        want = re.search(rf"(?m)^\| {field} \| (\S+) \|", urls)
+        if not want:
+            fail(f"docs/legal/app-store-urls.md: no {field} row")
+        elif sections.get(field) != want.group(1):
+            fail(f"docs/appstore/metadata.md: {field} must be {want.group(1)} (docs/legal/app-store-urls.md)")
+    for path in (answers_path, os.path.join(appstore, "review-notes.md"), meta_path):
+        if os.path.isfile(path) and re.search(r"\b\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b", read(path)):
+            fail(f"{rel(path)}: holds what looks like coordinates")
+
+if listing_only:
+    listing_failures = [m for m in failures if m.startswith(("docs/appstore/metadata.md", "Config/Version.xcconfig: MARKETING_VERSION"))]
+    for msg in listing_failures:
+        print(f"FAIL: {msg}", file=sys.stderr)
+    if gap:
+        print(f"GAP: {gap}", file=sys.stderr)
+    if not gap and not listing_failures:
+        print(f"App Store listing: text for {mv.group(1)}")
+    sys.exit(1 if listing_failures else 77 if gap else 0)
+
 # ---- project.yml: targets, their source paths, package products and plist/entitlement paths ----
 project = read(os.path.join(root, "project.yml"))
 targets_text = project.split("\ntargets:\n", 1)[1].split("\nschemes:\n", 1)[0]
@@ -153,17 +237,6 @@ def code_of(target):
         out.append(text)
     return "\n".join(out)
 
-
-# ---- version ----
-version_cfg = read(os.path.join(root, "Config/Version.xcconfig"))
-mv = re.search(r"(?m)^MARKETING_VERSION = (\S+)$", version_cfg)
-pv = re.search(r"(?m)^CURRENT_PROJECT_VERSION = (\S+)$", version_cfg)
-if not mv or not re.fullmatch(r"\d+\.\d+\.\d+", mv.group(1)):
-    fail("Config/Version.xcconfig: MARKETING_VERSION must be x.y.z")
-elif tuple(int(x) for x in mv.group(1).split(".")) < (1, 0, 0):
-    fail(f"Config/Version.xcconfig: MARKETING_VERSION {mv.group(1)} is below 1.0.0")
-if not pv or not pv.group(1).isdigit():
-    fail("Config/Version.xcconfig: CURRENT_PROJECT_VERSION must be an integer")
 
 # ---- protected APIs and the purpose strings they need ----
 PURPOSE = [
@@ -330,75 +403,6 @@ for name, t in sorted(targets.items()):
         if category not in REASON_APIS:
             fail(f"{mw}: unknown API category {category}")
 
-# ---- docs/appstore ----
-appstore = os.path.join(root, "docs/appstore")
-answers_path = os.path.join(appstore, "privacy-answers.md")
-if not os.path.isfile(answers_path) or "Data Not Linked to You" not in read(answers_path):
-    fail("docs/appstore/privacy-answers.md: must state Data Not Linked to You, as the manifests do")
-privacy = os.path.join(root, "PRIVACY.md")
-if os.path.isfile(privacy) and "Data Not Linked to You" not in read(privacy):
-    fail("PRIVACY.md: must state Data Not Linked to You, as the manifests and App Privacy answers do")
-if not os.path.isfile(os.path.join(appstore, "review-notes.md")):
-    fail("docs/appstore/review-notes.md: missing")
-
-gap = None
-LIMITS = {"Name": 30, "Subtitle": 30, "Promotional text": 170, "Description": 4000, "Keywords": 100,
-          "Support URL": None, "Privacy Policy URL": None, "Marketing URL": None, "Copyright": None,
-          "Primary category": None, "Secondary category": None, "Age rating": None}
-WHATS_NEW_LIMIT = 4000
-meta_path = os.path.join(appstore, "metadata.md")
-if not os.path.isfile(meta_path):
-    fail("docs/appstore/metadata.md: missing")
-else:
-    sections = {}
-    listing_version = None
-    for chunk in re.split(r"(?m)^## ", read(meta_path))[1:]:
-        head, _, body = chunk.partition("\n")
-        body = re.sub(r"(?s)<!--.*?-->", "", body).strip()
-        # A fenced block is the exact field value when present.
-        fence = re.search(r"(?s)```(?:text)?\n(.*?)\n```", body)
-        sections[head.strip()] = fence.group(1).strip() if fence else body
-        if head.strip() == "What's New":
-            # Only a fenced block is the text here, because the version line stands outside it.
-            sections["What's New"] = fence.group(1).strip() if fence else ""
-            listing_version = (re.search(r"(?m)^Version: (\d+\.\d+\.\d+)$", body) or [None, None])[1]
-    for field, limit in LIMITS.items():
-        value = sections.get(field)
-        if not value:
-            fail(f"docs/appstore/metadata.md: section '## {field}' missing or empty")
-        elif limit and len(value) > limit:
-            fail(f"docs/appstore/metadata.md: {field} is {len(value)} characters, over {limit}")
-    if sections.get("Name") and sections["Name"].split(":")[0].strip() != "Trackex":
-        fail("docs/appstore/metadata.md: Name must start with Trackex")
-    whats_new = sections.get("What's New", "")
-    if len(whats_new) > WHATS_NEW_LIMIT:
-        fail(f"docs/appstore/metadata.md: What's New is {len(whats_new)} characters, over {WHATS_NEW_LIMIT}")
-    if mv and (not whats_new or listing_version != mv.group(1)):
-        gap = (f"docs/appstore/metadata.md: What's New is for {listing_version or 'no version'}, not {mv.group(1)}, so the "
-               "listing text is not confirmed against App Store Connect")
-    keywords = sections.get("Keywords", "")
-    if ", " in keywords:
-        fail("docs/appstore/metadata.md: Keywords are comma-separated without spaces (spaces count against 100)")
-    urls = read(os.path.join(root, "docs/legal/app-store-urls.md"))
-    for field in ("Support URL", "Privacy Policy URL", "Marketing URL"):
-        want = re.search(rf"(?m)^\| {field} \| (\S+) \|", urls)
-        if not want:
-            fail(f"docs/legal/app-store-urls.md: no {field} row")
-        elif sections.get(field) != want.group(1):
-            fail(f"docs/appstore/metadata.md: {field} must be {want.group(1)} (docs/legal/app-store-urls.md)")
-    for path in (answers_path, os.path.join(appstore, "review-notes.md"), meta_path):
-        if os.path.isfile(path) and re.search(r"\b\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}\b", read(path)):
-            fail(f"{rel(path)}: holds what looks like coordinates")
-
-if listing_only:
-    listing_failures = [m for m in failures if m.startswith("docs/appstore/metadata.md")]
-    for msg in listing_failures:
-        print(f"FAIL: {msg}", file=sys.stderr)
-    if gap:
-        print(f"GAP: {gap}", file=sys.stderr)
-    if not gap and not listing_failures:
-        print(f"App Store listing: text for {mv.group(1) if mv else '?'}")
-    sys.exit(1 if listing_failures else 77 if gap else 0)
 if gap and candidate:
     fail(gap)
 elif gap:
@@ -418,17 +422,27 @@ def linked_sources(folders):
     """The files outside `folders` that Swift links in them lead to. Git compares a link by its path alone, so a change
     to the file behind it does not show in the folder of the link."""
     found = set()
-    entries = (git_out("ls-tree", "-r", "-z", "HEAD", "--", *folders) or "").split("\0")
+
+    def unread(what):
+        print(f"GAP: docs/appstore/screenshots: {what} cannot be read here, so a change to the file behind it is not named",
+              file=sys.stderr)
+
+    listing = git_out("ls-tree", "-r", "-z", "HEAD", "--", *folders)
+    if listing is None:
+        unread(f"the links in {', '.join(folders)}")
+    entries = (listing or "").split("\0")
     links = [e.split("\t", 1)[1] for e in entries if e.startswith("120000 ") and e.endswith(".swift")]
     while links:
         link = links.pop()
         path = git_out("cat-file", "blob", f"HEAD:{link}")
         if path is None:  # A partial clone may not hold it.
-            print(f"GAP: docs/appstore/screenshots: the link {link} cannot be read here, so a change to the file behind it "
-                  "is not named", file=sys.stderr)
+            unread(f"the link {link}")
             continue
         target = os.path.normpath(os.path.join(os.path.dirname(link), path))
-        entry = "" if target.startswith(("/", "..")) else git_out("ls-tree", "-z", "HEAD", "--", target) or ""
+        entry = "" if target.startswith(("/", "..")) else git_out("ls-tree", "-z", "HEAD", "--", target)
+        if entry is None:
+            unread(f"the target of the link {link}")
+            continue
         if target not in found and entry.startswith(("100", "120000 ")):
             found.add(target)
             if entry.startswith("120000 "):
