@@ -76,7 +76,8 @@ pub const MAX_DRAWS_PER_TILE: usize = 4_000_000;
 /// Most work units one build takes before drawing (work bound): a vertex projected or a tile
 /// visited on an edge's walk is one unit, so a dense history that draws little, its vertices in
 /// one pixel or its edges outside the tile, still stops (issue #129). Twice the draw budget, so
-/// a build that draws is stopped by its draws as before.
+/// a build that draws is stopped by its draws as before. A hard bound: a walk stops at the last
+/// unit, in either direction, and its edge is drawn only when the walk reached the tile by then.
 pub const MAX_WORK_PER_TILE: usize = 8_000_000;
 /// Pixels around the tile a drawn segment is clipped to, so every coordinate fits i16.
 pub const CLIP_MARGIN: f64 = 1024.0;
@@ -224,12 +225,6 @@ impl TileSegments {
         self.payload_parts().0
     }
 
-    /// The day and speed bin of each distinct segment, with its weight (as the payload carries
-    /// them, before thinning).
-    pub fn meta(&self) -> BTreeMap<SegmentKey, SegmentMeta> {
-        self.payload_parts_unthinned().1.into_iter().collect()
-    }
-
     /// The day index of the current day, adding it to the list on first use.
     fn current_day_index(&mut self) -> u16 {
         let Some((day, index)) = &mut self.current_day else {
@@ -324,13 +319,6 @@ impl TileSegments {
                 speed,
             },
         );
-    }
-
-    /// Every segment with its payload meta (days re-indexed newest first), sorted by key, and the
-    /// day list; not thinned.
-    fn payload_parts_unthinned(&self) -> (Vec<String>, Vec<(SegmentKey, SegmentMeta)>) {
-        let picked: Vec<(SegmentKey, Entry)> = self.entries.values().map(|e| (e.key, *e)).collect();
-        self.reindex(picked)
     }
 
     /// The payload's dates and up to [`MAX_SEGMENTS_PER_TILE`] segments, sorted by key. Thinning
@@ -770,13 +758,16 @@ fn add_world_segment(
     {
         return true;
     }
+    // Not full, so at least one unit is left; the walk takes no more than what is left.
+    let mut remaining = output.work_limit - output.work;
     let mut hit = false;
     output.work += visit_crossed_tiles(start_x, start_y, end_x, end_y, z, |x, y| {
         hit = x == tx && y == ty;
-        !hit
+        remaining -= 1;
+        !hit && remaining > 0
     });
     if !hit {
-        return true;
+        return !output.is_full();
     }
     let (sx, sy) = (start_x - left, start_y - top);
     let (ex, ey) = (end_x - left, end_y - top);
@@ -1324,29 +1315,24 @@ mod tests {
         // 16 384 segments of another day used to vanish from the tile and its day list.
         let mut w = TileSegments::new();
         w.begin_day("2026-06-14");
-        for i in 0..MAX_SEGMENTS_PER_TILE {
+        // 16,385 candidates: the first 16,384 units and unit 64,029, known to hash above them all.
+        // The highest is the lone segment of the older day; the others fill the newer one.
+        let hash = |i: usize| {
+            let (a, b) = ((i % 500) as i16, ((i / 500) % 500) as i16);
+            key_hash(SegmentKey {
+                x1: a,
+                y1: b,
+                x2: a + 1,
+                y2: b,
+            })
+        };
+        let candidates = (0..MAX_SEGMENTS_PER_TILE).chain([64_029]);
+        let lone = candidates.clone().max_by_key(|&i| hash(i)).unwrap();
+        assert_eq!(lone, 64_029, "above every segment of the newer day");
+        for i in candidates.filter(|&i| i != lone) {
             draw_unit(&mut w, i);
         }
-        let last = (0..MAX_SEGMENTS_PER_TILE)
-            .max_by_key(|&i| {
-                let mut one = TileSegments::new();
-                draw_unit(&mut one, i);
-                key_hash(one.entries.values().next().unwrap().key)
-            })
-            .unwrap();
-        // The lone segment of the older day is a new key whose hash is above every other.
-        let mut probe = MAX_SEGMENTS_PER_TILE;
-        let lone = loop {
-            let mut one = TileSegments::new();
-            draw_unit(&mut one, probe);
-            let k = one.entries.values().next().unwrap().key;
-            let mut top = TileSegments::new();
-            draw_unit(&mut top, last);
-            if key_hash(k) > key_hash(top.entries.values().next().unwrap().key) {
-                break probe;
-            }
-            probe += 1;
-        };
+        assert_eq!(w.len(), MAX_SEGMENTS_PER_TILE);
         w.begin_day("2016-01-01");
         draw_unit(&mut w, lone);
         let decoded = decode_v2(&encode_v2(16, 100, 100, &w)).unwrap();
@@ -1361,23 +1347,36 @@ mod tests {
     #[test]
     fn tiles_thinning_keeps_the_newest_days_when_days_outnumber_the_cap() {
         let mut w = TileSegments::new();
+        // Consecutive civil dates from 2000-01-01, one unit segment each.
         let day = |i: usize| {
-            format!(
-                "{:04}-{:02}-{:02}",
-                1000 + i / 360,
-                1 + (i / 30) % 12,
-                1 + i % 30
-            )
+            let ms = 946_684_800_000 + i64::try_from(i).unwrap() * 86_400_000;
+            super::super::format_utc_ms(ms)[..10].to_owned()
         };
-        for i in 0..MAX_SEGMENTS_PER_TILE + 50 {
+        let count = MAX_SEGMENTS_PER_TILE + 50;
+        for i in 0..count {
             w.begin_day(&day(i));
             draw_unit(&mut w, i);
         }
         let decoded = decode_v2(&encode_v2(16, 100, 100, &w)).unwrap();
         assert_eq!(decoded.segments.len(), MAX_SEGMENTS_PER_TILE);
-        assert_eq!(decoded.days.len(), MAX_SEGMENTS_PER_TILE);
-        assert_eq!(decoded.days[0], day(MAX_SEGMENTS_PER_TILE + 49));
-        assert!(!decoded.days.contains(&day(0)), "the oldest days go first");
+        assert!(
+            decoded
+                .days
+                .iter()
+                .all(|d| super::super::parse_date(d).is_some()),
+            "civil dates"
+        );
+        // Exactly the newest days, newest first: the 50 oldest are gone.
+        let newest: Vec<String> = (50..count).rev().map(day).collect();
+        assert_eq!(decoded.days, newest);
+        let mut kept = Vec::with_capacity(decoded.segments.len());
+        for (key, meta) in &decoded.segments {
+            let i = usize::try_from(key.y1).unwrap() * 500 + usize::try_from(key.x1).unwrap();
+            assert_eq!(usize::from(meta.day), count - 1 - i, "segment {i}");
+            kept.push(i);
+        }
+        kept.sort_unstable();
+        assert_eq!(kept, (50..count).collect::<Vec<_>>());
     }
 
     #[test]
@@ -1595,18 +1594,21 @@ mod tests {
         assert_eq!(&payload[..8], &[2, 0, 0, 0, 1, 0, 0, 0]);
         let decoded = decode_v2(&payload).unwrap();
         assert_eq!(decoded.days, w.days());
-        let bins: BTreeMap<u8, (u16, u8)> = decoded
+        // Every segment, the walk's two included: no two can hide one another.
+        let mut metas: Vec<(u8, u16, u8)> = decoded
             .segments
             .iter()
-            .map(|(_, m)| (m.speed, (m.day, m.weight)))
+            .map(|(_, m)| (m.speed, m.day, m.weight))
             .collect();
+        metas.sort_unstable();
         assert_eq!(
-            bins,
-            BTreeMap::from([
-                (speed_bin(Some(1.4)), (0, 3)),
-                (speed_bin(Some(20.0)), (1, 1)),
-                (NO_SPEED, (0, 1))
-            ]),
+            metas,
+            [
+                (speed_bin(Some(1.4)), 0, 3),
+                (speed_bin(Some(1.4)), 0, 3),
+                (speed_bin(Some(20.0)), 1, 1),
+                (NO_SPEED, 0, 1)
+            ],
             "walk (three draws) and unknown on the first day, the drive on the third"
         );
         let keys: Vec<SegmentKey> = decoded.segments.iter().map(|(k, _)| *k).collect();
@@ -1655,7 +1657,7 @@ mod tests {
                 .atan()
                 .to_degrees();
             let span = 360.0 / n;
-            let lines: Vec<Line> = (0..400)
+            let mut lines: Vec<Line> = (0..400)
                 .map(|_| {
                     let (lon, lat) = (
                         lon0 + (next() * 3.0 - 1.0) * span,
@@ -1675,6 +1677,19 @@ mod tests {
                     )
                 })
                 .collect();
+            // A short line across one pixel rounding boundary in the middle of the tile, so there
+            // is a segment to lose at every zoom: the random lines are too long to draw at z6 and z2.
+            let world = n * f64::from(TILE_SIZE);
+            let at = |dx: f64| {
+                let wx = f64::from(x) * f64::from(TILE_SIZE) + 256.0 + dx;
+                let wy = f64::from(y) * f64::from(TILE_SIZE) + 256.0;
+                let lat = (std::f64::consts::PI * (1.0 - 2.0 * wy / world))
+                    .sinh()
+                    .atan()
+                    .to_degrees();
+                [wx / world * 360.0 - 180.0, lat]
+            };
+            lines.push(line(vec![at(0.4), at(0.6)]));
             let near: Vec<Line> = lines
                 .iter()
                 .filter(|l| line_box(&l.coordinates).is_some_and(|b| box_meets_tile(b, z, x, y)))
@@ -1687,6 +1702,16 @@ mod tests {
             let (mut all, mut kept) = (TileSegments::new(), TileSegments::new());
             add_lines(&mut all, &lines, z, x, y);
             add_lines(&mut kept, &near, z, x, y);
+            let boundary = SegmentKey {
+                x1: 256,
+                y1: 256,
+                x2: 257,
+                y2: 256,
+            };
+            assert!(
+                all.weights().contains_key(&boundary),
+                "{z}/{x}/{y}: the control draws"
+            );
             assert_eq!(all.weights(), kept.weights(), "{z}/{x}/{y}");
         }
         assert_eq!(line_box(&[[f64::NAN, 1.0]]), None);
@@ -1704,3 +1729,7 @@ mod tests {
         assert_eq!(level_for_zoom(16), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "tiles_tests.rs"]
+mod work_bound_tests;
