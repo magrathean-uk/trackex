@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 import TrackexCore
 
 /// A temporary directory removed when the value is released.
@@ -15,18 +14,16 @@ final class TempDirectory {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
-/// A sink that stores nothing: it counts the commits and reports their points as stored.
-final class ReceiptSink: PointSink {
-    private let count = Mutex(0)
-
-    var commits: Int { count.withLock { $0 } }
-
-    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
-        count.withLock { $0 += 1 }
-        return PointSinkReceipt(stored: points.count)
-    }
+/// A sink that stores nothing, reports every point as stored and counts its commits.
+actor ReceiptSink: PointSink {
+    private(set) var commits = 0
 
     func ackedSeq(installID: UUID) async throws -> Int { 0 }
+
+    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
+        commits += 1
+        return PointSinkReceipt(stored: points.count)
+    }
 }
 
 /// Passes commits on to `sink`, except the second one, which fails as on a full disk. With `andAfter` every later one
