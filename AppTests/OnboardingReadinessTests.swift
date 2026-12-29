@@ -245,6 +245,24 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         #expect(run.readiness.stage(.outbox)?.note == "Nothing was waiting")
     }
 
+    @Test func aDeletionOnlyQueueNeverSaysNothingWasWaiting() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(queuedOperations: 1, pendingDeletions: 1)
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .ready)
+        #expect(run.readiness.stage(.outbox)?.note == "Queue is empty")
+    }
+
+    @Test func aDeletionTheHubDoesNotTakeFailsTheOutboxStage() async {
+        let source = FakeLoadingSource()
+        source.status = OutboxStatus(queuedOperations: 1, pendingDeletions: 1)
+        source.statusAfterDrain = source.status
+        let run = runner(source, ManualClock())
+        await run.run()
+        #expect(run.phase == .failed(.outbox, "The hub did not take them yet"))
+    }
+
     @Test func aFailedHealthImportIsRetriedFromTryAgain() async {
         let source = FakeLoadingSource()
         source.healthFailure = "Health import failed: locked"

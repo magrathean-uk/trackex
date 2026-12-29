@@ -348,7 +348,8 @@ final class OnboardingReadinessRunner {
             readiness.fail(.outbox, cause: cause)
             return false
         }
-        let note = waiting > 0 ? "\(waiting) points sent" : (before == .unknown ? "Queue is empty" : "Nothing was waiting")
+        // A queue of deletions alone has no waiting points, but something was sent.
+        let note = waiting > 0 ? "\(waiting) points sent" : (before == .empty ? "Nothing was waiting" : "Queue is empty")
         readiness.finish(.outbox, note: note)
         return true
     }

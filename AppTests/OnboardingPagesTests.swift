@@ -78,10 +78,82 @@ import UIKit
         #expect(HubSetupCopy.primary == "My Invitation Is Ready" && HubSetupCopy.secondary == "Set Up Later")
     }
 
+    /// Listed here so that an empty string is seen: only an absent optional field is left out.
     @Test func theCopyHasNoEmDashesOrEmptyStrings() {
-        for text in OnboardingCopy.allText.filter({ !$0.isEmpty }) {
+        typealias Copy = OnboardingCopy
+        let required: [String] = [
+            Copy.Welcome.title, Copy.Welcome.primary, Copy.Welcome.trySample, Copy.Welcome.sampleRefused,
+            Copy.Welcome.sampleRefusedWatch,
+            Copy.Tracking.title, Copy.Tracking.primary, Copy.Tracking.secondary, Copy.Tracking.openSettings,
+            Copy.Tracking.blockedTitle, Copy.Tracking.deferNote, Copy.Tracking.unchanged,
+            Copy.Notifications.title, Copy.Notifications.message, Copy.Notifications.primary, Copy.Notifications.secondary,
+            Copy.Privacy.title, Copy.Privacy.message, Copy.Privacy.primary, Copy.Privacy.privacyNotice
+        ]
+        let facts = Copy.Tracking.facts + Copy.Privacy.facts
+        let optional = [Copy.Welcome.message, Copy.Tracking.message].compactMap { $0 } + facts.compactMap(\.detail)
+        let all = required + facts.map(\.title) + optional
+        for (index, text) in all.enumerated() {
+            #expect(!text.isEmpty, "string \(index) is empty")
             #expect(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "dash in: \(text)")
         }
-        #expect(!OnboardingCopy.Tracking.facts.contains { $0.title.localizedCaseInsensitiveContains("motion") })
+        // A string added to the shared list must be added here too.
+        #expect(Set(Copy.allText.filter { !$0.isEmpty }).isSubset(of: Set(all)))
+        #expect(!Copy.Tracking.facts.contains { $0.title.localizedCaseInsensitiveContains("motion") })
+    }
+
+    /// The privacy statements word for word: each destination and the account claim.
+    @Test func thePrivacyPageNamesEachDestinationAndNoAccount() {
+        #expect(OnboardingCopy.Privacy.message == "Your iPhone sends route history to a hub you run.")
+        #expect(OnboardingCopy.Privacy.facts.map(\.title) == [
+            "No Trackex account",
+            "Zones can sync through iCloud Keychain",
+            "Anonymous crash reports and usage counts go to Magrathean"
+        ])
+        #expect(OnboardingCopy.Privacy.facts.map(\.detail) == [nil, nil, "Never your location or routes."])
+    }
+
+    /// The wait throws on cancellation, as `Task.sleep` does.
+    @MainActor @Test func aCancelledWaitDoesNotFocusTheHeading() async {
+        let focused = Locked<[String]>([])
+        let task = Task {
+            await OnboardingHeadingFocus.request(
+                after: { try await Task.sleep(for: .seconds(60)) }, focus: { focused.mutate { $0.append("old") } })
+        }
+        task.cancel()
+        await task.value
+        #expect(focused.value.isEmpty)
+    }
+
+    /// Cancelled after the wait ran out, before the focus.
+    @MainActor @Test func aCancellationAfterTheWaitDoesNotFocusTheHeading() async {
+        let focused = Locked<[String]>([])
+        let task = Task {
+            await OnboardingHeadingFocus.request(after: {}, focus: { focused.mutate { $0.append("old") } })
+        }
+        task.cancel()
+        await task.value
+        #expect(focused.value.isEmpty)
+    }
+
+    /// As `.task(id: title)` does: each new title cancels the one before, and leaving the page cancels the last.
+    @MainActor @Test func onlyTheLastMountedHeadingAsksForFocus() async {
+        let focused = Locked<[String]>([])
+        func heading(_ title: String) -> Task<Void, Never> {
+            Task {
+                await OnboardingHeadingFocus.request(
+                    after: { try await Task.sleep(for: .milliseconds(20)) }, focus: { focused.mutate { $0.append(title) } })
+            }
+        }
+        let first = heading("first")
+        first.cancel()
+        let second = heading("second")
+        second.cancel()
+        let last = heading("last")
+        for task in [first, second, last] { await task.value }
+        #expect(focused.value == ["last"])
+        let left = heading("left")
+        left.cancel()
+        await left.value
+        #expect(focused.value == ["last"])
     }
 }

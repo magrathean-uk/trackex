@@ -256,11 +256,11 @@ import Testing
         #expect(waiting.page == .health)
     }
 
-    @Test func returnToPairingShowsConnectToPairAgain() {
+    /// No call to `returnToPairing`: the new facts alone move the page.
+    @Test func aLostPairingMovesTheConnectionTestBackToConnect() {
         var state = flow(at: .connectionTest, facts: paired)
         state.update(paired.with(paired: false))
-        state.returnToPairing()
-        #expect(state.page == .connect && !state.showsAlreadyPaired)
+        #expect(state.page == .connect && state.direction == .back && !state.showsAlreadyPaired)
     }
 
     /// B6 review blocker 1: Back to pairing keeps the saved pairing. Connect asks for a new invitation while the

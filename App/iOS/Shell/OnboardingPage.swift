@@ -60,6 +60,17 @@ enum OnboardingBack {
     case hidden
 }
 
+/// The delayed focus on a page's heading. A title change or leaving the page cancels the task, and a cancelled
+/// wait must not move VoiceOver.
+@MainActor
+enum OnboardingHeadingFocus {
+    static func request(after wait: @MainActor () async throws -> Void, focus: @MainActor () -> Void) async {
+        do { try await wait() } catch { return }
+        guard !Task.isCancelled else { return }
+        focus()
+    }
+}
+
 /// The page container. `hero` is usually `OnboardingHeroTile(symbol:)` (the `symbol:` initialiser); Welcome
 /// passes its brand art.
 struct OnboardingPage<Hero: View, Content: View>: View {
@@ -158,8 +169,8 @@ struct OnboardingPage<Hero: View, Content: View>: View {
         }
         // The new heading takes VoiceOver focus once the page (or a sub-step's title) has settled.
         .task(id: title) {
-            try? await Task.sleep(for: MagraDuration.confirmation)
-            headingFocused = true
+            await OnboardingHeadingFocus.request(
+                after: { try await Task.sleep(for: MagraDuration.confirmation) }, focus: { headingFocused = true })
         }
         // The flow's header follows this page: on appearing, on a sub-step (a new title) and while busy.
         .onChange(of: headerKey, initial: true) {

@@ -94,7 +94,7 @@ struct TrackingPage: View {
             .onChange(of: scenePhase) { _, phase in
                 // Back from iOS Settings: go on by itself once Location is Always and precise.
                 guard phase == .active, blockedMessage != nil else { return }
-                Task { await recheckLocation(returningFromSettings: true) }
+                Task { await show(locationStep.afterSettings(), returningFromSettings: true) }
             }
     }
 
@@ -110,20 +110,24 @@ struct TrackingPage: View {
         return OnboardingAction(OnboardingCopy.Tracking.primary) {
             if UITestArguments.value(of: UITestArguments.locationRequest) == "denied",
                let denied = LocationSetting(uiTestValue: "off") {
-                await recheckLocation(denied)
+                await show(LocationRecheck.outcome(for: denied))
                 return
             }
-            _ = await model.permissions.requestLocation()
-            model.startTrackingIfAllowed()
-            await recheckLocation()
+            await show(locationStep.afterPrompt())
         }
     }
 
-    /// Reads the live setting (the accuracy too, so a Precise Location switched off in Settings is seen), then
-    /// goes on when Location is Always and precise, or names what is missing. Nothing is read before an await
-    /// and used after it.
-    private func recheckLocation(_ setting: LocationSetting? = nil, returningFromSettings: Bool = false) async {
-        switch LocationRecheck.outcome(for: setting ?? PermissionRequester.currentLocationSetting()) {
+    private var locationStep: TrackingLocationStep {
+        TrackingLocationStep(
+            request: { _ = await model.permissions.requestLocation() },
+            setting: { PermissionRequester.currentLocationSetting() },
+            start: { model.startTrackingIfAllowed() })
+    }
+
+    /// Goes on when Location is Always and precise, or names what is missing. Tracking is started by
+    /// `TrackingLocationStep`, never here.
+    private func show(_ outcome: LocationRecheck, returningFromSettings: Bool = false) async {
+        switch outcome {
         case let .blocked(message):
             unchangedAfterSettings = returningFromSettings && blockedMessage == message
             blockedMessage = message
@@ -133,7 +137,6 @@ struct TrackingPage: View {
         case .proceed:
             unchangedAfterSettings = false
             blockedMessage = nil
-            model.startTrackingIfAllowed()
             await onContinue()
         }
     }
@@ -164,6 +167,28 @@ struct PrivacyPage: View {
 }
 
 // MARK: Location answer
+
+/// The Tracking page's calls, apart from the view so a test can count the starts: one after the prompts, whatever
+/// the answer (the app itself refuses one that is not allowed), and one for a return from Settings that goes on.
+/// The setting is read live, the accuracy too, so a Precise Location switched off in Settings is seen.
+@MainActor
+struct TrackingLocationStep {
+    var request: @MainActor () async -> Void
+    var setting: @MainActor () -> LocationSetting
+    var start: @MainActor () -> Void
+
+    func afterPrompt() async -> LocationRecheck {
+        await request()
+        start()
+        return LocationRecheck.outcome(for: setting())
+    }
+
+    func afterSettings() -> LocationRecheck {
+        let outcome = LocationRecheck.outcome(for: setting())
+        if outcome == .proceed { start() }
+        return outcome
+    }
+}
 
 /// What the Tracking page does with the live Location setting after the system prompts or a return from
 /// Settings. Pure, so it is tested without CoreLocation.
