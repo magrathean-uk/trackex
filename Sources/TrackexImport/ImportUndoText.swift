@@ -62,16 +62,20 @@ public enum ImportUndoText {
         case .pending?:
             return State(
                 word: "Pending", tone: .warning,
-                text: "Removed from this iPhone. The hub has been asked to remove it and has not replied yet. "
+                text: "Removed from this iPhone. The hub has not confirmed the removal yet. "
                     + "It may keep points that an earlier import also wrote.")
         case .done? where run.hubKept > 0:
             return State(word: "Undone", tone: .success, text: "Removed from this iPhone. " + keptText(run.hubKept))
         case .done?:
             return State(word: "Undone", tone: .success, text: "Removed from this iPhone and the hub.")
         case .refused(let code)?:
+            // One held operation marks the run, while others may have been acknowledged: never say what the hub holds.
+            let reason = code == "history_recovery_changed"
+                ? "Hub history changed before the removal could be verified."
+                : "At least one removal request was refused (\(code))."
             return State(
-                word: "Failed", tone: .danger,
-                text: "Removed from this iPhone only. The hub refused the request (\(code)), so it still holds the points.")
+                word: "Unconfirmed", tone: .danger,
+                text: "Removed from this iPhone. Removal from the hub is not fully confirmed. " + reason)
         }
     }
 }

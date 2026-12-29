@@ -39,7 +39,8 @@ struct ImportUndoTextTests {
         let state = try #require(ImportUndoText.state(for: run(hub: .pending)))
         #expect(state.word == "Pending")
         #expect(state.text.hasPrefix("Removed from this iPhone."))
-        #expect(state.text.contains("not replied"))
+        #expect(state.text.contains("has not confirmed"))
+        #expect(!state.text.contains("has been asked"), "an unsent request has not reached the hub")
     }
 
     @Test func laterOutcomesReplaceThePendingMessage() throws {
@@ -50,8 +51,23 @@ struct ImportUndoTextTests {
         #expect(!kept.text.contains("and the hub."))
         let refused = try #require(ImportUndoText.state(for: run(hub: .refused("blocked"))))
         #expect(refused.tone == .danger)
-        #expect(refused.text.contains("still holds the points"))
-        #expect(!refused.text.contains("not replied"))
+        #expect(refused.text.contains("refused (blocked)"))
+        #expect(refused.text.contains("not fully confirmed"))
+        #expect(!refused.text.contains("still holds"))
+    }
+
+    /// A partly acknowledged undo reads as `.refused` too, so no state may say the hub holds every point.
+    @Test func unconfirmedRemovalNeverClaimsWhatTheHubHolds() throws {
+        for code in ["invalid_request", "history_recovery_changed"] {
+            let state = try #require(ImportUndoText.state(for: run(hub: .refused(code), kept: 3)))
+            #expect(state.word == "Unconfirmed")
+            #expect(state.text.hasPrefix("Removed from this iPhone."))
+            #expect(state.text.contains("not fully confirmed"))
+            #expect(!state.text.contains("still holds") && !state.text.contains("iPhone only"))
+        }
+        let changed = try #require(ImportUndoText.state(for: run(hub: .refused("history_recovery_changed"))))
+        #expect(changed.text.contains("history changed"))
+        #expect(!changed.text.contains("refused"))
     }
 
     /// Only a run known to have been cut off says so, and with what adds the rest.

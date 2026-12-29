@@ -67,13 +67,19 @@ public struct UploadBreakdown: Equatable, Sendable {
     /// Why the headline says "Points waiting from the Watch" while the phone's queue is empty; nil otherwise.
     public var watchExplanation: String? {
         guard let batches = watchBatchesWaiting, batches > 0 else { return nil }
-        let phoneEmpty = (waitingPoints ?? 0) == 0 && (queuedUploads ?? 0) == 0
+        // Empty only when the queue was read and holds nothing: no point, upload, deletion or held item.
+        let phoneEmpty = outbox.map {
+            $0.pendingPoints == 0 && $0.queuedOperations == 0 && $0.pendingDeletions == 0
+                && $0.quarantinedPoints == 0 && $0.quarantinedOperations == 0
+        }
         let lead = batches == 1
             ? "1 group of points from your Apple Watch has not reached this iPhone yet."
             : "\(batches.formatted()) groups of points from your Apple Watch have not reached this iPhone yet."
-        return phoneEmpty
-            ? lead + " The queue on this iPhone is empty because it cannot send what it has not received."
-            : lead + " They are sent on to the hub once this iPhone has saved them."
+        switch phoneEmpty {
+        case true?: return lead + " The queue on this iPhone is empty because it cannot send what it has not received."
+        case false?: return lead + " They are sent on to the hub once this iPhone has saved them."
+        case nil: return lead + " The queue on this iPhone could not be read."
+        }
     }
 
     // MARK: Times
@@ -98,6 +104,25 @@ public struct UploadBreakdown: Equatable, Sendable {
         }
         return "Cannot reach your hub. Check your connection. If your hub needs a VPN, check that it is on."
     }
+}
+
+extension OutboxStatus {
+    /// Held points the hub refused. Points of a deleted area, and those the hub could not prove it may take, are
+    /// held by this iPhone without being sent.
+    public var refusedPoints: Int { max(0, quarantinedPoints - deletedAreaPoints - unprovedPoints) }
+
+    /// Whether anything held is a refusal by the hub. An operation without points counts unless every reason
+    /// names a hold that does not prove one.
+    public var hasHubRefusal: Bool {
+        if refusedPoints > 0 { return true }
+        guard quarantinedOperations > 0 else { return false }
+        if quarantineReasons.isEmpty { return quarantinedPoints == 0 }
+        let local = [Self.deletedAreaCode, Self.unprovedInputCode, Self.historyChangedCode]
+        return quarantineReasons.contains { !local.contains($0) }
+    }
+
+    /// History changed before a request could be verified; this iPhone may have held it without the hub replying.
+    static let historyChangedCode = "history_recovery_changed"
 }
 
 /// One tap on Send Again: in progress, then exactly one result. Requeueing is not acceptance: only a queue
@@ -129,10 +154,9 @@ public enum SendAgainState: Equatable, Sendable {
         guard let moved else { return .failed }
         guard moved > 0 else { return .nothingMoved }
         guard let after else { return .queued(points: 0) }
-        // Points of a deleted area, and those the hub could not prove it may take, stay held without being sent, so
-        // they are no new refusal, whatever else is held.
+        // Locally held points are no new refusal, whatever else is held.
         // Every held import undo was sent again, so one held now was refused again and nothing reads as accepted.
-        let refused = max(0, after.quarantinedPoints - after.deletedAreaPoints - after.unprovedPoints)
+        let refused = after.refusedPoints
         if refused > 0 || after.quarantinedUndos > 0 { return .refusedAgain(points: refused) }
         let waiting = max(0, after.pendingPoints - after.quarantinedPoints)
         if waiting > 0 || after.queuedOperations > 0 { return .queued(points: waiting) }
