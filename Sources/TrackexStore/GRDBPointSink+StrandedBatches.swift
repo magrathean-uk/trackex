@@ -5,7 +5,8 @@ import TrackexCore
 /// Watch batches held above a gap that nothing will close: the Watch was erased, replaced or lost its app before the
 /// missing batch reached the phone. Both releases write the points through the normal filters, with a break in place
 /// of each gap, and leave `acked_seq` below the gap: the Watch deletes what is acknowledged, so a missing batch is
-/// never acknowledged unseen, and one that does arrive later is still committed.
+/// never acknowledged unseen, and one that does arrive later is still committed. A batch older than what its stream
+/// has taken in carries the break itself, so the newer route is not split.
 extension GRDBPointSink {
     /// How long a batch may wait for the one below it before it is written without it. The Watch sends an
     /// unacknowledged batch again far sooner while it can.
@@ -37,13 +38,21 @@ extension GRDBPointSink {
             let key = WatchBatchKey(installID: installID, seq: row["seq"])
             guard let held = try HeldBatchRows.take(key, db) else { continue }
             let stream = Self.streamKey(.watch(key))
+            var points = held.batch.points
+            let late = try Self.isLate(points, watermark: FilterStateRows.checkpoint(stream, db).watermark)
             // Points are missing between the last batch written and this one, so no line may join them.
             if try !Self.isRecorded(WatchBatchKey(installID: installID, seq: key.seq - 1), db) {
-                try FilterStateRows.oweBreak(stream, db)
+                if late {
+                    points[0].breakBefore = true
+                } else {
+                    try FilterStateRows.oweBreak(stream, db)
+                }
             }
-            try write(held.batch.points, stream: stream, watchInstall: install, endOfStream: held.batch.endOfStream ?? true,
+            // A late batch is filtered on its own, so it is always finished: the stream stays where it was.
+            try write(points, stream: stream, watchInstall: install,
+                      endOfStream: late || (held.batch.endOfStream ?? true),
                       inputAcceptance: held.acceptance, into: &receipt, db)
-            if held.batch.breakAfter { try FilterStateRows.oweBreak(stream, db) }
+            if held.batch.breakAfter, !late { try FilterStateRows.oweBreak(stream, db) }
             _ = try record(key, nowMs: nowMs, db)
         }
         return receipt

@@ -89,6 +89,57 @@ import TrackexCore
         #expect(!pending.contains { covered.contains($0) })
     }
 
+    /// The repaired fix was uploaded and a zone now hides it, with nothing stored after it. The next fix comes after a
+    /// sampling gap, which discards the last position, and must still carry the break, also after a restart.
+    @Test func aBreakOnTheLastUploadedFixNowHiddenIsOwedPastARestartAndASamplingGap() async throws {
+        let database = try TempDatabase()
+        let circle = ZoneCircle(centre: batch(1)[2].coordinate, radiusMetres: 10)
+        var repair = batch(1)
+        repair[2].breakBefore = true
+        let answer = PointSinkReceipt(ackedSeq: 1, repeatedBatch: true)
+        do {
+            let store = try database.open()
+            _ = try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: true)
+            try await uploadAll(store)
+            try await store.zoneStore.save(Zone(id: UUID(), name: "Zone", circle: circle))
+            #expect(try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true) == answer)
+        }
+        let store = try database.open()
+        #expect(try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true) == answer)
+        #expect(try await store.pendingPoints().isEmpty)
+        let state = try await store.writer.read { db in
+            try FilterStateRows.load("watch:\(watchInstall.uuidString)", db)
+        }
+        #expect(state == ZoneFilterState(previousRaw: nil, previousRawInside: true), "no position is kept")
+
+        let next = track(from: 2000, count: 2, startMetres: 300, source: .watch)
+        _ = try await store.pointSink.commit(next, origin: watchOrigin(2), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(times(pending) == times(next))
+        #expect(pending.map(\.breakBefore) == [true, false])
+        try await uploadAll(store)
+        let again = try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true)
+        #expect(again == PointSinkReceipt(ackedSeq: 2, repeatedBatch: true), "the next fix has the break already")
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    /// The same while the stream holds its latest fix back: that fix is the next one the hub gets.
+    @Test func aBreakOnAHiddenUploadedFixGoesOntoTheHeldOne() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: false)
+        try await uploadAll(store)
+        let circle = ZoneCircle(centre: batch(1)[1].coordinate, radiusMetres: 10)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Zone", circle: circle))
+        var repair = batch(1)
+        repair[1].breakBefore = true
+        let copy = try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true)
+        #expect(copy == PointSinkReceipt(ackedSeq: 1, repeatedBatch: true))
+        _ = try await store.pointSink.commit([], origin: watchOrigin(2), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(times(pending) == [batch(1)[2].timestamp])
+        #expect(pending.map(\.breakBefore) == [true])
+    }
+
     /// A deleted point stays deleted, also when the copy with the break names it again.
     @Test(arguments: [false, true])
     func aRepeatedBreakBringsNoDeletedPointBack(floor: Bool) async throws {

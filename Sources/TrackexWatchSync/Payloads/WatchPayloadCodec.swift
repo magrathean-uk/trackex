@@ -166,7 +166,13 @@ private struct WirePoint: Codable {
         let stamp = try c.decode(String.self, forKey: AnyKey("timestamp"))
         // `Point` reads and checks the date below, but takes other forms too.
         try check(Date.isUTCTimestampForm(stamp), "timestamp \(stamp) is not UTC with at most milliseconds")
-        let point = try Point(from: decoder)
+        let point: Point
+        do {
+            point = try Point(from: decoder)
+        } catch DecodingError.dataCorrupted(let context) where context.codingPath.last?.stringValue == "timestamp" {
+            // The form is right, so the date or time does not exist.
+            throw WatchPayloadError("timestamp \(stamp) is not a real UTC date and time")
+        }
         try check(point.hasDay, "local date of \(stamp) is outside years 1 to 9999")
         try check(point.horizontalAccuracy >= -1, "horizontal_accuracy below -1")
         try check(point.speed >= -1, "speed below -1")
