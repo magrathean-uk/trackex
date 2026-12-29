@@ -121,19 +121,45 @@ async fn a_stalled_body_is_answered_with_a_timeout() {
     }
 }
 
-#[tokio::test]
-async fn a_slow_but_steady_body_is_accepted_past_the_idle_limit() {
-    let idle = Duration::from_secs(2);
-    let hub = Hub::start("steady", idle, Duration::from_secs(60)).await;
-    let mut stream = hub.open("POST", "/v1/ingest/overland", BATCH.len()).await;
+/// The one delivery schedule of the slow test: the batch in six parts, each after a pause of
+/// 500 ms. Returns how long the parts were being sent and the reply.
+async fn deliver_slowly(hub: &Hub) -> (Duration, String) {
+    let stream = hub.open("POST", "/v1/ingest/overland", BATCH.len()).await;
+    let (mut reader, mut writer) = stream.into_split();
+    // Read beside the writes: a hub that gives up answers before the schedule ends.
+    let reply = tokio::spawn(async move { answer(&mut reader).await });
     let started = std::time::Instant::now();
     for part in BATCH.as_bytes().chunks(BATCH.len().div_ceil(6)) {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        stream.write_all(part).await.unwrap();
+        if reply.is_finished() || writer.write_all(part).await.is_err() {
+            break;
+        }
     }
-    assert!(started.elapsed() > idle, "the body was not slow");
-    let reply = answer(&mut stream).await;
+    let sent_for = started.elapsed();
+    // `writer` stays open until the reply is in: dropping it would end the request early.
+    (sent_for, reply.await.unwrap())
+}
+
+/// One delivery, three pairs of limits: a slow but steady body passes an idle limit it keeps
+/// within, and fails on a total limit or an idle limit it exceeds. A single deadline, whichever
+/// value it takes, cannot give all three answers.
+#[tokio::test]
+async fn one_slow_delivery_meets_each_limit_on_its_own() {
+    let idle = Duration::from_secs(2);
+    let long = Duration::from_secs(60);
+    let patient = Hub::start("steady", idle, long).await;
+    let short_total = Hub::start("steady-total", idle, Duration::from_millis(1_500)).await;
+    let short_idle = Hub::start("steady-idle", Duration::from_millis(100), long).await;
+
+    let (sent_for, reply) = deliver_slowly(&patient).await;
+    assert!(sent_for > idle, "the body was not slow");
     assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+
+    let (_, reply) = deliver_slowly(&short_total).await;
+    assert_timed_out(&reply, "past the total limit, never idle for long");
+
+    let (_, reply) = deliver_slowly(&short_idle).await;
+    assert_timed_out(&reply, "a pause past the idle limit, well within the total");
 }
 
 #[tokio::test]
