@@ -80,8 +80,8 @@ function daysBody(state) {
     <div class="group">${days.filter(day => day.month === month).map(dayRow).join('')}</div></section>`).join('');
 }
 
-const rowLinks = { Watch: '#watch', Licences: 'licences.html', 'Delete a day': '#choose', 'Export GPX': '#export',
-  'Connect your own hub': 'onboarding.html#setup' };
+const rowLinks = { Watch: '#watch', 'Delete a day': '#choose', 'Export GPX': '#export',
+  'Connect your own hub': 'screens.html#pairing' };
 
 function settingRow(label, glyph, value = '', link = true, tint = '') {
   const dest = rowLinks[label];
@@ -158,7 +158,7 @@ function renderSpecimen() {
   if (tab === 'Map') {
     scene.innerHTML = `<canvas class="map" data-mode="speed" data-period="${state === 'unpaired' ? 'none' : 'all'}" aria-label="All-time route map"></canvas><span class="map-credit t-stripLabel">Maps · Legal</span>${speedKey(state)}
       ${state === 'sample' ? '<div class="sample-chip t-caption">Sample data</div>' : ''}
-      ${state === 'unpaired' ? '<div class="pair-card group"><h3 class="t-cardTitle">Pair with your hub</h3><p class="t-label">Connect to see your history here.</p><a href="onboarding.html#setup">Set up hub</a></div>' : ''}`;
+      ${state === 'unpaired' ? '<div class="pair-card group"><h3 class="t-cardTitle">Pair with your hub</h3><p class="t-label">Connect to see your history here.</p><a href="screens.html#pairing">Set up hub</a></div>' : ''}`;
     Trackex.renderAll();
   } else if (['choose', 'export', 'watch'].includes(state)) {
     const watch = state === 'watch';

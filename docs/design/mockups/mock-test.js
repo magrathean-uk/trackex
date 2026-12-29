@@ -206,8 +206,98 @@ function testOnboarding() {
   assert.doesNotMatch(read("../DESIGN.md"), /\]\(mockups\/onboarding\.html/, "onboarding: still linked");
 }
 
+// ---------- Links on the current pages ----------
+// Every relative link must open a current file, and its fragment a state or element of that file.
+function specimenPage() {
+  const nodes = {};
+  const node = () => ({ innerHTML: "", textContent: "", classList: { toggle() {} } });
+  const location = { hash: "" };
+  const context = vm.createContext({
+    location,
+    URLSearchParams,
+    Trackex: { renderAll() {}, scale: () => "", bandList: () => "" },
+    window: { addEventListener() {} },
+    document: {
+      addEventListener() {},
+      querySelector: (selector) => (nodes[selector] ||= node()),
+      querySelectorAll: () => [],
+    },
+  });
+  vm.runInContext(read("tabs.js"), context);
+  const states = [...vm.runInContext("Object.keys(specimens)", context), "days-badge"];
+  const render = (state) => {
+    location.hash = `#${state}`;
+    vm.runInContext("renderSpecimen()", context);
+    return nodes["#scene"].innerHTML + nodes["#tabs"].innerHTML;
+  };
+  return { states, render };
+}
+
+function testLinks() {
+  const specimens = specimenPage();
+  const check = (from, href) => {
+    if (/^[a-z]+:/i.test(href) || href.startsWith("#i-")) return;
+    const [target, fragment] = href.split("#");
+    const file = path.join(__dirname, from === "DESIGN.md" ? ".." : ".", target.split("?")[0] || from);
+    assert.ok(fs.existsSync(file), `${from}: ${href} opens a missing file`);
+    assert.notEqual(path.basename(file), "onboarding.html", `${from}: ${href} opens the archived walkthrough`);
+    if (!fragment) return;
+    if (path.basename(file) === "tabs.html") {
+      assert.ok(specimens.states.includes(fragment), `${from}: ${href} names no tab state`);
+    } else {
+      assert.ok(fs.readFileSync(file, "utf8").includes(`id="${fragment}"`), `${from}: ${href} names no element`);
+    }
+  };
+  for (const name of ["index.html", "screens.html"]) {
+    for (const [, href] of read(name).matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) check(name, href);
+  }
+  for (const [, href] of read("../DESIGN.md").matchAll(/\]\(([^)]+)\)/g)) check("DESIGN.md", href);
+  const rendered = new Set();
+  for (const state of specimens.states) {
+    for (const [, href] of specimens.render(state).matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) {
+      check("tabs.html", href);
+      rendered.add(href);
+    }
+  }
+  // The two ways back to pairing stay links, to the pairing frame.
+  for (const state of ["unpaired", "sample-settings"]) {
+    assert.match(specimens.render(state), /href="screens\.html#pairing"/, `tabs.js: ${state} has no way to pairing`);
+  }
+  assert.ok(rendered.size > 10, "tabs.js: the rendered links were not read");
+}
+
+// ---------- The design guide against the app ----------
+function testDesignGuide() {
+  const source = (file) => fs.readFileSync(path.join(__dirname, "../../..", file), "utf8");
+  const guide = read("../DESIGN.md");
+  const section = (from, to) => guide.slice(guide.indexOf(from), guide.indexOf(to));
+  const day = section("### Day view", "### Settings");
+  const settings = section("### Settings", "#### Licences");
+  const quoted = (text, file, pattern) => {
+    const found = source(file).match(pattern);
+    assert.ok(found, `${file}: ${pattern} has moved`);
+    assert.ok(text.includes(found[1]), `design guide: does not say ${JSON.stringify(found[1])}`);
+  };
+  const sheet = "App/iOS/Day/DayDetailsSheet.swift";
+  quoted(day, sheet, /Label\("(Delete This Day)"/);
+  quoted(day, sheet, /"(Export this day as GPX)"/);
+  quoted(day, "App/iOS/Day/DaySpeedChart.swift", /ProgressView\("([^"]+)"\)/);
+  quoted(day, "App/iOS/Day/DayFigureGrid.swift", /item\.value == "-" \? "([^"]+)"/);
+  quoted(settings, "App/iOS/Shell/SettingsParts.swift", /static let restoring = "([^"]+)"/);
+  quoted(settings, "App/iOS/Shell/StatusText.swift", /return "(Renews while in use\. Current term ends)/);
+  quoted(settings, "App/iOS/Shell/StatusDetails.swift", /Button\("(Test Connection)"\)/);
+  quoted(settings, "App/iOS/Shell/SettingsRoot.swift", /accessibilityAction\(named: "([^"]+)"\)/);
+  quoted(settings, "App/iOS/Shell/SettingsRoot.swift", /symbol: "(calendar\.badge\.minus)"/);
+  for (const [, title] of source("Sources/TrackexCore/Status/TrackingEvidence.swift")
+    .matchAll(/case \.\w+: "([^"]+)"/g)) {
+    assert.ok(settings.includes(`“${title}”`), `design guide: tracking state ${title} is missing`);
+  }
+  assert.doesNotMatch(day, /titled "Day details"|Delete this day"|Date row/, "design guide: old Day details");
+  assert.doesNotMatch(settings, /Stays paired|arrow\.up\.right|no fill/, "design guide: old Settings");
+}
+
 let failed = 0;
-for (const test of [testCaching, testSpeedStudy, testZoneSliders, testOnboarding]) {
+for (const test of [testCaching, testSpeedStudy, testZoneSliders, testOnboarding, testLinks, testDesignGuide]) {
   try {
     test();
     console.log(`ok   ${test.name}`);
