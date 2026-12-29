@@ -44,6 +44,16 @@ When Trackex is installed again, it waits for your zones from iCloud Keychain be
 
 To erase all zones and their iCloud Keychain copy along with other app data, use [Reset Trackex](import-and-export.md#reset-trackex).
 
+### If the backup holds too many zones
+
+Trackex restores the backup only if this iPhone and the backup together have 100 zones or fewer. Otherwise it restores nothing from the backup, leaves the backup as it is and keeps the zones already on the iPhone. Changes you make to zones meanwhile stay on the iPhone and are not backed up.
+
+**Zones**, **Import** and, during first run, **Places to leave out** say so and, when deleting here is enough, how many zones to delete. Delete them in **Settings > Zones**. The restore happens as soon as the two lists fit, and the deleted zones are removed from the backup too.
+
+- On a new installation, recording still waits. **Start Without Zones** or **Done Adding Zones** starts it with only the zones on the iPhone.
+- On an iPhone that was already recording, it goes on with only the zones on that iPhone. Zones that are only in the backup are not left out, of recording or of imports, until the restore succeeds.
+- If the backup alone has more than 100 zones that are not on this iPhone, deleting here is not enough. If another iPhone still has those zones, delete some there until 100 or fewer remain. Trackex tries again when you return to it and every few minutes.
+
 ## Permissions
 
 | Permission | Why | When it is asked | If you refuse |

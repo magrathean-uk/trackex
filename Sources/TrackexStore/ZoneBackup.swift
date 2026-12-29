@@ -16,7 +16,9 @@ import TrackexCore
 /// - An unreadable item is preserved. A later successful read can merge it with the local zones.
 /// - A union of the local zones and the item with more than `ZoneLimitReached.maximum` active zones is refused
 ///   whole (`Backup.overLimit`): nothing from the item is applied, the item is not written, nothing is adopted. A
-///   local edit still commits, within the limit. Removing zones until the union fits lets the next merge through.
+///   local edit still commits, within the limit. Removing zones until the union fits lets the next merge through:
+///   an edit here merges at once, and a change made elsewhere is found by the foreground and timed retries.
+///   `Status.refusal` says how far over the union is and whether removing zones here can be enough.
 /// - Settled: any store an earlier build created, an adopted snapshot (one that brought this phone a record it
 ///   did not have, or an item kept empty on purpose), or the owner's choice ("Start without zones", "No zones to
 ///   restore", "Done adding zones"). Saving a zone is not a choice: a fresh install stays unsettled while the
@@ -44,6 +46,20 @@ public final class ZoneBackup: @unchecked Sendable {
             reason: "this phone and the backup hold more than \(ZoneLimitReached.maximum) zones together")
     }
 
+    /// Why the last merge was refused (`Backup.overLimit`).
+    public struct Refusal: Sendable, Hashable {
+        /// Active zones in the union beyond the limit.
+        public var excess: Int
+        /// False when the zones that are only in the item pass the limit by themselves, so removing every zone on
+        /// this phone would not let the merge through.
+        public var fixableHere: Bool
+
+        public init(excess: Int, fixableHere: Bool) {
+            self.excess = excess
+            self.fixableHere = fixableHere
+        }
+    }
+
     public struct Status: Sendable, Hashable {
         public var backup: Backup
         public var settled: Bool
@@ -52,6 +68,8 @@ public final class ZoneBackup: @unchecked Sendable {
         /// Live zones kept but not applied: centred beyond `ZoneCircle.maxZoneCentreLatitude` (restored from a
         /// backup made before the limit). Shown in Diagnostics.
         public var inactiveZoneCount = 0
+        /// Set exactly while the last merge was refused for the zone limit.
+        public var refusal: Refusal?
     }
 
     private let store: PhoneStore
@@ -68,6 +86,7 @@ public final class ZoneBackup: @unchecked Sendable {
     private var isSettled = false
     private var zoneCount = 0
     private var inactiveZoneCount = 0
+    private var refusal: Refusal?
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private var settledHandlers: [@Sendable () -> Void] = []
     private var retry: Task<Void, Never>?
@@ -88,7 +107,9 @@ public final class ZoneBackup: @unchecked Sendable {
 
     public var status: Status {
         lock.withLock {
-            Status(backup: backup, settled: isSettled, zoneCount: zoneCount, inactiveZoneCount: inactiveZoneCount)
+            Status(
+                backup: backup, settled: isSettled, zoneCount: zoneCount, inactiveZoneCount: inactiveZoneCount,
+                refusal: refusal)
         }
     }
 
@@ -216,7 +237,7 @@ public final class ZoneBackup: @unchecked Sendable {
         }
         let merged = ZoneSnapshotMerge.merge(local, remote)
         if Self.isOverLimit(merged, of: local, remote) {
-            setBackup(.overLimit)
+            refuse(merged, local: local)
             refresh(local, adopted: false)
             return
         }
@@ -256,7 +277,7 @@ public final class ZoneBackup: @unchecked Sendable {
         let merged = remote.map { ZoneSnapshotMerge.merge(edited, $0) } ?? edited
         if let remote, Self.isOverLimit(merged, of: edited, remote) {
             try store.zoneStore.apply(edited)
-            setBackup(.overLimit)
+            refuse(merged, local: edited)
             refresh(try store.zoneStore.snapshot(), adopted: false)
             return
         }
@@ -316,7 +337,20 @@ public final class ZoneBackup: @unchecked Sendable {
         }
     }
 
-    private func setBackup(_ value: Backup) { lock.withLock { backup = value } }
+    private func setBackup(_ value: Backup, refusal: Refusal? = nil) {
+        lock.withLock {
+            backup = value
+            self.refusal = refusal
+        }
+    }
+
+    private func refuse(_ union: ZoneSnapshot, local: ZoneSnapshot) {
+        let here = Set(local.zones.map(\.id))
+        let elsewhere = union.zones.filter { !here.contains($0.id) && $0.circle.staysWithinMapLatitudes }.count
+        setBackup(.overLimit, refusal: Refusal(
+            excess: union.activeZoneCount - ZoneLimitReached.maximum,
+            fixableHere: elsewhere <= ZoneLimitReached.maximum))
+    }
 
     /// Called only after the records it sees, and an adoption, have committed.
     private func refresh(_ local: ZoneSnapshot, adopted: Bool) {

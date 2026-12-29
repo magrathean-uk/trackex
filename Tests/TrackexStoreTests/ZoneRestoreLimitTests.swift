@@ -26,6 +26,7 @@ import TrackexCore
         let (_, backup) = try phone(vault, store: store)
         backup.sync()
         #expect(backup.status.backup == .overLimit)
+        #expect(backup.status.refusal == .init(excess: 1, fixableHere: true))
         #expect(!backup.settled)
         #expect(try store.isFreshInstall())
         #expect(try store.zoneStore.snapshot() == local)
@@ -37,7 +38,7 @@ import TrackexCore
         let (store, backup) = try phone(vault, store: try await storeHolding(shared + [mine]))
         #expect(backup.status.backup == .overLimit)
         try await store.zoneStore.remove(id: mine.id)
-        #expect(backup.status.backup == .saved)
+        #expect(backup.status.backup == .saved && backup.status.refusal == nil)
         #expect(backup.settled)
         #expect(Set(try await store.zoneStore.zones()) == Set(shared + [theirs]))
         #expect(Set(vault.kept?.zones ?? []) == Set(shared + [theirs]))
@@ -53,7 +54,8 @@ import TrackexCore
         vault.put(remote)
         let writes = vault.writes
         try await store.zoneStore.save(mine)
-        #expect(backup.status.backup == .overLimit)
+        #expect(backup.status.backup == .overLimit && backup.settled)
+        #expect(backup.status.refusal == .init(excess: 1, fixableHere: true))
         #expect(Set(try await store.zoneStore.zones()) == Set(shared + [mine]))
         #expect(vault.kept == remote && vault.writes == writes)
         backup.sync()
@@ -68,6 +70,21 @@ import TrackexCore
         #expect(backup.status.backup == .overLimit && !backup.settled)
         #expect(try store.zoneStore.snapshot().isEmpty)
         #expect(vault.kept == remote && vault.writes == 0)
+    }
+
+    /// Nothing here can be deleted to make room. A deletion made on another phone arrives in the item, and the
+    /// next sync (foreground or timer) takes it.
+    @Test func anItemOverTheLimitOnItsOwnCannotBeFixedHereAndIsTakenOnceReducedElsewhere() async throws {
+        let all = shared + [mine, theirs]
+        let vault = MemoryVault(item(all))
+        let (store, backup) = try phone(vault)
+        #expect(backup.status.refusal == .init(excess: 1, fixableHere: false))
+        vault.put(ZoneSnapshot(records: limitRecords(shared + [mine])
+            + [.tombstone(id: theirs.id, version: 2, modifiedMs: 2)]))
+        backup.sync()
+        #expect(backup.status.backup == .saved && backup.status.refusal == nil)
+        #expect(backup.settled)
+        #expect(Set(try await store.zoneStore.zones()) == Set(shared + [mine]))
     }
 
     /// A list stored before the limit was enforced, the same on both sides: nothing to refuse, nothing lost.

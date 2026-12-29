@@ -1,6 +1,7 @@
 import SwiftUI
 import TrackexCore
 import TrackexImport
+import TrackexStore
 import TrackexUI
 import UniformTypeIdentifiers
 
@@ -20,6 +21,7 @@ struct ImportView: View {
     @State var model: ImportModel
     @State private var picking = false
     @State private var focused = false
+    @State private var backupStatus = ZoneRestore.backup?.status
     @Environment(\.importFocus) private var focus
     @Environment(\.scenePhase) private var scenePhase
 
@@ -91,7 +93,11 @@ struct ImportView: View {
 
     private var list: some View {
         List {
-            if !model.zonesSettled { zoneGateSection.id(Self.gateID) }
+            if !model.zonesSettled {
+                zoneGateSection.id(Self.gateID)
+            } else if let refusal = backupStatus?.refusal {
+                refusedSection(refusal)
+            }
             // The work in hand first: progress with its Cancel, then what a run ended with.
             runningSections
             previewSections
@@ -120,6 +126,7 @@ struct ImportView: View {
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }
+        .watchingZoneBackup($backupStatus)
         .navigationTitle("Import")
         .fileImporter(isPresented: $picking, allowedContentTypes: Self.types, allowsMultipleSelection: true) { result in
             model.startFileSelection(result)
@@ -261,13 +268,32 @@ struct ImportView: View {
     }
 
     @ViewBuilder private var zoneGateChoices: some View {
+        if let refusal = backupStatus?.refusal {
+            Text(ZoneRestoreText.refusalDetail(refusal, settled: false))
+                .foregroundStyle(MagraColor.text)
+        }
         Text("An import now could add points from inside them.")
             .foregroundStyle(MagraColor.text)
-        NavigationLink(ZoneRestoreText.addZones) {
-            FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
-        }
+        zonesLink(backupStatus?.refusal == nil ? ZoneRestoreText.addZones : ZoneRestoreText.reviewZones)
         Button(ZoneRestoreText.startWithoutZones) { Task { await model.startWithoutZones() } }
             .accessibilityHint("Tracking, watch zones and imports go on without zones. Zones that arrive later still apply.")
+    }
+
+    /// A settled phone whose backup is refused: imports stay on, so the screen says what they do not leave out.
+    private func refusedSection(_ refusal: ZoneBackup.Refusal) -> some View {
+        Section(ZoneRestoreText.refusedTitle) {
+            Text(ZoneRestoreText.refusalDetail(refusal, settled: true))
+                .foregroundStyle(MagraColor.text)
+            Text("An import now could add points from inside zones that are only in the backup.")
+                .foregroundStyle(MagraColor.warning)
+            zonesLink(ZoneRestoreText.reviewZones)
+        }
+    }
+
+    private func zonesLink(_ title: String) -> some View {
+        NavigationLink(title) {
+            FeatureHost.entry(ZonesFeature.self, model.runtime.environment)
+        }
     }
 }
 
