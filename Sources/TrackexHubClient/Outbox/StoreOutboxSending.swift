@@ -53,21 +53,35 @@ extension StoreOutbox {
         }
     }
 
-    /// Waits for this process's settling of the handoff marks, starting it the first time.
-    func settledHandoffs() async {
-        if handoffSettlement == nil { handoffSettlement = Task { await self.settleHandoffs() } }
-        await handoffSettlement?.value
+    /// Waits for this process's settling of the handoff marks, starting it when none has succeeded or is running.
+    /// Callers that come together share one attempt. When it fails, the first of them gets the error and the others
+    /// `OutboxWaiting`, so that one failure backs off once; the next caller starts another. Until one succeeds nothing is
+    /// handed off.
+    func settledHandoffs() async throws {
+        guard !stopped else { throw CancellationError() }
+        let settlement = handoffSettlement ?? Task { try await self.settleHandoffs() }
+        handoffSettlement = settlement
+        do {
+            try await settlement.value
+        } catch {
+            guard handoffSettlement == settlement else { throw OutboxWaiting() }
+            handoffSettlement = nil
+            throw error
+        }
     }
 
-    /// Once per process: an in-flight batch is handed off only while a background task holds it.
-    func settleHandoffs() async {
+    /// Once per process: an in-flight batch is handed off only while a background task holds it. Throws when the store
+    /// cannot say which batches are in flight, which is not the same as none.
+    private func settleHandoffs() async throws {
         var live: Set<Int64> = []
-        if let uploader, let operations = try? await store.operations() {
-            for operation in operations where operation.state == .inFlight {
+        if let uploader {
+            for operation in try await store.operations() where operation.state == .inFlight {
                 if await uploader.isUploading(operation.id) { live.insert(operation.id) }
             }
         }
-        try? await store.settleHandoffs(live: live)
+        // A stopped uploader knows of no task any more, so its answers no longer count.
+        try Task.checkCancellation()
+        try await store.settleHandoffs(live: live)
     }
 
     /// Whether a request that ended with `error` may still land on the hub (#91): false when the hub answered it, or

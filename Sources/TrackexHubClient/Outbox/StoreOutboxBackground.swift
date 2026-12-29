@@ -38,7 +38,16 @@ extension StoreOutbox {
 
     func settle(_ operation: Int64, _ outcome: BackgroundUploadOutcome) async {
         // A completion can come before the first pass; the marks are settled before it hands anything off again.
-        await settledHandoffs()
+        do {
+            try await settledHandoffs()
+        } catch {
+            // An unverified reply sends the batch again at once, which has to wait: it stays in flight, and the retry
+            // finds its task gone. Every other outcome hands nothing off and is recorded all the same.
+            guard outcome != .unverified else {
+                if !(error is OutboxWaiting) { failed() }
+                return
+            }
+        }
         if let running { await running.value }
         guard !stopped else { return }
         do {

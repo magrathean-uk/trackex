@@ -83,7 +83,7 @@ public actor StoreOutbox: Outbox {
     var stopped = false
     /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
     /// and background completion waits for it before handing anything off.
-    var handoffSettlement: Task<Void, Never>?
+    var handoffSettlement: Task<Void, any Error>?
 
     var running: Task<Void, Never>?
     var rerun = false
@@ -190,7 +190,6 @@ public actor StoreOutbox: Outbox {
 
     // MARK: Flush
     private func drain() async {
-        await settledHandoffs()
         repeat {
             rerun = false
             if await !pass(), !takeRerunAfterFailure() { break }
@@ -202,6 +201,7 @@ public actor StoreOutbox: Outbox {
     /// Sends operations until the queue is empty (true) or a send failed (false).
     private func pass() async -> Bool {
         do {
+            try await settledHandoffs()
             while true {
                 try Task.checkCancellation()
                 if let head = try await store.operations().first(where: { $0.state != .quarantined }) {

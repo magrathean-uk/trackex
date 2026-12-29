@@ -16,7 +16,7 @@ extension StoreOutbox {
         staleCheck?.cancel()
         await uploader?.stop()
         await running?.value
-        await handoffSettlement?.value
+        _ = await handoffSettlement?.result
         for settlement in settlements.values { await settlement.value }
     }
 
