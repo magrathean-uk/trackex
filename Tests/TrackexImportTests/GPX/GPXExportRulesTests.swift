@@ -171,19 +171,38 @@ private actor Maker {
         #expect(job.failure == .couldNotMake && store.writes == 0)
     }
 
-    /// A deletion changes the rules and withdraws the permission: another try could publish nothing.
-    @Test func aDeletionStartedDuringAnEmptyResultEndsTheExportWithoutAnotherTry() async {
+    /// A zone change makes the screen load the day again, and it allows no export until that ends. The export must
+    /// outlast the reload, whether or not the first result had content.
+    @Test(arguments: [nil, Data("old rules".utf8)])
+    func aReloadUnderNewRulesDoesNotEndTheExport(first: Data?) async throws {
         let maker = ScriptedMaker()
         let store = Store()
-        maker.result = { _ in
+        maker.result = { call in
+            // The reload has ended by the second try.
+            store.exportAllowed = call > 1
+            guard call == 1 else { return Data("call \(call)".utf8) }
             store.save([zone])
-            store.exportAllowed = false
-            return nil
+            return first
         }
         let job = job(maker, store)
         start(job, store)
         await job.finished()
-        #expect(maker.circles.count == 1)
+        #expect(try contents(job.file) == "call 2")
+        #expect(store.writes == 1 && !job.failed)
+        job.close()
+    }
+
+    @Test func aDeletionStartedDuringAnEmptyResultGivesNeitherAFileNorAMessage() async {
+        let maker = ScriptedMaker()
+        let store = Store()
+        maker.result = { call in
+            if call == 1 { store.save([zone]) }
+            store.exportAllowed = false
+            return call == 1 ? nil : Data("x".utf8)
+        }
+        let job = job(maker, store)
+        start(job, store)
+        await job.finished()
         #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
     }
 
