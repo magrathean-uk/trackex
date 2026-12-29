@@ -49,7 +49,7 @@ python3 tools/pilot/report.py candidate --logs /path/to/run --mode field \
   --health-progress counted --foreground-response responsive
 ```
 
-Omit a flag when its observation is missing. A receipt reports those omissions and exits 1. Use `--mode synthetic` for a dry run. The output contains aggregate observations, selected event order and Health timings. The field sheet carries the distance, gaps and intervention thresholds separately.
+Omit a flag when its observation is missing. A receipt reports those omissions and exits 1. It does the same when a Health import line has no whole-number `workouts` or `stored` total of 0 or more, and shows that total as `null`. Use `--mode synthetic` for a dry run. The output contains aggregate observations, selected event order and Health timings. The field sheet carries the distance, gaps and intervention thresholds separately.
 
 ## Log vocabulary
 

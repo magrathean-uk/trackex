@@ -170,6 +170,13 @@ def count(e, key):
     return int(value) if value is not None and value >= 0 else 0
 
 
+def recorded_total(e, key):
+    """A whole-number total as the app logged it, a zero included; None when it is absent or malformed, so a receipt
+    cannot show a value nobody measured (unlike `count`)."""
+    value = e.f(key)
+    return value if type(value) is int and value >= 0 else None
+
+
 def kept_points(events, device="watch"):
     """Kept points from `fix` lines, one per timestamp (ms), in time order."""
     points = {}
@@ -817,7 +824,8 @@ def cmd_candidate(args):
             seconds = e.f("seconds")
             if type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < 0:
                 raise InputError("Health elapsed seconds are missing or invalid")
-            health.append({"routes": count(e, "workouts"), "stored": count(e, "stored"), "seconds": seconds})
+            health.append({"routes": recorded_total(e, "workouts"), "stored": recorded_total(e, "stored"),
+                           "seconds": seconds})
             account.append("Health routes imported")
         if e.kind == "wake" and e.f("reason") == "protected-data-available":
             account.append("Health retried after protected data became available")
@@ -825,7 +833,7 @@ def cmd_candidate(args):
              "health_progress": args.health_progress, "foreground_response": args.foreground_response}
     missing = [name for name, value in facts.items() if value is None]
     missing.extend(sorted({"phone", "watch"} - {e.device for e in events}))
-    if not health:
+    if not health or any(run["routes"] is None or run["stored"] is None for run in health):
         missing.append("health import totals")
     print(json.dumps({"build": build, "commit": commit, "mode": args.mode, "receipt": "incomplete" if missing else "recorded",
                       "event_order": account, "health_runs": health, "observed": facts, "missing": missing}, indent=2))
