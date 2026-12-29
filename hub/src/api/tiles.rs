@@ -440,9 +440,10 @@ fn parse_key(z: &str, x: &str, y: &str) -> Option<(u8, u32, u32)> {
 /// 4: the work budget on projected vertices and visited tiles, and tiles that draw nothing are
 /// not stored (migration 10 clears the tiles revision 3 built); 5: a segment walked both ways is
 /// one segment with both draws in its weight, and the day geometry keeps sharp corners and short
-/// hops at the coarse levels (M5, M6). Stored tiles of an older revision no longer match their tag
+/// hops at the coarse levels (M5, M6).
+/// Revision 6 stops a walk at the last unit of work. Older tiles no longer match their tag
 /// and are drawn again on their next read.
-pub(crate) const BUILD_REVISION: u32 = 5;
+pub(crate) const BUILD_REVISION: u32 = 6;
 
 /// The strong validator of tile `z/x/y` in payload format `version` over the (day, generation)
 /// pairs that touch it.

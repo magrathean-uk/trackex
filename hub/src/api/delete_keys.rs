@@ -274,8 +274,8 @@ pub(crate) fn delete_keys_tx(
     }
     for day in &days {
         geometry::clear_day(tx, day)?;
-        tiles::retake_bounds(tx, day)?;
     }
+    tiles::retake_bounds_batch(tx, days.iter().map(String::as_str))?;
     // `wanted` is ascending, so `tombstoned` is too. Read after the removal: only the remaining
     // points of a day are drawn.
     let touched = geometry::days_spanning(tx, source, &tombstoned)?;

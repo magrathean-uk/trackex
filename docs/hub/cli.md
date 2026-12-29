@@ -166,7 +166,7 @@ trackex-hub status
 Prints the hub's state as one line of JSON. It takes no lock and changes nothing, so it is safe beside a running hub.
 
 ```text
-{"version":"1.2.0","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"state":"running","schema_version":22,"schema_latest":22,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1,"last_backup":"2026-01-01T03:15:00Z"}
+{"version":"1.2.0","config":"/home/you/.local/share/trackex-hub/config.toml","database":"/home/you/.local/share/trackex-hub/trackex.sqlite","hub_url":"https://192.168.1.20:8443","lan":true,"running":true,"state":"running","schema_version":23,"schema_latest":23,"tls_pin":"<64 hex digits>","certificate_names_host":true,"devices_active":1,"last_backup":"2026-01-01T03:15:00Z"}
 ```
 
 | Field | Meaning |

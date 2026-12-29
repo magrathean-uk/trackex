@@ -658,8 +658,8 @@ fn apply_plan(
     }
     for day in &plan.days {
         geometry::clear_day(tx, day)?;
-        tiles::retake_bounds(tx, day)?;
     }
+    tiles::retake_bounds_batch(tx, plan.days.iter().map(String::as_str))?;
     // A new purged run breaks edges of every install and source whose end times touch or span it
     // (issue #270), on whatever local day they lie, so each such day loses its built lines,
     // summary and tiles. Such an edge has both ends within SEGMENT_GAP_MS of the run.

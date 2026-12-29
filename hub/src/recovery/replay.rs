@@ -492,9 +492,7 @@ fn stage_verified(
             let rows = stmt.query_map([], |r| r.get(0)).map_err(err)?;
             rows.collect::<rusqlite::Result<_>>().map_err(err)?
         };
-        for day in days {
-            crate::store::tiles::retake_bounds(&tx, &day).map_err(err)?;
-        }
+        crate::store::tiles::retake_bounds_batch(&tx, days.iter().map(String::as_str)).map_err(err)?;
         let final_record = records.last().copied().unwrap_or(base_record);
         if logical_digest(&tx).map_err(err)? != final_record.digest {
             return Err("sanitised digest mismatch".into());
