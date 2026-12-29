@@ -134,7 +134,7 @@ import TrackexCore
             let circle = ZoneCircle(centre: Coordinate(latitude: north(500), longitude: baseLon), radiusMetres: 150)
             try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: circle))
         }
-        try await store.deleteLocally(.day(day1))
+        _ = try await store.deleteLocally(.day(day1))
         #expect(try await store.outboxStatus().quarantinedOperations == 0, "nothing is left to send again")
         let deletes = try await store.operations()
         #expect(deletes.count == (emptied == .importUndo ? 2 : 1))

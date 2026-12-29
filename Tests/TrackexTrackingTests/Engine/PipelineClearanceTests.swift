@@ -65,7 +65,8 @@ import TrackexCore
     @Test func aStayTheZonesNowWithholdIsForgottenWithoutAMarker() throws {
         var first = TrackingPipeline()
         _ = first.handle(.visit(.arrived, Fix.sample(at: 0, north: 120, accuracy: 20)), now: Fix.start)
-        var restored = TrackingPipeline(stay: try #require(first.stay))
+        let stay: Stay = try #require(first.stay)
+        var restored = TrackingPipeline(stay: stay)
         let wider = ZoneSet(circles: [Fix.zone(north: 200, radius: 65)])
         let step = restored.handle(.visit(.left, Fix.sample(at: 100, north: 0)), now: Fix.time(100), zones: wider)
         #expect(step.points.isEmpty && restored.stay == nil && restored.owesBreak)
