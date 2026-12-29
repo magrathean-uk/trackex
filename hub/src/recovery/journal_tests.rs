@@ -1,6 +1,8 @@
 //! What the journal accepts, how it answers a used operation ID, and what a serving proof costs.
 //! Synthetic history only.
 
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -252,4 +254,70 @@ async fn a_request_after_a_dropped_upload_waits_for_the_write_to_finish() {
         "held while the write finished"
     );
     assert!(waited, "answered before the write finished");
+}
+
+/// A backfill whose stamp renewal failed after the last record landed leaves nothing missing. The
+/// retry must still finish the publication, not report success over the old stamp.
+#[test]
+fn a_retried_backfill_finishes_publication_when_no_record_is_missing() {
+    let f = fixture();
+    let open = || {
+        let conn = Connection::open(&f.database).unwrap();
+        let witness = Witness::lock(&f.recovery.authority, &f.recovery.journal, &conn)
+            .unwrap()
+            .with_records(&f.recovery.deltas)
+            .unwrap();
+        (conn, witness)
+    };
+    let store = f.recovery.deltas.join(records::RECORDS);
+    let replicas = || -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(&store)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                (name, std::fs::read(entry.path()).unwrap())
+            })
+            .collect()
+    };
+    let (mut conn, mut witness) = open();
+    witness
+        .accept_input(&mut conn, &f.recovery.deltas, "input-1", &[point(1)])
+        .unwrap();
+    let published = replicas();
+    let old = records::store_stamp(&f.recovery.deltas).unwrap().unwrap();
+    let last = witness.read(&mut conn).unwrap().committed_hash;
+    std::fs::remove_file(store.join(&last)).unwrap();
+
+    // The renewal fails: a directory stands where the stamp file is renamed to.
+    let stamp = store.join(".stamp");
+    std::fs::remove_file(&stamp).unwrap();
+    std::fs::create_dir(&stamp).unwrap();
+    std::fs::write(stamp.join("keep"), b"x").unwrap();
+    assert!(witness.backfill_records(&mut conn).is_err());
+    assert_eq!(replicas(), published, "the last record landed");
+    // With nothing missing, a retry under the same fault must not report success either.
+    assert!(witness.backfill_records(&mut conn).is_err());
+    drop((witness, conn));
+
+    // The fault clears with the old stamp still in place.
+    std::fs::remove_dir_all(&stamp).unwrap();
+    std::fs::write(&stamp, &old).unwrap();
+    std::fs::set_permissions(&stamp, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (mut conn, witness) = open();
+    assert_eq!(witness.backfill_records(&mut conn).unwrap(), 0);
+    assert_ne!(
+        records::store_stamp(&f.recovery.deltas).unwrap().unwrap(),
+        old
+    );
+    assert_eq!(replicas(), published);
+    // The store alone proves the head, with every replica read.
+    let (head, journal) = witness.proof(&mut conn).unwrap();
+    let (rebuilt, _) = records::chain_to_head(Some(&f.recovery.deltas), None, &[], &head).unwrap();
+    records::check_store(&f.recovery.deltas, &head, &rebuilt).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&rebuilt).unwrap(),
+        serde_json::to_vec(&serde_json::from_slice::<Journal>(&journal).unwrap()).unwrap()
+    );
 }
