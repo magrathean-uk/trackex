@@ -73,6 +73,9 @@ import TrackexCore
         "sparse": seeds { Seed(cohort: 0, state: $0 < 55 ? .uploaded : .waiting) },
         "stranded": seeds { Seed(cohort: 0, state: $0 == 0 || $0 >= 55 ? .waiting : .uploaded) },
         "mixed": seeds(60, mixed),
+        // The two ordered reads take turns: waiting rows of one cohort between uploaded rows of the other.
+        "interleaved": seeds { Seed(cohort: $0 % 3 == 0 ? 1 : 0, state: $0 % 2 == 0 ? .waiting : .uploaded) },
+        "behindAnother": seeds { Seed(cohort: $0 < 40 ? 1 : 0, imported: $0 < 40 || $0 % 5 == 0) },
         "legacy": seeds { Seed(cohort: $0 % 13 == 12 ? 0 : nil, imported: $0 % 3 == 0) },
         "legacyAhead": seeds { Seed(cohort: $0 < 30 ? 0 : nil, imported: $0 < 40) },
         "priority": seeds { Seed(cohort: $0 % 8 == 3 ? 1 : 0, imported: $0 < 40) },
@@ -94,14 +97,15 @@ import TrackexCore
         }
     }
 
-    /// Both cohort reads stop at the limit in index order, so neither sorts the cohort.
+    /// Both cohort reads seek the cohort's index and follow it in order, so neither sorts the cohort. A dense cohort is
+    /// read in step with the queue: one seek for each read, not one for each row.
     @Test func positionedRowsAreReadInIndexOrderWithoutASort() async throws {
         let store = try await store((0..<60).map { _ in Seed(cohort: 0) })
         let reads = Mutex<[String]>([])
         try await store.writer.write { db in
             db.trace { event in
                 guard case .statement(let statement) = event,
-                      statement.sql.contains("point_input_position AS admission") else { return }
+                      statement.sql.contains("INDEXED BY point_input_cohort") else { return }
                 reads.withLock { $0.append(statement.expandedSQL) }
             }
             _ = try ManagedInputRows.formCohort(limit: 10, liveScanWindow: 5, db)
