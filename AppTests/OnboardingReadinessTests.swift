@@ -284,9 +284,16 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         let seen = Locked<[OnboardingReadiness.Count?]>([])
         let run = runner(source, clock)
         source.duringDrain = { [unowned run] in
-            func afterTwoTicks() async {
+            @MainActor func afterTwoTicks() async {
                 let from = clock.sleeps
-                while clock.sleeps < from + 2 { await Task.yield() }
+                let deadline = ContinuousClock.now + .seconds(5)
+                while clock.sleeps < from + 2 {
+                    guard ContinuousClock.now < deadline else {
+                        Issue.record("The readiness runner did not sample the outbox twice.")
+                        return
+                    }
+                    await Task.yield()
+                }
                 let count = run.readiness.stage(.outbox)?.count
                 seen.mutate { $0.append(count) }
             }

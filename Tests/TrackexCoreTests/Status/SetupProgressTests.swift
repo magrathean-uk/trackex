@@ -115,8 +115,10 @@ import Testing
         #expect(OutboxReadiness(OutboxStatus(pendingPoints: 3, queuedOperations: 1)) == .waiting(points: 3, operations: 1))
         #expect(OutboxReadiness(OutboxStatus(pendingPoints: 3, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 2))
             == .refused(points: 2, operations: 1))
-        #expect(OutboxReadiness(OutboxStatus(pendingPoints: 5, queuedOperations: 1, quarantinedPoints: 2))
-            == .waiting(points: 3, operations: 1))
+        let waitingAndHeld = OutboxStatus(
+            pendingPoints: 5, queuedOperations: 1, quarantinedOperations: 1, quarantinedPoints: 2,
+            quarantineReasons: [OutboxStatus.deletedAreaCode], deletedAreaPoints: 2)
+        #expect(OutboxReadiness(waitingAndHeld) == .waiting(points: 3, operations: 1))
         let causes = [OutboxReadiness.unknown, .waiting(points: 1, operations: 1), .refused(points: 1, operations: 1)]
             .map { $0.failureCause }
         #expect(Set(causes.compactMap { $0 }).count == 3)
