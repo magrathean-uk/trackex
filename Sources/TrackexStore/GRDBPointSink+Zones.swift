@@ -3,21 +3,22 @@ import GRDB
 import TrackexCore
 
 extension GRDBPointSink {
-    /// The stream's points through the stored zones with its persisted filter state: what is left, how
-    /// many raw points lay inside a zone, and the stream's new filter state. Reads only. A watch transfer ends
+    /// The stream's points through the stored zones with its persisted filter state (`checkpoint`): what is left,
+    /// how many raw points lay inside a zone, and the stream's new filter state. Reads only. A watch transfer ends
     /// a delivery, not the route (`acrossDeliveries`): its held point is released but the last raw point is kept,
     /// so a crossing of a phone-side zone between two transfers still gets its break (#212).
     func zoneFiltered(
-        _ points: [Point], stream: String, endOfStream: Bool, acrossDeliveries: Bool = false, _ db: Database
+        _ points: [Point], from checkpoint: FilterStateRows.Checkpoint, endOfStream: Bool,
+        acrossDeliveries: Bool = false, _ db: Database
     ) throws -> ((points: [Point], droppedInZone: Int), ZoneFilterState) {
         let zones = try GRDBZoneStore.circles(db)
         let zoneSet = ZoneSet(circles: zones)
         let inside = points.count { zoneSet.contains($0) }
-        let stored = try FilterStateRows.load(stream, db)
+        let stored = checkpoint.state
         var state = stored
         // A watch batch older than the kept edge (one below a floor this phone never committed) is no continuation
         // of it: it is filtered on its own and leaves the stream's edge as it was.
-        let late = try acrossDeliveries && Self.isLate(points, stream: stream, db)
+        let late = acrossDeliveries && Self.isLate(points, watermark: checkpoint.watermark)
         if late { state = ZoneFilterState() }
         var filtered = store.zoneFilter.filter(points, zones: zones, state: &state)
         if endOfStream {
@@ -32,8 +33,8 @@ extension GRDBPointSink {
     /// Whether a watch batch starts at or before the latest raw fix its stream has taken in: one below a floor
     /// this phone never committed, older than batches already stored. Judged by the stream's watermark, which
     /// outlives a checkpoint scrubbed down to an owed break (round 3 medium 2).
-    static func isLate(_ points: [Point], stream: String, _ db: Database) throws -> Bool {
-        guard let watermark = try FilterStateRows.watermark(stream, db), let first = points.first else { return false }
+    static func isLate(_ points: [Point], watermark: Int64?) -> Bool {
+        guard let watermark, let first = points.first else { return false }
         return first.timestamp.storeMilliseconds <= watermark
     }
 

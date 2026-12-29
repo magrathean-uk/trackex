@@ -72,7 +72,8 @@ extension GRDBPointSink {
         if case .watch(let batch) = origin { watchInstall = batch.installID.uuidString } else { watchInstall = nil }
         return try await store.writer.read { db in
             let (filtered, _) = try self.zoneFiltered(
-                points, stream: stream, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
+                points, from: FilterStateRows.checkpoint(stream, db), endOfStream: endOfStream,
+                acrossDeliveries: watchInstall != nil, db)
             let kept = try Self.tombstoneFiltered(filtered.points, tombstones: Tombstone.fetchAll(db), db).kept
             var result = CommitPreview()
             result.receipt.droppedInZone = filtered.droppedInZone

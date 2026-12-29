@@ -166,6 +166,10 @@ enum FilterStateRows {
         /// leaves the state with nothing but an owed break, so a late batch is still known to be late (round 3
         /// medium 2). Absent in rows an older build wrote.
         var latestRawMs: Int64?
+
+        var watermark: Int64? {
+            [latestRawMs, previousRaw?.timestamp.storeMilliseconds, held?.timestamp.storeMilliseconds].compactMap { $0 }.max()
+        }
     }
 
     struct Admissions: Equatable {
@@ -173,27 +177,27 @@ enum FilterStateRows {
         var held: HubRecoveryPosition?
     }
 
-    /// The latest raw fix time the stream has taken in, for lateness; nil when nothing is known.
-    static func watermark(_ stream: String, _ db: Database) throws -> Int64? {
-        guard let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]),
-              let s = try? JSONDecoder().decode(Stored.self, from: data)
-        else { return nil }
-        return [s.latestRawMs, s.previousRaw?.timestamp.storeMilliseconds, s.held?.timestamp.storeMilliseconds]
-            .compactMap { $0 }.max()
+    /// One stream's row, read and decoded once for a whole store operation. Never kept past its transaction.
+    struct Checkpoint {
+        var state = ZoneFilterState()
+        var admissions = Admissions()
+        /// The latest raw fix time the stream has taken in, for lateness; nil when nothing is known.
+        var watermark: Int64?
     }
 
-    static func load(_ stream: String, _ db: Database) throws -> ZoneFilterState {
-        guard let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream])
-        else { return ZoneFilterState() }
+    /// The stream's row, or an empty checkpoint without one. Throws when the row cannot be read.
+    static func checkpoint(_ stream: String, _ db: Database) throws -> Checkpoint {
+        guard let data = try data(stream, db) else { return Checkpoint() }
         let s = try JSONDecoder().decode(Stored.self, from: data)
-        return ZoneFilterState(previousRaw: s.previousRaw, previousRawInside: s.previousRawInside, held: s.held)
+        return Checkpoint(
+            state: ZoneFilterState(previousRaw: s.previousRaw, previousRawInside: s.previousRawInside, held: s.held),
+            admissions: Admissions(previousRaw: s.previousRawPosition, held: s.heldPosition), watermark: s.watermark)
     }
 
-    static func admissions(_ stream: String, _ db: Database) throws -> Admissions {
-        guard let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream])
-        else { return Admissions(previousRaw: nil, held: nil) }
-        let stored = try JSONDecoder().decode(Stored.self, from: data)
-        return Admissions(previousRaw: stored.previousRawPosition, held: stored.heldPosition)
+    static func load(_ stream: String, _ db: Database) throws -> ZoneFilterState { try checkpoint(stream, db).state }
+
+    private static func data(_ stream: String, _ db: Database) throws -> Data? {
+        try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream])
     }
 
     /// Rewrites every stored state so none holds a fix inside the current zones or `areas` (#89): states an older
@@ -243,38 +247,36 @@ enum FilterStateRows {
         try save(state, stream: stream, db)
     }
 
-    /// A fresh state (after `finish`) removes the row, unless a watch stream has a watermark to keep.
+    /// Saves a state changed outside a delivery: a fix keeps its admission position, a watch stream its watermark.
+    /// A row that cannot be read is replaced.
+    static func save(_ state: ZoneFilterState, stream: String, _ db: Database) throws {
+        let existing = try data(stream, db).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) }
+        try save(
+            state, stream: stream,
+            admissions: Admissions(
+                previousRaw: sameFixKey(state.previousRaw, existing?.previousRaw) ? existing?.previousRawPosition : nil,
+                held: sameFixKey(state.held, existing?.held) ? existing?.heldPosition : nil),
+            marks: [existing?.watermark], db)
+    }
+
+    /// Saves a state with its fixes' admission positions; a delivery calls this itself. `marks` are the raw fix times
+    /// a watch stream's watermark must not fall below: the row's own, as read at the start of the delivery, since a
+    /// break owed meanwhile rewrites the row but never moves it. A fresh state (after `finish`) removes the row,
+    /// unless a watch stream has a watermark to keep.
     static func save(
-        _ state: ZoneFilterState, stream: String, admissions supplied: Admissions? = nil, latestRawMs: Int64? = nil,
-        _ db: Database
+        _ state: ZoneFilterState, stream: String, admissions: Admissions, marks: [Int64?], _ db: Database
     ) throws {
-        let existing: Stored?
-        if let data = try Data.fetchOne(db, sql: "SELECT state FROM filter_state WHERE stream = ?", arguments: [stream]) {
-            existing = try? JSONDecoder().decode(Stored.self, from: data)
-        } else {
-            existing = nil
-        }
         let mark: Int64? = stream.hasPrefix("watch:")
-            ? [latestRawMs, try watermark(stream, db), state.previousRaw?.timestamp.storeMilliseconds,
-               state.held?.timestamp.storeMilliseconds]
+            ? (marks + [state.previousRaw?.timestamp.storeMilliseconds, state.held?.timestamp.storeMilliseconds])
                 .compactMap { $0 }.max()
             : nil
         if state == ZoneFilterState(), mark == nil {
             try db.execute(sql: "DELETE FROM filter_state WHERE stream = ?", arguments: [stream])
             return
         }
-        let previousPosition: HubRecoveryPosition?
-        let heldPosition: HubRecoveryPosition?
-        if let supplied {
-            previousPosition = supplied.previousRaw
-            heldPosition = supplied.held
-        } else {
-            previousPosition = sameFixKey(state.previousRaw, existing?.previousRaw) ? existing?.previousRawPosition : nil
-            heldPosition = sameFixKey(state.held, existing?.held) ? existing?.heldPosition : nil
-        }
         let data = try JSONEncoder().encode(Stored(
             previousRaw: state.previousRaw, previousRawInside: state.previousRawInside, held: state.held,
-            previousRawPosition: previousPosition, heldPosition: heldPosition, latestRawMs: mark))
+            previousRawPosition: admissions.previousRaw, heldPosition: admissions.held, latestRawMs: mark))
         try db.execute(
             sql: """
                 INSERT INTO filter_state (stream, state) VALUES (?, ?)
