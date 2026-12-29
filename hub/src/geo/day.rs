@@ -247,6 +247,13 @@ pub struct DayRead {
     gaps: Option<DeletedGaps>,
 }
 
+#[cfg(test)]
+impl DayRead {
+    pub(crate) fn day(&self) -> &str {
+        &self.day
+    }
+}
+
 /// The four levels of a day built from a [`DayRead`], ready to be written back.
 pub struct DayBuilt {
     day: String,

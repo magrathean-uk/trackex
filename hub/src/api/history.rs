@@ -529,18 +529,14 @@ struct TracksWalk {
     cold: Vec<DayRead>,
 }
 
-/// Reads the cold `day` for a build when its points fit the rest of the request's `budget` (and
+/// Reads the cold `day` for a build when its `points` fit the rest of the request's `budget` (and
 /// takes them off it); `None`, with nothing read, when they do not.
 fn read_within(
     conn: &Connection,
     day: &str,
+    points: i64,
     budget: &mut i64,
 ) -> Result<Option<DayRead>, StoreError> {
-    let points: i64 = conn
-        .prepare_cached("SELECT point_count FROM day_index WHERE day = ?1")?
-        .query_row([day], |r| r.get(0))
-        .optional()?
-        .unwrap_or(0);
     if points > *budget {
         return Ok(None);
     }
@@ -548,6 +544,8 @@ fn read_within(
     Ok(Some(read_day(conn, day)?))
 }
 
+/// Walks the days of a page: one query steps through them with their point and vertex counts, and
+/// the feature text is read only for a day that fits the page.
 fn walk_tracks(
     conn: &Connection,
     q: &TracksQuery,
@@ -563,10 +561,14 @@ fn walk_tracks(
     };
     let mut after = cursor.map(str::to_owned);
     let mut total = 0u64;
-    while let Some(day) = geometry::next_day(conn, &q.lo, &q.hi, after.as_deref())? {
-        let Some(count) = geometry::vertex_count(conn, &day, q.level)? else {
+    let (op, lower) = geometry::lower_bound(&q.lo, cursor);
+    let mut stmt = conn.prepare_cached(&geometry::track_days_sql(op))?;
+    let mut days = stmt.query(rusqlite::params![lower, q.hi, q.level])?;
+    while let Some(row) = days.next()? {
+        let (day, points): (String, i64) = (row.get(0)?, row.get(1)?);
+        let Some(count) = row.get::<_, Option<u32>>(2)? else {
             // Cold: read here for a build outside the lock, only within the point budget.
-            match read_within(conn, &day, budget)? {
+            match read_within(conn, &day, points, budget)? {
                 Some(read) => walk.cold.push(read),
                 None => walk.partial = true,
             }
@@ -580,7 +582,7 @@ fn walk_tracks(
                 break;
             }
             let Some(lines) = warm_lines(conn, &day, q.level)? else {
-                match read_within(conn, &day, budget)? {
+                match read_within(conn, &day, points, budget)? {
                     Some(read) => walk.cold.push(read),
                     None => {
                         walk.partial = true;
@@ -793,6 +795,182 @@ fn decode(s: &str) -> Result<String, ApiError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The walk as it was, one lookup for the next day, one for its vertices and one for its
+    /// points: the reference for what [`walk_tracks`] finds.
+    fn reference_walk(
+        conn: &Connection,
+        q: &TracksQuery,
+        cursor: Option<&str>,
+        budget: &mut i64,
+    ) -> TracksWalk {
+        let mut walk = TracksWalk {
+            features: Vec::new(),
+            next: None,
+            partial: false,
+            unreadable: Vec::new(),
+            cold: Vec::new(),
+        };
+        let mut after = cursor.map(str::to_owned);
+        let mut total = 0;
+        while let Some(day) = geometry::next_day(conn, &q.lo, &q.hi, after.as_deref()).unwrap() {
+            let count = geometry::vertex_count(conn, &day, q.level).unwrap();
+            let vertices = u64::from(count.unwrap_or(0));
+            if vertices > 0 && !walk.features.is_empty() && total + vertices > VERTICES_PER_PAGE {
+                walk.next = after;
+                break;
+            }
+            let lines = match count {
+                Some(0) => Some(Vec::new()),
+                Some(_) => warm_lines(conn, &day, q.level).unwrap(),
+                None => None,
+            };
+            match lines {
+                Some(_) if vertices == 0 => {}
+                Some(lines) => {
+                    walk.features.push((day.clone(), lines));
+                    total += vertices;
+                }
+                None => {
+                    let points: i64 = conn
+                        .query_row(
+                            "SELECT point_count FROM day_index WHERE day = ?1",
+                            [&day],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    if points <= *budget {
+                        *budget -= points.max(1);
+                        walk.cold.push(read_day(conn, &day).unwrap());
+                    } else {
+                        walk.partial = true;
+                        if count.is_some() {
+                            walk.unreadable.push(day.clone());
+                        }
+                    }
+                }
+            }
+            after = Some(day);
+        }
+        walk
+    }
+
+    /// Issue #69: one query steps through a page's days, and every page is the one that separate
+    /// lookups found: the same features, cursor, cold and unreadable days and point budget.
+    #[test]
+    fn history_a_tracks_walk_finds_what_separate_lookups_found() {
+        use crate::store::Store;
+        use crate::store::points::{Source, insert_point};
+        let dir = std::env::temp_dir().join(format!("trackex-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
+        let conn = store.conn();
+        let text = crate::geo::day::feature_text(
+            "2026-06-01",
+            &[Line {
+                source: "phone".into(),
+                mean_speed_mps: Some(5.0),
+                coordinates: vec![[10.0, 50.0], [10.1, 50.0]],
+            }],
+        );
+        let page = u32::try_from(VERTICES_PER_PAGE).unwrap();
+        // For each day of June its points, and its stored text and vertices when built. The counts
+        // are made up, so a page is full without storing its vertices.
+        let days: [(i64, Option<(&str, u32)>); 14] = [
+            (2, None),                     // cold before anything else
+            (2, Some((&text, page + 1))),  // the first feature, larger than a page
+            (2, Some(("", 0))),            // built and without a line
+            (3, None),                     // cold between two pages
+            (2, Some((&text, page - 10))), // fills a page but for ten vertices
+            (2, Some((&text, 10))),        // fits exactly
+            (2, Some(("", 0))),            // after a full page
+            (4, None),                     // cold after a full page
+            (2, Some((&text, 1))),         // one vertex too many: the next page
+            (5, Some(("not a day", 20))),  // cannot be read
+            (0, None),                     // all points deleted: no day at all
+            (2, Some((&text, page - 1))),  // fits the page exactly
+            (3, Some(("not a day", 9))),   // too large for the page although unreadable
+            (2, None),                     // cold at the end
+        ];
+        for (day, (points, built)) in (0_i64..).zip(&days) {
+            let first = 1_780_308_000_000 + day * 86_400_000;
+            for i in 0..(*points).max(1) {
+                let p = NewPoint {
+                    device_id: "d".into(),
+                    ts_ms: first + i * 10_000,
+                    utc_offset_min: 0,
+                    lat: 50.0,
+                    lon: 10.0 + i as f64 * 0.001,
+                    altitude: None,
+                    horizontal_accuracy: 5.0,
+                    speed: 5.0,
+                    course: -1.0,
+                    source: Source::Phone,
+                    event: None,
+                    synthetic: false,
+                    break_before: false,
+                    keep: false,
+                    import_run: None,
+                };
+                insert_point(conn, &p).unwrap();
+            }
+            if *points == 0 {
+                conn.execute("DELETE FROM points WHERE ts_ms = ?1", [first])
+                    .unwrap();
+            }
+            if let Some((text, vertices)) = built {
+                let key = format!("2026-06-{:02}", day + 1);
+                geometry::put(conn, &key, 2, text, *vertices).unwrap();
+            }
+        }
+        let query = |lo: &str, hi: &str, level: u8| TracksQuery {
+            period: "all".into(),
+            at: None,
+            lo: lo.into(),
+            hi: hi.into(),
+            level,
+            key: String::new(),
+        };
+        let mut pages = 0;
+        for (lo, hi, level) in [
+            ("0000-00-00", "9999-99-99", 2),
+            // No day is built at this level.
+            ("0000-00-00", "9999-99-99", 1),
+            ("2026-06-05", "2026-06-09", 2),
+            ("2026-06-11", "2026-06-11", 2),
+            ("2027-01-01", "2027-12-31", 2),
+        ] {
+            let q = query(lo, hi, level);
+            // Nothing, one day, some days and every day may be built on the read.
+            for allowed in [0, 2, 7, SYNC_BUILD_POINTS] {
+                let mut cursor: Option<String> = None;
+                loop {
+                    let (mut left, mut expected_left) = (allowed, allowed);
+                    let expected = reference_walk(conn, &q, cursor.as_deref(), &mut expected_left);
+                    let walk = walk_tracks(conn, &q, cursor.as_deref(), &mut left).unwrap();
+                    let at = format!("{lo}..{hi} level {level}, {allowed} points, {cursor:?}");
+                    let cold = |w: &TracksWalk| -> Vec<String> {
+                        w.cold.iter().map(|read| read.day().to_owned()).collect()
+                    };
+                    assert_eq!(walk.features, expected.features, "{at}");
+                    assert_eq!(walk.next, expected.next, "{at}");
+                    assert_eq!(walk.partial, expected.partial, "{at}");
+                    assert_eq!(walk.unreadable, expected.unreadable, "{at}");
+                    assert_eq!(cold(&walk), cold(&expected), "{at}");
+                    assert_eq!(left, expected_left, "{at}");
+                    pages += 1;
+                    cursor = walk.next;
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        assert_eq!(pages, 36);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Day-detail point replies carry the purged-run breaks (issue #270) in the same break field
     /// as the tombstone rule: two Watch fixes of a day whose times span a run removed from the

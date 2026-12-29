@@ -643,6 +643,17 @@ fn store_history_queries_use_their_indexes() {
             next.contains("SEARCH day_index USING PRIMARY KEY (day>? AND day<?)"),
             "{next}"
         );
+        // The walk over a tracks page takes the days in key order, so nothing is sorted first.
+        let tracks = plan(
+            conn,
+            &geometry::track_days_sql(op),
+            ("2020-01-01", "2029-12-31", 2),
+        );
+        assert_eq!(
+            tracks,
+            "SEARCH d USING PRIMARY KEY (day>? AND day<?); \
+             SEARCH g USING PRIMARY KEY (day=? AND level=?) LEFT-JOIN"
+        );
     }
     let points = plan(conn, &geometry::day_points_sql(), ("2026-06-14", 5001, 0));
     assert!(

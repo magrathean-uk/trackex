@@ -28,11 +28,10 @@ pub fn put(
 /// The geometry of `day` at `level` and its vertex count, if built.
 pub fn get(conn: &Connection, day: &str, level: u8) -> Result<Option<(String, u32)>, StoreError> {
     Ok(conn
-        .query_row(
+        .prepare_cached(
             "SELECT geojson, vertex_count FROM day_geometry WHERE day = ?1 AND level = ?2",
-            params![day, level],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
+        )?
+        .query_row(params![day, level], |row| Ok((row.get(0)?, row.get(1)?)))
         .optional()?)
 }
 
@@ -425,6 +424,19 @@ pub fn next_day(
         .prepare_cached(&next_day_sql(op))?
         .query_row(params![lower, to], |r| r.get(0))
         .optional()?)
+}
+
+/// The query of a `GET /v1/tracks` walk with the lower-bound comparison `op` (`>` or `>=`): `?1`
+/// lower bound, `?2` to, `?3` level. Each day with points in turn: the day, its point count and
+/// the vertex count of its geometry at the level, null when that is not built. It is read a row at
+/// a time and has no limit, so the walk stops it where the page ends.
+pub fn track_days_sql(op: &str) -> String {
+    format!(
+        "SELECT d.day, d.point_count, g.vertex_count FROM day_index d
+         LEFT JOIN day_geometry g ON g.day = d.day AND g.level = ?3
+         WHERE d.day {op} ?1 AND d.day <= ?2 AND d.point_count > 0
+         ORDER BY d.day"
+    )
 }
 
 /// One stored `GET /v1/days` entry.
