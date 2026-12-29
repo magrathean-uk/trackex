@@ -23,7 +23,8 @@ import TrackexCore
         let vault = MemoryVault(remote)
         let store = try await storeHolding(shared + [mine])
         let local = try store.zoneStore.snapshot()
-        let (_, backup) = try phone(vault, store: store)
+        let (_, backup) = try BackupOwners().phone(vault, store: store)
+        defer { backup.stop() }
         backup.sync()
         #expect(backup.status.backup == .overLimit)
         #expect(backup.status.refusal == .init(excess: 1, fixableHere: true))
@@ -35,7 +36,8 @@ import TrackexCore
 
     @Test func removingAZoneLetsTheUnionThroughAndKeepsItsTombstone() async throws {
         let vault = MemoryVault(item(shared + [theirs]))
-        let (store, backup) = try phone(vault, store: try await storeHolding(shared + [mine]))
+        let (store, backup) = try BackupOwners().phone(vault, store: try await storeHolding(shared + [mine]))
+        defer { backup.stop() }
         #expect(backup.status.backup == .overLimit)
         try await store.zoneStore.remove(id: mine.id)
         #expect(backup.status.backup == .saved && backup.status.refusal == nil)
@@ -49,7 +51,8 @@ import TrackexCore
     /// The edit is within the limit here, so it commits; the item's list is not overwritten.
     @Test func aSaveWhoseUnionWithTheItemIsTooLargeStaysLocal() async throws {
         let vault = MemoryVault()
-        let (store, backup) = try phone(vault, store: try await storeHolding(shared, upgraded: true))
+        let (store, backup) = try BackupOwners().phone(vault, store: try await storeHolding(shared, upgraded: true))
+        defer { backup.stop() }
         let remote = item(shared + [theirs])
         vault.put(remote)
         let writes = vault.writes
@@ -66,7 +69,8 @@ import TrackexCore
     @Test func anItemOverTheLimitOnItsOwnIsKeptAndNotAdopted() throws {
         let remote = item(shared + [mine, theirs])
         let vault = MemoryVault(remote)
-        let (store, backup) = try phone(vault)
+        let (store, backup) = try BackupOwners().phone(vault)
+        defer { backup.stop() }
         #expect(backup.status.backup == .overLimit && !backup.settled)
         #expect(try store.zoneStore.snapshot().isEmpty)
         #expect(vault.kept == remote && vault.writes == 0)
@@ -77,7 +81,8 @@ import TrackexCore
     @Test func anItemOverTheLimitOnItsOwnCannotBeFixedHereAndIsTakenOnceReducedElsewhere() async throws {
         let all = shared + [mine, theirs]
         let vault = MemoryVault(item(all))
-        let (store, backup) = try phone(vault)
+        let (store, backup) = try BackupOwners().phone(vault)
+        defer { backup.stop() }
         #expect(backup.status.refusal == .init(excess: 1, fixableHere: false))
         vault.put(ZoneSnapshot(records: limitRecords(shared + [mine])
             + [.tombstone(id: theirs.id, version: 2, modifiedMs: 2)]))
@@ -95,7 +100,8 @@ import TrackexCore
             for record in limitRecords(all) { try GRDBZoneStore.upsert(record, db) }
         }
         let vault = MemoryVault(item(all))
-        let (_, backup) = try phone(vault, store: store)
+        let (_, backup) = try BackupOwners().phone(vault, store: store)
+        defer { backup.stop() }
         #expect(backup.status.backup == .saved && vault.writes == 0)
         try await store.zoneStore.remove(id: theirs.id)
         #expect(try await store.zoneStore.zones().count == ZoneLimitReached.maximum)
@@ -106,7 +112,8 @@ import TrackexCore
     /// The warning stays until a merge has been applied: a failed read does not end it.
     @Test func aRefusalOutlastsAFailedReadAndEveryChangeIsPosted() async throws {
         let vault = MemoryVault(item(shared + [theirs]))
-        let (_, backup) = try phone(vault, store: try await storeHolding(shared + [mine], upgraded: true))
+        let (_, backup) = try BackupOwners().phone(vault, store: try await storeHolding(shared + [mine], upgraded: true))
+        defer { backup.stop() }
         let posts = PostCount(backup)
         let refusal = ZoneBackup.Refusal(excess: 1, fixableHere: true)
         #expect(backup.status.refusal == refusal)
@@ -134,7 +141,8 @@ import TrackexCore
     @Test func anInactiveZoneDoesNotCountTowardsTheLimit() async throws {
         let polar = Zone(id: UUID(), name: "Pole", circle: ZoneCircle(
             centre: Coordinate(latitude: 85, longitude: 0), radiusMetres: 5000))
-        let (store, backup) = try phone(MemoryVault(item(shared + [mine, polar])))
+        let (store, backup) = try BackupOwners().phone(MemoryVault(item(shared + [mine, polar])))
+        defer { backup.stop() }
         #expect(backup.settled && backup.status.backup == .saved)
         #expect(try await store.zoneStore.zones().count == ZoneLimitReached.maximum)
         #expect(backup.status.zoneCount == ZoneLimitReached.maximum + 1)

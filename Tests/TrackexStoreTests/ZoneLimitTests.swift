@@ -26,9 +26,11 @@ import TrackexCore
     /// The same through the backup: the first save stalls in the Keychain while the second is asked for.
     @Test func twoRacingSavesThroughTheBackupKeepExactlyTheLimitHereAndInTheItem() async throws {
         let vault = MemoryVault()
-        let (store, _) = try phone(vault, store: try upgradedStore())
+        let (store, backup) = try BackupOwners().phone(vault, store: try upgradedStore())
+        defer { backup.stop() }
         for zone in limitZones(ZoneLimitReached.maximum - 1) { try await store.zoneStore.save(zone) }
         let entered = Mutex(false), release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
         vault.afterNextLoad {
             entered.withLock { $0 = true }
             release.wait()

@@ -118,8 +118,7 @@ import TrackexCore
         let again = try #require(try await store.pendingDeletes().first).id
         #expect(try await store.resendCutoff(of: again) == nil, "the day has not begun")
         clock.set(asked.addingTimeInterval(8 * 86_400))
-        let expected = removedAhead ? wrong.timestamp.addingTimeInterval(0.001) : asked
         let cutoff = try #require(try await store.resendCutoff(of: again))
-        #expect(cutoff.storeMilliseconds == expected.storeMilliseconds)
+        #expect(cutoff.storeMilliseconds == asked.storeMilliseconds)
     }
 }
