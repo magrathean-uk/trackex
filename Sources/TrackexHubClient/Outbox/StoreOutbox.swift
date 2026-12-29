@@ -286,7 +286,8 @@ public actor StoreOutbox: Outbox {
         if let uploader, operation.state == .inFlight, let code = operation.errorCode {
             if lostAfterRefusal.contains(operation.id) { throw OutboxWaiting() }
             if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
-            try await refused(operation.id, code: code)
+            // The kept code is the hub's refusal of this body; the in-memory mark does not outlive its process.
+            try await refused(operation.id, code: code, submitted: true)
             return
         }
         // A running upload already holds the batch's points in its body file, even when a
