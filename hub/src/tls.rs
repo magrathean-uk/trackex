@@ -96,7 +96,7 @@ pub fn paths_for(database: &Path) -> (PathBuf, PathBuf) {
 #[derive(Debug)]
 pub struct Identity {
     pub cert: CertificateDer<'static>,
-    key: PrivateKeyDer<'static>,
+    server_config: Arc<ServerConfig>,
 }
 
 impl Identity {
@@ -116,22 +116,38 @@ impl Identity {
             .is_ok_and(|parsed| verify_server_name(&parsed, &name).is_ok())
     }
 
-    /// A rustls server configuration (hybrid-first AWS-LC provider, TLS 1.3, no client auth).
-    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
-        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-        provider.kx_groups = vec![
-            rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
-            rustls::crypto::aws_lc_rs::kx_group::X25519,
-        ];
-        let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(TlsError::Config)?
-            .with_no_client_auth()
-            .with_single_cert(vec![self.cert.clone()], self.key.clone_key())
-            .map_err(TlsError::Config)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(Arc::new(config))
+    /// The rustls server configuration (hybrid-first AWS-LC provider, TLS 1.3, no client auth)
+    /// built, and so checked against the key, when the identity was loaded.
+    pub fn server_config(&self) -> Arc<ServerConfig> {
+        Arc::clone(&self.server_config)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Server configurations constructed on this thread.
+    pub(crate) static SERVER_CONFIGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn build_server_config(
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<ServerConfig>, TlsError> {
+    #[cfg(test)]
+    SERVER_CONFIGS.set(SERVER_CONFIGS.get() + 1);
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider.kx_groups = vec![
+        rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768,
+        rustls::crypto::aws_lc_rs::kx_group::X25519,
+    ];
+    let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(TlsError::Config)?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .map_err(TlsError::Config)?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
 }
 
 /// Loads the certificate and key at `cert`/`key`.
@@ -144,12 +160,11 @@ pub fn load(cert: &Path, key: &Path) -> Result<Identity, TlsError> {
         .map_err(|e| TlsError::Pem(cert.to_path_buf(), e.to_string()))?;
     let key_der = PrivateKeyDer::from_pem_file(key)
         .map_err(|e| TlsError::Pem(key.to_path_buf(), e.to_string()))?;
-    let identity = Identity {
+    let server_config = build_server_config(cert_der.clone(), key_der)?;
+    Ok(Identity {
         cert: cert_der,
-        key: key_der,
-    };
-    identity.server_config()?;
-    Ok(identity)
+        server_config,
+    })
 }
 
 /// Loads the identity, creating it first when the certificate does not exist. The certificate

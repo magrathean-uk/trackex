@@ -191,8 +191,16 @@ fn xml(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Files fingerprinted on this thread.
+    static FINGERPRINTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The first 16 hex digits of the SHA-256 of `path`'s bytes, or `none` when it cannot be read.
 fn file_fingerprint(path: &Path) -> String {
+    #[cfg(test)]
+    FINGERPRINTS.set(FINGERPRINTS.get() + 1);
     std::fs::read(path).map_or_else(
         |_| "none".to_owned(),
         |bytes| token::hex(&token::sha256(&bytes))[..16].to_owned(),
@@ -872,10 +880,11 @@ fn install_systemd(
     let system_name = system_unit_name(&host.user);
     let installed_system_unit = layout.system_unit_dir.join(&system_name);
     let unit = layout.data_dir.join(&system_name);
-    let system_definition = systemd_unit(exe, layout, Some(&host.user));
+    // Built only where it is used: each one fingerprints the binary and the config.
+    let system_definition = || systemd_unit(exe, layout, Some(&host.user));
     let system_pending = layout.data_dir.join(SERVICE_UPDATE_PENDING);
-    let prepare_system_unit = || -> Result<String, CliError> {
-        write_if_changed(&unit, &system_definition)?;
+    let prepare_system_unit = |definition: &str| -> Result<String, CliError> {
+        write_if_changed(&unit, definition)?;
         write_if_changed(&system_pending, "")?;
         Ok(system_unit_command(
             &unit,
@@ -887,13 +896,14 @@ fn install_systemd(
     // A system unit from the sudo fallback owns the hub whether or not the user manager is
     // reachable now: a user unit beside it would fight it for the port.
     if installed_system_unit.exists() {
+        let definition = system_definition();
         if std::fs::read_to_string(&installed_system_unit)
-            .is_ok_and(|installed| installed == system_definition)
+            .is_ok_and(|installed| installed == definition)
             && !system_pending.try_exists()?
         {
             return Ok(Installed::SystemService);
         }
-        let command = prepare_system_unit()?;
+        let command = prepare_system_unit(&definition)?;
         return Ok(Installed::SystemServiceOutdated { unit, command });
     }
     let user_manager = sys
@@ -911,7 +921,7 @@ fn install_systemd(
                 existing.display()
             )));
         }
-        let command = prepare_system_unit()?;
+        let command = prepare_system_unit(&system_definition())?;
         return Ok(Installed::NeedsSudo { unit, command });
     }
     let (pending, changed) = write_service_update(layout, &systemd_unit(exe, layout, None))?;
@@ -1691,6 +1701,19 @@ const READYZ_MAX_BYTES: u64 = 64 * 1024;
 /// The status line of `GET /readyz` from `addr`, trusting only the certificate pinned by `pin`;
 /// the connection, handshake and every read end by `deadline`.
 pub fn readyz_status(addr: SocketAddr, pin: &str, deadline: Instant) -> std::io::Result<String> {
+    readyz_over(addr, pin, deadline, |left| {
+        TcpStream::connect_timeout(&addr, left.min(Duration::from_secs(2)))
+    })
+}
+
+/// [`readyz_status`] over the connection `connect` gives, which it is asked for, with the time
+/// left, only while the deadline has not passed.
+pub(crate) fn readyz_over(
+    addr: SocketAddr,
+    pin: &str,
+    deadline: Instant,
+    connect: impl FnOnce(Duration) -> std::io::Result<TcpStream>,
+) -> std::io::Result<String> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Arc::new(Pin {
         pin: pin.to_owned(),
@@ -1711,7 +1734,7 @@ pub fn readyz_status(addr: SocketAddr, pin: &str, deadline: Instant) -> std::io:
             "the readiness deadline passed",
         ));
     }
-    let tcp = TcpStream::connect_timeout(&addr, left.min(Duration::from_secs(2)))?;
+    let tcp = connect(left)?;
     let stream = DeadlineStream {
         tcp,
         deadline,
@@ -1862,3 +1885,7 @@ pub fn run_uninstall(delete_data: bool, sys: &mut dyn System) -> Result<(), CliE
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "setup_tests.rs"]
+mod setup_tests;

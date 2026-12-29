@@ -143,7 +143,7 @@ fn auth_tls_identity_is_created_once_with_a_private_key() {
         let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
-    first.server_config().unwrap();
+    first.server_config();
     // A later start reuses the identity, so the pin devices hold stays valid.
     let again = tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
     assert_eq!(again.pin(), pin);
@@ -246,7 +246,7 @@ fn auth_tls_concurrent_initialisers_wait_and_share_one_identity() {
     );
     let loaded = tls::load(&cert, &key).unwrap();
     assert_eq!(loaded.pin(), pins[0]);
-    loaded.server_config().unwrap();
+    loaded.server_config();
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -429,7 +429,7 @@ fn auth_tls_prefers_hybrid_and_accepts_x25519_fallback() {
     let hub = Served::start("hybrid");
     let (cert, key) = tls::paths_for(&hub.dir().join("hub.sqlite"));
     let identity = tls::load(&cert, &key).unwrap();
-    let config = identity.server_config().unwrap();
+    let config = identity.server_config();
     let groups: Vec<_> = config
         .crypto_provider()
         .kx_groups
@@ -804,7 +804,7 @@ fn serve_in_process_with(
     let (cert, key) = tls::paths_for(&db);
     let identity = tls::load_or_create(&cert, &key, &["127.0.0.1".to_owned()]).unwrap();
     let pin = identity.pin();
-    let config = identity.server_config().unwrap();
+    let config = identity.server_config();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();

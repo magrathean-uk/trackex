@@ -2184,10 +2184,8 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
     let line = invitation_line(&hub_url(config), &identity.pin(), &code, expires);
     let drawing = if qr {
         let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
-        let drawing = qr_text(&line, terminal)?;
         let columns = terminal.then(terminal_columns).flatten();
-        check_qr_fits(qr_width(&line)?, columns)?;
-        Some(drawing)
+        Some(invitation_drawing(&line, terminal, columns)?)
     } else {
         None
     };
@@ -2217,14 +2215,33 @@ pub(crate) fn invite(config: &Config, qr: bool, minutes: Option<u32>) -> Result<
 /// Modules of quiet zone the QR drawing keeps on each side.
 const QR_QUIET_ZONE: usize = 4;
 
+#[cfg(test)]
+thread_local! {
+    /// QR codes constructed on this thread.
+    static QR_CODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn qr_code(line: &str) -> Result<qrcode::QrCode, CliError> {
+    #[cfg(test)]
+    QR_CODES.set(QR_CODES.get() + 1);
     qrcode::QrCode::with_error_correction_level(line.as_bytes(), qrcode::EcLevel::M)
         .map_err(|e| CliError(format!("cannot draw the QR code: {e}")))
 }
 
 /// Terminal columns the QR drawing of `line` needs (one column per module, quiet zone included).
 pub fn qr_width(line: &str) -> Result<usize, CliError> {
-    Ok(qr_code(line)?.width() + 2 * QR_QUIET_ZONE)
+    Ok(qr_columns(&qr_code(line)?))
+}
+
+fn qr_columns(code: &qrcode::QrCode) -> usize {
+    code.width() + 2 * QR_QUIET_ZONE
+}
+
+/// The drawing `invite --qr` prints, refused when `columns` is too narrow for it.
+fn invitation_drawing(line: &str, ansi: bool, columns: Option<usize>) -> Result<String, CliError> {
+    let code = qr_code(line)?;
+    check_qr_fits(qr_columns(&code), columns)?;
+    Ok(qr_draw(&code, ansi))
 }
 
 /// Refuses a QR code wider than a terminal of `columns` (unknown: not checked).
@@ -2242,21 +2259,25 @@ pub fn check_qr_fits(width: usize, columns: Option<usize>) -> Result<(), CliErro
 /// terminal every row is drawn black on white with ANSI colours, so it scans the same on dark
 /// and light themes; otherwise it is plain text, dark modules as blocks.
 pub fn qr_text(line: &str, ansi: bool) -> Result<String, CliError> {
+    Ok(qr_draw(&qr_code(line)?, ansi))
+}
+
+fn qr_draw(code: &qrcode::QrCode, ansi: bool) -> String {
     use qrcode::render::unicode::Dense1x2;
-    let drawing = qr_code(line)?
+    let drawing = code
         .render::<Dense1x2>()
         .quiet_zone(true)
         .dark_color(Dense1x2::Dark)
         .light_color(Dense1x2::Light)
         .build();
     if !ansi {
-        return Ok(drawing);
+        return drawing;
     }
-    Ok(drawing
+    drawing
         .lines()
         .map(|row| format!("\x1b[30;107m{row}\x1b[0m"))
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
 }
 
 /// The terminal's width from `COLUMNS`, or from the terminal itself on Unix.
@@ -2532,16 +2553,16 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(10);
 /// alone can be another program's.
 fn ask_port(config: &Config, pin: Option<&str>) -> Port {
     let address = probe_address(config.bind);
-    if std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err() {
+    let Ok(stream) = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
         return Port::Closed;
-    }
+    };
     let Some(pin) = pin else { return Port::Silent };
     let deadline = std::time::Instant::now() + ANSWER_LIMIT;
-    match crate::setup::readyz_status(address, pin, deadline) {
+    // The request goes over the connection that showed the port to be open.
+    match crate::setup::readyz_over(address, pin, deadline, |_| Ok(stream)) {
         Ok(line) if line.split_whitespace().nth(1) == Some("200") => Port::Ready,
         Ok(_) => Port::NotReady,
         Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => Port::Silent,
-        Err(e) if e.kind() == ErrorKind::ConnectionRefused => Port::Closed,
         Err(_) => Port::Foreign,
     }
 }
@@ -2765,7 +2786,7 @@ fn serve(config: &Config) -> Result<(), CliError> {
     let new = !cert.try_exists()?;
     let pinned = new && has_paired_device(&config.database)?;
     let identity = tls::load_or_create_unless_pinned(&cert, &key, &names, pinned)?;
-    let tls_config = identity.server_config()?;
+    let tls_config = identity.server_config();
     if new {
         eprintln!(
             "trackex-hub: made a new certificate {}; phones pin it, so keep a copy of it and of its \
@@ -2978,6 +2999,10 @@ pub fn connection_ready(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("database unreadable: {e}"))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod cli_tests;
 
 #[cfg(test)]
 mod remove_data_tests {
