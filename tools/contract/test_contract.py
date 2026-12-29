@@ -87,9 +87,11 @@ class CheckerTests(CopiedRepo):
 
     def test_unsupported_keyword_fails(self):
         p = self.path("docs", "api", "schemas", "health.schema.json")
-        doc = json.load(open(p))
+        with open(p) as f:
+            doc = json.load(f)
         doc["patternProperties"] = {"^x": {}}
-        json.dump(doc, open(p, "w"))
+        with open(p, "w") as f:
+            json.dump(doc, f)
         self.assertIn("unsupported keyword 'patternProperties'", " ".join(self.problems()))
 
     def test_schema_without_valid_fixture_fails(self):
