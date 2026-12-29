@@ -38,52 +38,14 @@ extension TrackexAppUITests {
 
     /// A route pixel in the clear map area, away from the speed key and the tab bar.
     func routeTapPoint(_ app: XCUIApplication, map: XCUIElement, window: XCUIElement) -> CGPoint? {
-        let screenshot = app.screenshot()
-        guard let image = screenshot.image.cgImage else { return nil }
-        let scale = CGFloat(image.width) / screenshot.image.size.width
-        let width = image.width, height = image.height
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
-            guard let context = CGContext(
-                data: raw.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-            else { return false }
-            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-        let frame = window.frame
-        let region = CGRect(x: frame.minX, y: frame.minY + 70, width: frame.width, height: frame.height - 70 - 120)
         let legend = app.descendants(matching: .any).matching(identifier: "map.speedLegend")
         let blocked = (app.buttons.allElementsBoundByIndex + legend.allElementsBoundByIndex)
             .filter(\.exists)
             .map(\.frame)
             .filter { !$0.isEmpty }
-            .map {
-                CGRect(x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale, height: $0.height * scale)
-                    .insetBy(dx: -4, dy: -4)
-            }
-        var found: [(x: Int, y: Int)] = []
-        let minX = max(0, Int(region.minX * scale)), maxX = min(width, Int(region.maxX * scale))
-        let minY = max(0, Int(region.minY * scale)), maxY = min(height, Int(region.maxY * scale))
-        for y in minY..<max(minY, maxY) {
-            let row = blocked.filter { CGFloat(y) >= $0.minY && CGFloat(y) < $0.maxY }
-            for x in minX..<max(minX, maxX) {
-                if row.contains(where: { CGFloat(x) >= $0.minX && CGFloat(x) < $0.maxX }) { continue }
-                let index = (y * width + x) * 4
-                let red = Int(pixels[index]), green = Int(pixels[index + 1]), blue = Int(pixels[index + 2])
-                let high = max(red, green, blue), low = min(red, green, blue)
-                if high > 110, high - low > 60 { found.append((x, y)) }
-            }
-        }
-        guard !found.isEmpty else { return nil }
-        let meanX = found.reduce(0) { $0 + $1.x } / found.count
-        let meanY = found.reduce(0) { $0 + $1.y } / found.count
-        let nearest = found.min { lhs, rhs in
-            (lhs.x - meanX) * (lhs.x - meanX) + (lhs.y - meanY) * (lhs.y - meanY)
-                < (rhs.x - meanX) * (rhs.x - meanX) + (rhs.y - meanY) * (rhs.y - meanY)
-        } ?? (meanX, meanY)
-        return CGPoint(x: CGFloat(nearest.x) / scale, y: CGFloat(nearest.y) / scale)
+        let scan = RoutePixelScanner.scan(
+            app.screenshot(), region: RoutePixelScanner.mapRegion(of: window.frame), excluding: blocked)
+        return scan.count > 0 ? scan.centre : nil
     }
 
     /// A keep-always PNG screenshot for the design review (DEC-027), taken once the screen has had a second

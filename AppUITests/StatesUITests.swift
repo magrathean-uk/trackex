@@ -74,8 +74,10 @@ extension TrackexAppUITests {
         selectTab(app, "tab.settings", "Settings")
         expectStopCard(app, cause: "Recording is paused")
         designShot(app, "design-settings-paused")
+        // Proves the pixel check sees this simulator's badge, so its absence below means something.
+        XCTAssertGreaterThanOrEqual(try badgePixels(app), Self.minimumBadgePixels, "the badge is drawn on Settings")
 
-        // Asleep in a zone: no badge, no Fix.
+        // Asleep in a zone, with the zones settled and no overdue uploads: no badge, no Fix.
         try launchPaired(app, location: "always", extra: ["-trackexUITestTracking", "zoneSleep"])
         selectTab(app, "tab.settings", "Settings")
         let state = app.descendants(matching: .any)["settings.state"].firstMatch
@@ -86,7 +88,34 @@ extension TrackexAppUITests {
         XCTAssertEqual(sleeping, .completed, "the card says Sleeping in a zone (saw \(state.label))")
         XCTAssertFalse(app.buttons["settings.fix"].exists, "no Fix during a zone sleep")
         designShot(app, "design-settings-zone-sleep")
+        try expectNoStopBadge(app)
     }
+
+    /// The card reads Sleeping only with the zones settled (unsettled zones read Restoring). The badge is checked
+    /// both as the tab is spoken and as it is drawn: the app sets the two separately.
+    private func expectNoStopBadge(_ app: XCUIApplication) throws {
+        let tab = tabButton(app, "tab.settings", "Settings")
+        let value = tab.value as? String ?? ""
+        XCTAssertNotEqual(value, "Uploads are waiting", "no upload is overdue")
+        XCTAssertNotEqual(value, "Recording on hold", "the zones are settled")
+        XCTAssertFalse(value.contains("Tracking stopped"), "no stop is spoken during a zone sleep (\(value))")
+        XCTAssertNil((tab.label + value).rangeOfCharacter(from: .decimalDigits),
+                     "no badge count during a zone sleep (\(tab.label), \(value))")
+        XCTAssertLessThan(try badgePixels(app), Self.minimumBadgePixels, "no badge is drawn during a zone sleep")
+    }
+
+    /// Badge red on and just round the Settings tab.
+    private func badgePixels(_ app: XCUIApplication) throws -> Int {
+        let screenshot = app.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let bitmap = try XCTUnwrap(PixelBitmap(image))
+        let scale = CGFloat(image.width) / screenshot.image.size.width
+        let frame = tabButton(app, "tab.settings", "Settings").frame.insetBy(dx: -8, dy: -8)
+        return bitmap.badgeRedPixels(in: frame.applying(CGAffineTransform(scaleX: scale, y: scale)))
+    }
+
+    /// Well under the area of a badge (about 18 pt across), well over stray anti-aliasing.
+    private static let minimumBadgePixels = 100
 
     /// From the zone-sleep launch's Settings.
     private func checkImportFocusAndChooser(_ app: XCUIApplication) {
