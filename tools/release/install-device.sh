@@ -296,8 +296,8 @@ end_install() {
 
 # release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
 # the install's Release build of the iPhone app with its embedded Watch app. When Package.resolved could not be saved
-# or put back, build_trouble says so, since the build itself is then not what failed.
-build_trouble=""
+# or put back, build_trouble says so, since the build itself is then not what failed. build_status is the build's own.
+build_trouble="" build_status=0
 release_build() {
   local blog="$1" team="$2" build="$3" commit="$4"
   shift 4
@@ -312,6 +312,7 @@ release_build() {
     "$@" -quiet \
     CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
     CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1 || rc=$?
+  build_status="$rc"
   if ! trackex_restore_package_resolved && [ "$rc" -eq 0 ]; then
     build_trouble="the build succeeded, but Package.resolved could not be put back"
     rc=1
@@ -463,13 +464,11 @@ preflight() {
     if ! (cd "$ROOT" && xcodegen generate --quiet) >"$work/xcodegen.log" 2>&1; then
       tail -n 20 "$work/xcodegen.log" >&2
       pf_fail lead "Release build" "xcodegen generate failed; log: $work/xcodegen.log. lead: fix project.yml"
-    elif ! release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; then
+    elif release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; [ -n "$build_trouble" ]; then
+      pf_fail lead "Release build" "$build_trouble. lead: check the disk and Package.resolved, then run --preflight again"
+    elif [ "$build_status" -ne 0 ]; then
       tail -n 30 "$blog" >&2
-      if [ -n "$build_trouble" ]; then
-        pf_fail lead "Release build" "$build_trouble. lead: check the disk and Package.resolved, then run --preflight again"
-      else
-        pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
-      fi
+      pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
     elif ! msg="$( (check_bundle "$app" "$(conf_value BUNDLE_ID)" "$build" "$commit" \
       && check_bundle "$app/Watch/TrackexWatch.app" "$(conf_value WATCH_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
       pf_fail lead "Release build" "the built app is wrong: ${msg#FAIL: }. lead: fix project.yml"

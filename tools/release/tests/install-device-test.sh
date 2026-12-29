@@ -332,6 +332,16 @@ echo "1.2 ddd 2026-01-04T00:00:00Z" >>"$counter"
 run_case "preflight unreadable counter is the lead's" 1 "FAIL build counter: could not read the earlier build numbers" -- --preflight
 seed_counter
 
+# A Package.resolved that cannot be saved (here a link to nothing) stops the run before the build, and says so.
+echo Package.resolved >>"$repo/.git/info/exclude"
+ln -s nowhere "$repo/Package.resolved"
+run_case "preflight names a Package.resolved it cannot save" 1 \
+  "FAIL Release build: could not save Package.resolved, so nothing was built. lead: check the disk" -- --preflight
+not_logged "preflight without the saved file builds nothing" "xcodebuild"
+run_case "install names a Package.resolved it cannot save" 1 "FAIL: could not save Package.resolved, so nothing was built" --
+not_logged "install without the saved file builds nothing" "xcodebuild"
+rm "$repo/Package.resolved"
+
 bad="$work/repo-bad"
 git init -q -b main "$bad"
 mkdir -p "$bad/Config"

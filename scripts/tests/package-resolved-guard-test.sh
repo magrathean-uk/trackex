@@ -188,7 +188,7 @@ for words in "fail:1:could not save" "ok fail:1:the build succeeded, but" "ok ok
   start "release_build with cp $cps"
   # shellcheck disable=SC2086
   plan $cps
-  script 0 "derived= CLEAN_DEV_BUILDS= build_trouble=
+  script 0 "derived= CLEAN_DEV_BUILDS= build_trouble= build_status=0
 xcodebuild() { echo BUILT >'$tmp/root/built'; $build; }
 $release_build
 status=0
