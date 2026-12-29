@@ -18,9 +18,6 @@ struct ComplicationState: Equatable {
     /// cannot be read) or after a reset. It says nothing about tracking, which is not the same as Tracking off.
     static let unavailable = ComplicationState(state: "unavailable")
 
-    /// Kept for the callers that name the unreadable case.
-    static var placeholder: ComplicationState { .unavailable }
-
     var isUnavailable: Bool { state == Self.unavailable.state }
 
     /// The states the app mirrors; anything else is read as unavailable rather than as idle.
