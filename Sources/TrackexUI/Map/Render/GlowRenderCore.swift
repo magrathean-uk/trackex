@@ -270,7 +270,7 @@ public struct GlowRenderCore: GlowRendering {
         var pieces: [[Coordinate]] = []
         var current: [Coordinate] = []
         for c in coordinates {
-            if let last = current.last, abs(c.longitude - last.longitude) > 180 {
+            if let last = current.last, crossesSeam(last, c) {
                 pieces.append(current)
                 current = []
             }
@@ -279,6 +279,9 @@ public struct GlowRenderCore: GlowRendering {
         if !current.isEmpty { pieces.append(current) }
         return pieces
     }
+
+    /// Whether the edge between two neighbours crosses the antimeridian, so it is not drawn.
+    static func crossesSeam(_ a: Coordinate, _ b: Coordinate) -> Bool { abs(b.longitude - a.longitude) > 180 }
 
     /// The colour of a line: its mean speed's band (`TrackexRoute.band(for:)`), or the amber glow colour when its
     /// speed is unknown.

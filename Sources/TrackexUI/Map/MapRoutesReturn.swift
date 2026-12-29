@@ -33,8 +33,8 @@ extension MapOverlayDriver {
 
     /// Whether any route is drawn in `rect` at `zoomScale`: true when a line the phone strokes or a segment of a
     /// tile under it is there, false when every tile under it is in memory and none of its segments is drawn in
-    /// `rect` (outside it, or under a zone; APP-12) and no line reaches it, nil when that is not known (a tile not
-    /// loaded yet, or too many tiles to look at).
+    /// `rect` (outside it, under a zone, or left out as a copy of a line the phone strokes; APP-12) and no line reaches
+    /// it, nil when that is not known (a tile not loaded yet, or too many tiles to look at).
     public func routesDrawn(in rect: MKMapRect, zoomScale: MKZoomScale, model: MapModel) -> Bool? {
         // A line counts by its segments meeting `rect`, not by its bounding box (APP-12).
         let lines = currentContent.tracks(intersecting: rect).flatMap(\.lines)
@@ -49,16 +49,19 @@ extension MapOverlayDriver {
         for item in RouteTileHitTest.plan(keys, from: cache) where item.tile.segmentCount > 0 {
             let areas = item.clips.map { $0.map { RouteTileGeometry.mapRect($0).intersection(rect) } } ?? [rect]
             for area in areas where !area.isNull && !area.isEmpty {
-                if Self.drawsSegment(of: item.tile, in: area, clipCircles: clipCircles) { return true }
+                if Self.drawsSegment(of: item.tile, in: area, clipCircles: clipCircles, hiding: hiddenDays) { return true }
             }
         }
         return keys.allSatisfy { cache($0) != nil } ? false : nil
     }
 
-    /// Whether a segment of `tile` reaching `rect` keeps a part outside every clip circle, as the renderer draws it.
+    /// Whether a segment of `tile` reaching `rect` keeps a part outside every clip circle, as the renderer draws it,
+    /// without those it leaves out for the days in `hiding` (`RouteTileHitTest.drawnVisits`).
     /// Asked in the tile's own pixels, segment by segment with no path built, and stops at the first drawn part, so
     /// a tile arriving costs a scan that ends early rather than a path of every segment in view (#301).
-    static func drawsSegment(of tile: RouteTile, in rect: MKMapRect, clipCircles: [ZoneCircle]) -> Bool {
+    static func drawsSegment(
+        of tile: RouteTile, in rect: MKMapRect, clipCircles: [ZoneCircle], hiding: Set<LocalDay> = []
+    ) -> Bool {
         guard tile.segmentCount > 0 else { return false }
         let span = RouteTileGeometry.tileSpan(zoom: tile.key.z)
         let perPixel = span / RouteTileGeometry.tilePixels
@@ -70,6 +73,7 @@ extension MapOverlayDriver {
             let s = tile.segment(index)
             let x1 = Double(s.x1), y1 = Double(s.y1), x2 = Double(s.x2), y2 = Double(s.y2)
             if max(x1, x2) < area.minX || min(x1, x2) > area.maxX || max(y1, y2) < area.minY || min(y1, y2) > area.maxY { continue }
+            guard RouteTileHitTest.drawnVisits(of: tile, index, hiding: hiding) != nil else { continue }
             // The part of the segment inside `rect`, not its bounding box (APP-12).
             guard let (a, b) = Self.clip(CGPoint(x: x1, y: y1), CGPoint(x: x2, y: y2), to: area) else { continue }
             if clipCircles.isEmpty { return true }

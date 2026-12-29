@@ -63,7 +63,9 @@ public struct GlowOverlayContent: Sendable {
     private static func visibleBounds(
         of built: [Entry], clipCircles: [ZoneCircle], cancelled: () -> Bool
     ) -> MKMapRect? {
-        guard !clipCircles.isEmpty else { return built.reduce(MKMapRect.null) { $0.union($1.bounds) } }
+        guard !clipCircles.isEmpty else {
+            return built.reduce(MKMapRect.null) { $0.union(drawnBounds(of: $1.line.coordinates, box: $1.bounds)) }
+        }
         return DayRouteFraming.visibleBounds(of: built.map(\.line), clipCircles: clipCircles, cancelled: cancelled)
     }
 
@@ -201,7 +203,7 @@ public struct GlowOverlayContent: Sendable {
         entries.reduce(MKMapRect.null) { $0.union($1.bounds) }
     }
 
-    /// The union of the bounds of every line of `days`, without building the draw index: what the one-off fit
+    /// The union of the bounds of what is drawn of every line of `days`, without building the draw index: what the one-off fit
     /// needs when the lines themselves are drawn from tiles. Null as soon as `cancelled` says so.
     public static func bounds(
         of days: [DayTrack], clipCircles: [ZoneCircle] = [], cancelled: () -> Bool = { false }
@@ -213,9 +215,19 @@ public struct GlowOverlayContent: Sendable {
         var rect = MKMapRect.null
         for line in days.lazy.flatMap(\.lines) where line.coordinates.count >= 2 {
             if cancelled() { return .null }
-            rect = rect.union(Self.bounds(of: line.coordinates))
+            rect = rect.union(drawnBounds(of: line.coordinates, box: bounds(of: line.coordinates)))
         }
         return rect
+    }
+
+    /// The box around what is drawn of a line whose vertices lie in `box`: without the edges across the antimeridian,
+    /// which the renderer leaves out (`GlowRenderCore.seamPieces`). Such an edge spans more than half the world, so a
+    /// narrower box has none and is the answer.
+    private static func drawnBounds(of coordinates: [Coordinate], box: MKMapRect) -> MKMapRect {
+        guard box.width > MKMapRect.world.width / 2 else { return box }
+        return GlowRenderCore.seamPieces(coordinates).reduce(MKMapRect.null) {
+            $1.count >= 2 ? $0.union(bounds(of: $1)) : $0
+        }
     }
 
     /// The lines whose bounds meet `rect`, each as a day of its own (lines are drawn one by one), in
