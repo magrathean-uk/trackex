@@ -204,11 +204,14 @@ extension GRDBPointSink {
             for run in earlier where try tag.source == .health || Self.continues(run, in: file, db) {
                 try finish.execute(arguments: [nowMs, run])
             }
-            try db.execute(sql: "UPDATE import_run SET finished_ms = ? WHERE token = ?", arguments: [nowMs, tag.token])
+            // Another import may have completed this run since it ended; its date stays.
+            try db.execute(
+                sql: "UPDATE import_run SET finished_ms = ? WHERE token = ? AND finished_ms IS NULL",
+                arguments: [nowMs, tag.token])
         }
     }
 
-    /// The fixes of a file, to look one up by its time alone or with its position. Two can share a time.
+    /// The fixes of a file, to look one up by its time and position. Two can share a time.
     private struct FileFixes {
         private var places: [Int64: Set<Coordinate>] = [:]
 
@@ -218,10 +221,7 @@ extension GRDBPointSink {
             }
         }
 
-        func holds(_ time: Int64, at place: Coordinate? = nil) -> Bool {
-            guard let known = places[time] else { return false }
-            return place.map(known.contains) ?? true
-        }
+        func holds(_ time: Int64, at place: Coordinate) -> Bool { places[time]?.contains(place) ?? false }
     }
 
     /// The earlier runs that this import may complete: unfinished, with its source and title and, for a file, its
@@ -233,27 +233,21 @@ extension GRDBPointSink {
             """, arguments: [tag.source.rawValue, tag.title, tag.token, tag.expected])
     }
 
-    /// Whether `file` is the one `run` was cut off in: it holds every fix that `run` stored, by time and position, or
-    /// by the time alone, which the run keeps for its undo, for one deleted since. The rim points of zones are in no
-    /// file and do not count; a deleted one cannot be told from a fix, and then the run stays unfinished, as one with
-    /// nothing to go by does.
+    /// Whether `file` is the one `run` was cut off in: it holds every fix that `run` stored, by time and position. A
+    /// point deleted since leaves only its time, which any file can share and which says nothing about where it was,
+    /// so such a run stays unfinished, for the file it came from too. The rim points of zones are in no file and do
+    /// not count. A run with nothing to compare stays unfinished.
     private static func continues(_ run: Int64, in file: FileFixes, _ db: Database) throws -> Bool {
-        var stored: [Int64: Coordinate?] = [:]
-        let points = try Row.fetchCursor(
-            db, sql: "SELECT t_ms, lat, lon, synthetic FROM point WHERE import_id = ?", arguments: [run])
-        while let row = try points.next() {
-            let rim: Bool = row["synthetic"]
-            stored[row["t_ms"]] = .some(rim ? nil : Coordinate(latitude: row["lat"], longitude: row["lon"]))
-        }
+        let deleted = try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT t_ms FROM import_run_key WHERE import_id = ?
+                EXCEPT SELECT t_ms FROM point WHERE import_id = ?)
+            """, arguments: [run, run]) ?? true
+        guard !deleted else { return false }
         var compared = false
-        let keys = try Int64.fetchCursor(db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ?", arguments: [run])
-        while let time = try keys.next() {
-            if let kept = stored[time] {
-                guard let place = kept else { continue }
-                guard file.holds(time, at: place) else { return false }
-            } else {
-                guard file.holds(time) else { return false }
-            }
+        let points = try Row.fetchCursor(
+            db, sql: "SELECT t_ms, lat, lon FROM point WHERE import_id = ? AND synthetic = 0", arguments: [run])
+        while let row = try points.next() {
+            guard file.holds(row["t_ms"], at: Coordinate(latitude: row["lat"], longitude: row["lon"])) else { return false }
             compared = true
         }
         return compared

@@ -103,32 +103,62 @@ import TrackexCore
         #expect(try await completions(store) == [true, true])
     }
 
-    /// With the stored points deleted since, the times kept for the undo still tell the file from another.
-    @Test func aRunWhosePointsWereDeletedIsComparedByItsTimes() async throws {
+    /// #227: the times left of deleted points cannot tell a file with other positions from the one the run came from.
+    @Test func aRunWhosePointsWereDeletedStaysUnfinished() async throws {
         let store = try PhoneStore.inMemory()
         let points = track(from: 0, count: 6, source: .gpx)
+        var moved = points
+        for index in moved.indices { moved[index].longitude += 0.001 }
         try await commit(0..<4, of: points, through: store.pointSink.importing(.gpx, title: "a.gpx").expecting(6))
         _ = try await store.deleteLocally(.day(day1))
-        let unlike = track(from: 5_000, count: 6, source: .gpx)
-        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [unlike])
-        #expect(try await completions(store) == [false])
-        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [points])
-        #expect(try await completions(store) == [true])
+        for file in [moved, points] {
+            let again = store.pointSink.importing(.gpx, title: "a.gpx").expecting(6)
+            try await commit(0..<6, of: file, through: again)
+            try await again.finishImportRun(reading: [file])
+            #expect(try await completions(store) == [false])
+            #expect(try await store.pendingPoints().isEmpty, "a retry brings no deleted point back")
+        }
     }
 
-    /// Half of the run's points are deleted: a file that holds only the other half is not the one it came from.
-    @Test func theDeletedPointsOfARunCountToo() async throws {
+    /// Half of the run's points are deleted: what is left cannot speak for them. The fix the first run still held
+    /// goes to the retry, and undoing every run leaves nothing.
+    @Test func aRunWithSomePointsDeletedStaysUnfinished() async throws {
         let store = try PhoneStore.inMemory()
-        // Two fixes before midnight and two after it.
+        // Two fixes before midnight and two after it, the last of them still held.
         let points = track(from: 43_180, count: 6, source: .gpx)
-        try await commit(0..<4, of: points, through: store.pointSink.importing(.gpx, title: "a.gpx").expecting(6))
+        _ = try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6)
+            .commit(Array(points[0..<4]), origin: .gpx(routeID: "a#0"), endOfStream: false)
         _ = try await store.deleteLocally(.day(day1))
-        #expect(try await store.pendingPoints().count == 2)
-        let unlike = track(from: 5_000, count: 2, source: .gpx) + points[2...]
-        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [unlike])
+        #expect(try await store.pendingPoints().map(\.timestamp) == [points[2].timestamp])
+        var moved = points
+        for index in 0..<2 { moved[index].longitude += 0.001 }
+        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [moved])
         #expect(try await completions(store) == [false])
-        try await store.pointSink.importing(.gpx, title: "a.gpx").expecting(6).finishImportRun(reading: [points])
-        #expect(try await completions(store) == [true])
+
+        let again = store.pointSink.importing(.gpx, title: "a.gpx").expecting(6)
+        try await commit(0..<6, of: points, through: again)
+        try await again.finishImportRun(reading: [points])
+        #expect(try await completions(store) == [true, false])
+        #expect(try await store.importRuns().map(\.pointCount) == [3, 3])
+        #expect(try await store.pendingPoints().map(\.timestamp) == points[2...].map(\.timestamp))
+        for run in try await store.importRuns() { _ = try await store.undoImport(run.id) }
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    /// A retry completed the run first; the run's own late finish keeps that date.
+    @Test func aLateFinishKeepsTheDateAlreadySet() async throws {
+        let clock = TestClock()
+        let store = try PhoneStore.inMemory(clock: clock.function)
+        let points = track(from: 0, count: 6, source: .gpx)
+        let first = store.pointSink.importing(.gpx, title: "a.gpx").expecting(6)
+        try await commit(0..<4, of: points, through: first)
+        let again = store.pointSink.importing(.gpx, title: "a.gpx").expecting(6)
+        try await commit(0..<6, of: points, through: again)
+        let completed = clock.now
+        try await again.finishImportRun(reading: [points])
+        clock.set(completed.addingTimeInterval(60))
+        try await first.finishImportRun(reading: [points])
+        #expect(try await store.importRuns().map(\.completion) == [.finished(completed), .finished(completed)])
     }
 
     /// Two fixes in one millisecond, the first in an area deleted before: the run stored the second, and the file

@@ -113,13 +113,15 @@ func gpxFixture(_ name: String) throws -> Data {
     @Test func aFileAboveTheLimitIsRefusedWithAReadableMessage() async throws {
         let dir = try TempDirectory()
         let url = dir.url.appendingPathComponent("big.gpx")
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        try handle.truncate(atOffset: UInt64(GPXImporter.maximumFileBytes + 1_000_000))
-        try handle.close()
+        // A readable file padded past the limit: were it admitted, it would parse and commit.
+        var data = try gpxFixture("two-segments-1.1.gpx")
+        data.append(Data(repeating: UInt8(ascii: " "), count: GPXImporter.maximumFileBytes + 1_000_000 - data.count))
+        try data.write(to: url)
+        let sink = ReceiptSink()
         let error = await #expect(throws: GPXImportError.self) {
-            _ = try await GPXImporter(sink: CountingSink()).importFile(at: url, fileID: "big")
+            _ = try await GPXImporter(sink: sink).importFile(at: url, fileID: "big")
         }
+        #expect(sink.commits == 0)
         let megabytes = (GPXImporter.maximumFileBytes + 2_000_000 - 1) / 1_000_000
         #expect(error == .tooLarge(megabytes: megabytes))
         #expect(error?.errorDescription?.contains("Split it") == true)
@@ -127,8 +129,9 @@ func gpxFixture(_ name: String) throws -> Data {
         #expect(error?.errorDescription?.contains("under \(GPXImporter.maximumFileBytes / 1_000_000) MB") == true)
     }
 
-    /// U-F7: the limit is what a phone can parse, not what a disk can hold. The XML tree is held many times the
-    /// file size, so a file of this size must be refused before it is read.
+    /// U-F7: the limit is what a phone can hold, not what a disk can: the file and all its points are in memory
+    /// during an import, although the streaming reader keeps no XML tree. A file far above `maximumFileBytes` is
+    /// refused by its size, before it is read.
     @Test func aFileOfAHundredMegabytesIsRefusedBeforeItIsRead() async throws {
         let dir = try TempDirectory()
         let url = dir.url.appendingPathComponent("large.gpx")
@@ -136,18 +139,22 @@ func gpxFixture(_ name: String) throws -> Data {
         let handle = try FileHandle(forWritingTo: url)
         try handle.truncate(atOffset: 100_000_000)
         try handle.close()
+        let sink = ReceiptSink()
         let error = await #expect(throws: GPXImportError.self) {
-            _ = try await GPXImporter(sink: CountingSink()).importFile(at: url, fileID: "large")
+            _ = try await GPXImporter(sink: sink).importFile(at: url, fileID: "large")
         }
         #expect(error == .tooLarge(megabytes: 100))
+        #expect(sink.commits == 0)
     }
 
     @Test func aSmallFileIsReadFromDisk() async throws {
         let dir = try TempDirectory()
         let url = dir.url.appendingPathComponent("ok.gpx")
         try gpxFixture("two-segments-1.1.gpx").write(to: url)
-        let summary = try await GPXImporter(sink: CountingSink()).importFile(at: url, fileID: "ok")
+        let sink = ReceiptSink()
+        let summary = try await GPXImporter(sink: sink).importFile(at: url, fileID: "ok")
         #expect(summary.segments == 2 && summary.parsedPoints == 10 && summary.skippedPoints == 0)
+        #expect(sink.commits > 0 && summary.receipt.stored == 10)
     }
 
     private struct Fix {

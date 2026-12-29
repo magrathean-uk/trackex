@@ -30,15 +30,27 @@ import TrackexCore
         #expect(other.failure == .couldNotMake)
     }
 
-    @Test func aNewStartClearsTheOldFailureAndASecondStartWhileBusyIsIgnored() async {
-        let job = GPXExportJob(maker: { _, _, _, _ in nil })
-        job.start(day: day, points: [], clipCircles: [], allowed: { true })
-        await job.finished()
-        #expect(job.failure != nil)
-        job.start(day: day, points: [], clipCircles: [], allowed: { true })
-        #expect(job.failure == nil && job.busy)
-        job.start(day: day, points: [], clipCircles: [], allowed: { true })   // ignored while busy
+    @Test func aNewStartClearsTheOldFailureAndASecondStartWhileBusyIsIgnored() async throws {
+        let first = day
+        let other = try #require(LocalDay(year: 2026, month: 3, day: 15))
+        let writes = Writes()
+        // The first day has nothing to write; the other has bytes that then cannot be written.
+        let job = GPXExportJob(
+            maker: { day, _, _, _ in day == first ? nil : Data("x".utf8) },
+            writer: { _, _ in
+                writes.count += 1
+                return nil
+            })
+        job.start(day: first, points: [], clipCircles: [], allowed: { true })
         await job.finished()
         #expect(job.failure == .noEligibleGeometry)
+        job.start(day: first, points: [], clipCircles: [], allowed: { true })
+        #expect(job.failure == nil && job.busy)
+        job.start(day: other, points: [], clipCircles: [], allowed: { true })   // ignored while busy
+        await job.finished()
+        #expect(job.failure == .noEligibleGeometry)
+        #expect(writes.count == 0)
     }
 }
+
+@MainActor private final class Writes { var count = 0 }

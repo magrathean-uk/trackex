@@ -133,15 +133,17 @@ public final class GPXExportJob {
             var why = Failure.couldNotMake
             for _ in 0..<Self.maxAttempts {
                 guard let read = try? await rules(), generation == mine else { break }
-                guard let bytes = await maker(day, points, read.clipCircles, read.purgedAreas) else {
-                    // The maker gives nil only when the rules leave nothing to write.
+                let made = await maker(day, points, read.clipCircles, read.purgedAreas)
+                guard generation == mine else { return }
+                // From here to the end of the task nothing awaits: a rule written after this check reaches the
+                // screen as a notification and closes the share. It comes before the result is read, since "nothing
+                // to write" under old rules says nothing about the new ones.
+                guard revisionNow() == read.revision else { continue }
+                // The maker gives nil only when the rules leave nothing to write.
+                guard let bytes = made else {
                     why = .noEligibleGeometry
                     break
                 }
-                guard generation == mine else { return }
-                // From here to the end of the task nothing awaits: a rule written after this check reaches the
-                // screen as a notification and closes the share.
-                guard revisionNow() == read.revision else { continue }
                 guard allowed() else { break }
                 published = writer(bytes, day).map { ($0, read.revision) }
                 break
