@@ -306,6 +306,7 @@ elif a[0] == "xcresulttool":
 import plistlib
 a = sys.argv[1:]
 if "test-without-building" in a:
+    assert a[a.index("-collect-test-diagnostics") + 1] == "never"
     print("Test Case 'x testCaptureAppStoreScenes' passed")
 else:
     derived = a[a.index("-derivedDataPath") + 1]

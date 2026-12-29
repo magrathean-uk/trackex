@@ -125,7 +125,7 @@ capture_iphone() {
   (cd "$ROOT" && env TEST_RUNNER_TRACKEX_APPSTORE_SHOTS=1 TEST_RUNNER_TRACKEX_APPSTORE_DARK="${TRACKEX_APPSTORE_DARK:-0}" xcodebuild test-without-building -project Trackex.xcodeproj \
     -scheme Trackex -destination "id=$udid" -derivedDataPath "$BUILD/xcode" \
     -only-testing:TrackexAppUITests/TrackexAppStoreScreenshotTests -resultBundlePath "$work/run.xcresult" \
-    -parallel-testing-enabled NO -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900) >"$log" 2>&1 \
+    -parallel-testing-enabled NO -collect-test-diagnostics never -test-timeouts-enabled YES -maximum-test-execution-time-allowance 900) >"$log" 2>&1 \
     || { grep -E "error:|failed|Test Case" "$log" | tail -n 30 >&2; fail "TrackexAppStoreScreenshotTests (log $log)"; }
   grep -qE "Test Case .*testCaptureAppStoreScenes.* passed" "$log" || fail "the capture test did not run (skipped?); log $log"
 
