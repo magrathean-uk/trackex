@@ -53,6 +53,14 @@ import TrackexCore
         #expect(Date(utcTimestampText: "2026-06-14T07:00:00.٢Z") == nil)
     }
 
+    /// Year 0000 is for the hub's deletion of points an older hub stored: the phone reads no such time, and writes its
+    /// first year with four digits.
+    @Test func yearZeroIsRefusedAndTheFirstYearKeepsFourDigits() {
+        #expect(Date(utcTimestampText: "0000-02-29T12:00:00Z") == nil)
+        #expect(Date(utcTimestampText: "0000-12-31T23:59:59.999Z") == nil)
+        #expect(Date(epochMilliseconds: -62_135_596_800_000).utcTimestampText == "0001-01-01T00:00:00Z")
+    }
+
     /// Every date the reader takes is one a point can have. Foundation's calendar has no 5 to 14 October 1582, and none
     /// for the day a device's own zone skipped, as Samoa did 30 December 2011; it has leap days in 1500 that the hub
     /// does not.

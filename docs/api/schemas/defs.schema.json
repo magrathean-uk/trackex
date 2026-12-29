@@ -12,7 +12,13 @@
       "type": "string",
       "format": "date-time",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$",
-      "description": "UTC instant as the hub and devices write it: Z and at most millisecond precision, years 0001 to 9999. Only delete-keys timestamps may also lie in year 0000."
+      "description": "UTC instant as the hub and devices write it: Z and at most millisecond precision, years 0001 to 9999."
+    },
+    "legacy_key_timestamp": {
+      "type": "string",
+      "format": "legacy-key-date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,3})?Z$",
+      "description": "Deletion key of a stored point: the utc_timestamp form, but years 0000 to 9999, because an older hub stored points in year 0000. Never for a new point."
     },
     "offset_timestamp": {
       "type": "string",

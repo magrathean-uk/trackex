@@ -84,6 +84,29 @@ fn both_invalid_ends_are_refused() {
     }
 }
 
+#[test]
+fn offsets_reach_fourteen_hours_either_way_and_no_further() {
+    let points = parse_batch(&fixture(
+        "overland/valid/overland-batch--accepted-offsets.json",
+    ))
+    .unwrap();
+    let read: Vec<_> = points
+        .iter()
+        .map(|p| (format_utc_ms(p.ts_ms), p.utc_offset_min))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("2026-06-14T07:00:00Z".to_owned(), 840),
+            ("2026-06-14T07:00:01Z".to_owned(), -840),
+            ("2026-06-14T07:00:02Z".to_owned(), 60),
+            ("2026-06-14T07:00:03.999Z".to_owned(), -150),
+        ]
+    );
+    let late = fixture("overland/invalid/overland-batch--late-offset.json");
+    assert_eq!(parse_batch(&late).unwrap_err().code, "invalid_body");
+}
+
 /// The timestamps of a `delete-keys` fixture.
 fn keys(path: &str) -> Vec<String> {
     #[derive(serde::Deserialize)]

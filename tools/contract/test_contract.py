@@ -197,6 +197,48 @@ class ValidatorTests(unittest.TestCase):
                 batch["locations"][0]["properties"]["timestamp"] = keys["timestamps"][0]
             self.assertTrue(v.errors(batch, schema_name), schema_name)
 
+    def test_legacy_key_dates_follow_the_integer_civil_rule(self):
+        for v in ["0000-01-01T00:00:00Z", "0000-02-29T12:00:00Z", "0000-12-31T23:59:59.999Z", "2000-02-29T00:00:00.5Z",
+                  "9999-12-31T23:59:59.999Z"]:
+            self.assertIsNone(check_format("legacy-key-date-time", v), v)
+        for v in ["0000-02-30T12:00:00Z", "0000-04-31T00:00:00Z", "0000-00-01T00:00:00Z", "0000-13-01T00:00:00Z",
+                  "0000-01-00T00:00:00Z", "1900-02-29T00:00:00Z", "2026-02-29T00:00:00Z", "0000-01-01T24:00:00Z",
+                  "0000-01-01T00:60:00Z", "0000-01-01T00:00:60Z", "0000-01-01T00:00:00+00:00",
+                  "0000-01-01T00:00:00.1234Z", "0000-01-01t00:00:00z", "0000-01-01T00:00:00Z\n",
+                  "10000-01-01T00:00:00Z"]:
+            self.assertIsNotNone(check_format("legacy-key-date-time", v), repr(v))
+
+    def test_the_definition_not_the_file_name_allows_year_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shutil.copy(os.path.join(ROOT, "docs", "api", "schemas", "defs.schema.json"), tmp)
+            for name, definition in (("other.schema.json", "legacy_key_timestamp"),
+                                     ("delete-keys.schema.json", "utc_timestamp")):
+                with open(os.path.join(tmp, name), "w") as f:
+                    json.dump({"$ref": f"defs.schema.json#/$defs/{definition}"}, f)
+            v = Validator(tmp)
+            v.check_schema("other.schema.json")
+            self.assertEqual(v.errors("0000-02-29T12:00:00Z", "other.schema.json"), [])
+            self.assertTrue(v.errors("0000-02-29T12:00:00Z", "delete-keys.schema.json"))
+
+    def test_paired_fixtures_hold_the_fourteen_hour_offsets(self):
+        v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
+        accepted = load("overland", "valid", "overland-batch--accepted-offsets.json")
+        self.assertEqual(v.errors(accepted, "overland-batch.schema.json"), [])
+        stamps = [f["properties"]["timestamp"] for f in accepted["locations"]]
+        self.assertEqual(
+            [ref.format_utc(ref.parse_utc(t)) for t in stamps],
+            ["2026-06-14T07:00:00Z", "2026-06-14T07:00:01Z", "2026-06-14T07:00:02Z", "2026-06-14T07:00:03.999Z"])
+        self.assertEqual([t[-6:] for t in stamps[:2]], ["+14:00", "-14:00"])
+        late = load("overland", "invalid", "overland-batch--late-offset.json")
+        self.assertTrue(late["locations"][0]["properties"]["timestamp"].endswith("+14:01"))
+        errors = v.errors(late, "overland-batch.schema.json")
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("offset out of range", errors[0])
+
+    def test_forms_only_the_hub_takes_stay_outside_the_contract(self):
+        for v in ["2026-06-14t07:00:00Z", "2026-06-14T07:00:00z", "2026-06-14T08:00:00+01"]:
+            self.assertIsNotNone(check_format("date-time", v), v)
+
     def test_utc_timestamps_keep_their_own_form(self):
         v = Validator(os.path.join(ROOT, "docs", "api", "schemas"))
         keys = load("hub", "valid", "delete-keys--year-zero.json")
