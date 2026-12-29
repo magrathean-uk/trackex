@@ -38,8 +38,9 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
     private var active = false
     private var everActive = false
     private var observers: [any NSObjectProtocol] = []
-    /// Called once the session is activated: a context can only be sent from then on.
-    var onActivated: (@Sendable () -> Void)?
+    /// Called at each activation of the session: a context can only be sent from then on. `heldSent`: the one that was
+    /// held until now has just gone out.
+    var onActivated: (@Sendable (_ heldSent: Bool) -> Void)?
     var eraseActivation: AsyncStream<Void>.Continuation?
     /// The phone's last recorded point, for the answer to a presence ping; nil until the app provides it.
     var phoneFix: (@Sendable () async -> Point?)?
@@ -85,7 +86,7 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
         }
     }
 
-    func setOnActivated(_ handler: @escaping @Sendable () -> Void) {
+    func setOnActivated(_ handler: @escaping @Sendable (_ heldSent: Bool) -> Void) {
         lock.withLock { onActivated = handler }
     }
 
@@ -208,11 +209,12 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
             guard !retired, eraseJournal.pending() == nil else { return nil }
             for id in pendingLogRequests { session.transferUserInfo([WatchLogMessage.requestKey: id]) }
             pendingLogRequests = []
+            var heldSent = false
             if let held = heldContext, let body = try? WatchPayloadCodec.encode(held) {
-                try? update(held, body: body)
+                heldSent = (try? update(held, body: body)) != nil
             }
             heldContext = nil
-            return onActivated
+            return onActivated.map { [heldSent] handler in { handler(heldSent) } }
         }
         handler?()
         if state == .activated { replayReceivedContext(session) }

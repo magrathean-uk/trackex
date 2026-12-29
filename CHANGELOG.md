@@ -75,6 +75,7 @@ iPhone and Apple Watch apps
 - When the Watch app ends in the middle of a save, or one of its files is damaged, no line is drawn across the points that were removed or lost, no point is recorded twice, and the other batches still arrive.
 - **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
 - The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
+- The Watch no longer says **All handed over** before it has read its waiting points, or when it cannot read them.
 - An inaccurate fix no longer makes the Watch leave a zone too early.
 - When the iPhone's clock was ahead of the Watch's, an old message from the iPhone, delivered again as the Watch app started, could end a Watch recording. It no longer does.
 - A Watch recording that starts after an earlier one was ended by the iPhone stops after 10 minutes without movement, also when the app had restarted during the earlier one and no position arrives.

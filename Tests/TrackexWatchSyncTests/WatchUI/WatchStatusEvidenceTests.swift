@@ -170,6 +170,18 @@ import TrackexWatchSync
         #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false) == ["Phone with you"])
     }
 
+    /// Until the queue has been read the count is unknown: nothing is said to be handed over, and nothing to wait.
+    @Test func anUnreadQueueClaimsNothing() {
+        let now = Date(timeIntervalSince1970: 1_781_604_000)
+        #expect(WatchCaption.handover(waiting: nil, last: now, now: now) == nil)
+        #expect(WatchCaption.handover(waiting: nil, last: nil, now: now) == nil)
+        #expect(WatchCaption.handover(waiting: nil, unsaved: true, last: now, now: now) == "Recent points not saved yet")
+        #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false, waiting: nil) == ["Phone with you"])
+        #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false, waiting: nil, notificationsOff: true)
+            == ["Phone with you", WatchCaption.allowNotifications])
+        #expect(WatchCaption.handover(waiting: 0, last: now, now: now)?.hasPrefix("All handed over") == true)
+    }
+
     // MARK: Complication faces (#294)
 
     private func face(_ state: String?, blocked: String? = nil, waiting: Int = 0) -> ComplicationState {

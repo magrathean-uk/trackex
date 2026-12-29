@@ -28,6 +28,9 @@ public actor PhoneContextPublisher {
     /// Rises with every zone update; Int64 so it cannot wrap on a 32-bit watch build.
     public private(set) var zonesGeneration: Int64 = 0
     private var ack: WatchAck?
+    /// A launch is sending; the others wait for its end.
+    private var launching = false
+    private var launchWaiters: [CheckedContinuation<Void, Never>] = []
     private let now: @Sendable () -> Date
     private let send: Send
 
@@ -53,13 +56,28 @@ public actor PhoneContextPublisher {
 
     /// Every launch: sends the stored settings and acknowledgement (`ack` nil keeps the one held).
     /// `zonesAsOf` is the `zonesGeneration` read before `zones` was: after a newer zone update the
-    /// snapshot is dropped and the held zones go out. Nil applies `zones` unconditionally.
+    /// snapshot is dropped and the held zones go out. Nil applies `zones` unconditionally. A context `unless` answers
+    /// true for is kept and not sent: another launch path sent it (`LaunchContext`).
     @discardableResult
     public func launch(
-        zones: [ZoneCircle]? = nil, ack: WatchAck? = nil, zonesAsOf: Int64? = nil
+        zones: [ZoneCircle]? = nil, ack: WatchAck? = nil, zonesAsOf: Int64? = nil,
+        unless: @Sendable (PhoneContext) -> Bool = { _ in false }
     ) async throws -> PhoneContext {
         if let zones, zonesAsOf.map({ $0 == zonesGeneration }) ?? true { replaceZones(zones) }
         if let ack { self.ack = Self.newer(ack, than: self.ack) }
+        // One launch path at a time, so `unless` knows what came of the send before it.
+        while launching { await withCheckedContinuation { launchWaiters.append($0) } }
+        launching = true
+        defer {
+            launching = false
+            let waiting = launchWaiters
+            launchWaiters = []
+            waiting.forEach { $0.resume() }
+        }
+        if zonesKnown {
+            let context = current()
+            if unless(context) { return context }
+        }
         return try await publish()
     }
 

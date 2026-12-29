@@ -67,8 +67,8 @@ final class WatchTracker {
     var snapshot: TrackerSnapshot
     var pendingPoints = 0
     var unacknowledgedSeqs: [Int] = []
-    /// Points the phone has not acknowledged yet, pending or in sent batches.
-    var unacknowledgedPoints = 0
+    /// Points the phone has not acknowledged yet, pending or in sent batches; nil until the queue has been read.
+    var unacknowledgedPoints: Int?
     var locationAccess = LocationAccess.unknown
     /// The watch notification permission; nil until first read.
     var notificationAccess: NotificationAccess?
@@ -188,7 +188,11 @@ final class WatchTracker {
             // a held fix an older build saved after a rollback (later than the queue's checkpoint) stays.
             let resolved = StoredFilterState(opened.openedFilterState(orStored: snapshot.filterState.state))
             if resolved != snapshot.filterState { snapshot.filterState = resolved; save() }
-            if queueOpenFailing { record(.session, ["event": .string("queue_opened_after_retry")]) }
+            if queueOpenFailing {
+                record(.session, ["event": .string("queue_opened_after_retry")])
+                // Unknown since the launch that could not open it.
+                Task { await refreshQueueCounts() }
+            }
             queueOpenFailing = false
         } catch {
             if !queueOpenFailing { record(.alert, ["type": .string("queue_unavailable"), "error": .string("\(error)")]) }

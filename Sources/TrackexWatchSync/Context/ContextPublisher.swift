@@ -40,7 +40,8 @@ public final class ContextPublisher: @unchecked Sendable {
     }
 
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits until `stop()`.
-    public func launch(ack: WatchAck?) {
+    /// Skip a context already delivered to this session by another launch path.
+    public func launch(ack: WatchAck?, unless: @escaping @Sendable (PhoneContext) -> Bool = { _ in false }) {
         let publisher = publisher, store = zoneStore, restored = restored, failures = failures, pause = pause
         let zoneTask = Task { [weak self] in
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
@@ -62,7 +63,9 @@ public final class ContextPublisher: @unchecked Sendable {
                         // Only once: a later observation keeps the acknowledgement the publisher holds by then.
                         let ack = launchAck
                         launchAck = nil
-                        await failures.attempt { try await publisher.launch(zones: circles, ack: ack, zonesAsOf: asOf) }
+                        await failures.attempt {
+                            try await publisher.launch(zones: circles, ack: ack, zonesAsOf: asOf, unless: unless)
+                        }
                         await Self.settleLaunchZones(circles, publisher: publisher, store: store, failures: failures)
                         self?.markPublished()
                     } else {
