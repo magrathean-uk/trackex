@@ -79,15 +79,26 @@ pub fn cold_days(
     before: Option<&str>,
     limit: usize,
 ) -> Result<Vec<String>, StoreError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT d.day FROM day_index d
-         WHERE d.point_count > 0 AND (?1 IS NULL OR d.day < ?1)
-           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
-         ORDER BY d.day DESC LIMIT ?2",
-    )?;
+    let mut stmt = conn.prepare_cached(&cold_days_sql(before.is_some()))?;
     let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-    let rows = stmt.query_map(params![before, limit], |r| r.get(0))?;
+    let day = |r: &Row<'_>| r.get(0);
+    let rows = match before {
+        Some(before) => stmt.query_map(params![limit, before], day)?,
+        None => stmt.query_map(params![limit], day)?,
+    };
     Ok(rows.collect::<Result<_, _>>()?)
+}
+
+/// The query of [`cold_days`]: `?1` limit and, when `bounded`, `?2` the day to stay below. The
+/// bound is a plain comparison, so the key is sought instead of every newer day being read.
+pub fn cold_days_sql(bounded: bool) -> String {
+    let bound = if bounded { "AND d.day < ?2" } else { "" };
+    format!(
+        "SELECT d.day FROM day_index d
+         WHERE d.point_count > 0 {bound}
+           AND NOT EXISTS (SELECT 1 FROM day_geometry g WHERE g.day = d.day AND g.level = 0)
+         ORDER BY d.day DESC LIMIT ?1"
+    )
 }
 
 /// Removes everything derived from the points of `day`: its stored summary and what
@@ -328,21 +339,25 @@ pub fn day_points(conn: &Connection, day: &str) -> Result<Vec<NewPoint>, StoreEr
     day_points_page(conn, day, 0, i64::MAX)
 }
 
-/// Every point of `day` with its row id, in interface 3 rule 2 order. `break_before` is the
-/// stored flag only, never a derived Watch break: a later Watch fix can move that one away.
+/// The query of [`day_points_with_ids`]: `?1` day. The columns of [`POINT_COLUMNS`] with the
+/// stored break flag, then the row id; the Watch privacy gaps are not read.
+pub fn day_points_with_ids_sql() -> String {
+    format!(
+        "SELECT device_id, ts_ms, utc_offset_min, lat, lon, altitude, horizontal_accuracy,
+             speed, course, source, event, synthetic, break_before, keep, id
+         FROM points WHERE day = ?1 ORDER BY {POINT_ORDER}"
+    )
+}
+
+/// Every point of `day` with its row id, in interface 3 rule 2 order, for a deletion.
+/// `break_before` is the stored flag only, never a derived Watch break: a later Watch fix can
+/// move that one away.
 pub fn day_points_with_ids(
     conn: &Connection,
     day: &str,
 ) -> Result<Vec<(i64, NewPoint)>, StoreError> {
-    let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {POINT_COLUMNS}, id, break_before FROM points WHERE day = ?1
-         ORDER BY {POINT_ORDER}"
-    ))?;
-    let rows = stmt.query_map(params![day], |r| {
-        let mut point = point_from_row(r)?;
-        point.break_before = r.get(15)?;
-        Ok((r.get(14)?, point))
-    })?;
+    let mut stmt = conn.prepare_cached(&day_points_with_ids_sql())?;
+    let rows = stmt.query_map(params![day], |r| Ok((r.get(14)?, point_from_row(r)?)))?;
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
