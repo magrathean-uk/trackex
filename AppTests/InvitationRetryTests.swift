@@ -5,18 +5,33 @@ import TrackexCore
 
 /// Retry Save and photo progress belong to the current invitation input (#121). Synthetic values only.
 @Suite @MainActor struct InvitationRetryTests {
-    /// A photo read that ends when the test says, whether or not it was cancelled.
+    /// A photo read that ends when the test says, whether or not it was cancelled. The test may end it before
+    /// the read starts, and a read that never starts leaves nothing waiting.
     @MainActor private final class SlowPhoto {
+        private(set) var hasEntered = false
+        private var early: Result<InvitationCandidates.Choice, any Error>?
         private var waiting: CheckedContinuation<InvitationCandidates.Choice, any Error>?
 
         func read() async throws -> InvitationCandidates.Choice {
-            try await withCheckedThrowingContinuation { waiting = $0 }
+            hasEntered = true
+            if let early { return try early.get() }
+            return try await withCheckedThrowingContinuation { waiting = $0 }
         }
 
-        func end(_ result: Result<InvitationCandidates.Choice, any Error>) async {
-            while waiting == nil { await Task.yield() }
-            waiting?.resume(with: result)
-            waiting = nil
+        func end(_ result: Result<InvitationCandidates.Choice, any Error>) {
+            guard let waiting else {
+                early = result
+                return
+            }
+            self.waiting = nil
+            waiting.resume(with: result)
+        }
+
+        /// False if the read has not started within the limit.
+        func entered() async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !hasEntered, ContinuousClock.now < deadline { await Task.yield() }
+            return hasEntered
         }
     }
 
@@ -60,7 +75,7 @@ import TrackexCore
         input.offerRetrySave(true, for: input.current)
         let read = start(photo, on: input, into: Outcomes())
         #expect(!input.offersRetrySave)
-        await photo.end(.failure(Unreadable()))
+        photo.end(.failure(Unreadable()))
         await read.value
         #expect(!input.offersRetrySave)
     }
@@ -73,16 +88,23 @@ import TrackexCore
         #expect(!input.offersRetrySave)
     }
 
-    @Test(arguments: 0..<3) func replacedPhotoClearsProgressAtOnceAndSaysNothingLater(ending: Int) async {
+    /// Replaced both before the read starts and while it waits for its callback.
+    @Test(arguments: 0..<3, [false, true])
+    func replacedPhotoClearsProgressAtOnceAndSaysNothingLater(ending: Int, entersFirst: Bool) async throws {
         let input = PairingInput()
         let photo = SlowPhoto()
         let outcomes = Outcomes()
         let read = start(photo, on: input, into: outcomes)
         #expect(input.isReadingPhoto)
+        if entersFirst {
+            let entered = await photo.entered()
+            try #require(entered, "The photo read did not start within 5 seconds")
+        }
+        #expect(photo.hasEntered == entersFirst)
         input.replace()
         #expect(!input.isReadingPhoto)
         #expect(read.isCancelled)
-        await photo.end(Self.endings[ending])
+        photo.end(Self.endings[ending])
         await read.value
         #expect(!input.isReadingPhoto)
         #expect(outcomes.all.isEmpty)
@@ -94,11 +116,11 @@ import TrackexCore
         let (olderOutcomes, newerOutcomes) = (Outcomes(), Outcomes())
         let first = start(older, on: input, into: olderOutcomes)
         let second = start(newer, on: input, into: newerOutcomes)
-        await older.end(Self.endings[ending])
+        older.end(Self.endings[ending])
         await first.value
         #expect(input.isReadingPhoto)
         #expect(olderOutcomes.all.isEmpty)
-        await newer.end(.success(.one("newer")))
+        newer.end(.success(.one("newer")))
         await second.value
         #expect(!input.isReadingPhoto)
         #expect(newerOutcomes.all.count == 1)
@@ -109,7 +131,7 @@ import TrackexCore
         let photo = SlowPhoto()
         let outcomes = Outcomes()
         let read = start(photo, on: input, into: outcomes)
-        await photo.end(Self.endings[ending])
+        photo.end(Self.endings[ending])
         await read.value
         #expect(!input.isReadingPhoto)
         // A cancellation has nothing to tell the person.
@@ -125,7 +147,7 @@ import TrackexCore
         input.cancelPhoto()
         #expect(!input.isReadingPhoto)
         #expect(input.offersRetrySave)
-        await photo.end(.failure(Unreadable()))
+        photo.end(.failure(Unreadable()))
         await read.value
         #expect(outcomes.all.isEmpty)
     }
