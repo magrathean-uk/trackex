@@ -63,6 +63,14 @@ private final class GatedZones: ZoneStoring, @unchecked Sendable {
     var isSubscribed: Bool { lock.withLock { continuation != nil } }
     func set(_ zones: [Zone]) { lock.withLock { stored = zones } }
     func emit(_ zones: [Zone]) { _ = lock.withLock { continuation }?.yield(zones) }
+    /// Ends the observation as the store does after a failed read; `isSubscribed` is false until the next one.
+    func end() {
+        let ended = lock.withLock {
+            defer { continuation = nil }
+            return continuation
+        }
+        ended?.finish()
+    }
 
     func zones() async throws -> [Zone] { lock.withLock { stored } }
     func save(_ zone: Zone) async throws {}
@@ -71,6 +79,28 @@ private final class GatedZones: ZoneStoring, @unchecked Sendable {
         let (stream, input) = AsyncStream<[Zone]>.makeStream()
         lock.withLock { continuation = input }
         return stream
+    }
+}
+
+/// The wait before a new zone observation, held until the test lets it pass.
+private final class RetryGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked = 0
+    private var passed = 0
+    private var cancelled = false
+
+    var waits: Int { lock.withLock { asked } }
+    var wasCancelled: Bool { lock.withLock { cancelled } }
+    func letPass() { lock.withLock { passed += 1 } }
+
+    func pause(_: Duration) async throws {
+        let number = lock.withLock { asked += 1; return asked }
+        do {
+            while lock.withLock({ passed < number }) { try await Task.sleep(for: .milliseconds(2)) }
+        } catch {
+            lock.withLock { cancelled = true }
+            throw error
+        }
     }
 }
 
@@ -213,6 +243,95 @@ private actor FailingOnceSend {
         try await waitUntil { await phone.publisher.current().zones == [home.circle, work.circle] }
         #expect(try await phone.publisher.publish().zones == [home.circle, work.circle])
         #expect(sent.all.last?.ack == ack)
+    }
+
+    /// Issue 197: the store ends the observation after a failed read. The zones are observed again, so one added
+    /// meanwhile goes out, with the acknowledgement that moved on since the launch.
+    @Test func anEndedZoneObservationStartsAgainAndPublishesTheZoneAddedMeanwhile() async throws {
+        let home = testZone(1), work = testZone(2), gym = testZone(3)
+        let store = GatedZones([home])
+        let sent = SentLog(), gate = RetryGate()
+        let phone = ContextPublisher(zoneStore: store, settings: settings(), pause: gate.pause) { sent.add($0) }
+        defer { phone.stop() }
+        let install = UUID()
+        phone.launch(ack: WatchAck(installID: install, ackedSeq: 4))
+        try await waitUntil { store.isSubscribed }
+        store.emit([home])
+        try await waitUntil { sent.all.last?.zones == [home.circle] }
+
+        store.end()
+        try await waitUntil { gate.waits == 1 }
+        store.set([home, work])
+        let newer = WatchAck(installID: install, ackedSeq: 9)
+        _ = try await phone.publisher.setAck(newer)
+        let count = sent.all.count, version = try #require(sent.all.last).configVersion
+        gate.letPass()
+        try await waitUntil { store.isSubscribed }
+        store.emit([home, work])
+
+        try await waitUntil { sent.all.count > count }
+        let next = try #require(sent.all.dropFirst(count).first)
+        #expect(next.zones == [home.circle, work.circle] && next.ack == newer)
+        #expect(next.configVersion > version)
+
+        // The new observation follows edits, and its own end is recovered from too.
+        store.emit([home, work, gym])
+        try await waitUntil { sent.all.last?.zones == [home.circle, work.circle, gym.circle] }
+        store.end()
+        try await waitUntil { gate.waits == 2 }
+        gate.letPass()
+        try await waitUntil { store.isSubscribed }
+        store.emit([gym])
+        try await waitUntil { sent.all.last?.zones == [gym.circle] }
+        #expect(sent.all.last?.ack == newer)
+    }
+
+    /// An observation that ends before its first value has read no zones: nothing goes out until the next one has.
+    @Test func anObservationThatEndsBeforeItsFirstValueKeepsTheLaunchBarrier() async throws {
+        let home = testZone(1)
+        let store = GatedZones([home])
+        let sent = SentLog(), gate = RetryGate(), settings = settings()
+        let phone = ContextPublisher(
+            zoneStore: store, settings: settings, restored: {}, pause: gate.pause, send: { sent.add($0) })
+        defer { phone.stop() }
+        let ack = WatchAck(installID: UUID(), ackedSeq: 4)
+        phone.launch(ack: ack)
+        try await waitUntil { store.isSubscribed }
+        store.end()
+        try await waitUntil { gate.waits == 1 }
+        settings.update { $0.staleAfterSeconds = 90 }
+        phone.settingsChanged()
+        gate.letPass()
+        try await waitUntil { store.isSubscribed }
+        #expect(sent.all.isEmpty)
+
+        store.emit([home])
+        try await waitUntil { !sent.all.isEmpty }
+        #expect(sent.all.first?.zones == [home.circle] && sent.all.first?.ack == ack)
+    }
+
+    @Test func stopEndsTheWaitForANewZoneObservation() async throws {
+        let store = GatedZones([])
+        let gate = RetryGate()
+        let phone = ContextPublisher(zoneStore: store, settings: settings(), pause: gate.pause) { _ in }
+        phone.launch(ack: nil)
+        try await waitUntil { store.isSubscribed }
+        store.end()
+        try await waitUntil { gate.waits == 1 }
+        phone.stop()
+        try await waitUntil { gate.wasCancelled }
+        gate.letPass()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!store.isSubscribed && gate.waits == 1)
+    }
+
+    @Test func theWaitForANewZoneObservationGrowsToAMinuteAndStartsOverAfterAHealthyOne() {
+        var backoff = ZoneObservationBackoff()
+        let waits = (0..<8).map { _ in backoff.next(afterRunning: .zero) }
+        #expect(waits == [1, 2, 4, 8, 16, 32, 60, 60].map { .seconds($0) })
+        #expect(backoff.next(afterRunning: .seconds(59)) == .seconds(60))
+        #expect(backoff.next(afterRunning: .seconds(60)) == .seconds(1))
+        #expect(backoff.next(afterRunning: .zero) == .seconds(2))
     }
 
     /// A zone edit raises the version in the publisher; a relaunch must not send a lower or repeated one.

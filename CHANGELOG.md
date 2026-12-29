@@ -81,6 +81,7 @@ iPhone and Apple Watch apps
 - After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
+- A zone added on the iPhone reaches the Watch also after the app failed to read its zones once. Until the next launch, the Watch went on getting the old list.
 - Settings shows where the history stands without waiting for the Map to open.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.

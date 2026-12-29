@@ -214,7 +214,7 @@ public protocol ZoneStoring: Sendable {
 }
 ```
 
-The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. A radius outside `Contract.circleRadiusRange` is refused.
+The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. `updates()` ends when a read fails; the context publisher then observes again after a growing wait, at most a minute. A radius outside `Contract.circleRadiusRange` is refused.
 
 ## `AppEnvironment`
 
