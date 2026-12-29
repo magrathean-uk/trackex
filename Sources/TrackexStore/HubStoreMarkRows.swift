@@ -64,7 +64,7 @@ extension PhoneStore {
 
     /// The cutoff a delete carries (`before_ms`): when the owner asked for it (`hubCutoff`), or for one sent again after a
     /// restore the time of the first deletion, or none for a day still to begin (`no_cutoff`). A request without one
-    /// that is still to be sent once the day has begun takes one (`begunDayCutoff`). Only while
+    /// that is still to be sent once the day has begun takes its deletion time (`begunDayCutoff`). Only while
     /// a store mark is held: that mark is proof the hub sends the header and so takes the member
     /// (an older hub would refuse it). Nil for an import undo and for a delete an earlier build queued.
     public func resendCutoff(of operation: Int64) async throws -> Date? {
@@ -79,20 +79,20 @@ extension PhoneStore {
             else { return nil }
             var ms: Int64? = row["resend_before_ms"]
             if ms == nil, row["no_cutoff"] as Bool, let day: String = row["delete_day"], let deleted: Int64 = row["deleted_ms"] {
-                ms = try Self.begunDayCutoff(day, deletedMs: deleted, nowMs: nowMs, db)
+                ms = Self.begunDayCutoff(day, deletedMs: deleted, nowMs: nowMs)
             }
             return ms.map(Date.init(storeMilliseconds:))
         }
     }
 
-    /// The cutoff of a day that was deleted before it began, once it has: the deletion time, or past the last fix
-    /// removed here that was dated after it, so what has been recorded on the day since stays. Nil until it begins.
-    private static func begunDayCutoff(_ day: String, deletedMs: Int64, nowMs: Int64, _ db: Database) throws -> Int64? {
+    /// The cutoff of a day that was deleted before it began, once it has: the deletion time. Nil until it begins.
+    /// Unlike a new delete (`hubCutoff`) it never reaches past a removed fix dated ahead: history recorded on the
+    /// day before that time is genuine. The phone still refuses the removed fix by its key (`deleted_fix`); a copy
+    /// the hub holds stays there.
+    private static func begunDayCutoff(_ day: String, deletedMs: Int64, nowMs: Int64) -> Int64? {
         let latestDay = PurgedArea.latestDay(of: Date(storeMilliseconds: nowMs))
         guard let local = LocalDay(day), local <= latestDay else { return nil }
-        let removed = try Int64.fetchOne(db, sql: "SELECT MAX(t_ms) FROM deleted_fix WHERE day = ? AND area = 0",
-                                         arguments: [day])
-        return max(deletedMs, removed.map { $0 + 1 } ?? deletedMs)
+        return deletedMs
     }
 
     /// The stored mark, for tests and diagnostics.
@@ -123,7 +123,7 @@ extension PhoneStore {
             let dayText: String? = row["delete_day"]
             var cutoffMs: Int64? = row["cutoff_ms"]
             if noCutoff, let dayText {
-                cutoffMs = try begunDayCutoff(dayText, deletedMs: row["cutoff_ms"], nowMs: nowMs, db)
+                cutoffMs = begunDayCutoff(dayText, deletedMs: row["cutoff_ms"], nowMs: nowMs)
             }
             try db.execute(sql: """
                 INSERT INTO outbox_operation (kind, state, created_ms, delete_day, delete_lat, delete_lon,
