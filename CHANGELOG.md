@@ -70,6 +70,7 @@ Hub (`trackex-hub`)
 
 iPhone and Apple Watch apps
 - Deleted points stay deleted after a refused batch, a lost reply, a late Watch batch or a restored hub, and they are overwritten in the phone's database.
+- If the hub refuses a retry, the iPhone now allows up to two minutes after a background upload disappears for its original reply to arrive. A late confirmation during that wait keeps the accepted points out of the list of refused uploads.
 - Points from a Watch that was set up again are no longer held back for good. The Watch no longer sends batches again that are already on their way, and it keeps each batch within the size the connection takes. Batches stored earlier that are too large are split, and one unreadable batch no longer holds up the others.
 - The Watch now keeps a separate record of the last batch number it issued. This protects new points when an older copy of the queue comes back on its own. On the first launch after this update, the Watch takes a new identifier and keeps the points waiting to be sent.
 - A point whose accuracy leaves open whether it is inside a zone is no longer recorded on the iPhone or the Watch, and one still waiting to be sent is not sent.
