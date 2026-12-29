@@ -114,9 +114,16 @@ enum HeldBatchRows {
                 key.installID.uuidString, key.seq, try batch.encoded(), nowMs,
                 acceptance?.position.identity, acceptance.map { Int64($0.position.generation) },
                 acceptance.map { Int64($0.position.revision) },
-                acceptance?.recordedAtOrAfter.map { $0.storeMilliseconds }
+                acceptance?.recordedAtOrAfter.map(firstMillisecond(notBefore:))
             ])
         return queuedCarrier
+    }
+
+    /// The cutoff is stored rounded up, as `bindUnpositionedInput` does: rounded to nearest, a fix just before it
+    /// would pass after the batch is released.
+    private static func firstMillisecond(notBefore date: Date) -> Int64 {
+        let nearest = date.storeMilliseconds
+        return Date(storeMilliseconds: nearest) < date ? nearest + 1 : nearest
     }
 
     /// Keeps the breaks `received`, a later copy of a held batch, carries; nothing else of it. The copy goes through

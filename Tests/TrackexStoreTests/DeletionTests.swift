@@ -201,6 +201,41 @@ import TrackexCore
         #expect(try store.rowCount("point") == 0)
     }
 
+    /// A request handed off may carry its cutoff already, so its acknowledgement cannot confirm a later one.
+    @Test(arguments: [false, true])
+    func aDayDeleteRepeatedWhileInFlightIsQueuedBehindIt(managed: Bool) async throws {
+        let database = try TempDatabase()
+        let clock = TestClock()
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 1, revision: 5)
+        func delete(_ store: PhoneStore) async throws -> DeletionTicket {
+            let binding = managed ? HubRecoveryMutation(position: position, operationID: UUID().uuidString) : nil
+            return try await store.deleteLocally(.day(day1), recovery: binding)
+        }
+        let first: Int64
+        let handedOff: Date
+        do {
+            let store = try database.open(clock: clock)
+            _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
+            first = try await delete(store).id.rawValue
+            clock.set(clock.now.addingTimeInterval(60))
+            #expect(try await delete(store).id.rawValue == first, "a queued request is still reused")
+            handedOff = clock.now
+            try await store.markInFlight(first)
+        }
+
+        let store = try database.open(clock: clock)
+        clock.set(clock.now.addingTimeInterval(60))
+        let second = try await delete(store).id.rawValue
+        #expect(second != first)
+        #expect(try await delete(store).id.rawValue == second)
+        #expect(try await store.resendCutoff(of: first) == handedOff)
+        #expect(try await store.resendCutoff(of: second) == clock.now)
+
+        try await store.acknowledgeDelete(first, hubDeleted: 0)
+        #expect(try await store.pendingDeletes().map(\.id) == [second])
+        #expect(try await store.historyTombstones().map { $0.confirmedAt != nil } == [true, false])
+    }
+
     /// A delete sent again after a hub restore keeps the first cutoff, so a new request is never folded into it.
     @Test func aDayDeletedWhileItsResendWaitsIsQueuedOnItsOwn() async throws {
         let clock = TestClock()

@@ -12,7 +12,7 @@ enum Schema {
         "0018-point-watch-install", "0019-point-upload-withdrawn", "0020-outbox-handed-off",
         "0021-outbox-landing-window", "0022-watch-point-identity", "0023-area-delete-holds",
         "0024-recovery-deletes", "0025-watch-privacy-gaps", "0026-managed-input", "0027-delete-own-operations",
-        "0028-hub-store-mark", "0029-import-progress", "0030-outbox-indexes"
+        "0028-hub-store-mark", "0029-import-progress", "0030-outbox-indexes", deletionEvidenceMigration
     ]
 
     static var migrator: DatabaseMigrator { migrator(upgrading: false) }
@@ -91,6 +91,7 @@ enum Schema {
         registerHubStoreMarkMigration(&m)
         registerImportProgressMigration(&m)
         registerOutboxIndexMigration(&m)
+        registerDeletionEvidenceMigration(&m)
         return m
     }
 }

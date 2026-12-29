@@ -12,6 +12,7 @@ This page lists every place Trackex keeps data, how long it stays there, and how
 | The outbox (points and deletions not yet confirmed by the hub) | The same database | Until the hub confirms each batch or deletion |
 | History read back from the hub (days, routes, tiles) | A cache in the app's storage | Replaced as the hub's history changes. What you delete is taken out of the saved days and routes at once, and the saved tiles go the next time the map loads. Past 400 saved days or 100 MB, the days you opened longest ago go first. Saved days and routes are removed once the hub is known to use managed recovery. Everything goes with Reset Trackex or with the app |
 | Deletion records (which day, area or import you deleted) | The same database | Kept, so that a late upload or a cached reply never brings deleted points back |
+| Keys of deleted points timed at or after their deletion (a device clock that ran ahead): time, source and local date, and whether an area was deleted, no position | The same database | Kept, so that the same point sent again, also by a reinstalled Watch, is not stored |
 | The hub's bearer token | The Keychain, this device only, never synchronised | Until it is rotated, revoked, removed by Reset Trackex or replaced through pairing |
 | Zones (name, centre and radius of each, with the time of its last change) | The app, plus a copy in the Keychain that iCloud Keychain synchronises when you have it on | Until you delete the zone in the app or reset Trackex. A deleted zone leaves a marker without its name or place, until Reset Trackex |
 | Diagnostic log | A file in the app's storage | Capped at 4 MB per file with up to four older files; the oldest is dropped first. Never uploaded automatically; a log you choose to share has coordinates and zones removed |
@@ -74,6 +75,8 @@ The hub's log has one line per `/v1/` request: the method, the route, the status
 ## Deleting data
 
 Day and area deletions and import undos apply on the iPhone at once. The outbox sends them to the hub in order with the uploads ahead of them. If the hub cannot be reached, the deletion waits and the deleted points stay hidden in the app. Routes and day totals from the hub do not say which import a point came from. Until the hub confirms an undo, the map therefore leaves out every route from the same kind of import on the days concerned, and Days shows their figures as **Updating**.
+
+If the hub is later restored from a backup, the iPhone sends its confirmed deletions again, each limited to what was recorded before you first asked. A date that had not started anywhere when you deleted it is deleted whole if it still has not started. Once it has, the request is limited to your first request too, so that the restored hub can keep wrongly dated points from that date.
 
 ### Delete one day
 
