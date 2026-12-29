@@ -5,14 +5,39 @@ import TrackexStore
 @testable import TrackexWatchSync
 
 /// #88: an older copy of the Watch's main value comes back, and its counter would catch up with numbers the phone has
-/// committed. Synthetic points only.
+/// committed. Each case runs without a witness and with one, as on the Watch. Synthetic points only.
 @Suite struct ReusedNumberTests {
     enum Ack: CaseIterable { case beforeTheTransfer, afterTheTransfer }
 
+    struct History {
+        var through: Int
+        var new: Int
+        var witnessed: Bool
+
+        static let all = [false, true].flatMap { witnessed in
+            [(2, 1), (2, 2), (5, 1)].map { History(through: $0.0, new: $0.1, witnessed: witnessed) }
+        }
+    }
+
+    /// What comes back before the interrupted seal. `nothing` is the control: an ordinary restart.
+    enum Restore { case nothing, mainValue, folder }
+
+    struct Scenario {
+        var restore: Restore
+        var witnessed: Bool
+
+        /// Without a witness a restored folder takes the mark back with it, so that pair is not listed.
+        static let all = [
+            Scenario(restore: .nothing, witnessed: false), Scenario(restore: .nothing, witnessed: true),
+            Scenario(restore: .mainValue, witnessed: false), Scenario(restore: .mainValue, witnessed: true),
+            Scenario(restore: .folder, witnessed: true)
+        ]
+    }
+
     /// The phone has committed `through` batches of one point each. The Watch's main value from just after the first
     /// acknowledgement comes back, and the Watch restarts.
-    private func rolledBack(through: Int) async throws -> (h: ReceiverHarness, install: UUID) {
-        let h = try await ReceiverHarness()
+    private func rolledBack(through: Int, witnessed: Bool) async throws -> (h: ReceiverHarness, install: UUID) {
+        let h = try await ReceiverHarness(witnessed: witnessed)
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(0)]))
         try await h.deliverLatestContext()
@@ -35,9 +60,9 @@ import TrackexStore
 
     /// Without the high-water mark, 2 against 2 deletes the only new batch, 2 against 3 deletes the first of the two,
     /// and an early acknowledgement does the same before anything was sent.
-    @Test(arguments: [(through: 2, new: 1), (through: 2, new: 2), (through: 5, new: 1)], Ack.allCases)
-    func everyNewPointSurvivesExactlyOnce(history: (through: Int, new: Int), ack: Ack) async throws {
-        let (h, install) = try await rolledBack(through: history.through)
+    @Test(arguments: History.all, Ack.allCases)
+    func everyNewPointSurvivesExactlyOnce(history: History, ack: Ack) async throws {
+        let (h, install) = try await rolledBack(through: history.through, witnessed: history.witnessed)
         let new = (0..<history.new).map { 100 + $0 * 10 }
         var batches: [WatchBatch] = []
         for second in new { batches.append(try await h.seal([watchPoint(second)])) }
@@ -62,8 +87,9 @@ import TrackexStore
     }
 
     /// Only the main value goes back: the newer batch still waiting beside it lies above the old counter.
-    @Test func aWaitingBatchAboveTheOldCounterIsStillSent() async throws {
-        let h = try await ReceiverHarness()
+    @Test(arguments: [false, true])
+    func aWaitingBatchAboveTheOldCounterIsStillSent(witnessed: Bool) async throws {
+        let h = try await ReceiverHarness(witnessed: witnessed)
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(0)]))
         try await h.deliverLatestContext()
@@ -81,46 +107,85 @@ import TrackexStore
         #expect(try await stored(h) == milliseconds([0, 10, 20]))
     }
 
-    /// The raised counter is saved in one write; each write of the next seal may be the last before an exit.
-    @Test(arguments: 0...3)
-    func anInterruptionAtAnyWriteLosesNothing(writesBeforeExit: Int) async throws {
-        let h = try await ReceiverHarness()
+    /// The phone holds 1 and 2 and its latest context acknowledges 2. A seal writes the batch, the main value, the
+    /// mark and, with a witness, the witness. The process may exit before any of them.
+    @Test(arguments: Scenario.all, 0...4)
+    func anInterruptionAtAnyWriteLosesNothing(scenario: Scenario, writesBeforeExit: Int) async throws {
+        let h = try await ReceiverHarness(witnessed: scenario.witnessed)
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(0)]))
         try await h.deliverLatestContext()
-        let olderCopy = try #require(try h.watchStorage.load())
+        let olderMain = try #require(try h.watchStorage.load())
+        let olderFolder = h.watchStorage.copyFolder()
         try await h.transfer(try await h.seal([watchPoint(1)]))
         try await h.deliverLatestContext()
-        h.watchStorage.setMain(olderCopy)
+        let install = await h.watch.installID
+        let comeBack: () -> Void = {
+            switch scenario.restore {
+            case .nothing: break
+            case .mainValue: h.watchStorage.setMain(olderMain)
+            case .folder: h.watchStorage.restore(olderFolder)
+            }
+        }
 
-        // Opening after the rollback writes the raised counter. The seal below then writes the batch, the main value
-        // and the mark.
-        h.watchStorage.failWrites(after: 0)
-        #expect(throws: ScriptedFailure.self) { try h.restartWatch() }
-        h.watchStorage.failWrites(after: nil)
+        comeBack()
+        if scenario.restore != .nothing {
+            // Opening after a rollback writes the raised counter before anything else.
+            h.watchStorage.failWrites(after: 0)
+            #expect(throws: ScriptedFailure.self) { try h.restartWatch() }
+            h.watchStorage.failWrites(after: nil)
+        }
         try h.restartWatch()
-        try await h.watch.append([watchPoint(100)])
-        h.watchStorage.failWrites(after: writesBeforeExit)
-        let returned = try? await h.watch.seal()
-        #expect((returned == nil) == (writesBeforeExit < 3), "nothing is returned before the mark is saved")
-        h.watchStorage.failWrites(after: nil)
+        try await interruptedSeal(h, witnessed: scenario.witnessed, writesBeforeExit: writesBeforeExit)
+        try await theOldAcknowledgementDeletesNothingNew(h, sealKept: writesBeforeExit >= 2)
+        #expect(await h.watch.installID == install)
+
+        // The mark and the witness kept up: the same old copy coming back again reuses no number.
+        comeBack()
         try h.restartWatch()
-        try await h.watch.seal()
+        let next = try await h.seal([watchPoint(200)])
+        #expect(next.seq == 4 && next.installID == install)
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs == [4], "the acknowledgement of 3 deletes nothing new")
         try await h.resendUnacknowledged()
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedPointCount == 0)
-        #expect(try await stored(h) == milliseconds([0, 1, 100]))
-
-        // The mark kept up: the same old copy coming back again still reuses no number.
-        h.watchStorage.setMain(olderCopy)
-        try h.restartWatch()
-        try await h.transfer(try await h.seal([watchPoint(200)]))
         #expect(try await stored(h) == milliseconds([0, 1, 100, 200]))
     }
 
+    /// Seals point 100, stops after `writesBeforeExit` writes and restarts.
+    private func interruptedSeal(_ h: ReceiverHarness, witnessed: Bool, writesBeforeExit: Int) async throws {
+        try await h.watch.append([watchPoint(100)])
+        h.watchStorage.failWrites(after: writesBeforeExit)
+        let returned = try? await h.watch.seal()
+        #expect((returned == nil) == (writesBeforeExit < (witnessed ? 4 : 3)), "nothing is returned before every write")
+        h.watchStorage.failWrites(after: nil)
+        try h.restartWatch()
+    }
+
+    /// The seal counts once the main value is saved, its second write; before that the point is still pending.
+    private func theOldAcknowledgementDeletesNothingNew(_ h: ReceiverHarness, sealKept: Bool) async throws {
+        #expect(await h.watch.lastSeq == (sealKept ? 3 : 2))
+        #expect(await h.watch.unacknowledgedSeqs == (sealKept ? [3] : []))
+        #expect(await h.watch.pendingPointCount == (sealKept ? 0 : 1))
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs == (sealKept ? [3] : []))
+        #expect(await h.watch.unacknowledgedPointCount == 1)
+
+        try await h.watch.seal()
+        #expect(await h.watch.unacknowledgedSeqs == [3])
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedSeqs == [3], "still the acknowledgement of 2")
+        try await h.resendUnacknowledged()
+        #expect(try await stored(h) == milliseconds([0, 1, 100]))
+        try await h.deliverLatestContext()
+        #expect(await h.watch.unacknowledgedPointCount == 0, "the acknowledgement of 3 deletes it")
+    }
+
     /// The floor still tells a phone that lost its store where the sequence stands.
-    @Test func theFloorClosesTheGapForAResetPhoneAfterARollback() async throws {
-        let (h, _) = try await rolledBack(through: 3)
+    @Test(arguments: [false, true])
+    func theFloorClosesTheGapForAResetPhoneAfterARollback(witnessed: Bool) async throws {
+        let (h, _) = try await rolledBack(through: 3, witnessed: witnessed)
         try h.resetPhone()
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(100)]))
@@ -131,8 +196,9 @@ import TrackexStore
     }
 
     /// Points the user deleted stay deleted when the old copy sends its batch again.
-    @Test func aDeletedDayStaysDeletedAfterARollback() async throws {
-        let h = try await ReceiverHarness()
+    @Test(arguments: [false, true])
+    func aDeletedDayStaysDeletedAfterARollback(witnessed: Bool) async throws {
+        let h = try await ReceiverHarness(witnessed: witnessed)
         try await h.launchPhone()
         let first = try await h.seal([watchPoint(0)])
         let olderMain = try #require(try h.watchStorage.load())
@@ -153,8 +219,9 @@ import TrackexStore
         #expect(try await stored(h) == [later.timestamp.epochMilliseconds])
     }
 
-    @Test func zoneFilteringStillAppliesAfterARollback() async throws {
-        let (h, _) = try await rolledBack(through: 2)
+    @Test(arguments: [false, true])
+    func zoneFilteringStillAppliesAfterARollback(witnessed: Bool) async throws {
+        let (h, _) = try await rolledBack(through: 2, witnessed: witnessed)
         try await h.watch.reconcile(zones: [ZoneCircle(centre: watchPoint(100).coordinate, radiusMetres: 20)])
         try await h.transfer(try await h.seal([watchPoint(100), watchPoint(200)]))
         try await h.deliverLatestContext()
