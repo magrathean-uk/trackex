@@ -248,8 +248,15 @@ function testLinks() {
       assert.ok(fs.readFileSync(file, "utf8").includes(`id="${fragment}"`), `${from}: ${href} names no element`);
     }
   };
-  for (const name of ["index.html", "screens.html"]) {
-    for (const [, href] of read(name).matchAll(/<a\b[^>]*?\shref="([^"]*)"/g)) check(name, href);
+  for (const name of ["index.html", "screens.html", "day.html", "map.html", "status.html", "tabs.html",
+    "watch.html", "zones.html"]) {
+    for (const [, href, body] of read(name).matchAll(/<a\b[^>]*?\shref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)) {
+      check(name, href);
+      // The walkthrough is archived, so no link to the import and pairing frames may still promise it.
+      if (href.split("#")[0] === "screens.html") {
+        assert.doesNotMatch(body, /onboarding/i, `${name}: the link to ${href} still names onboarding`);
+      }
+    }
   }
   for (const [, href] of read("../DESIGN.md").matchAll(/\]\(([^)]+)\)/g)) check("DESIGN.md", href);
   const rendered = new Set();
@@ -279,6 +286,8 @@ function testDesignGuide() {
     assert.ok(text.includes(found[1]), `design guide: does not say ${JSON.stringify(found[1])}`);
   };
   const sheet = "App/iOS/Day/DayDetailsSheet.swift";
+  quoted(section("### Pure Map", "**On-map speed key**"), "App/iOS/Map/MapRoot.swift",
+    /return "(Routes waiting for the hub[^"]*)"/);
   quoted(day, sheet, /Label\("(Delete This Day)"/);
   quoted(day, sheet, /"(Export this day as GPX)"/);
   quoted(day, "App/iOS/Day/DaySpeedChart.swift", /ProgressView\("([^"]+)"\)/);
