@@ -102,6 +102,10 @@ import TrackexWatchSync
         let askedAgain = drawn(then: .offered, ticket: 0)
         model.dismissResult(askedAgain)
         #expect(keeper[askedAgain.id]?.outcome == .offered)
+        // The zone was enlarged and that deletion confirmed too: an old line's Done has not read this result.
+        let later = drawn(then: .confirmed(phone: 4, hub: 12), ticket: 2)
+        model.dismissResult(later)
+        #expect(keeper[later.id]?.outcome == .confirmed(phone: 4, hub: 12))
     }
 
     // MARK: Following the deletion
