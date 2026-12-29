@@ -28,7 +28,8 @@ public struct HealthImportProgress: Sendable, Hashable {
 /// task stops the same way after the current commit and returns the report so far with `cancelled` set.
 ///
 /// A route Health cannot read, while it can read others, is left out and counted, and the run goes on. The anchor
-/// waits for it until it has failed `readAttempts` times; then it is recorded like an imported one.
+/// waits for it until it has failed `readAttempts` times; then it is skipped like an imported one, without
+/// counting as proof that Health can be read.
 public struct HealthRouteImporter: Sendable {
     /// Routes read from Health at the same time.
     public static let defaultConcurrency = 6
@@ -110,7 +111,10 @@ public struct HealthRouteImporter: Sendable {
             report.cancelled = true
             return
         }
+        // The batch's routes stay readable until the run ends.
+        defer { withExtendedLifetime(batch.lease) {} }
         guard let pending = try await pendingRoutes(of: batch.routeIDs, into: &report) else { return }
+        batch.lease?.keep(only: pending)
         try await importPending(pending, into: &report, progress: progress)
         if !report.cancelled, report.routesToRetry == 0, batch.newAnchor != anchor {
             try await state.setHealthAnchor(batch.newAnchor)
@@ -206,7 +210,7 @@ public struct HealthRouteImporter: Sendable {
         for route in unreadable {
             report.routesUnreadable += 1
             if try await state.routeReadFailed(route.id) >= Self.readAttempts {
-                try await state.markRouteImported(route.id, source: .health)
+                try await state.markRouteExhausted(route.id)
             } else {
                 report.routesToRetry += 1
             }

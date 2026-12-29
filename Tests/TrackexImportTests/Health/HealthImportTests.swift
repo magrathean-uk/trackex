@@ -95,15 +95,27 @@ final class UploadCounter: @unchecked Sendable {
     }
 
     @Test func aCrashAfterCommitBeforeTheAnchorLeavesNoSecondCopy() async throws {
-        let store = try PhoneStore.inMemory()
+        let dir = try TempDirectory()
+        defer { withExtendedLifetime(dir) {} }
+        let path = dir.url.appendingPathComponent("phone.sqlite").path
         let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        // Points committed but the route was never recorded and the anchor never stored.
+        let id = UUID()
+        health.save(id, healthRoute())
+        // Points committed, then the app ends: the route is not recorded and the old anchor stays.
+        let before = try PhoneStore(path: path)
+        try await before.setHealthAnchor(Data("0".utf8))
         let points = HealthRouteImporter.mapped(healthRoute(), offset: { _ in 60 })
-        _ = try await store.pointSink.commit(points, origin: .health(routeID: "x"), endOfStream: true)
+        _ = try await before.pointSink.commit(points, origin: .health(routeID: id.uuidString), endOfStream: true)
+        try before.close()
+
+        let store = try PhoneStore(path: path)
         let report = try await makeImporter(health, store).run()
-        #expect(report.stored == 0 && report.duplicates == 6)
+        #expect(report.routesImported == 1 && report.stored == 0 && report.duplicates == 6 && report.anchorAdvanced)
         #expect(try await store.pendingPoints().count == 6)
+        #expect(try await store.isRouteImported(id))
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+        let next = try await makeImporter(health, store).run()
+        #expect(next.routesSeen == 0 && health.pointReads == [id])
     }
 
     @Test func unknownValuesStayUnknown() {
@@ -167,43 +179,33 @@ final class UploadCounter: @unchecked Sendable {
 @Suite struct HealthRepeatTests {
     @Test func importingTwiceAddsNoCopyAndNothingInsideTheZone() async throws {
         let store = try PhoneStore.inMemory()
-        let zone = ZoneCircle(centre: Coordinate(latitude: 20, longitude: 40), radiusMetres: 50)
+        // The zone is in the middle of the walk, so points survive on both sides of it.
+        let zone = ZoneCircle(centre: Coordinate(latitude: 20, longitude: 40.002), radiusMetres: 50)
         try await store.zoneStore.save(Zone(id: UUID(), name: "Test", circle: zone))
         let health = FakeHealth()
         health.save(UUID(), healthRoute(count: 40))
         let first = try await makeImporter(health, store).run()
         let afterFirst = try await store.pendingPoints()
-        try await store.setHealthAnchor(Data("0".utf8))
-        let second = try await makeImporter(health, store).run()
-        #expect(first.droppedInZone > 0)
-        #expect(second.stored == 0)
-        #expect(try await store.pendingPoints() == afterFirst)
+        #expect(first.droppedInZone > 0 && first.stored > 0)
+        // Every raw point outside the zone, and the synthetic points on its rim.
+        #expect(first.stored == afterFirst.count && first.stored >= 40 - first.droppedInZone)
+        #expect(afterFirst.count { $0.breakBefore } == 2)
         #expect(afterFirst.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+
+        // A record that has lost the route's UUID, over the same points: every one is read and offered again.
+        let forgotten = try PhoneStore.inMemory()
+        let replay = HealthRouteImporter(
+            source: health, state: forgotten, sink: store.pointSink, utcOffsetMinutes: { _ in 60 })
+        let second = try await replay.run()
+        #expect(second.routesImported == 1 && second.pointsRead == 40 && health.pointReads.count == 2)
+        #expect(second.stored == 0 && second.droppedInZone == first.droppedInZone)
+        // At least every raw point outside the zone is recognised again (a rim point need not be drawn twice).
+        #expect(second.duplicates >= 40 - first.droppedInZone && second.duplicates <= first.stored)
+        #expect(try await store.pendingPoints() == afterFirst)
     }
 }
 
 @Suite struct HealthCoordinatorTests {
-    @Test func launchRegistersDeliveryAndRetriesWhenProtectedDataReturns() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        health.setLocked(true)
-        let log = RecordingLog()
-        let center = NotificationCenter()
-        let coordinator = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store), diagnostics: log, center: center)
-        let first = await coordinator.launch()
-        #expect(first == .deferred(HealthImportReport()) && health.registrations == 1)
-        #expect(try await store.healthAnchor() == nil)
-        #expect(log.events.contains { $0.fields["error"] != nil && $0.fields["result"] == .string("deferred") })
-
-        health.setLocked(false)
-        center.post(name: HealthImportCoordinator.protectedDataName, object: nil)
-        for _ in 0..<200 where try await store.pendingPoints().isEmpty { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(try await store.pendingPoints().count == 6)
-        #expect(try await store.healthAnchor() == Data("1".utf8))
-    }
-
     @Test func aBackgroundDeliveryImportsAndThenCompletes() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()

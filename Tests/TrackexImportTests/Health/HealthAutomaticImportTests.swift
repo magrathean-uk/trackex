@@ -76,6 +76,52 @@ import TrackexStore
         #expect(health.registrations == 3)
     }
 
+    @Test func launchRegistersDeliveryAndRetriesWhenProtectedDataReturns() async throws {
+        let store = try PhoneStore.inMemory()
+        let health = FakeHealth()
+        let route = UUID()
+        health.save(route, healthRoute())
+        health.setLocked(true)
+        let log = RecordingLog()
+        let center = NotificationCenter()
+        let state = HeldAnchorState(inner: store)
+        let importer = HealthRouteImporter(
+            source: health, state: state, sink: store.pointSink, utcOffsetMinutes: { _ in 60 })
+        let coordinator = HealthImportCoordinator(
+            source: health, importer: importer, diagnostics: log, center: center)
+        let updates = UpdateLog()
+        await coordinator.setProgressHandler { updates.add($0) }
+        let first = await coordinator.launch()
+        #expect(first == .deferred(HealthImportReport()) && health.registrations == 1)
+        #expect(try await store.healthAnchor() == nil)
+        #expect(log.events.contains { $0.fields["error"] != nil && $0.fields["result"] == .string("deferred") })
+
+        health.setLocked(false)
+        center.post(name: HealthImportCoordinator.protectedDataName, object: nil)
+        let completed: () -> Bool = { updates.all.contains { $0.run == 2 && $0.finished } }
+        try await until { state.entered }
+        // Points and route record are in, the anchor write is held: the retry has not completed.
+        #expect(try await store.pendingPoints().count == 6)
+        #expect(!completed())
+        state.release.open()
+        try await until(completed)
+        guard case let .imported(report)? = updates.all.last?.outcome else {
+            Issue.record("the retry did not import")
+            return
+        }
+        #expect(report.routesImported == 1 && report.stored == 6 && report.anchorAdvanced)
+        #expect(try await store.isRouteImported(route))
+        #expect(try await store.pendingPoints().count == 6)
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+    }
+
+    /// Polls `condition` by time (at most 10 s).
+    private func until(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(condition(), "condition never held")
+    }
+
     @Test func routesThatCouldNotBeReadAreCountedAndSayWhatHappensNext() {
         var report = HealthImportReport()
         #expect(HealthAutomaticImport.unreadableNote(report) == nil)
@@ -100,5 +146,27 @@ import TrackexStore
         #expect(HealthImportEnd(.deferred(HealthImportReport())) == .waitsForUnlock)
         #expect(HealthImportEnd(.deferred(held)) == .heldBack(.zones))
         #expect(HealthImportEnd(.failed("x", HealthImportReport())) == .failed)
+    }
+}
+
+/// The phone store, holding each anchor write until `release` opens.
+private final class HeldAnchorState: HealthImportStateStoring, @unchecked Sendable {
+    private let inner: PhoneStore
+    private let lock = NSLock()
+    private var reached = false
+    let release = Latch()
+    var entered: Bool { lock.withLock { reached } }
+
+    init(inner: PhoneStore) { self.inner = inner }
+
+    func healthAnchor() async throws -> Data? { try await inner.healthAnchor() }
+    func setHealthAnchor(_ anchor: Data) async throws {
+        lock.withLock { reached = true }
+        await release.wait()
+        try await inner.setHealthAnchor(anchor)
+    }
+    func isRouteImported(_ uuid: UUID) async throws -> Bool { try await inner.isRouteImported(uuid) }
+    func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
+        try await inner.markRouteImported(uuid, source: source)
     }
 }

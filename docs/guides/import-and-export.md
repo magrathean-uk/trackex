@@ -34,6 +34,8 @@ A route is filed under the time zone its workout was done in. If Health does not
 
 If Health cannot read one route, Trackex imports the others and tries that one again at later imports. After failed tries on three different days it leaves the route out.
 
+If zones or deleted days change between the preview and **Import**, or Trackex cannot check them, it imports nothing and asks you to preview again.
+
 ## Import GPX files
 
 1. Open **Settings > Import GPX**.

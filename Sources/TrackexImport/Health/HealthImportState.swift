@@ -67,6 +67,15 @@ public struct HealthImportState: HealthImportStateStoring, @unchecked Sendable {
     }
 
     public func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
+        try await record(uuid, source: source)
+        defaults.set(true, forKey: Self.workedKey)
+    }
+
+    public func markRouteExhausted(_ uuid: UUID) async throws {
+        try await record(uuid, source: .health)
+    }
+
+    private func record(_ uuid: UUID, source: PointSource) async throws {
         if let store = try await moved() {
             try await store.markRouteImported(uuid, source: source)
         } else {
@@ -74,7 +83,6 @@ public struct HealthImportState: HealthImportStateStoring, @unchecked Sendable {
             if !all.contains(uuid.uuidString) { all.append(uuid.uuidString) }
             defaults.set(all, forKey: Self.routesKey)
         }
-        defaults.set(true, forKey: Self.workedKey)
         var failed = unreadable
         if failed.removeValue(forKey: uuid.uuidString) != nil { defaults.set(failed, forKey: Self.unreadableKey) }
     }

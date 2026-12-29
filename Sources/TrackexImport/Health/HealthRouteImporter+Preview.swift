@@ -41,6 +41,9 @@ extension HealthRouteImporter {
         // As in a run: several routes and not one readable is Health's trouble, not theirs.
         if unreadable.count > 1, unreadable.count == pending.count, let first = unreadable.first { throw first.error }
         var plan = HealthImportPlan(preview: tally.preview, routeIDs: pending, anchor: anchor, newAnchor: batch.newAnchor)
+        // The plan keeps its routes readable until it is dropped, whatever other runs do meanwhile.
+        batch.lease?.keep(only: pending)
+        plan.lease = batch.lease
         plan.rules = PreviewRules(revision: revision, previewer: previewer)
         return plan
     }
@@ -57,6 +60,7 @@ extension HealthRouteImporter {
     ) async -> (report: HealthImportReport, error: (any Error)?) {
         var report = HealthImportReport()
         var failure: (any Error)?
+        defer { withExtendedLifetime(plan.lease) {} }
         do {
             // Read again: a background run may have imported a previewed route since.
             if let pending = try await pendingRoutes(of: plan.routeIDs, into: &report) {

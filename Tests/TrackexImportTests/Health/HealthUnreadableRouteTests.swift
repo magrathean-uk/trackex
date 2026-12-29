@@ -47,6 +47,31 @@ import TrackexStore
         #expect(try await store.healthAnchor() == Data("3".utf8))
     }
 
+    /// Giving a route up stops the retries; it is no sign that Health ever handed one over.
+    @Test func givingUpARouteDoesNotCountAsReadingHealth() async throws {
+        let store = try PhoneStore.inMemory()
+        let (health, ids) = seeded(1)
+        health.setUnreadable([ids[0]])
+        let kept = try defaults()
+        let clock = Mutex(healthStart)
+        let state = HealthImportState(defaults: kept, store: store, now: { clock.withLock { $0 } })
+        let importer = HealthRouteImporter(source: health, state: state, sink: store.pointSink, utcOffsetMinutes: { _ in 60 })
+        for _ in 1..<HealthRouteImporter.readAttempts {
+            #expect(try await importer.run().routesToRetry == 1)
+            clock.withLock { $0 += 86_400 }
+        }
+        let last = try await importer.run()
+        #expect(last.routesUnreadable == 1 && last.routesToRetry == 0 && last.anchorAdvanced)
+        #expect(try await store.isRouteImported(ids[0]))
+        #expect(try await store.healthAnchor() == Data("1".utf8))
+        #expect(!kept.bool(forKey: HealthImportState.workedKey))
+        #expect((kept.dictionary(forKey: HealthImportState.unreadableKey) ?? [:]).isEmpty)
+
+        health.save(UUID(), healthRoute(start: healthStart.addingTimeInterval(86_400)))
+        #expect(try await importer.run().routesImported == 1)
+        #expect(kept.bool(forKey: HealthImportState.workedKey))
+    }
+
     @Test func aRouteThatCanBeReadAgainIsImported() async throws {
         let store = try PhoneStore.inMemory()
         let (health, ids) = seeded(2)

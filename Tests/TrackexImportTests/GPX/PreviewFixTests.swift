@@ -90,15 +90,18 @@ import TrackexStore
         health.save(UUID(), healthRoute(count: 6, start: healthStart.addingTimeInterval(3_600)))
         let importer = makeImporter(health, store)
         let plan = try await importer.preview(with: store.pointSink)
+        // A third route makes the background run's anchor newer than the preview's.
+        health.save(UUID(), healthRoute(count: 6, start: healthStart.addingTimeInterval(7_200)))
         _ = try await importer.run()
-        let anchor = try await store.healthAnchor()
+        #expect(try await store.healthAnchor() == Data("3".utf8))
 
         let (report, error) = await importer.importRoutes(of: plan)
         #expect(error == nil)
         #expect(report.routesSeen == 2)
         #expect(report.routesAlreadyImported == 2)
         #expect(report.routesImported == 0)
-        #expect(try await store.healthAnchor() == anchor)
+        #expect(!report.anchorAdvanced)
+        #expect(try await store.healthAnchor() == Data("3".utf8))
     }
 
     /// Finding 2: the confirmed run tells its caller when it starts; registration happens once per process.

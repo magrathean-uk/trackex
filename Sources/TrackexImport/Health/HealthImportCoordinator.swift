@@ -225,7 +225,8 @@ public actor HealthImportCoordinator {
         _ id: Int, _ trigger: HealthImportTrigger, plan: HealthImportPlan?, onStart: (@Sendable () -> Void)?
     ) async -> HealthImportOutcome {
         // The hold is read before `onStart`, so a deferred run consumes no preview and confirms nothing; a
-        // preview whose zones or deletions changed since confirms nothing either (the run then imports nothing).
+        // preview whose zones or deletions changed since, or cannot be checked, confirms nothing either. That answer
+        // stands for the whole run: it imports nothing, even if a second check would pass.
         let hold = await heldBack?()
         let rulesUnchanged = if hold == nil { await plan?.rulesUnchanged() ?? true } else { false }
         if stopped {
@@ -233,7 +234,7 @@ public actor HealthImportCoordinator {
             return .imported(Self.notStarted)
         }
         if rulesUnchanged { onStart?() }
-        let outcome = await runOnce(trigger, plan: plan, hold: hold)
+        let outcome = await runOnce(trigger, plan: plan, hold: hold, stale: hold == nil && !rulesUnchanged)
         if current?.id == id {
             current = nil
             currentRun = nil
@@ -248,18 +249,20 @@ public actor HealthImportCoordinator {
         return report
     }
 
-    private func runOnce(_ trigger: HealthImportTrigger, plan: HealthImportPlan?, hold: HealthImportHold?) async -> HealthImportOutcome {
+    private func runOnce(
+        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, hold: HealthImportHold?, stale: Bool
+    ) async -> HealthImportOutcome {
         runCount += 1
         let number = runCount
         currentRun = number
         updates?(HealthImportUpdate(run: number, .started))
-        let outcome = await importOnce(trigger, plan: plan, run: number, hold: hold)
+        let outcome = await importOnce(trigger, plan: plan, run: number, hold: hold, stale: stale)
         updates?(HealthImportUpdate(run: number, .finished(outcome)))
         return outcome
     }
 
     private func importOnce(
-        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int, hold: HealthImportHold?
+        _ trigger: HealthImportTrigger, plan: HealthImportPlan?, run number: Int, hold: HealthImportHold?, stale: Bool
     ) async -> HealthImportOutcome {
         let updates = updates
         if trigger == .backgroundDelivery { log(.launch, trigger, [:]) }
@@ -272,10 +275,14 @@ public actor HealthImportCoordinator {
         let clock = ContinuousClock()
         let started = clock.now
         let progress: @Sendable (HealthImportProgress) -> Void = { updates?(HealthImportUpdate(run: number, .progress($0))) }
-        let (report, error) = if let plan {
-            await importer.importRoutes(of: plan, progress: progress)
+        var report = HealthImportReport()
+        var error: (any Error)?
+        if stale {
+            report.rulesChanged = true
+        } else if let plan {
+            (report, error) = await importer.importRoutes(of: plan, progress: progress)
         } else {
-            await importer.importRoutes(progress: progress)
+            (report, error) = await importer.importRoutes(progress: progress)
         }
         if let error {
             if let error = error as? HealthImportError, error == .storeInaccessible {
