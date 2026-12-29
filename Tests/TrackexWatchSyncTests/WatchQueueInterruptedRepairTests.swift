@@ -24,13 +24,14 @@ import TrackexCore
         #expect(h.watchStorage.setAsideCount == 1, "the damaged value is kept once")
         #expect(h.watch.openingRepairs == (writesBeforeExit < 2 ? [.mainSetAside] : []))
         #expect(await h.watch.installID != install)
-        #expect(await h.watch.floor == 0)
+        #expect(await h.watch.floor == 1, "the new install counts on from the old one")
 
         // The break waits through another restart, and only the next point takes it.
         try h.restartWatch()
         try await h.transfer(try await h.seal([watchPoint(20)]))
         try h.restartWatch()
         try await h.resendUnacknowledged()
+        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
         try await h.deliverLatestContext()
         try await h.transfer(try await h.seal([watchPoint(30)]))
         try await h.deliverLatestContext()

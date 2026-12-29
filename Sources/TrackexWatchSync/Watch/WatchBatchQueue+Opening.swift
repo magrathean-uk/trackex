@@ -4,9 +4,11 @@ import TrackexCore
 /// One thing opening the watch's queue had to put right. The decoder's own words stay out of it: they can quote a
 /// number from the damaged value, and the diagnostics can be shared.
 public enum WatchQueueRepair: Sendable, Equatable {
-    /// The main value could not be decoded: it was set aside and the queue went on as a new install.
+    /// The main value could not be decoded: it was set aside and the queue went on as a new install. Also when it held
+    /// a point without a day: a copy was set aside and the queue went on without that point.
     case mainSetAside
-    /// A sealed batch could not be decoded, or carried another number than its file, and was set aside.
+    /// A sealed batch could not be decoded, or carried another number than its file, and was set aside. Also when it
+    /// held a point without a day: a copy was set aside and the batch kept its other points.
     case batchSetAside(seq: Int)
     /// A sealed batch was too large to send: it kept its first points, the others went into new batches.
     case batchSplit(seq: Int, parts: Int)
@@ -21,10 +23,24 @@ extension WatchBatchQueue {
     static func opened(_ persistence: any WatchSyncPersistence, newInstallID: () -> UUID) throws -> Opened {
         // Read before anything is moved: an unreadable batch leaves every value where it is.
         let main = try persistence.load(), batches = try persistence.loadBatches()
+        let highWater = try persistence.loadHighWater() ?? 0
         var repairs: [WatchQueueRepair] = []
         if let main {
-            if let snapshot = try? JSONDecoder().decode(Snapshot.self, from: main) {
-                return try joined(snapshot, batches, persistence, repairs)
+            if var snapshot = stored(Snapshot.self, from: main) {
+                if holdsUndated(snapshot) {
+                    try persistence.keepMainAside()
+                    repairs.append(.mainSetAside)
+                }
+                // An older copy of the main value came back: the numbers above its counter are used already.
+                let rolledBack = highWater > snapshot.lastSeq
+                if rolledBack {
+                    snapshot.lastSeq = highWater
+                    // What it did not yet hold may be lost, so no line is drawn to the next point.
+                    snapshot.owedBreak = true
+                }
+                let opened = try joined(snapshot, batches, persistence, repairs)
+                if rolledBack { try persistence.save(try encodeMain(opened.snapshot)) }
+                return try marked(opened, highWater: highWater, persistence)
             }
             try persistence.setAsideMain()
             repairs.append(.mainSetAside)
@@ -33,12 +49,14 @@ extension WatchBatchQueue {
             repairs.append(.mainSetAside)
         }
         // The first launch, or batches whose main value is gone and with it the install and the last sequence. The
-        // batches keep their numbers under a new install, and the floor tells the phone where it starts.
-        var fresh = Snapshot(installID: newInstallID(), lastSeq: batches.keys.max() ?? 0, pending: [], unacknowledged: [])
+        // batches keep their numbers under a new install, the counter goes on from the highest number known, and the
+        // floor tells the phone where it starts.
+        let lastSeq = max(batches.keys.max() ?? 0, highWater)
+        var fresh = Snapshot(installID: newInstallID(), lastSeq: lastSeq, pending: [], unacknowledged: [])
         // The pending points went with the main value, also when no batch was waiting.
         if fresh.lastSeq > 0 || !repairs.isEmpty { fresh.owedBreak = true }
         try persistence.save(try encodeMain(fresh))
-        return try joined(fresh, batches, persistence, repairs)
+        return try marked(try joined(fresh, batches, persistence, repairs), highWater: highWater, persistence)
     }
 
     /// The stored batches joined to the main value: batches the main value still lists inline (an older layout)
@@ -66,6 +84,7 @@ extension WatchBatchQueue {
         var snapshot = main
         snapshot.unacknowledged = byKey.keys.sorted().compactMap { byKey[$0] }
         for seq in damaged { try setAside(seq, in: &snapshot, persistence) }
+        try leaveOutUndated(&snapshot, persistence, repairs: &repairs)
         try splitOversized(&snapshot, sizes: sizes, persistence, repairs: &repairs)
         return (snapshot, repairs)
     }
@@ -78,7 +97,7 @@ extension WatchBatchQueue {
         var usable: [Int: Batch] = [:]
         var damaged: [Int] = []
         for (seq, data) in stored.sorted(by: { $0.key < $1.key }) {
-            let batch = try? JSONDecoder().decode(Batch.self, from: data)
+            let batch = Self.stored(Batch.self, from: data)
             let misnamed = batch.map { $0.seq != seq } ?? false
             if seq > lastSeq, !misnamed {
                 try persistence.removeBatch(seq: seq)
@@ -155,5 +174,104 @@ extension WatchBatchQueue {
         var broken = point
         broken.breakBefore = true
         return points.contains(point) || points.contains(broken)
+    }
+}
+
+/// Points without a day (`Point.hasDay`), which an earlier build could queue. No batch that holds one can be encoded,
+/// and the phone waits for its number, so it would hold back every later batch. The rest is kept and sent, and a copy
+/// of what was stored stays beside the queue.
+extension WatchBatchQueue {
+    /// A stored value, also one holding an instant outside years 1 to 9999. An earlier build could write such a time
+    /// but nothing can read it back, so it is read as another time without a day, to be left out with the rest.
+    static func stored<Value: Decodable>(_ type: Value.Type, from data: Data) -> Value? {
+        if let value = try? JSONDecoder().decode(type, from: data) { return value }
+        var changed = false
+        guard let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
+        let readable = redated(object, changed: &changed)
+        guard changed, let again = try? JSONSerialization.data(withJSONObject: readable) else { return nil }
+        return try? JSONDecoder().decode(type, from: again)
+    }
+
+    private static func redated(_ value: Any, changed: inout Bool) -> Any {
+        if let array = value as? [Any] { return array.map { redated($0, changed: &changed) } }
+        guard var object = value as? [String: Any] else { return value }
+        for key in Array(object.keys) { object[key] = object[key].map { redated($0, changed: &changed) } }
+        if let text = object["timestamp"] as? String,
+           text.hasPrefix("0000-") || text.hasPrefix("-") || text.prefix(while: \.isNumber).count > 4 {
+            // The last second of year 9999, 14 hours east: a local date in year 10000.
+            object["timestamp"] = "9999-12-31T23:59:59Z"
+            object["utc_offset_min"] = 840
+            changed = true
+        }
+        return object
+    }
+
+    /// `points` that have a day. A break one left out carried passes to the next one, as in the phone's store.
+    static func dated(_ points: [Point], owed: Bool) -> (kept: [Point], owed: Bool) {
+        guard owed || !points.allSatisfy(\.hasDay) else { return (points, false) }
+        var owed = owed
+        var kept: [Point] = []
+        for var point in points {
+            if owed { point.breakBefore = true }
+            owed = !point.hasDay && point.breakBefore
+            if point.hasDay { kept.append(point) }
+        }
+        return (kept, owed)
+    }
+
+    /// The same for the checkpoint, whose held point comes after the pending ones.
+    private static func dated(_ filter: FilterCheckpoint, owed: Bool) -> (FilterCheckpoint, owed: Bool) {
+        var filter = filter
+        var owed = owed
+        if let held = filter.held, !held.hasDay {
+            owed = owed || held.breakBefore
+            filter.held = nil
+        } else if owed, filter.held != nil {
+            filter.held?.breakBefore = true
+            owed = false
+        }
+        if filter.previousRaw?.hasDay == false { filter.previousRaw = nil }
+        return (filter, owed)
+    }
+
+    private static func holdsUndated(_ snapshot: Snapshot) -> Bool {
+        let filter = [snapshot.filter?.previousRaw, snapshot.filter?.held].compactMap { $0 }
+        let batched = snapshot.unacknowledged.flatMap(\.points)
+        return ![snapshot.pending, batched, filter].allSatisfy { $0.allSatisfy(\.hasDay) }
+    }
+
+    /// Removes them from the batches, the pending points and the filter checkpoint. A batch with nothing left goes:
+    /// the floor passes its number. The main value is saved first and the batches in descending order, so a break is
+    /// on its successor before the point that carried it is gone, and an interrupted run simply repeats.
+    private static func leaveOutUndated(
+        _ snapshot: inout Snapshot, _ persistence: any WatchSyncPersistence, repairs: inout [WatchQueueRepair]
+    ) throws {
+        guard holdsUndated(snapshot) else { return }
+        var next = snapshot
+        var owed = false
+        for index in next.unacknowledged.indices {
+            (next.unacknowledged[index].points, owed) = dated(next.unacknowledged[index].points, owed: owed)
+        }
+        (next.pending, owed) = dated(next.pending, owed: owed)
+        if let filter = next.filter {
+            let cleaned = dated(filter, owed: owed)
+            next.filter = cleaned.0
+            owed = cleaned.owed
+        }
+        if owed { next.owedBreak = true }
+        if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try encodeMain(next)) }
+        for (old, batch) in zip(snapshot.unacknowledged, next.unacknowledged).reversed() where old != batch {
+            if !old.points.allSatisfy(\.hasDay) {
+                try persistence.keepBatchAside(seq: batch.seq)
+                repairs.append(.batchSetAside(seq: batch.seq))
+            }
+            if batch.points.isEmpty {
+                try persistence.removeBatch(seq: batch.seq)
+            } else {
+                try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
+            }
+        }
+        next.unacknowledged.removeAll { $0.points.isEmpty }
+        snapshot = next
     }
 }

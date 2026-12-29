@@ -18,6 +18,14 @@ public protocol WatchSyncPersistence: Sendable {
     func hasSetAsideMain() throws -> Bool
     /// The same for one batch: `loadBatches` no longer lists it.
     func setAsideBatch(seq: Int) throws
+    /// The highest sequence the queue has ever saved, kept apart from the main value so an older copy of that value
+    /// cannot take it back. Nil when none was saved or what is there is no number; a value that cannot be read throws.
+    func loadHighWater() throws -> Int?
+    func saveHighWater(_ seq: Int) throws
+    /// Keeps a copy of the main value as it is stored, out of the queue's way, before it is rewritten without a point.
+    func keepMainAside() throws
+    /// The same for one batch.
+    func keepBatchAside(seq: Int) throws
 }
 
 public enum WatchBatchQueueError: Error, Equatable {
@@ -27,7 +35,8 @@ public enum WatchBatchQueueError: Error, Equatable {
 
 /// The watch side of interface 7. Every point is persisted until the phone acknowledges its batch;
 /// `installID` is created and persisted at first launch; `seq` is persisted before a batch is
-/// returned for sending and is never reused. Every mutation is saved before it takes effect, so a
+/// returned for sending and is never reused, also after an older copy of the main value comes back
+/// (`WatchBatchQueue+Generation.swift`). Every mutation is saved before it takes effect, so a
 /// failed save throws and leaves the queue in memory as it was (see `commit` for what is then on disk).
 ///
 /// Storage (#154): the main value holds the install, `lastSeq`, the pending points and the filter checkpoint;
@@ -156,7 +165,7 @@ public actor WatchBatchQueue {
         guard !points.isEmpty else { return }
         var next = snapshot
         next.pending += admitted(points, into: &next)
-        try commit(next)
+        try commitMain(next)
     }
 
     /// Removes every queued point the zones cover (round 2 review): from the pending points and from each sealed
@@ -191,10 +200,12 @@ public actor WatchBatchQueue {
         if next != snapshot { try commit(next) }
     }
 
-    /// `points` without those the queue's zones cover, a break owed from before applied to the first one kept.
+    /// `points` without those that have no day and those the queue's zones cover, a break owed from before applied to
+    /// the first one kept.
     private func admitted(_ points: [Point], into next: inout Snapshot) -> [Point] {
-        let (kept, owed) = Self.strip(points, zones: zones, owed: next.owedBreak ?? false)
-        next.owedBreak = owed ? true : nil
+        let (dated, undatedBreak) = Self.dated(points, owed: false)
+        let (kept, owed) = Self.strip(dated, zones: zones, owed: next.owedBreak ?? false)
+        next.owedBreak = owed || undatedBreak ? true : nil
         return kept
     }
 
@@ -231,7 +242,7 @@ public actor WatchBatchQueue {
         var next = snapshot
         next.pending += admitted(points, into: &next)
         next.filter = checkpoint
-        try commit(next)
+        try commitMain(next)
     }
 
     /// The zone filter state saved with the queue's points, or `stored` (the tracker's own copy) when the queue
@@ -339,8 +350,16 @@ public actor WatchBatchQueue {
         WatchBatch(installID: snapshot.installID, seq: stored.seq, points: stored.points)
     }
 
+    /// For a change that leaves every sealed batch as it is (an append): the main value alone is compared and saved,
+    /// so the cost does not grow with the batches waiting for the phone (#90).
+    private func commitMain(_ next: Snapshot) throws {
+        if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try Self.encodeMain(next)) }
+        snapshot = next
+    }
+
     /// Writes what changed: new batches, then the main value (only when it changed), then batches a reconcile
-    /// changed, then removes acknowledged batches in ascending order. A failure part way leaves the queue in memory
+    /// changed, then removes acknowledged batches in ascending order, then the high-water mark when the counter moved,
+    /// before any new batch is returned for sending. A failure part way leaves the queue in memory
     /// as it was; repeating the operation writes the same values again.
     ///
     /// The changed batches go in descending order. The break for points removed at the end of a batch is on a later
@@ -358,6 +377,7 @@ public actor WatchBatchQueue {
         for seq in before.keys.sorted() where !after.contains(seq) {
             try persistence.removeBatch(seq: seq)
         }
+        if next.lastSeq > snapshot.lastSeq { try persistence.saveHighWater(next.lastSeq) }
         snapshot = next
     }
 }

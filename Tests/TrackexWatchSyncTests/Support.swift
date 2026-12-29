@@ -37,6 +37,10 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private(set) var batchWrites = 0
     private(set) var setAsideCount = 0
     private var mainWasSetAside = false
+    private var highWater: Int?
+    private(set) var highWaterWrites = 0
+    private var failHighWater = false
+    private(set) var keptAside: [Data] = []
 
     func load() throws -> Data? { lock.withLock { data } }
 
@@ -84,6 +88,37 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
             setAsideCount += 1
         }
     }
+
+    func loadHighWater() throws -> Int? { lock.withLock { highWater } }
+
+    func saveHighWater(_ seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            if failHighWater { throw ScriptedFailure() }
+            highWaterWrites += 1
+            highWater = seq
+        }
+    }
+
+    func keepMainAside() throws {
+        try lock.withLock {
+            try allowWrite()
+            if let data { keptAside.append(data) }
+        }
+    }
+
+    func keepBatchAside(seq: Int) throws {
+        try lock.withLock {
+            try allowWrite()
+            if let batch = batches[seq] { keptAside.append(batch) }
+        }
+    }
+
+    /// Replaces the high-water mark; nil stands for a queue that never had one.
+    func setHighWater(_ value: Int?) { lock.withLock { highWater = value } }
+
+    /// Fails every save of the high-water mark until reset; other writes go through.
+    func failHighWaterSaves(_ value: Bool) { lock.withLock { failHighWater = value } }
 
     /// Replaces a stored batch, as an older build or a damaged file would have left it.
     func setBatch(_ data: Data?, seq: Int) { lock.withLock { batches[seq] = data } }

@@ -65,7 +65,7 @@ The background session does not resume by itself after the Watch restarts. The f
 
 ## How Watch points reach the hub
 
-1. The Watch stores its points and seals them into numbered batches. Each batch carries the Watch's install identifier and a sequence number that is never reused. If the Watch finds that its counter went back (an old copy of its data was restored) or cannot read it any more, it takes a new install identifier and keeps every batch it still has.
+1. The Watch stores its points and seals them into numbered batches. Each batch carries the Watch's install identifier and a sequence number that is never reused. The Watch also saves the highest number apart from the rest of its data. If an older copy of that data comes back, the counter goes on from the saved number under the same identifier. Without that saved number (data from an earlier version, or a restore that took it back too), the Watch only notices once the iPhone acknowledges a number above its counter, and then takes a new install identifier; a batch whose reused number is at or below the acknowledged one can be lost before that. It also takes a new identifier if it cannot read its data any more. In both cases it keeps every batch it still has. A point dated outside the years 1 to 9999, which an earlier version could store, is left out so that the other points can be sent; a copy stays on the Watch.
 2. It queues each batch to the iPhone over the Watch connection.
 3. The iPhone stores the points, marks them with source `watch`, adds them to its outbox, and acknowledges the highest sequence number it has committed.
 4. The Watch removes acknowledged batches. A batch that was not acknowledged is sent again.

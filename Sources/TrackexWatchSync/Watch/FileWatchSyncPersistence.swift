@@ -1,9 +1,11 @@
 import Foundation
+import TrackexCore
 
 /// One file for the main value and a directory beside it (`<name>.batches/<seq>.json`), each written atomically.
-/// On the watch they stay readable after first unlock, so background launches can append points while the watch
-/// is locked. Neither is backed up: a copy that comes back later repeats batch numbers the phone has already
-/// committed, and the phone takes a repeated number for a repeated batch.
+/// Beside them `<name>.highwater` holds the highest batch number saved. On the watch they stay readable after first
+/// unlock, so background launches can append points while the watch is locked. None is backed up: a copy that comes
+/// back later repeats batch numbers the phone has already committed, and the phone takes a repeated number for a
+/// repeated batch.
 public struct FileWatchSyncPersistence: WatchSyncPersistence {
     private let url: URL
 
@@ -45,6 +47,27 @@ public struct FileWatchSyncPersistence: WatchSyncPersistence {
         try FileManager.default.removeItem(at: file)
     }
 
+    private var highWaterURL: URL { url.appendingPathExtension("highwater") }
+
+    public func loadHighWater() throws -> Int? {
+        guard FileManager.default.fileExists(atPath: highWaterURL.path) else { return nil }
+        let text = String(bytes: try Data(contentsOf: highWaterURL), encoding: .utf8)
+        return text.flatMap { Int($0) }.flatMap { (0...Contract.maxWatchSeq).contains($0) ? $0 : nil }
+    }
+
+    public func saveHighWater(_ seq: Int) throws {
+        try Self.write(Data(String(seq).utf8), to: highWaterURL)
+        Self.excludeFromBackup(highWaterURL)
+    }
+
+    public func keepMainAside() throws {
+        try Self.keepCopy(of: url)
+    }
+
+    public func keepBatchAside(seq: Int) throws {
+        try Self.keepCopy(of: batchDirectory.appendingPathComponent("\(seq).json"))
+    }
+
     public func setAsideMain() throws {
         try Self.setAside(url)
     }
@@ -67,6 +90,14 @@ public struct FileWatchSyncPersistence: WatchSyncPersistence {
         let aside = file.appendingPathExtension(asidePrefix + UUID().uuidString)
         try FileManager.default.moveItem(at: file, to: aside)
         excludeFromBackup(aside)
+    }
+
+    /// A copy under an ending nothing here reads. It stays until Trackex is reset. Its ending differs from a set-aside
+    /// value's, which without a main value would mean a repair was cut off.
+    private static func keepCopy(of file: URL) throws {
+        let copy = file.appendingPathExtension("left-out-" + UUID().uuidString)
+        try FileManager.default.copyItem(at: file, to: copy)
+        excludeFromBackup(copy)
     }
 
     private static func excludeFromBackup(_ url: URL) {

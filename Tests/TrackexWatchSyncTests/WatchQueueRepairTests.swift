@@ -216,8 +216,9 @@ import TrackexCore
 
     // MARK: A counter that went back
 
-    /// An older copy of the queue comes back after the phone committed five batches. The next points reuse numbers the
-    /// phone has already seen; its acknowledgement must not delete them, and they must reach it.
+    /// An older copy of the queue comes back after the phone committed five batches, and no high-water mark says so (a
+    /// copy from an earlier build). The next points reuse numbers the phone has already seen; its acknowledgement must
+    /// not delete them, and they must reach it.
     @Test func anAcknowledgementAboveTheCounterDeletesNothingAndStartsANewInstall() async throws {
         let h = try await ReceiverHarness()
         try await h.launchPhone()
@@ -231,6 +232,7 @@ import TrackexCore
         let install = await h.watch.installID
 
         h.watchStorage.setMain(olderCopy)
+        h.watchStorage.setHighWater(nil)
         try h.restartWatch()
         let reused = try await h.seal([watchPoint(100)])
         #expect(reused.seq == 2 && reused.installID == install)
@@ -268,6 +270,7 @@ import TrackexCore
 
         h.watchStorage.setMain(olderMain)
         h.watchStorage.setBatch(olderBatch, seq: waiting.seq)
+        h.watchStorage.setHighWater(nil)
         try h.restartWatch()
         try await h.deliverLatestContext()
         #expect(await h.watch.installID != waiting.installID)
@@ -301,6 +304,8 @@ import TrackexCore
         h.watchStorage.setMain(Data([1]))
         try h.restartWatch()
         try await h.transfer(try await h.seal([watchPoint(20)]))
+        // The new install counts on from the old one, so the floor tells the phone where it starts.
+        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
         #expect(try await h.pending().map(\.breakBefore) == [false, true])
     }
 }
