@@ -96,6 +96,27 @@ import TrackexCore
         #expect(rig.adds == 2)
         #expect(dog.episode.isLocationEpisodeOpen())
     }
+
+    /// Access comes back twice while the first removal is still under way: the second removal waits for the first,
+    /// so the alert of the last denial, which waits for the second, outlives both.
+    @Test func aSecondRemovalWaitsForTheFirst() async {
+        let rig = Rig()
+        let (dog, centre) = (rig.dog, rig.centre)
+        await dog.checkLocationAccess(.denied, trigger: "unlock")
+        centre.hold(WatchdogIdentifiers.locationAlert)
+        var checks: [Task<Void, Never>] = []
+        for authorization in [LocationAuthorization.always, .denied, .always, .denied] {
+            let isOpen = authorization == .denied
+            checks.append(Task { await dog.checkLocationAccess(authorization, trigger: "authorization_change") })
+            await settle("episode follows \(authorization)") { dog.episode.isLocationEpisodeOpen() == isOpen }
+            await drainTasks()
+        }
+        #expect(centre.isHeld)
+        centre.release()
+        for check in checks { await check.value }
+        #expect(rig.alerts == 1)
+        #expect(dog.episode.isLocationEpisodeOpen())
+    }
 }
 
 /// A notification centre that holds the next removal of one identifier before it takes effect.
