@@ -35,18 +35,22 @@ import TrackexCore
         func waitUntilOutside(_ zones: [ZoneCircle]) async throws { try await base.waitUntilOutside(zones) }
     }
 
-    @Test func aHeldPauseKeepsItsTimeAndTheHeldTripAfterItIsRecorded() async {
-        // The phone settles, then sets off again, all while the store opens; the engine starts ten minutes later.
+    /// The phone settles 30 m along, then sets off again, all while the store opens; the engine starts ten minutes
+    /// later. At 15 m/s, a first fix 90 m away needs 6 s, so the reported motion (100 s) dates the departure: dated by
+    /// the time of handling, it would be 104 s. A first fix 370 m away needs longer than the motion allows, so the
+    /// departure is earlier.
+    @Test(arguments: zip([120.0, 400], [100, 110 - 370.0 / 15]))
+    func aHeldPauseKeepsItsTimeAndTheHeldTripAfterItIsRecorded(firstFix: Double, departure: TimeInterval) async throws {
         let held: [HeldLocationEvent] = [
             HeldLocationEvent(Fix.event(at: 0, north: 0), receivedAt: Fix.time(0)),
             HeldLocationEvent(Fix.event(at: 10, north: 30), receivedAt: Fix.time(10)),
             HeldLocationEvent(.stationary(true), receivedAt: Fix.time(20)),
             HeldLocationEvent(.stationary(false), receivedAt: Fix.time(100)),
-            HeldLocationEvent(Fix.event(at: 110, north: 400, speed: 15), receivedAt: Fix.time(110)),
-            HeldLocationEvent(Fix.event(at: 120, north: 550, speed: 15), receivedAt: Fix.time(120)),
-            HeldLocationEvent(Fix.event(at: 130, north: 700, speed: 15), receivedAt: Fix.time(130))
+            HeldLocationEvent(Fix.event(at: 110, north: firstFix, speed: 15), receivedAt: Fix.time(110)),
+            HeldLocationEvent(Fix.event(at: 120, north: firstFix + 150, speed: 15), receivedAt: Fix.time(120)),
+            HeldLocationEvent(Fix.event(at: 130, north: firstFix + 300, speed: 15), receivedAt: Fix.time(130))
         ]
-        let scripted = ScriptedLocationSource([Fix.event(at: 140, north: 850, speed: 15)])
+        let scripted = ScriptedLocationSource([Fix.event(at: 140, north: firstFix + 450, speed: 15)])
         let sink = RecordingPointSink()
         let engine = PhoneTrackingEngine(
             source: ReplayingSource(base: scripted, replay: held), sink: sink, zones: ScriptedZones(),
@@ -56,13 +60,12 @@ import TrackexCore
         await engine.finished()
 
         let points = sink.points
-        let arrived = points.first { $0.event == .arrived }
-        #expect(arrived?.timestamp == Fix.time(20), "the pause is dated when it was reported, not when it was handled")
-        #expect(points.contains { $0.event == .left }, "the held trip closed the stay")
-        let fixes = points.filter { $0.event == nil && !$0.synthetic }.map(\.timestamp)
-        for second in [110.0, 120, 130, 140] {
-            #expect(fixes.contains(Fix.time(second)), "the fix at \(second) s is recorded")
-        }
-        #expect(points.map(\.timestamp) == points.map(\.timestamp).sorted(), "held events come first, then live ones")
+        try #require(points.map(\.event) == [nil, nil, .arrived, .left, nil, nil, nil, nil], "each once, held before live")
+        #expect(points.allSatisfy { !$0.synthetic })
+        let left = points[3].timestamp
+        #expect(abs(left.timeIntervalSince(Fix.time(departure))) < 0.001, "the departure is dated by the reported motion")
+        var others = points.map(\.timestamp)
+        others.remove(at: 3)
+        #expect(others == [0, 10, 20, 110, 120, 130, 140].map(Fix.time), "the pause is dated when it was reported")
     }
 }
