@@ -23,7 +23,10 @@
 #
 # Build counter: $TRACKEX_BUILDS_FILE, required: a file outside the repository
 # with one `<build> <commit> <UTC time>` line per build. It has no default, so a
-# wrong place cannot start the numbers again from 1 unnoticed.
+# wrong place cannot start the numbers again from 1 unnoticed. Blank lines and
+# lines starting with # are skipped; any other line without exactly those three
+# fields stops the run. A last line without its newline is ended before the new
+# one is added.
 # A build number is recorded once its build succeeds and is never reused.
 # Build output goes under $CLEAN_DEV_BUILDS/trackex/device.
 # Exit codes: 0 done, 1 failure, 2 usage, 3 a step needs G.
@@ -91,7 +94,7 @@ require_clean_tree() {
 highest_build() {
   [ -f "$builds_file" ] || { echo 0; return; }
   awk '/^[[:space:]]*(#|$)/ { next }
-       $1 !~ /^[0-9]+$/ { bad = 1; exit }
+       NF != 3 || $1 !~ /^[0-9]+$/ { bad = 1; exit }
        { if ($1 + 0 > max) max = $1 + 0 }
        END { if (bad) exit 1; print max + 0 }' "$builds_file"
 }
@@ -246,29 +249,34 @@ signin_failure() {
 derived="${CLEAN_DEV_BUILDS:-}/trackex/xcode-device"
 
 # One run at a time per build root: the build number is chosen, built, installed and recorded under a lock
-# (a directory, which `mkdir` creates or refuses in one step), and the run that holds it is the only one using
-# the shared derived data and the generated project. A lock whose process has gone is taken over.
+# (a directory with the holder's process id), and the run that holds it is the only one using the shared derived
+# data and the generated project. A lock whose process has gone is taken over.
 install_lock="${CLEAN_DEV_BUILDS:-}/trackex/device/install.lock"
+
+# in_lock_guard <sh text>: runs the text, with the lock as $1 and this run's process id as $2, while no other run can
+# look at or change the lock. lockf holds the guard file only for that long and the system drops it when its holder
+# dies, so it never goes stale. -k keeps the file: removing it would let two runs lock two different files.
+in_lock_guard() {
+  lockf -k -t 30 "$install_lock.guard" /bin/sh -c "$1" sh "$install_lock" "$$"
+}
+
+# Looking at the holder and taking its place are one step under the guard, so two runs cannot both take over a lock.
 acquire_install_lock() {
   mkdir -p "$(dirname "$install_lock")" || fail "cannot create $(dirname "$install_lock")"
-  local holder tries=0
-  while ! mkdir "$install_lock" 2>/dev/null; do
-    holder="$(cat "$install_lock/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
-      fail "another install-device.sh run (process $holder) is using $CLEAN_DEV_BUILDS/trackex; wait for it to finish"
-    fi
-    # No live holder: a run that was killed, or one that has made the directory but not yet written its
-    # process id. Give the second a moment, then take the lock over.
-    tries=$((tries + 1))
-    if [ "$tries" -gt 3 ]; then
-      rm -rf "$install_lock"
-      tries=0
-    else
-      sleep 1
-    fi
-  done
-  echo "$$" >"$install_lock/pid"
+  local holder rc=0
+  holder="$(in_lock_guard '
+    holder="$(cat "$1/pid" 2>/dev/null)"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then echo "$holder"; exit 3; fi
+    mkdir -p "$1" && echo "$2" >"$1/pid"')" || rc=$?
+  [ "$rc" -ne 3 ] \
+    || fail "another install-device.sh run (process $holder) is using $CLEAN_DEV_BUILDS/trackex; wait for it to finish"
+  [ "$rc" -eq 0 ] || fail "cannot take the install lock $install_lock"
   trap end_install EXIT
+}
+
+# Removes the lock only while it still names this run: a lock that another run has taken since is left alone.
+release_install_lock() {
+  in_lock_guard '[ "$(cat "$1/pid" 2>/dev/null)" != "$2" ] || { rm -f "$1/pid" && rmdir "$1"; }'
 }
 
 # The EXIT trap of the run that holds the lock. Package.resolved goes back before the lock does, so the next run
@@ -276,7 +284,7 @@ acquire_install_lock() {
 end_install() {
   local status=$?
   trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
-  rm -rf "$install_lock"
+  release_install_lock || echo "warning: could not release the install lock $install_lock" >&2
   exit "$status"
 }
 
@@ -451,6 +459,7 @@ preflight() {
       tail -n 20 "$work/xcodegen.log" >&2
       pf_fail lead "Release build" "xcodegen generate failed; log: $work/xcodegen.log. lead: fix project.yml"
     elif release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; [ -n "$build_trouble" ]; then
+      tail -n 30 "$blog" >&2
       pf_fail lead "Release build" "$build_trouble. lead: check the disk and Package.resolved, then run --preflight again"
     elif [ "$build_status" -ne 0 ]; then
       tail -n 30 "$blog" >&2
@@ -566,6 +575,10 @@ main() {
 
   # The number is used from here on, whatever happens to the install.
   mkdir -p "$(dirname "$builds_file")"
+  # A last line without its newline would take the new record onto its own, and the new number would be chosen again.
+  if [ -s "$builds_file" ] && [ -n "$(tail -c 1 "$builds_file")" ]; then
+    printf '\n' >>"$builds_file"
+  fi
   printf '%s %s %s\n' "$build" "$commit" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$builds_file"
 
   say "installing on the iPhone '$phone_name'"

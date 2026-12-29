@@ -27,8 +27,12 @@ trackex_guard_package_resolved() {
     [ -n "$(trap -p TERM)" ] || trap 'exit 143' TERM
     [ -n "$(trap -p HUP)" ] || trap 'exit 129' HUP
   fi
-  copy="$(mktemp "${TMPDIR:-/tmp}/trackex-package-resolved.XXXXXX")" || return 1
-  _trackex_pr_copy="$copy"
+  # One assignment records the new file: a trap runs between commands, so none can fall before the name is kept.
+  _trackex_pr_copy="$(mktemp "${TMPDIR:-/tmp}/trackex-package-resolved.XXXXXX")" || {
+    echo "error: could not save Package.resolved before the build: no temporary file for the copy" >&2
+    return 1
+  }
+  copy="$_trackex_pr_copy"
   if [ -e "$file" ] || [ -L "$file" ]; then
     if ! cp -p "$file" "$copy" || ! cmp -s "$file" "$copy"; then
       rm -f "$copy"

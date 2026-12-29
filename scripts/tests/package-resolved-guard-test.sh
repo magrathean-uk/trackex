@@ -108,6 +108,26 @@ echo BUILT"
   ! grep -q BUILT "$tmp/log" || fail "the build ran without a saved copy"
   intact; nothing_kept
 
+  start "no temporary file$kind"
+  rmdir "$saves"
+  script 1 "$trap_text
+trackex_guard_package_resolved
+echo BUILT"
+  grep -qF "could not save Package.resolved" "$tmp/log" || fail "the message does not say what was not saved"
+  ! grep -q BUILT "$tmp/log" || fail "the build ran without a saved copy"
+  intact
+
+  # A signal that arrives while the temporary file is being made. Another run's copy beside it must stay.
+  start "interrupted while the copy is created$kind"
+  echo "another run's copy" >"$saves/trackex-package-resolved.other"
+  script 143 "$trap_text
+mktemp() { command mktemp \"\$@\"; kill -TERM \$\$; }
+trackex_guard_package_resolved
+echo BUILT"
+  ! grep -q BUILT "$tmp/log" || fail "the build ran without a saved copy"
+  intact
+  [ "$(kept)" = "$saves/trackex-package-resolved.other" ] || fail "its own copy was left, or another's removed"
+
   for word in fail partial; do
     start "restore: $word$kind"
     plan ok "$word"
@@ -165,6 +185,11 @@ callers='tools/appstore/export-screenshots.sh:cleanup tools/e2e/ui-test.sh:clean
 tools/release/install-device.sh:end_install'
 for caller in $callers; do
   text="$(function_of "${caller%:*}" "${caller#*:}")"
+  helpers=""
+  if [ "${caller#*:}" = end_install ]; then
+    helpers="$(function_of "${caller%:*}" in_lock_guard)
+$(function_of "${caller%:*}" release_install_lock)"
+  fi
   for status in 0 7; do
     start "$caller after status $status"
     [ -n "$text" ] || fail "the function was not found"
@@ -173,6 +198,7 @@ for caller in $callers; do
     script "$([ "$status" = 0 ] && echo 1 || echo "$status")" "work='$tmp/root/work' install_lock='$tmp/root/work' ok=1 phase=build
 created=() udid= shut_udid= child_pid= watchdog_pid= gate_sleep_pid= xcb_pid= hub_pid= sampler_pid=
 say() { echo \"\$*\"; }
+$helpers
 $text
 trap ${caller#*:} EXIT
 trackex_guard_package_resolved
