@@ -246,13 +246,12 @@ public struct GRDBPointSink: PointSink {
         let pending = try db.cachedStatement(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL)")
         for id in ids { try pending.execute(arguments: [id]) }
         try store.step(.pendingRowsWritten)
-        try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
+        try Self.repairBreaks(
+            duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, state: &state, db)
 
         try Self.applyAreaGaps(live.areaGaps + undeleted.areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
         let latestRawMs = state.previousRaw?.timestamp.storeMilliseconds
-        if let watchInstall {
-            try Self.guardAfterPurge(ids.isEmpty ? [] : kept, install: watchInstall, tombstones: tombstones, state: &state, db)
-        }
+        try Self.guardAfterPurge(ids.isEmpty ? [] : kept, install: watchInstall, tombstones: tombstones, state: &state, db)
         let deletedBreak = Self.owedPastHeld(undeleted.breakAfter, late: late, state: &state)
         // A break owed after the last fix: one the zones or a delete removed from the end of the batch.
         if live.breakAfter || deletedBreak || breakAfterLast || zoned.lateBreakOwed {
@@ -284,8 +283,13 @@ public struct GRDBPointSink: PointSink {
     /// adding a second one, which aborted the whole delivery (round 3 medium 1). A duplicate's break is forwarded here
     /// too, so a withdrawn copy passes it to a fix later in the same delivery whatever the wire order (round 4
     /// medium 1).
-    private static func repairBreaks(duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, _ db: Database) throws {
-        for id in duplicates { try PhoneStore.markBreak(id, db) }
+    private static func repairBreaks(
+        duplicates: [Int64], lateEdgesOf late: [Point], watchInstall: String?, state: inout ZoneFilterState,
+        _ db: Database
+    ) throws {
+        for id in duplicates {
+            if let owed = try PhoneStore.markBreak(id, db) { oweInDelivery(after: owed, state: &state) }
+        }
         if !late.isEmpty { try breakLateEdges(late, watchInstall: watchInstall, db) }
     }
 

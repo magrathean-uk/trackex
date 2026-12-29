@@ -24,8 +24,12 @@ extension GRDBPointSink {
             guard let id = try breakCarrier(of: p, watchInstall: install, twin: twin, db),
                   try Bool.fetchOne(db, sql: "SELECT break_before FROM point WHERE id = ?", arguments: [id]) == false
             else { continue }
-            if try hasNoCarrier(id, zones: zones, db) { owedAfter = max(owedAfter ?? p.timestamp, p.timestamp) }
+            let orphaned = try hasNoCarrier(id, zones: zones, db)
             try PhoneStore.markEligibleBreak(id, zones: zones, db)
+            // A gap of this install recorded at the fix carries the break already; the stream must not owe it too.
+            if try orphaned && !hasGap(install: install, at: p.timestamp, db) {
+                owedAfter = max(owedAfter ?? p.timestamp, p.timestamp)
+            }
         }
         // Read before the debt is written: owing a break queues nothing to upload.
         let queued = db.totalChangesCount != changes
@@ -33,8 +37,15 @@ extension GRDBPointSink {
         return queued
     }
 
+    private static func hasGap(install: String, at time: Date, _ db: Database) throws -> Bool {
+        try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM watch_privacy_gap WHERE watch_install = ? AND after_ms = ?)",
+            arguments: [install, time.storeMilliseconds]) ?? false
+    }
+
     /// Whether stored point `id` may not be sent again (a zone covers it, or its upload was withdrawn) and no stored
-    /// Watch fix at or after it can carry its break instead.
+    /// Watch fix at or after it can carry its break instead: one that may be sent and that an ordinary upload can take
+    /// (`PhoneStore.canCarryBreak`).
     private static func hasNoCarrier(_ id: Int64, zones: ZoneSet, _ db: Database) throws -> Bool {
         guard let row = try Row.fetchOne(
             db, sql: "SELECT t_ms, upload_withdrawn, \(PhoneStore.resendColumns) FROM point WHERE id = ? AND source = 'watch'",
@@ -43,10 +54,11 @@ extension GRDBPointSink {
         func hidden(_ row: Row) -> Bool { PhoneStore.isBarredFromResend(row, zones: zones) }
         guard row["upload_withdrawn"] as Bool || hidden(row) else { return false }
         let later = try Row.fetchCursor(db, sql: """
-            SELECT \(PhoneStore.resendColumns) FROM point WHERE source = 'watch' AND t_ms >= ? AND id != ? AND upload_withdrawn = 0
+            SELECT id, \(PhoneStore.resendColumns) FROM point
+            WHERE source = 'watch' AND t_ms >= ? AND id != ? AND upload_withdrawn = 0
             """, arguments: [row["t_ms"] as Int64, id])
         while let next = try later.next() {
-            if !hidden(next) { return false }
+            if try !hidden(next) && PhoneStore.canCarryBreak(next["id"], db) { return false }
         }
         return true
     }

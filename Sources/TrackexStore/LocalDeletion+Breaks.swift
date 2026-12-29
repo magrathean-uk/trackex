@@ -5,7 +5,8 @@ import TrackexCore
 /// and every request for one through `markRouteBreak`, which decides which points may take it.
 extension PhoneStore {
     /// The break a route asks for on stored point `id` (`markRouteBreak`), under the stored zones.
-    static func markBreak(_ id: Int64, _ db: Database) throws {
+    @discardableResult
+    static func markBreak(_ id: Int64, _ db: Database) throws -> Int64? {
         try markRouteBreak(id, zones: ZoneSet(circles: try GRDBZoneStore.circles(db)), db)
     }
 

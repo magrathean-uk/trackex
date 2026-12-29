@@ -140,6 +140,65 @@ import TrackexCore
         #expect(pending.map(\.breakBefore) == [true])
     }
 
+    /// The repaired fix is sent and now hidden. The only fix after it that the zones leave is a managed one, sent
+    /// already, of another Watch and a later day, so it cannot carry the break. Failing condition before: that fix
+    /// counted as a carrier, so neither a gap nor the stream kept the break.
+    @Test func aSentManagedFixOfAnotherDayIsNoCarrier() async throws {
+        let (store, circle) = try await hiddenBeforeManaged(at: 86_460)
+        var repair = batch(1)
+        repair[2].breakBefore = true
+        _ = try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true)
+        #expect(try await store.pendingPoints().isEmpty, "neither the hidden nor the sent fix goes again")
+
+        _ = try await store.pointSink.commit(
+            [makePoint(86_520, metresNorth: 1100, source: .watch)], origin: watchOrigin(2), endOfStream: true)
+        _ = try await store.pointSink.commit(
+            [makePoint(86_530, metresNorth: 1115, source: .watch)], origin: watchOrigin(3), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(pending.map(\.breakBefore) == [true, false])
+        #expect(!pending.contains { circle.contains($0) })
+    }
+
+    /// On the same day a gap record carries the break, and the stream does not owe it a second time. Guards the
+    /// stricter carrier rule, which alone would add that second debt.
+    @Test func aSentManagedFixOfTheSameDayLeavesOneGap() async throws {
+        let (store, _) = try await hiddenBeforeManaged(at: 170)
+        var repair = batch(1)
+        repair[2].breakBefore = true
+        _ = try await store.pointSink.commit(repair, origin: watchOrigin(1), endOfStream: true)
+        let (gaps, state) = try await store.writer.read { db in
+            try (Int64.fetchAll(db, sql: "SELECT after_ms FROM watch_privacy_gap"),
+                 FilterStateRows.load("watch:\(watchInstall.uuidString)", db))
+        }
+        #expect(gaps == [batch(1)[2].timestamp.storeMilliseconds])
+        #expect(state == ZoneFilterState(), "no second debt")
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
+    /// Batch 1, then another Watch's managed fix 1000 m north at `second`, all sent; a zone saved afterwards covers
+    /// batch 1.
+    private func hiddenBeforeManaged(at second: TimeInterval) async throws -> (PhoneStore, ZoneSet) {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: true)
+        try await uploadAll(store)
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 1, revision: 5)
+        _ = try await store.pointSink(managedInputPosition: { position }).commit(
+            [makePoint(second, metresNorth: 1000, source: .watch)], origin: watchOrigin(1, install: UUID()),
+            endOfStream: true)
+        let upload = try #require(try await store.formBatch())
+        try await store.markInFlight(upload.id)
+        try store.withCurrentBatchAndInput(upload.id) { _, _, _, _, _ in }
+        try await store.acknowledgeBatch(upload.id)
+        let circle = ZoneCircle(centre: batch(1)[1].coordinate, radiusMetres: 40)
+        try await store.zoneStore.save(Zone(id: UUID(), name: "Zone", circle: circle))
+        // The zone write leaves the first stream anchored at the zone and owing a break by itself. Clear that, so the
+        // test sees only what the repeated batch keeps.
+        try await store.writer.write { db in
+            try FilterStateRows.save(ZoneFilterState(), stream: "watch:\(watchInstall.uuidString)", db)
+        }
+        return (store, ZoneSet(circles: [circle]))
+    }
+
     /// A deleted point stays deleted, also when the copy with the break names it again.
     @Test(arguments: [false, true])
     func aRepeatedBreakBringsNoDeletedPointBack(floor: Bool) async throws {

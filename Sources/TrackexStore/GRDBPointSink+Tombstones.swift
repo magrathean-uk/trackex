@@ -112,16 +112,18 @@ extension GRDBPointSink {
         }
     }
 
-    /// Finish a covered Watch tail now, so an unfinished delivery keeps no deleted
-    /// position: only the gap or the break, and the timestamp.
+    /// Finish a covered tail now, so an unfinished delivery keeps no deleted
+    /// position: only the gap or the break, and for a Watch the timestamp.
     static func includingPurgedTail(
         _ points: [Point], watch: Bool, state: inout ZoneFilterState, tombstones: [Tombstone]
     ) -> [Point] {
-        guard watch, let held = state.held else { return points }
+        guard let held = state.held else { return points }
         let covering = tombstones.filter { $0.covers(held) }
         guard !covering.isEmpty else { return points }
-        // A day leaves no gap record, so the break the fix carried stays owed.
-        if !covering.contains(where: \.isArea) { state.previousRawInside = state.previousRawInside || held.breakBefore }
+        // A day leaves no gap record, so the break the fix carried stays owed. Nor does an area outside a Watch
+        // stream: with nothing stored after the fix yet, only the state can carry its break.
+        let isArea = covering.contains(where: \.isArea)
+        state.previousRawInside = state.previousRawInside || (isArea ? !watch : held.breakBefore)
         state.held = nil
         // The held point's break is dealt with above, or by its area's gap: it must not be passed on a second time,
         // and in a late batch it belongs to the newer stream.
@@ -130,16 +132,17 @@ extension GRDBPointSink {
         return points + [tail]
     }
 
-    /// Retain the timestamp watermark separately from an erased raw coordinate.
+    /// Removes a covered raw reference from the state of any stream, then guards a Watch delivery's successors. A
+    /// Watch stream keeps its timestamp watermark separately from the erased coordinate.
     static func guardAfterPurge(
-        _ points: [Point], install: String, tombstones: [Tombstone], state: inout ZoneFilterState, _ db: Database
+        _ points: [Point], install: String?, tombstones: [Tombstone], state: inout ZoneFilterState, _ db: Database
     ) throws {
         // An unfinished stream releases its held point on the next edge.
         // Its raw reference must survive until then or the point is lost.
         if state.held == nil, let raw = state.previousRaw, tombstones.contains(where: { $0.covers(raw) }) {
             state.previousRaw = nil
         }
-        if !points.isEmpty, let edges = PurgedEdges(tombstones) {
+        if let install, !points.isEmpty, let edges = PurgedEdges(tombstones) {
             try edges.repairSuccessors(points, install: install, db)
         }
     }
@@ -189,11 +192,25 @@ extension GRDBPointSink {
                 if heldMs > after && next.allSatisfy({ ($0["t_ms"] as Int64) > heldMs }) { return }
             }
         }
+        // Nothing of the phone's is stored after the gap yet: the next fix it records has to carry the break.
+        if gap.source == .phone && next.isEmpty { state.previousRawInside = true }
         if gap.source == .watch {
             let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
             for row in next { try PhoneStore.markEligibleBreak(row["id"], zones: zones, db) }
         } else {
-            for row in next { try PhoneStore.markBreak(row["id"], db) }
+            for row in next {
+                if let owed = try PhoneStore.markBreak(row["id"], db) { oweInDelivery(after: owed, state: &state) }
+            }
+        }
+    }
+
+    /// Applies a break the live stream owes (`PhoneStore.markRouteBreak`) to the state this delivery is about to save:
+    /// to the held point when that follows the marked one, otherwise to the next point stored.
+    static func oweInDelivery(after time: Int64, state: inout ZoneFilterState) {
+        if let held = state.held, held.timestamp.storeMilliseconds > time {
+            state.held?.breakBefore = true
+        } else {
+            state.previousRawInside = true
         }
     }
 }

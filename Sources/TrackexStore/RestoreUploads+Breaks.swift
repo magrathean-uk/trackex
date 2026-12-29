@@ -22,26 +22,31 @@ extension PhoneStore {
     /// With no carrier stored, the break is kept for a later one: as a gap of the Watch install, which a delivery in
     /// progress cannot overwrite, or as a debt of the live stream. With `callerOwesHidden`, the caller keeps that debt
     /// itself for a point that may not be sent and has no later one that may, so none is kept here.
-    static func markRouteBreak(_ id: Int64, zones: ZoneSet, _ db: Database, callerOwesHidden: Bool = false) throws {
+    /// Returns the time of point `id` when the live stream owes its break. A delivery that saves that stream's state
+    /// afterwards has to apply the debt to its own copy (`GRDBPointSink.oweInDelivery`), or its save drops it.
+    @discardableResult
+    static func markRouteBreak(
+        _ id: Int64, zones: ZoneSet, _ db: Database, callerOwesHidden: Bool = false
+    ) throws -> Int64? {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT \(PointRows.columns), point.day, point.upload_withdrawn, \(pendingColumn) FROM point WHERE id = ?
-            """, arguments: [id]) else { return }
+            """, arguments: [id]) else { return nil }
         var hidden = true
         if !(row["upload_withdrawn"] as Bool) {
             hidden = isHidden(row, zones: zones)
             let point = PointRows.point(row)
             let withheld = zones.withholds(point)
             // With nothing waiting, the hub has a flag set already.
-            if point.breakBefore && (!withheld || !(row["pending"] as Bool)) { return }
+            if point.breakBefore && (!withheld || !(row["pending"] as Bool)) { return nil }
             if try maySendAgain(row, zones: zones, db) {
                 try setBreak(id, db)
-                if !withheld { return }
+                if !withheld { return nil }
             }
         }
         let route = try routeCarriers(after: row, zones: zones, db)
         for carrier in route.marks { try setBreak(carrier, db) }
-        if route.settled || callerOwesHidden && hidden && !route.passedOpen { return }
-        try keepRouteBreak(after: row, db)
+        if route.settled || callerOwesHidden && hidden && !route.passedOpen { return nil }
+        return try keepRouteBreak(after: row, db)
     }
 
     /// Whether the point of `row` (`PointRows.columns` and `pendingColumn`), not withdrawn, may take a break: it lies
@@ -99,20 +104,20 @@ extension PhoneStore {
         return found
     }
 
-    private static func keepRouteBreak(after row: Row, _ db: Database) throws {
+    private static func keepRouteBreak(after row: Row, _ db: Database) throws -> Int64? {
         let source: String = row["source"]
         let time: Int64 = row["t_ms"]
         if source == PointSource.watch.rawValue {
             if let install: String = row["watch_install"] { _ = try WatchPrivacyGapRows.record(install: install, after: time, db) }
-            return
+            return nil
         }
         // With points of a later day stored, the route of this one has ended.
         let ended = try Bool.fetchOne(db, sql: """
             SELECT EXISTS (SELECT 1 FROM point WHERE source = ? AND t_ms > ? AND day != ?)
             """, arguments: [source, time, row["day"] as String]) ?? false
-        if !ended, let stream = ZoneCoverage.stream(source: source, watchInstall: nil) {
-            try FilterStateRows.oweBreak(stream, db)
-        }
+        guard !ended, let stream = ZoneCoverage.stream(source: source, watchInstall: nil) else { return nil }
+        try FilterStateRows.oweBreak(stream, db)
+        return time
     }
 
     /// One route as the hub draws it: the points of one source on one civil day.
