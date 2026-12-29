@@ -144,7 +144,7 @@ struct SettingsRoot: View {
 
     private var tracking: some View {
         SettingsSection("Tracking") {
-            SettingsRow(symbol: "applewatch", title: "Watch", value: watchSummary, page: .watch)
+            WatchSummaryRow(status: watchSummary)
                 .accessibilityIdentifier("settings.watch")
             SettingsRow(symbol: "circle.dashed", title: "Zones", value: zonesValue, page: .zones)
                 .accessibilityIdentifier("settings.zones")
