@@ -57,7 +57,7 @@ private struct Shell {
             source: source, sink: sink, zones: store.zoneStore, diagnostics: log,
             state: FileEngineStateStore(url: directory.appendingPathComponent("engine.json")))
         let environment = AppEnvironment(
-            build: identity, installID: "synthetic", location: source, pointSink: sink, zoneFilter: ZoneFilter(),
+            build: identity, installID: "synthetic", location: source, pointSink: sink,
             zones: store.zoneStore, outbox: outbox, deletions: OutboxDeletionCoordinator(store: store, outbox: outbox),
             hub: hub, history: history, watchdog: watchdog, renderer: NoGlowRenderer(), diagnostics: log)
         model = AppModel(services: AppServices(

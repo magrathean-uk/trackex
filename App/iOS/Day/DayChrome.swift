@@ -71,7 +71,7 @@ struct DayTitle: View {
                 .foregroundStyle(MagraColor.text)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("day.pill")
-            if model.phase == .ready, !model.dayIsGone {
+            if model.readings == .shown {
                 summary
             }
         }
