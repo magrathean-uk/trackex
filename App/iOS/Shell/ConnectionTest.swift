@@ -332,6 +332,31 @@ final class ConnectionTest {
     }
 }
 
+/// Settings' "Test connection": the check on screen, and each press's one run. The page takes the run before it
+/// starts it, so a page that comes back does not run it again.
+struct ConnectionTestRequest {
+    private(set) var test: ConnectionTest?
+    private(set) var presses = 0
+    private var taken = 0
+
+    mutating func press(_ test: ConnectionTest) {
+        self.test = test
+        presses += 1
+    }
+
+    /// The check still to be run; nil once taken, and after `clear()`.
+    mutating func take() -> ConnectionTest? {
+        guard presses > taken else { return nil }
+        taken = presses
+        return test
+    }
+
+    mutating func clear() {
+        test = nil
+        taken = presses
+    }
+}
+
 /// Asks the platform whether Local Network access was refused: a Bonjour browse for a service type of ours.
 /// A refusal makes the browser wait with `kDNSServiceErr_PolicyDenied` (-65570); a missing `NSBonjourServices`
 /// entry reports `kDNSServiceErr_NoAuth` (-65555) instead, which counts as "not denied". Needs

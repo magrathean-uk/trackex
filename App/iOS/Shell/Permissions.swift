@@ -78,14 +78,59 @@ enum LocationTwoStep {
     }
 }
 
+/// The notification centre, as far as the permission question needs it. A seam: the app uses `system`.
+struct NotificationPermission: Sendable {
+    var read: @Sendable () async -> PermissionAnswer
+    var ask: @Sendable () async -> Void
+
+    static let system = NotificationPermission(
+        read: {
+            switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
+            case .notDetermined: .notAsked
+            case .denied: .refused
+            default: .granted
+            }
+        },
+        ask: { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) })
+}
+
+/// What each screen event reads of the notification answer and the checked stop, so that one activation has one
+/// owner for each. `AppModel.sceneBecameActive` reads the notification answer and the tabs run the checked stop;
+/// Settings reads only when it is entered, to reconcile what changed while it was away.
+enum PermissionRefresh: Sendable {
+    case tabsShown, tabsActivated, settingsEntered, settingsActivated
+
+    @MainActor
+    func run(
+        checkStop: @MainActor () async -> Void, readNotifications: @MainActor () async -> Void = {}
+    ) async {
+        switch self {
+        case .tabsShown, .tabsActivated:
+            await checkStop()
+        case .settingsEntered:
+            await readNotifications()
+            await checkStop()
+        case .settingsActivated:
+            break
+        }
+    }
+}
+
 /// Asks iOS for Location (When In Use, then Always) and notifications and reports the answers. The phone reads
 /// no motion data (its recording follows location fixes), so it never asks for Motion & Fitness.
 @MainActor
 final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPrompting {
     private let manager = CLLocationManager()
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    private let notifications: NotificationPermission
+    /// The answer a request has just read, for the next `notificationAnswer()` only, so the caller that
+    /// publishes it does not ask iOS a second time.
+    private var justAnswered: PermissionAnswer?
 
-    override init() {
+    override convenience init() { self.init(notifications: .system) }
+
+    init(notifications: NotificationPermission) {
+        self.notifications = notifications
         super.init()
         manager.delegate = self
     }
@@ -107,11 +152,11 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     }
 
     func notificationAnswer() async -> PermissionAnswer {
-        switch await UNUserNotificationCenter.current().notificationSettings().authorizationStatus {
-        case .notDetermined: .notAsked
-        case .denied: .refused
-        default: .granted
+        if let answered = justAnswered {
+            justAnswered = nil
+            return answered
         }
+        return await notifications.read()
     }
 
     /// Shows the Location prompts in Apple's order (`LocationTwoStep`) and returns once both were answered.
@@ -147,8 +192,10 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     }
 
     func requestNotifications() async -> PermissionAnswer {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-        return await notificationAnswer()
+        await notifications.ask()
+        let answer = await notifications.read()
+        justAnswered = answer
+        return answer
     }
 
     /// The current Location authorisation and accuracy, read from a fresh manager, or the UI tests' setting.

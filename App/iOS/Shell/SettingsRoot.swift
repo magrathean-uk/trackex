@@ -87,7 +87,7 @@ struct SettingsRoot: View {
         }
         .task {
             refresh()
-            await model.refreshNotificationAnswer()
+            await refreshPermissions(.settingsEntered)
             await model.router.refresh()
         }
         // Again after pairing: until then there was no hub to ask.
@@ -97,7 +97,7 @@ struct SettingsRoot: View {
             refresh()
             count(.foreground)
             Task { await readHistory() }
-            Task { await model.refreshNotificationAnswer() }
+            Task { await refreshPermissions(.settingsActivated) }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.backgroundRefreshStatusDidChangeNotification)) { _ in
             backgroundRefresh = BackgroundRefresh.current
@@ -122,8 +122,13 @@ struct SettingsRoot: View {
     private func refresh() {
         backgroundRefresh = BackgroundRefresh.current
         watchSummary = StatusWatchSummary.load()
-        model.refreshRuntimeStop()
-        Task { await model.refreshRuntimeStopChecked() }
+    }
+
+    private func refreshPermissions(_ event: PermissionRefresh) async {
+        let model = model
+        await event.run(
+            checkStop: { await model.refreshRuntimeStopChecked() },
+            readNotifications: { await model.refreshNotificationAnswer() })
     }
 
     /// Tells `counts` what happened; it reads what that event can have changed.

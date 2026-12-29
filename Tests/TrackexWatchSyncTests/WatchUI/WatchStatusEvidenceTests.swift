@@ -113,6 +113,18 @@ import TrackexWatchSync
         #expect(clock.waits == [3_601])
     }
 
+    /// A report already last known when it was followed, then a clock set back: followed again (the row does that on
+    /// foreground and on a clock change) it is current, and turns last known at its own expiry.
+    @Test @MainActor func followedAgainAfterTheClockWentBackItWaitsForTheRightExpiry() async {
+        let status = report(.full, heard: now.addingTimeInterval(-threshold - 60))
+        let clock = Clock(now)
+        #expect(await shown(status, clock) == ["Tracking, last known"])
+        #expect(clock.waits.isEmpty)
+        clock.now = now.addingTimeInterval(-600)
+        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
+        #expect(clock.waits == [541])
+    }
+
     /// Leaving Settings or a newer report cancels the wait; the old report must not speak again.
     @Test @MainActor func aCancelledRowSaysNothingMore() async {
         let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
