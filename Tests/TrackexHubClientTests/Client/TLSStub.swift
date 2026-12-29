@@ -63,7 +63,6 @@ struct StubRequest: Sendable {
     let body: Data
 
     var path: String { String(target.prefix { $0 != "?" }) }
-    var query: String? { target.firstIndex(of: "?").map { String(target[target.index(after: $0)...]) } }
     func header(_ name: String) -> String? { headers[name.lowercased()] }
 }
 

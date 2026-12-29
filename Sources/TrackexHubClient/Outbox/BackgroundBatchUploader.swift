@@ -157,14 +157,6 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         }
     }
 
-    /// Writes the batch's body to a file and starts its upload task. Throws `HubError.notPaired` or
-    /// `HubError.unauthorized` without uploading when there is no usable pairing, and
-    /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
-    func upload(_ operation: Int64, points: [Point], identity: UploadIdentity) async throws {
-        let prepared = try await prepare(operation)
-        try start(prepared, operation: operation, points: points, identity: identity)
-    }
-
     /// Keeps the system's completion handler until the session finished delivering its events. A
     /// finish the session reported before the handler arrived is kept for it, so it runs once every
     /// reported batch is settled.
@@ -322,6 +314,7 @@ extension BackgroundBatchUploader {
 
     /// Everything of an upload that waits: the pairing, the request and a flushed session. The points are
     /// handed to `start` only afterwards, so the caller reads them after the last suspension (DEC-060).
+    /// Throws `HubError.notPaired` or `HubError.unauthorized` when there is no usable pairing.
     func prepare(_ operation: Int64) async throws -> PreparedUpload {
         guard let stored = try credentials.load() else { throw HubError.notPaired }
         guard !stored.rePairRequired else { throw HubError.unauthorized }
@@ -338,7 +331,8 @@ extension BackgroundBatchUploader {
     }
 
     /// Encodes `points`, writes the body file and starts the upload task, without suspending, so the
-    /// caller can run it while it holds the store's write lock over the batch's current points.
+    /// caller can run it while it holds the store's write lock over the batch's current points. Throws
+    /// `HubError.rejected` when the points cannot be encoded (as `HubClient.ingest` does).
     func start(_ prepared: PreparedUpload, operation: Int64, points: [Point], identity: UploadIdentity) throws {
         try lock.withLock {
             guard !stopped else { throw CancellationError() }

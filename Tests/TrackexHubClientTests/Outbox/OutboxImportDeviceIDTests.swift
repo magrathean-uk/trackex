@@ -21,11 +21,11 @@ extension OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("batch acknowledged") { try await rig.store.pendingPoints().isEmpty }
 
+        #expect(stub.requests.count == 1)
         let records = try stub.requests.flatMap { try OverlandCodec.decode($0.body) }
-        #expect(records.count == 6)
-        #expect(records.filter { $0.point.source == .phone }.allSatisfy { $0.deviceID == outboxDeviceID })
-        #expect(records.filter { $0.point.source == .health }.allSatisfy { $0.deviceID == Contract.importDeviceID })
-        #expect(records.filter { $0.point.source == .health }.count == 3)
+        var expected = outboxTrack(from: 0, count: 3).map { SentRecord($0, outboxDeviceID) }
+        expected += health.map { SentRecord($0, Contract.importDeviceID) }
+        #expect(records.map { SentRecord($0) } == expected)
     }
 
     /// DEC-059: watch points go out under the watch install that sent their batch, through the background upload.
@@ -46,9 +46,11 @@ extension OutboxBackgroundUploadTests {
         await rig.outbox.flush()
         try await eventually("batch acknowledged") { try await rig.store.pendingPoints().isEmpty }
 
+        #expect(stub.requests.count == 1)
         let records = try stub.requests.flatMap { try OverlandCodec.decode($0.body) }
-        #expect(records.filter { $0.point.source == .phone }.allSatisfy { $0.deviceID == outboxDeviceID })
-        #expect(records.filter { $0.point.source == .watch }.map(\.deviceID) == Array(repeating: watchInstall.uuidString, count: 3))
+        var expected = outboxTrack(from: 0, count: 2).map { SentRecord($0, outboxDeviceID) }
+        expected += watch.map { SentRecord($0, watchInstall.uuidString) }
+        #expect(records.map { SentRecord($0) } == expected)
     }
 
     /// DEC-054, DEC-059, DEC-060 together: one background batch (prepare, then start under the store lock) carries
@@ -75,25 +77,36 @@ extension OutboxBackgroundUploadTests {
         let sink = rig.store.pointSink.importing(.gpx, title: "a.gpx")
         #expect(try await sink.commit(gpx, origin: .gpx(routeID: "a#0"), endOfStream: true).stored == gpx.count)
 
+        let pending = try await rig.store.pendingPoints()
+        let token = try #require(pending.first { $0.source == .gpx }?.importRun)
+
         await rig.outbox.flush()
         try await eventually("batch acknowledged") { try await rig.store.pendingPoints().isEmpty }
 
+        #expect(stub.requests.count == 1)
         let records = try stub.requests.flatMap { try OverlandCodec.decode($0.body) }
-        #expect(records.count == 6)
-        let tokens = Set(records.filter { $0.point.source == .gpx }.map(\.point.importRun))
-        #expect(tokens.count == 1 && tokens.first! != nil, "every import point carries its run's one token")
-        for record in records {
-            switch record.point.source {
-            case .phone:
-                #expect(record.deviceID == outboxDeviceID)
-                #expect(record.point.importRun == nil)
-            case .watch:
-                #expect(record.deviceID == watchInstall.uuidString)
-                #expect(record.point.importRun == nil)
-            default:
-                #expect(record.point.source == .gpx)
-                #expect(record.deviceID == Contract.importDeviceID)
-            }
-        }
+        var expected = outboxTrack(from: 0, count: 2).map { SentRecord($0, outboxDeviceID) }
+        expected += watch.map { SentRecord($0, watchInstall.uuidString) }
+        expected += gpx.map { SentRecord($0, Contract.importDeviceID, run: token) }
+        #expect(records.map { SentRecord($0) } == expected)
+    }
+}
+
+/// What identifies one uploaded record: its source, time, device ID and import run token.
+private struct SentRecord: Equatable {
+    let source: PointSource
+    let milliseconds: Int64
+    let deviceID: String
+    let run: String?
+
+    init(_ point: Point, _ deviceID: String, run: String? = nil) {
+        source = point.source
+        milliseconds = point.timestamp.epochMilliseconds
+        self.deviceID = deviceID
+        self.run = run
+    }
+
+    init(_ record: OverlandRecord) {
+        self.init(record.point, record.deviceID, run: record.point.importRun)
     }
 }

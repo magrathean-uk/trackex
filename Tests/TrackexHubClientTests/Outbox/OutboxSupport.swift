@@ -34,8 +34,9 @@ struct HubKey: Hashable, Sendable {
     let timestamp: Date
     let source: PointSource
 
+    /// As on the hub, an import is keyed under `import` whatever device sent it (DEC-054).
     init(_ point: Point, device: String = outboxDeviceID) {
-        self.device = device
+        self.device = point.source.isImport ? Contract.importDeviceID : device
         timestamp = point.timestamp
         source = point.source
     }
@@ -149,6 +150,7 @@ actor ScriptedHub: HubAPI {
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    var holdWaiterCount: Int { holdWaiters.count }
 
     func script(_ replies: Reply...) {
         self.replies += replies
@@ -171,7 +173,9 @@ actor ScriptedHub: HubAPI {
         holdNext = true
     }
 
+    /// Lets the held request go. Before any request arrived, it disarms the hold.
     func release() {
+        holdNext = false
         held?.resume()
         held = nil
     }
@@ -204,10 +208,7 @@ actor ScriptedHub: HubAPI {
         if refuseEverything || points.contains(where: { refused.contains(HubKey($0, device: identity.deviceID(for: $0))) }) {
             throw HubError.rejected(status: 400, code: "invalid_body", message: "refused")
         }
-        for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
-            let key = HubKey(point, device: identity.deviceID(for: point))
-            if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
-        }
+        admit(points, identity: identity)
         if case .applyThenLose = reply { throw SimulatedCrash() }
     }
 
@@ -224,16 +225,6 @@ actor ScriptedHub: HubAPI {
         if let binding { recoveryInputReceipts[binding.operationID] = try syntheticInputReceipt(binding, count: points.count) }
     }
 
-    /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.
-    func landLate() {
-        for (points, identity) in late {
-            for point in points where !undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
-                stored[HubKey(point, device: identity.deviceID(for: point))] = point
-            }
-        }
-        late = []
-    }
-
     func deleteDay(_ date: LocalDay) async throws -> Int { try await deleteDay(date, before: nil) }
 
     func deleteArea(_ circle: ZoneCircle) async throws -> Int { try await deleteArea(circle, before: nil) }
@@ -247,12 +238,12 @@ actor ScriptedHub: HubAPI {
         return try await delete(.deleteArea(circle), before: before) { set.contains($0) }
     }
 
-    /// The `Trackex-Store-Mark` a delete reply carries; nil is a hub that sends none. `setStored` puts a database
-    /// back as it was (a restore); `cutoffs` holds the `before_ms` of every delete received, nil when it had none.
+    /// The `Trackex-Store-Mark` a delete reply carries; nil is a hub that sends none. `setStored` restores a
+    /// database holding these points and no tombstones; `cutoffs` holds the `before_ms` of every delete received,
+    /// nil when it had none.
     private var storeMark: HubStoreMark?
     private(set) var cutoffs: [Date?] = []
     func setStoreMark(_ mark: HubStoreMark?) { storeMark = mark }
-    func setStored(_ points: [Point]) { stored = Dictionary(uniqueKeysWithValues: points.map { (HubKey($0), $0) }) }
 
     /// The hub's rule (DEC-060): a named key stored by this run is removed and tombstoned, one not stored is
     /// tombstoned, one stored by another run or without a run is kept.
@@ -270,7 +261,10 @@ actor ScriptedHub: HubAPI {
         var kept = 0
         for t in timestamps {
             let named = UndoneKey(t, source)
-            if let key = stored.keys.first(where: { UndoneKey($0.timestamp, $0.source) == named }) {
+            // The route reaches imported points only: a live point with the same time and source is not named.
+            if let key = stored.keys.first(where: {
+                $0.device == Contract.importDeviceID && UndoneKey($0.timestamp, $0.source) == named
+            }) {
                 guard stored[key]?.importRun == run else {
                     kept += 1
                     continue
@@ -358,6 +352,44 @@ actor ScriptedHub: HubAPI {
 }
 
 extension ScriptedHub {
+    /// The one admission rule of every delivery path: an undone import key is dropped, a stored key keeps its
+    /// first point.
+    private func admit(_ points: [Point], identity: UploadIdentity) {
+        for point in points {
+            let key = HubKey(point, device: identity.deviceID(for: point))
+            if key.device == Contract.importDeviceID, undoneKeys.contains(UndoneKey(point.timestamp, point.source)) {
+                continue
+            }
+            if stored[key] == nil { stored[key] = point } else { repeatedFeatures += 1 }
+        }
+    }
+
+    /// Commits every ingest held by `Reply.landLater`, as the hub would after the phone stopped waiting.
+    func landLate() {
+        for (points, identity) in late { admit(points, identity: identity) }
+        late = []
+    }
+
+    /// What a backup of the hub's database holds: the points under their keys and the tombstones of that time.
+    struct Snapshot: Sendable {
+        fileprivate let stored: [HubKey: Point]
+        fileprivate let undoneKeys: Set<UndoneKey>
+    }
+
+    func snapshot() -> Snapshot { Snapshot(stored: stored, undoneKeys: undoneKeys) }
+
+    func restore(_ snapshot: Snapshot) {
+        stored = snapshot.stored
+        undoneKeys = snapshot.undoneKeys
+    }
+
+    func setStored(_ points: [Point]) {
+        let keyed = points.map { (HubKey($0, device: $0.uploadDeviceID ?? outboxDeviceID), $0) }
+        restore(Snapshot(stored: Dictionary(uniqueKeysWithValues: keyed), undoneKeys: []))
+    }
+}
+
+extension ScriptedHub {
     /// Waits for a request to reach the hold. Bounded: a request that never arrives fails the test and the
     /// waiter is released instead of hanging it.
     func waitUntilHeld(timeout: Duration = .seconds(10)) async {
@@ -373,6 +405,8 @@ extension ScriptedHub {
 
     private func expireWaiter(_ id: UUID) {
         guard let waiter = holdWaiters.removeValue(forKey: id) else { return }
+        // With nobody left to release it, a late request must not park.
+        if holdWaiters.isEmpty { holdNext = false }
         Issue.record("No request reached the hold within the time limit")
         waiter.resume()
     }

@@ -26,6 +26,19 @@ func paired(
 
 private let june14 = LocalDay(year: 2026, month: 6, day: 14)!
 
+/// One uploaded record's identity and position, in units of 1e-7 degrees.
+private struct UploadedFix: Equatable {
+    var deviceID: String
+    let latitude: Int
+    let longitude: Int
+
+    init(_ deviceID: String, _ point: Point) {
+        self.deviceID = deviceID
+        latitude = Int((point.latitude * 1e7).rounded())
+        longitude = Int((point.longitude * 1e7).rounded())
+    }
+}
+
 @Suite("HubClient typed requests for interfaces 2, 4 and 5")
 struct HubClientRequestTests {
     @Test func ingestSendsAnOverlandBatchAndReturnsOnlyOnExactOK() async throws {
@@ -61,45 +74,6 @@ struct HubClientRequestTests {
         try await client.ingest(points, identity: UploadIdentity(install: "install-1"))
         let records = try OverlandCodec.decode(try #require(stub.requests.last).body)
         #expect(records.map(\.deviceID) == ["install-1", "watch-1", "import"])
-    }
-
-    @Test func foregroundSplitPreservesEqualTimeWatchInstallsAndLegacyFallback() async throws {
-        let (client, stub) = try await paired { request in
-            if request.path == "/v1/history/status" {
-                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
-            }
-            let count = (try? OverlandCodec.decode(request.body).count) ?? 0
-            return count == 3
-                ? .json(422, #"{"error":{"code":"invalid_feature","message":"split"}}"#)
-                : .json(200, #"{"result":"ok"}"#)
-        }
-        let store = try PhoneStore.inMemory()
-        var watch = samplePoint(source: .watch)
-        let installs = [UUID(), UUID()]
-        // A Watch point stored without a Watch origin models a legacy row with null watch_install.
-        #expect(try await store.pointSink.commit([watch], origin: .phone, endOfStream: true).stored == 1)
-        for install in installs {
-            let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
-            // Each Watch measures its own position.
-            watch.latitude += 0.00001
-            #expect(try await store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
-        }
-        let expected = Set(installs.map(\.uuidString) + ["phone-install"])
-        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
-        await outbox.flush()
-
-        let requests = stub.requests.filter { $0.path == "/v1/ingest/overland" }
-        #expect(requests.count == 3)
-        #expect(stub.requests.filter { $0.path == "/v1/history/status" }.count == 1)
-        let original = try OverlandCodec.decode(try #require(requests.first).body)
-        #expect(original.count == 3)
-        #expect(original.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
-        #expect(Set(original.map(\.deviceID)) == expected)
-        let repacked = try requests.dropFirst().flatMap { try OverlandCodec.decode($0.body) }
-        #expect(repacked.count == 3)
-        #expect(repacked.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
-        #expect(Set(repacked.map(\.deviceID)) == expected)
-        #expect(try await store.pendingPoints().isEmpty)
     }
 
     @Test func anUnverifiedQueueChecksTheProtocolBeforeSendingAnyInput() async throws {
@@ -307,6 +281,56 @@ struct HubClientRequestTests {
 }
 
 extension HubClientRequestTests {
+    @Test func foregroundSplitPreservesEqualTimeWatchInstallsAndLegacyFallback() async throws {
+        let (client, stub) = try await paired { request in
+            if request.path == "/v1/history/status" {
+                return .json(404, #"{"error":{"code":"not_found","message":"unknown route"}}"#)
+            }
+            let count = (try? OverlandCodec.decode(request.body).count) ?? 0
+            return count == 3
+                ? .json(422, #"{"error":{"code":"invalid_feature","message":"split"}}"#)
+                : .json(200, #"{"result":"ok"}"#)
+        }
+        let store = try PhoneStore.inMemory()
+        var watch = samplePoint(source: .watch)
+        var expected = [UploadedFix("phone-install", watch)]
+        let installs = [UUID(), UUID()]
+        // A Watch point stored without a Watch origin models a legacy row with null watch_install.
+        #expect(try await store.pointSink.commit([watch], origin: .phone, endOfStream: true).stored == 1)
+        for install in installs {
+            let origin = PointOrigin.watch(WatchBatchKey(installID: install, seq: 1))
+            // Each Watch measures its own position.
+            watch.latitude += 0.00001
+            #expect(try await store.pointSink.commit([watch], origin: origin, endOfStream: true).stored == 1)
+            expected.append(UploadedFix(install.uuidString, watch))
+        }
+        let outbox = StoreOutbox(store: store, hub: client, deviceID: "phone-install")
+        await outbox.flush()
+
+        let requests = stub.requests.filter { $0.path == "/v1/ingest/overland" }
+        #expect(requests.count == 3)
+        #expect(stub.requests.filter { $0.path == "/v1/history/status" }.count == 1)
+        let original = try OverlandCodec.decode(try #require(requests.first).body)
+        #expect(original.count == 3)
+        #expect(original.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        // A batch holds its points in commit order.
+        let originalFixes = original.map { UploadedFix($0.deviceID, $0.point) }
+        #expect(originalFixes == expected)
+        let repacked = try requests.dropFirst().flatMap { try OverlandCodec.decode($0.body) }
+        #expect(repacked.count == 3)
+        #expect(repacked.allSatisfy { $0.point.source == .watch && $0.point.timestamp == watch.timestamp })
+        let repackedFixes = repacked.map { UploadedFix($0.deviceID, $0.point) }
+        #expect(repackedFixes == originalFixes)
+        // The comparison tells these apart: two Watches' identities exchanged, and the pieces out of order.
+        var swapped = repackedFixes
+        if swapped.count == 3 {
+            (swapped[1].deviceID, swapped[2].deviceID) = (swapped[2].deviceID, swapped[1].deviceID)
+        }
+        #expect(swapped != originalFixes)
+        #expect(Array(repackedFixes.reversed()) != originalFixes)
+        #expect(try await store.pendingPoints().isEmpty)
+    }
+
     @Test func uploadsCarryTheRunTokenOfImportPointsOnly() throws {
         func point(_ source: PointSource, run: String?) -> Point {
             Point(

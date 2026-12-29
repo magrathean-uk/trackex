@@ -29,7 +29,7 @@ private let home = ZoneCircle(centre: Coordinate(latitude: outboxNorth(0), longi
 
 /// A batch counts as handed off only while a transport holds it (round 4 blockers 1 and 2): one fix, a zone saved
 /// before any transport has it, and the fix never reaches the hub.
-@Suite("Outbox: handoff only when a transport holds the batch", .serialized)
+@Suite("Outbox: handoff only when a transport holds the batch", .serialized, .stopsUploadRigs)
 struct OutboxHandoffTests {
     @Test func aZoneSavedWhileTheSendWaitsForBackgroundTimeKeepsTheFixFromTheHub() async throws {
         let clock = OutboxClock()
@@ -87,7 +87,7 @@ struct OutboxHandoffTests {
 
 /// An emptied batch is retired without the uploader, which cannot prepare a task without a pairing (round 4
 /// pre-review).
-@Suite("Outbox: an emptied batch while unpaired", .serialized)
+@Suite("Outbox: an emptied batch while unpaired", .serialized, .stopsUploadRigs)
 struct OutboxEmptiedBatchTests {
     @Test func anEmptiedBatchIsRetiredWithoutPreparingABackgroundTask() async throws {
         let certificate = try StubCertificate.hub.get()

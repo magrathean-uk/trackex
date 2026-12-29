@@ -32,10 +32,27 @@ struct UploadRig {
          fault: (@Sendable (OutboxStep) async throws -> Void)? = nil,
          paused: @escaping @Sendable () -> Bool = { false }
     ) throws {
+        try self.init(hubURL: stub.url, pin: pin, deadlineSleep: deadlineSleep, sendsInProcess: sendsInProcess,
+                      runWithBackgroundTime: runWithBackgroundTime, fault: fault, paused: paused)
+    }
+
+    /// A rig for a test that sends nothing over TLS: its pairing names the loopback discard port.
+    static func withoutStub() throws -> UploadRig {
+        try UploadRig(hubURL: URL(string: "https://127.0.0.1:9")!, pin: String(repeating: "0", count: 64))
+    }
+
+    private init(
+        hubURL: URL, pin: String,
+        deadlineSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        sendsInProcess: @escaping @Sendable () async -> Bool = { false },
+        runWithBackgroundTime: @escaping OutboxBackgroundTime = { body in try await body() },
+        fault: (@Sendable (OutboxStep) async throws -> Void)? = nil,
+        paused: @escaping @Sendable () -> Bool = { false }
+    ) throws {
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
         try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
-            hubURL: stub.url, tlsPin: pin, deviceID: UUID(), bearer: stubBearer,
+            hubURL: hubURL, tlsPin: pin, deviceID: UUID(), bearer: stubBearer,
             expiresAt: Date().addingTimeInterval(86_400)))
         uploader = BackgroundBatchUploader(
             identifier: uploadIdentifier, configuration: .ephemeral, secureStore: secureStore,
@@ -46,6 +63,7 @@ struct UploadRig {
             now: clock.function, sleep: retries.sleep, fault: fault, uploader: uploader, diagnostics: log,
             runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, paused: paused,
             sendsInProcess: sendsInProcess)
+        UploadRigRegistry.current?.add(self)
     }
 
     func commit(_ points: [Point]) async throws {
@@ -69,7 +87,7 @@ struct UploadRig {
 
 let okReply = #"{"result":"ok"}"#
 
-@Suite("Outbox background URLSession uploads against a local TLS stub", .serialized)
+@Suite("Outbox background URLSession uploads against a local TLS stub", .serialized, .stopsUploadRigs)
 struct OutboxBackgroundUploadTests {
     @Test func batchesUploadFromAFileAndCompletionAcknowledgesAndContinuesTheFlush() async throws {
         let certificate = try StubCertificate.hub.get()
@@ -346,9 +364,7 @@ extension OutboxBackgroundUploadTests {
     }
 
     @Test func twoCompletionsForOneBatchSettleItOnce() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
-        let rig = try UploadRig(stub, pin: certificate.pin)
+        let rig = try UploadRig.withoutStub()
         let batch = try await rig.batchInFlight(count: 2)
 
         let outbox = rig.outbox
