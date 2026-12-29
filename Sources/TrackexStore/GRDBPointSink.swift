@@ -97,9 +97,7 @@ public struct GRDBPointSink: PointSink {
         // Only a batch this phone has a record of committing is a repeat (DEC-056 fix): one at or below a floor that
         // this phone never committed goes through the normal filtered path below.
         if try key.seq <= committed || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {
-            // A held batch's copy is filtered by `HeldBatchRows.takeBreaks`, which also keeps a trailing break.
-            let copy = try HeldBatchRows.contains(key, db) ? points : Self.passingDeletedBreaks(points, db)
-            let queued = try Self.takeBreaks(of: copy, key: key, db)
+            let queued = try Self.takeRepeatedBreaks(of: points, key: key, db)
             return PointSinkReceipt(ackedSeq: current, repeatedBatch: true, queuedGapCarrier: queued)
         }
         try store.step(.batchChecked)

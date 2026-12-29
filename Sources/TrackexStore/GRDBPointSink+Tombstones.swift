@@ -84,11 +84,14 @@ extension GRDBPointSink {
         return false
     }
 
-    /// A repeated copy without its deleted fixes, so a break one of them carries reaches the next stored fix.
-    static func passingDeletedBreaks(_ points: [Point], _ db: Database) throws -> [Point] {
-        guard points.contains(where: \.breakBefore) else { return points }
-        let live = try withoutDeletedFixes(points, db).kept
-        return try tombstoneFiltered(live, tombstones: Tombstone.fetchAll(db), db).kept
+    /// A repeated copy without its deleted fixes, so a break one of them carries reaches the next fix of the copy.
+    /// With none left to take it, `breakAfter` is set (`takeTrailingBreak`). The area gaps are left out: the delete
+    /// and the first delivery have dealt with them.
+    static func passingDeletedBreaks(_ points: [Point], _ db: Database) throws -> LiveFixes {
+        guard points.contains(where: \.breakBefore) else { return LiveFixes(kept: points, areaGaps: [], breakAfter: false) }
+        let live = try withoutDeletedFixes(points, db)
+        let filtered = try tombstoneFiltered(live.kept, tombstones: Tombstone.fetchAll(db), db)
+        return LiveFixes(kept: filtered.kept, areaGaps: [], breakAfter: live.breakAfter || filtered.breakAfter)
     }
 
     /// The keys of undos that are decided and not yet in `undone_key`: those of an unfinished run from
