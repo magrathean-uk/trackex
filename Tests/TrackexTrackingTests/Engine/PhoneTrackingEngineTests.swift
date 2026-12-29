@@ -5,7 +5,7 @@ import TrackexCore
 
 @MainActor
 @Suite struct PhoneTrackingEngineTests {
-    @Test func emitsOnlyPointsThatPassSpacingEachWithSpeed() async {
+    @Test func emitsOnlyPointsThatPassSpacingEachWithSpeed() async throws {
         let script: [LocationEvent] = [
             Fix.event(at: 0, north: 0),
             Fix.event(at: 2, north: 30),                    // too soon
@@ -18,13 +18,8 @@ import TrackexCore
         ]
         let emitted = await EngineRig(ScriptedLocationSource(script)).run()
 
-        var spacing = PointSpacing()
-        let expected = script.compactMap { event -> Point? in
-            guard case .sample(let s) = event else { return nil }
-            return TrackingPipeline.point(from: s)
-        }.filter { spacing.accept($0) }
-        #expect(emitted.map(\.timestamp) == expected.map(\.timestamp))
-        #expect(emitted.map(\.timestamp) == [0, 8, 18, 30].map(Fix.time))
+        // Written out, not taken from `PointSpacing`, and required before a point is read by its place.
+        try #require(emitted.map(\.timestamp) == [0, 8, 18, 30].map(Fix.time))
         #expect(emitted.allSatisfy { $0.speed >= 0 && $0.source == .phone && $0.event == nil })
         #expect(abs(emitted[2].speed - 3) < 1e-6, "30 m in 10 s from the previous usable fix")
         #expect(emitted[3].speed == 4.5)

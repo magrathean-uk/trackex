@@ -36,6 +36,8 @@ final class ScriptedLocationSource: LocationSampleSource {
     let holdsCancelledWaits: Bool
     /// Events each stream reports as dropped from its full buffer.
     let overflow: Int
+    /// Runs in each zone wait just before it registers, to land a cancellation at that moment.
+    let beforeWaitRegisters: @Sendable () -> Void
     private let log = Mutex<[Call]>([])
     private let nextSegment = Mutex(0)
     private let waits = Mutex(Waits())
@@ -44,9 +46,10 @@ final class ScriptedLocationSource: LocationSampleSource {
     init(
         segments: [[LocationEvent]], holdsOpen: Bool = false, authorization: LocationAuthorization = .always,
         exitsAtOnce: Bool = false, endsEachStream: Bool = false, holdsCancelledWaits: Bool = false,
-        overflow: Int = 0
+        overflow: Int = 0, beforeWaitRegisters: @escaping @Sendable () -> Void = {}
     ) {
         self.overflow = overflow
+        self.beforeWaitRegisters = beforeWaitRegisters
         self.endsEachStream = endsEachStream
         self.segments = segments
         self.holdsOpen = holdsOpen
@@ -128,10 +131,11 @@ final class ScriptedLocationSource: LocationSampleSource {
         }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                // Cancelled before it parked: the cancellation handler found nothing to cancel.
-                let cancelled = Task.isCancelled
+                beforeWaitRegisters()
                 let resumeNow = waits.withLock { state -> Bool? in
-                    if cancelled {
+                    // Cancelled before it parked: the cancellation handler found nothing to cancel. Read under the
+                    // lock, or a cancellation between the check and the registration would leave a live waiter.
+                    if Task.isCancelled {
                         guard holdsCancelledWaits else { return false }
                         state.list.append(Wait(id: id, continuation: continuation, cancelled: true))
                         return nil
@@ -239,7 +243,7 @@ final class RecordingPointSink: PointSink {
         }
         // As the store: the newest real phone fix actually kept, not the newest input.
         let inserted = kept.filter { $0.source == .phone && !$0.synthetic && $0.event == nil }.max { $0.timestamp < $1.timestamp }
-        return PointSinkReceipt(stored: points.count, insertedPhoneFix: origin == .phone ? inserted : nil)
+        return PointSinkReceipt(stored: kept.count, insertedPhoneFix: origin == .phone ? inserted : nil)
     }
 
     func ackedSeq(installID: UUID) async throws -> Int { 0 }
