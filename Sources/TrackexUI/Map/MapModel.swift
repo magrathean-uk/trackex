@@ -290,7 +290,7 @@ public final class MapModel {
         await backgroundRefresh()
     }
 
-    /// An import run finished: read the history once, whatever the minute's throttle says.
+    /// An import run finished, or the hub confirmed a deletion: read the history once, whatever the minute's throttle says.
     public func refreshAfterImport() async {
         await backgroundRefresh()
     }

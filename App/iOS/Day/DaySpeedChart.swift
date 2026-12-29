@@ -11,7 +11,11 @@ struct DaySpeedChart: View {
 
     var body: some View {
         Section("Speed over time") {
-            if let chart = model.chart {
+            if model.readings == .reading {
+                // Another date, or the same one under new rules, is being read: never the old chart, and not a claim
+                // that nothing was recorded.
+                ProgressView("Reading this day")
+            } else if let chart = model.chart {
                 VStack(alignment: .leading, spacing: MagraSpace.s) {
                     ViewThatFits(in: .horizontal) {
                         HStack {
@@ -37,9 +41,6 @@ struct DaySpeedChart: View {
                 .onChange(of: scrubX) { _, hours in model.scrub(to: hours) }
                 // The sheet can close, or the row scroll away, with the finger still down.
                 .onDisappear { model.scrub(to: nil) }
-            } else if model.phase == .loading {
-                // Another date is being read: never the old chart, and not a claim that nothing was recorded.
-                ProgressView("Reading this day")
             } else {
                 Text("No speed was recorded for this day.")
                     .foregroundStyle(MagraColor.text2)

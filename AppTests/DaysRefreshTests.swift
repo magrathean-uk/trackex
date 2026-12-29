@@ -100,6 +100,56 @@ import TrackexUI
         #expect(days.thumbnailContent[d2]?.fragments.first?.points.last?.latitude == 10.018)
     }
 
+    /// The index leaves a day out once and lists it again with the same figures: its route went with the row, so it is
+    /// read again. A listed day without a route is covered by the first answer and is not asked for again.
+    @Test func aDayListedAgainGetsItsRouteBack() async {
+        let history = FakeDaysHistory()
+        history.index = [summary(d1), summary(d2)]
+        history.tracks = [track(d2)]
+        let days = model(history)
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.tracks[d2] != nil && !days.thumbnailUnavailable(summary(d1)))
+
+        history.clearTrackPeriods()
+        history.index = [summary(d1)]
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(days.tracks[d2] == nil && history.trackPeriods.isEmpty)
+        history.index = [summary(d1), summary(d2)]
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(history.trackPeriods == [.day(d2)])
+        #expect(days.tracks[d2] != nil && days.thumbnailContent[d2] != nil)
+
+        history.clearTrackPeriods()
+        await days.load()
+        await days.thumbnailsSettled()
+        #expect(history.trackPeriods.isEmpty, "both days are covered")
+    }
+
+    /// Coverage is the listed days inside each complete answer, whichever period was asked for.
+    @Test func coverageIsTheListedDaysOfTheCompleteAnswers() async {
+        let leap = LocalDay(year: 2024, month: 2, day: 29)!, march = LocalDay(year: 2024, month: 3, day: 1)!
+        let unlisted = LocalDay(year: 2024, month: 5, day: 5)!
+        let listed: Set<LocalDay> = [leap, march, d1, d2, old]
+        let history = FakeDaysHistory()
+        history.tracks = [track(leap), track(d1)]
+        func covered(_ periods: [TrackPeriod]) async -> Set<LocalDay> {
+            await DaysTrackReader(history: history).read(periods, listed: listed) { true }.covered
+        }
+        #expect(await covered([.day(leap)]) == [leap])
+        #expect(await covered([.day(march)]) == [march], "a day without a route is covered too")
+        #expect(await covered([.day(unlisted)]).isEmpty)
+        #expect(await covered([.month(year: 2024, month: 2)]) == [leap])
+        #expect(await covered([.year(2024)]) == [leap, march])
+        #expect(await covered([.year(2019)]).isEmpty)
+        #expect(await covered([.day(d1), .year(2024), .day(old)]) == [d1, leap, march, old])
+        #expect(await covered([.all]) == listed)
+        history.tracksIncomplete = true
+        #expect(await covered([.day(d1), .year(2024)]).isEmpty, "a partial answer covers nothing")
+    }
+
     @Test func onlyChangedTilesAreClippedAgainUntilTheClipChanges() {
         let clip = DaysModel.Clip(circles: [], areas: [])
         let read = Date(timeIntervalSince1970: 1_790_000_000)

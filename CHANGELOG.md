@@ -86,6 +86,7 @@ iPhone and Apple Watch apps
 - A zone added on the iPhone reaches the Watch also after the app failed to read its zones once. Until the next launch, the Watch went on getting the old list.
 - Settings shows where the history stands without waiting for the Map to open.
 - Map: a hub recovery during a zoom no longer leaves the map loading for good, and a large history whose routes wait for the hub to confirm a deletion is no longer reported as empty or complete.
+- The map brings routes back as soon as the hub confirms a deletion, and reads once for an upload instead of again a minute later. A day that the hub leaves out of the list for a moment gets its thumbnail back. **Day details** no longer shows figures or speeds while a day is read again, is deleted or cannot be read.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
 - Map: a tap and **Show My Routes** go by the lines you can see, and the first view of your routes no longer includes one that was hidden or deleted while the map opened.

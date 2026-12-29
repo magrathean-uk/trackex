@@ -60,6 +60,45 @@ struct MapModelRefreshTests {
         #expect(await history.trackCalls.count == 5)
     }
 
+    /// What the map's screen does with the upload status: it reads again when `MapUploadChange` differs.
+    @Test("One upload is one refresh, an acknowledged deletion is one of its own, and the rest of the status none")
+    func oneRefreshPerChangeOfTheUploadStatus() async {
+        let clock = MapTestClock()
+        let gate = SleepGate()
+        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
+        let model = MapModel(history: history, zones: nil, now: { clock.now }, sleep: { try await gate.wait($0) })
+        await model.load()
+        var shown = OutboxStatus(pendingPoints: 40, queuedOperations: 1)
+        func status(_ change: (inout OutboxStatus) -> Void) async {
+            let previous = shown
+            change(&shown)
+            let (before, after) = (MapUploadChange(previous), MapUploadChange(shown))
+            if after != before { await model.refresh(after: before, to: after) }
+        }
+
+        // The hub took the batch: the waiting points and the upload time move in one status.
+        await status { ($0.pendingPoints, $0.lastUploadAt) = (0, clock.now) }
+        #expect(await history.trackCalls.count == 2)
+        #expect(await gate.requested.isEmpty, "no second refresh waits for the end of the minute")
+        await status { ($0.queuedOperations, $0.quarantinedOperations, $0.quarantinedPoints) = (0, 1, 5) }
+        #expect(await history.trackCalls.count == 2)
+
+        clock.advance(61)
+        await status { $0.pendingDeletions = 1 }
+        #expect(await history.trackCalls.count == 2, "still waiting for the hub")
+        await status { ($0.pendingDeletions, $0.lastDeletionAcknowledgedAt) = (0, clock.now) }
+        #expect(await history.trackCalls.count == 3, "a deletion alone brings the history back")
+
+        // An upload just before the confirmation has used the minute: the hidden routes do not wait for its end.
+        clock.advance(61)
+        await status { ($0.pendingDeletions, $0.lastUploadAt) = (1, clock.now) }
+        #expect(await history.trackCalls.count == 4)
+        clock.advance(2)
+        await status { ($0.pendingDeletions, $0.lastDeletionAcknowledgedAt) = (0, clock.now) }
+        #expect(await history.trackCalls.count == 5)
+        #expect(await gate.requested.isEmpty)
+    }
+
     @Test("The saved copy's caption follows why it is showing")
     func staleCauseFollowsTheReply() async {
         let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
