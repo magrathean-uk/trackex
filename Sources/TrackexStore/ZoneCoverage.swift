@@ -20,7 +20,7 @@ enum ZoneCoverage {
     ///
     /// The fixes withdrawn are those inside `circles` (the zones just written); the walk that places breaks judges
     /// every fix under all active zones, and treats a fix withdrawn earlier as covered, so a second zone never makes
-    /// a fix the first one withdrew a break carrier that `markBreak` would queue again (round 3 blocker 1).
+    /// a fix the first one withdrew a break carrier that would be queued again (round 3 blocker 1).
     ///
     /// `batch` limits the fixes looked at to one batch, whatever its state: a handoff rechecks only the batch it hands
     /// off, after clearing that batch's mark (`PhoneStore.withCurrentBatch`), through the `pending_upload_batch`
@@ -54,10 +54,13 @@ enum ZoneCoverage {
         }
         // One walk per source from its first withdrawn fix: after each run of fixes inside the zones (withdrawn, or
         // covered and already sent) the next fix outside carries the break; a covered fix already sent is never
-        // queued again by `markBreak`. A run with nothing after it leaves the break owed by the stream.
+        // queued again. A run with nothing after it leaves the break owed by the stream. A handoff stops once the fixes
+        // it withdrew have their carriers: what lies later is not its to read.
         for source in Set(covered.map { $0["source"] as String }) {
-            let start = covered.filter { $0["source"] as String == source }.map { $0["t_ms"] as Int64 }.min() ?? 0
-            try markWithdrawnBreaks(source: source, start: start, active: active, byAccuracy: batch != nil, db)
+            let times = covered.filter { $0["source"] as String == source }.map { $0["t_ms"] as Int64 }
+            try markWithdrawnBreaks(
+                source: source, start: times.min() ?? 0, until: batch == nil ? nil : times.max(), active: active,
+                byAccuracy: batch != nil, db)
         }
         // A queued or refused batch left with nothing to send is removed.
         try PhoneStore.retireEmptiedLandings(db)
@@ -70,10 +73,12 @@ enum ZoneCoverage {
     }
 
     /// Resolve tied rows as one group: both orders are possible in the hub's source sequence. Only a point an ordinary
-    /// upload can take carries a break (`PhoneStore.canCarryBreak`); until one does, the break stays owed. A restore
-    /// walks the whole history of a source. `byAccuracy` also treats a fix whose accuracy reaches a zone as covered.
+    /// upload can take carries a break (`PhoneStore.canCarryBreak`); until one that no zone withholds does, the break
+    /// stays owed. A point still waiting that only its accuracy withholds takes an owed break as well, for the zone may
+    /// be gone at its handoff. A restore walks the whole history of a source; `until` ends the walk after that time once
+    /// nothing is owed. `byAccuracy` also treats a fix whose accuracy reaches a zone as covered.
     static func markWithdrawnBreaks(
-        source: String, start: Int64, active: ZoneSet, byAccuracy: Bool, _ db: Database
+        source: String, start: Int64, until: Int64? = nil, active: ZoneSet, byAccuracy: Bool, _ db: Database
     ) throws {
         var owed = false
         var owedInstalls: Set<String> = []
@@ -81,7 +86,8 @@ enum ZoneCoverage {
         func finish(_ group: CoverageGroup) throws {
             owedInstalls.formUnion(group.installs)
             var carriers: [Int64] = []
-            if owed || group.covered { carriers = try group.outside.filter { try PhoneStore.canCarryBreak($0, db) } }
+            if owed || group.covered { carriers = try group.clear.filter { try PhoneStore.canCarryBreak($0, db) } }
+            if owed { breaks.append(contentsOf: group.waiting) }
             breaks.append(contentsOf: carriers)
             if group.covered {
                 owed = true
@@ -92,8 +98,8 @@ enum ZoneCoverage {
         }
         do {
             let walk = try Row.fetchCursor(db, sql: """
-                SELECT \(PointRows.columns), point.upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
-                ORDER BY t_ms
+                SELECT \(PointRows.columns), point.upload_withdrawn, \(PhoneStore.pendingColumn) FROM point
+                WHERE source = ? AND t_ms >= ? ORDER BY t_ms
                 """, arguments: [source, start])
             var time: Int64?
             var group = CoverageGroup()
@@ -102,13 +108,14 @@ enum ZoneCoverage {
                 if let time, time != rowTime {
                     try finish(group)
                     group = CoverageGroup()
+                    if let until, rowTime > until, !owed { break }
                 }
                 group.add(row, active: active, byAccuracy: byAccuracy)
                 time = rowTime
             }
-            if time != nil { try finish(group) }
+            try finish(group)
         }
-        for id in breaks { try PhoneStore.markBreak(id, db) }
+        for id in breaks { try PhoneStore.setBreak(id, db) }
         guard owed else { return }
         if source == PointSource.watch.rawValue {
             for install in owedInstalls { try FilterStateRows.oweBreak("watch:\(install)", db) }
@@ -119,16 +126,23 @@ enum ZoneCoverage {
 
     private struct CoverageGroup {
         var covered = false
-        var outside: [Int64] = []
+        /// The fixes no zone withholds.
+        var clear: [Int64] = []
+        /// The fixes still waiting that only their accuracy withholds.
+        var waiting: [Int64] = []
         var installs: Set<String> = []
 
         mutating func add(_ row: Row, active: ZoneSet, byAccuracy: Bool) {
             let point = PointRows.point(row)
-            if row["upload_withdrawn"] as Bool || (byAccuracy ? active.withholds(point) : active.contains(point)) {
+            let withdrawn: Bool = row["upload_withdrawn"]
+            let inside = active.contains(point)
+            let withheld = active.withholds(point)
+            if !withdrawn && !inside && withheld && row["pending"] as Bool { waiting.append(row["id"]) }
+            if withdrawn || (byAccuracy ? withheld : inside) {
                 covered = true
                 if let install: String = row["watch_install"] { installs.insert(install) }
-            } else {
-                outside.append(row["id"])
+            } else if !withheld {
+                clear.append(row["id"])
             }
         }
     }

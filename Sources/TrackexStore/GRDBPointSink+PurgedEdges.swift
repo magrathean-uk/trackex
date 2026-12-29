@@ -111,12 +111,3 @@ struct PurgedEdges {
         ])
     }
 }
-
-extension PhoneStore {
-    /// At a handoff, before the batch is read: a point of it can land ahead of one the hub already holds, and only a
-    /// break on that later point stops a line between the two through an area deleted since.
-    static func breakStoredSuccessors(of batch: Int64, _ db: Database) throws {
-        guard let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return }
-        try edges.repairSuccessors(batchRows(batch, db), install: nil, batch: batch, db)
-    }
-}
