@@ -53,19 +53,26 @@ import TrackexCore
         #expect(await cancelled.value == false)
     }
 
+    /// One commit and how many points the sink stores for it.
+    private struct Delivery {
+        var points: [Point]
+        var endOfStream: Bool
+        var stored: Int
+    }
+
     @Test func aReceiptCountsWhatTheSinkStored() async throws {
         let sink = RecordingPointSink(zones: [Fix.zone(north: 300, radius: 100)])
         func fix(_ seconds: TimeInterval, _ metres: Double) -> Point {
             TrackingPipeline.point(from: Fix.sample(at: seconds, north: metres))
         }
-        let commits: [(points: [Point], endOfStream: Bool, stored: Int)] = [
-            ([fix(0, 0)], false, 0),            // held until its successor is known
-            ([fix(10, 50)], false, 1),          // releases the first, is held itself
-            ([fix(20, 300)], false, 2),         // inside: the held fix and the edge going in
-            ([fix(30, 310)], false, 0),         // still inside
-            ([fix(100, 1000)], false, 1),       // the edge coming out only; the fix is held
-            ([], true, 1),                      // the end of the stream releases it
-            ([], true, 0)                       // nothing left
+        let commits = [
+            Delivery(points: [fix(0, 0)], endOfStream: false, stored: 0),  // held until its successor is known
+            Delivery(points: [fix(10, 50)], endOfStream: false, stored: 1),  // releases the first, is held itself
+            Delivery(points: [fix(20, 300)], endOfStream: false, stored: 2),  // inside: the held fix and the edge going in
+            Delivery(points: [fix(30, 310)], endOfStream: false, stored: 0),  // still inside
+            Delivery(points: [fix(100, 1000)], endOfStream: false, stored: 1),  // the edge coming out only; the fix is held
+            Delivery(points: [], endOfStream: true, stored: 1),  // the end of the stream releases it
+            Delivery(points: [], endOfStream: true, stored: 0)  // nothing left
         ]
         for (index, commit) in commits.enumerated() {
             let before = sink.stored.count
