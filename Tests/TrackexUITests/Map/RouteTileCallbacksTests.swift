@@ -7,7 +7,7 @@ import TrackexCore
 @testable import TrackexUI
 
 /// A tile source that has each key once it was asked for.
-private final class ArrivingTiles: RouteTileProviding, Sendable {
+private final class CallbackTestTiles: RouteTileProviding, Sendable {
     private let loaded = Mutex(Set<RouteTileKey>())
 
     func cachedTile(_ key: RouteTileKey) -> RouteTile? {
@@ -31,7 +31,7 @@ private struct Delivered: Equatable {
 @Suite struct RouteTileCallbacksTests {
     @Test(arguments: [true, false])
     func queuedCallbacksReachOnlyALiveRenderer(dismantled: Bool) async throws {
-        var renderer: RouteTileOverlayRenderer? = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: ArrivingTiles())
+        var renderer: RouteTileOverlayRenderer? = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: CallbackTestTiles())
         weak let released = renderer
         let delivered = Mutex(Delivered())
         let queued = Mutex<[Task<Void, Never>]>([])
