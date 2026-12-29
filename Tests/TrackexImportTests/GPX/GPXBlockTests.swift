@@ -107,15 +107,3 @@ import TrackexStore
         #expect(run.completion != .unfinished && run.completion != .unknown)
     }
 }
-
-private actor FailingSecondCommit: PointSink {
-    let sink: any PointSink
-    var commits = 0
-    init(_ sink: any PointSink) { self.sink = sink }
-    func ackedSeq(installID: UUID) async throws -> Int { 0 }
-    func commit(_ points: [Point], origin: PointOrigin, endOfStream: Bool) async throws -> PointSinkReceipt {
-        commits += 1
-        if commits == 2 { throw CocoaError(.fileWriteOutOfSpace) }
-        return try await sink.commit(points, origin: origin, endOfStream: endOfStream)
-    }
-}
