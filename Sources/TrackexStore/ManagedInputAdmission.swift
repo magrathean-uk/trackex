@@ -99,15 +99,38 @@ enum ManagedInputRows {
             """, arguments: [liveScanWindow] + positionFilter.arguments + [limit])
         if live.count < limit {
             let chosen = Set(live)
-            let rest = try Int64.fetchAll(db, sql: """
-                SELECT pending_upload.point_id FROM pending_upload
-                LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
-                WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) AND \(positionFilter.sql)
-                ORDER BY pending_upload.point_id LIMIT ?
-                """, arguments: positionFilter.arguments + [limit])
+            let rest = cohort.position == nil
+                ? try Self.oldestUnpositioned(limit: limit, scanWindow: max(limit, liveScanWindow), db)
+                : try Int64.fetchAll(db, sql: """
+                    SELECT pending_upload.point_id FROM pending_upload
+                    LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
+                    WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) AND \(positionFilter.sql)
+                    ORDER BY pending_upload.point_id LIMIT ?
+                    """, arguments: positionFilter.arguments + [limit])
             live += rest.filter { !chosen.contains($0) }.prefix(limit - live.count)
         }
         return live
+    }
+
+    /// The oldest rows with no recorded position, looked for among the oldest `scanWindow` unbatched rows only. A missing
+    /// position has no index entry to search for, so a few such rows in a large positioned backlog would otherwise cost
+    /// a read of all of it. A row past the window goes out once the rows before it have. An anchor that is not live is
+    /// the oldest row, so it always lies inside the window. The rows come in the order of the queue's index and reading
+    /// stops at `limit`, so a backlog without positions costs one batch, not one window.
+    static func oldestUnpositioned(limit: Int, scanWindow: Int, _ db: Database) throws -> [Int64] {
+        let rows = try Int64?.fetchCursor(db, sql: """
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM point_input_position AS admission
+                                     WHERE admission.point_id = pending_upload.point_id)
+                   THEN NULL ELSE pending_upload.point_id END
+            FROM pending_upload
+            WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)
+            ORDER BY pending_upload.point_id LIMIT ?
+            """, arguments: [scanWindow])
+        var found: [Int64] = []
+        while found.count < limit, let unpositioned = try rows.next() {
+            if let id = unpositioned { found.append(id) }
+        }
+        return found
     }
 
     static func anchor(_ db: Database, liveScanWindow: Int) throws -> Int64? {

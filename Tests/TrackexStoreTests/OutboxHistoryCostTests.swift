@@ -56,4 +56,53 @@ import TrackexCore
         let long = try await work(history: 2000)
         #expect(long <= short + 100)
     }
+
+    /// Steps to form the batch of two points with no recorded hub position, one at each end of `backlog` managed rows.
+    private func workOfASparseUnpositionedBatch(backlog: Int) async throws -> Int {
+        let store = try PhoneStore.inMemory()
+        let position = HubRecoveryPosition(identity: "test-hub", generation: 1, revision: 5)
+        let oldest = track(from: 0, count: 1, source: .gpx)
+        let live = track(from: 100_000, count: 1, source: .phone)
+        _ = try await store.pointSink.commit(oldest, origin: .gpx(routeID: "a"), endOfStream: true)
+        _ = try await store.pointSink(managedInputPosition: { position })
+            .commit(track(from: 1000, count: backlog, source: .gpx), origin: .gpx(routeID: "b"), endOfStream: true)
+        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
+
+        let steps = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+        steps.initialize(to: 0)
+        defer { steps.deallocate() }
+        try count(into: steps, store)
+        let batch = try #require(try await store.formBatch(limit: 10, liveScanWindow: 50))
+        try count(into: nil, store)
+        #expect(try await store.batchPoints(batch.id) == oldest + live)
+        #expect(try await store.managedInputPosition(for: batch.id) == nil)
+        return steps.pointee
+    }
+
+    /// #207: a missing position has no index entry, so without a window the whole backlog is read under the write lock.
+    @Test func theCostOfASparseUnpositionedBatchDoesNotGrowWithTheManagedBacklog() async throws {
+        let short = try await workOfASparseUnpositionedBatch(backlog: 200)
+        let long = try await workOfASparseUnpositionedBatch(backlog: 2000)
+        #expect(long <= short + 100)
+    }
+
+    /// #207: when no point has a position, reading stops at the full batch and not at the end of the window.
+    @Test func theCostOfADenseUnpositionedBatchDoesNotGrowWithTheWindow() async throws {
+        let store = try PhoneStore.inMemory()
+        _ = try await store.pointSink
+            .commit(track(from: 0, count: 2000, source: .gpx), origin: .gpx(routeID: "a"), endOfStream: true)
+        func work(window: Int) throws -> Int {
+            let steps = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+            steps.initialize(to: 0)
+            defer { steps.deallocate() }
+            try count(into: steps, store)
+            let found = try store.writer.write { try ManagedInputRows.oldestUnpositioned(limit: 10, scanWindow: window, $0) }
+            try count(into: nil, store)
+            #expect(found == Array(1...10))
+            return steps.pointee
+        }
+        let narrow = try work(window: 50)
+        let wide = try work(window: 2000)
+        #expect(wide <= narrow + 100)
+    }
 }

@@ -274,6 +274,7 @@ extension PhoneStore {
     /// oldest first, so a large import never delays live tracking. Live points are looked for among the
     /// newest `liveScanWindow` unbatched rows only, so the write lock is never held for a scan of a
     /// whole import backlog; a live point older than that window goes out in its place among the rest.
+    /// Points with no recorded hub position are likewise looked for among the oldest `liveScanWindow` rows only.
     /// Rows an area delete holds back are skipped (`notHeld`). Nil when no such row exists.
     public func formBatch(limit: Int = Contract.maxOverlandFeatures) async throws -> OutboxOperation? {
         try await formBatch(limit: limit, liveScanWindow: Self.liveScanWindow)
