@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Usage: swift-scan-needed.sh EVENT, in a checkout of at least two commits. Used by .github/workflows/codeql.yml.
+# Usage: swift-scan-needed.sh EVENT, in a checkout of at least two commits. .github/workflows/codeql.yml runs the base
+# branch's copy of this file, so a change here takes effect only once it is on that branch.
 # Prints skip=true only for a pull request whose every changed path is one the app build never reads. Anything else,
 # and anything that cannot be worked out, prints skip=false. When unsure about a path, leave it off the list.
 set -u
@@ -25,7 +26,7 @@ if [ "${1:-}" = pull_request ] && git rev-parse -q --verify 'HEAD^2' >/dev/null 
       *.md) ;;
       *) skip=false ;;
     esac
-  done <"$list"
+  done <"$list" || skip=false
 fi
 
 echo "skip=$skip"

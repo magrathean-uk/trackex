@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -121,6 +122,153 @@ class SwiftScanNeededTests(unittest.TestCase):
         self.assertEqual(self.answer(), "skip=false\n")
 
 
+def filter_step():
+    """The text of the path filter step, and the shell script it runs."""
+    step = WORKFLOW.split("- id: swift-scan\n")[1].split("      - uses:")[0]
+    return step, textwrap.dedent(step.split("run: |\n")[1])
+
+
+class WorkflowStepTests(unittest.TestCase):
+    """Runs the step's own script, as GitHub's default shell does, on synthetic pull request checkouts."""
+
+    setUp = SwiftScanNeededTests.setUp
+    git = SwiftScanNeededTests.git
+    write = SwiftScanNeededTests.write
+    commit = SwiftScanNeededTests.commit
+    pull_request = SwiftScanNeededTests.pull_request
+
+    HELPER = "scripts/swift-scan-needed.sh"
+
+    def put(self, text):
+        file = self.repo / self.HELPER
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    def merge(self, change=lambda: None, helper=None, paths=("docs/a.md",)):
+        """A pull request whose base holds the given helper (the real one by default, none if empty)."""
+        self.setUp()
+        helper = SCRIPT.read_text() if helper is None else helper
+        if helper:
+            self.put(helper)
+        self.pull_request(lambda: self.write(*paths) or change())
+
+    def rev(self, name):
+        return subprocess.run(["git", "rev-parse", name], cwd=self.repo, env=self.env, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def run_step(self, event="pull_request", head=None, cwd=None, timeout=60):
+        """Returns the exit status and what the step wrote to GITHUB_OUTPUT."""
+        temp = Path(tempfile.mkdtemp(dir=self.repo.parent))
+        output = temp / "output"
+        output.touch()
+        env = dict(self.env, EVENT=event, HEAD_SHA=self.rev("HEAD^2") if head is None else head,
+                   RUNNER_TEMP=str(temp), GITHUB_OUTPUT=str(output))
+        try:
+            status = subprocess.run(["bash", "-e", "-c", filter_step()[1]], cwd=cwd or self.repo, env=env,
+                                    capture_output=True, timeout=timeout).returncode
+        except subprocess.TimeoutExpired:
+            status = None
+        return status, output.read_text()
+
+    def assert_scans(self, **arguments):
+        self.assertNotIn("skip=true", self.run_step(**arguments)[1])
+
+    def test_skips_a_safe_pull_request_in_a_checkout_of_depth_two(self):
+        self.merge()
+        self.assertEqual(self.run_step(), (0, "skip=true\n"))
+        shallow = self.repo.parent / "shallow"
+        self.git("clone", "-q", "--depth", "2", self.repo.as_uri(), str(shallow))
+        self.assertEqual(self.run_step(cwd=shallow), (0, "skip=true\n"))
+
+    def test_scans_a_pull_request_that_changes_the_app(self):
+        self.merge(paths=("docs/a.md", "Sources/A.swift"))
+        self.assertEqual(self.run_step(), (0, ""))
+
+    def test_never_runs_the_helper_of_the_checkout(self):
+        self.merge()
+        marker = self.repo.parent / "ran"
+        self.put(f"touch '{marker}'\necho skip=false\n")
+        self.assertEqual(self.run_step(), (0, "skip=true\n"))
+        self.assertFalse(marker.exists())
+
+    def test_scans_when_the_pull_request_introduces_or_changes_the_helper(self):
+        marker = self.repo.parent / "ran"
+        forged = f"touch '{marker}'\necho skip=true\n"
+        cases = {
+            "introduced": ("", lambda: self.put(forged)),
+            "introduced unchanged": ("", lambda: self.put(SCRIPT.read_text())),
+            "modified": (None, lambda: self.put(forged)),
+            "mode only": (None, lambda: self.git("add", self.HELPER) or
+                          self.git("update-index", "--chmod=+x", self.HELPER) or
+                          (self.repo / self.HELPER).chmod(0o755)),
+            "removed": (None, lambda: self.git("rm", "-q", self.HELPER)),
+            "absent from both": ("", lambda: None),
+        }
+        for name, (base, change) in cases.items():
+            with self.subTest(case=name):
+                self.merge(change, helper=base)
+                self.assertEqual(self.run_step(), (0, ""))
+                self.assertFalse(marker.exists())
+
+    def test_scans_when_the_base_helper_is_a_link(self):
+        self.setUp()
+        (self.repo / "scripts").mkdir()
+        (self.repo / self.HELPER).symlink_to("elsewhere.sh")
+        self.pull_request(lambda: self.write("docs/a.md"))
+        self.assertEqual(self.run_step(), (0, ""))
+
+    def test_scans_unless_the_base_helper_succeeds_with_exactly_skip_true(self):
+        for name, helper in (("fails after answering", "echo skip=true\nexit 1\n"),
+                             ("says more", "echo skip=true\necho skip=false\n"),
+                             ("says something else", "echo skip=yes\n"),
+                             ("says nothing", "true\n"),
+                             ("does not parse", "if\n")):
+            with self.subTest(case=name):
+                self.merge(helper=helper)
+                self.assert_scans()
+
+    def test_reports_nothing_when_stopped_part_way(self):
+        self.merge(helper="echo skip=true\nexec sleep 30\n")
+        self.assertEqual(self.run_step(timeout=3), (None, ""))
+
+    def test_scans_when_the_base_cannot_be_read(self):
+        self.merge()
+        blob = self.rev(f"HEAD^1:{self.HELPER}")
+        (self.repo / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        status, output = self.run_step()
+        self.assertNotEqual(status, 0)
+        self.assertEqual(output, "")
+
+    def test_scans_an_unexpected_comparison(self):
+        self.merge()
+        for name, head in (("another head", self.rev("HEAD^1")), ("no head", "")):
+            with self.subTest(case=name):
+                self.assert_scans(head=head)
+        shallow = self.repo.parent / "shallow"
+        self.git("clone", "-q", "--depth", "1", self.repo.as_uri(), str(shallow))
+        self.assert_scans(cwd=shallow)
+        head = self.rev("HEAD^2")
+        self.git("checkout", "-q", "change")
+        self.assert_scans(head=head)
+
+    def test_scans_a_merge_of_more_than_two_commits(self):
+        self.merge()
+        head = self.rev("HEAD^2")
+        tree = self.rev("HEAD^{tree}")
+        third = subprocess.run(["git", "commit-tree", tree, "-m", "synthetic"], cwd=self.repo, env=self.env,
+                               check=True, capture_output=True, text=True).stdout.strip()
+        octopus = subprocess.run(["git", "commit-tree", tree, "-p", "HEAD^1", "-p", head, "-p", third, "-m", "synthetic"],
+                                 cwd=self.repo, env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        self.git("reset", "-q", "--hard", octopus)
+        self.assert_scans(head=head)
+
+    def test_scans_on_every_other_event(self):
+        self.merge()
+        for event in ("push", "schedule", "workflow_dispatch", ""):
+            with self.subTest(event=event):
+                self.assertEqual(self.run_step(event=event), (0, ""))
+
+
 class WorkflowWiringTests(unittest.TestCase):
     def job(self, name):
         found = re.search(rf"^  {name}:\n(.*?)(?=^  [\w-]+:\n|\Z)", WORKFLOW, re.M | re.S)
@@ -137,11 +285,13 @@ class WorkflowWiringTests(unittest.TestCase):
         analyze = self.job("analyze")
         self.assertIn("swift_skip: ${{ steps.swift-scan.outputs.skip }}\n", analyze)
         self.assertIn("fetch-depth: 2\n", analyze)
-        step = analyze.split("- id: swift-scan\n")[1].split("- uses:")[0]
+        step, script = filter_step()
         for line in ("if: matrix.language == 'actions'", "continue-on-error: true", "timeout-minutes: 5",
                      "EVENT: ${{ github.event_name }}",
-                     'run: bash scripts/swift-scan-needed.sh "$EVENT" >> "$GITHUB_OUTPUT"'):
+                     "HEAD_SHA: ${{ github.event.pull_request.head.sha }}"):
             self.assertIn(line + "\n", step)
+        self.assertNotIn("bash scripts/", WORKFLOW)
+        self.assertNotIn("${{", script)
 
     def test_swift_scan_runs_unless_a_pull_request_reported_a_skip(self):
         swift = self.job("swift")
