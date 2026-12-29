@@ -79,7 +79,7 @@ struct MapModelRefreshTests {
         // The hub took the batch: the waiting points and the upload time move in one status.
         await status { ($0.pendingPoints, $0.lastUploadAt) = (0, clock.now) }
         #expect(await history.trackCalls.count == 2)
-        #expect(await gate.requested.isEmpty, "no second refresh waits for the end of the minute")
+        #expect(gate.requested.isEmpty, "no second refresh waits for the end of the minute")
         await status { ($0.queuedOperations, $0.quarantinedOperations, $0.quarantinedPoints) = (0, 1, 5) }
         #expect(await history.trackCalls.count == 2)
 
@@ -96,7 +96,7 @@ struct MapModelRefreshTests {
         clock.advance(2)
         await status { ($0.pendingDeletions, $0.lastDeletionAcknowledgedAt) = (0, clock.now) }
         #expect(await history.trackCalls.count == 5)
-        #expect(await gate.requested.isEmpty)
+        #expect(gate.requested.isEmpty)
     }
 
     @Test("The saved copy's caption follows why it is showing")

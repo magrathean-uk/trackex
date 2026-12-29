@@ -96,6 +96,7 @@ struct MapSpeedLegendTests {
         #expect((0..<4).map(SpeedBandScale.edgeLocation) == [0.2, 0.4, 0.6, 0.8])
     }
 
+    @MainActor
     @Test("The key's widths are the shipped ones, and the expanded key is wider than the collapsed one")
     func widths() {
         #expect(MapSpeedLegend.collapsedWidthAtLarge == 174)

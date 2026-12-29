@@ -97,7 +97,7 @@ import TrackexCore
         let before = GlowOverlayContent(days: [DayTrack(date: day, lines: [home, away])], clipCircles: [], revision: 1)
         let grown = line([(20, 20), (20.01, 20.01), (20.02, 20.02)])
         let after = GlowOverlayContent(days: [DayTrack(date: day, lines: [home, grown])], clipCircles: [], revision: 2)
-        let areas = try? #require(after.changedAreas(from: before))
+        let areas = after.changedAreas(from: before)
         // The grown line's old and new bounds; the untouched line is not repainted.
         #expect(areas?.count == 2)
         let homeBounds = before.entries[0].bounds
