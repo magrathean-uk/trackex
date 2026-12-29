@@ -93,7 +93,7 @@ trackex-hub setup
 The output ends like this (the QR code is drawn above the JSON line, and the values differ on your machine):
 
 ```text
-installed and started the hub service (/home/you/.config/systemd/user/trackex-hub.service)
+installed and started the hub service
 the hub is ready at https://192.168.1.20:8443
 ...QR code...
 {"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}

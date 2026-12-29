@@ -71,7 +71,7 @@ trackex-hub setup --advertise-host 192.168.1.20 --port 9443
 Expected output (the QR code is drawn before the last lines):
 
 ```text
-installed and started the hub service (/home/you/.config/systemd/user/trackex-hub.service)
+installed and started the hub service
 the hub is ready at https://192.168.1.20:9443
 ...QR code...
 {"hub_url":"https://192.168.1.20:9443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:15:00Z"}
@@ -79,7 +79,7 @@ trackex-hub: certificate fingerprint 9F 2C 41 D0 <28 more pairs>
 Next: scan the code with Trackex on the phone. Another code: trackex-hub invite --qr. State: trackex-hub status. Remove: trackex-hub setup --uninstall (keeps the data).
 ```
 
-On a second run the first line reads `the hub service is already installed (...)`. If your session cannot reach systemd's user manager, `setup` prints one `sudo` command to run instead and asks you to run `setup` again afterwards.
+The service progress message goes to standard error. On a second run it reads `the hub service is already installed`. If your session cannot reach systemd's user manager, `setup` prints one `sudo` command to run instead and asks you to run `setup` again afterwards.
 
 ## setup --uninstall
 
@@ -154,6 +154,8 @@ trackex-hub invite --minutes 30
 ```text
 {"hub_url":"https://192.168.1.20:8443","tls_pin":"<64 hex digits>","code":"<single-use code>","expires_at":"2026-01-01T12:30:00Z"}
 ```
+
+The invitation and any QR code go to standard output. If the output cannot be written, the command fails without repeating the code in the error. Run `trackex-hub invite --cancel` to cancel all unused invitations before making a new one.
 
 The code is stored only as a hash on the hub. `invite` reads the database, so it works while the hub runs. On standard error it prints the certificate's whole fingerprint, grouped as the phone shows it, and a note when no ready hub answers on the configured port: the phone cannot pair until it does.
 
