@@ -224,7 +224,8 @@ fn backup_comparison_tells_apart_points_at_one_instant() {
         extra.source = Source::Watch;
         assert!(insert_point(conn, &extra).unwrap());
     };
-    let changes: [(&str, &dyn Fn(&Connection)); 4] = [
+    type Change<'a> = (&'static str, &'a dyn Fn(&Connection));
+    let changes: [Change<'_>; 4] = [
         // The Watch row at `NOW` keeps that instant in the copy.
         ("omission", &|conn| remove_phone(conn, NOW)),
         ("addition", &add_watch),

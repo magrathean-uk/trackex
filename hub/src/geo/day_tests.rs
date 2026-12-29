@@ -8,6 +8,8 @@ use crate::store::tiles;
 
 const DAY: &str = "2026-06-14";
 
+type StoredLevel = (Option<(String, u32)>, Option<Vec<u8>>);
+
 struct Temp {
     store: Store,
     dir: std::path::PathBuf,
@@ -31,7 +33,7 @@ impl Temp {
     }
 
     /// Every stored row of [`DAY`], level by level.
-    fn rows(&self) -> Vec<(Option<(String, u32)>, Option<Vec<u8>>)> {
+    fn rows(&self) -> Vec<StoredLevel> {
         (0..4u8)
             .map(|level| {
                 (
