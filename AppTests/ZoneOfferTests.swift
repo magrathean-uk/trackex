@@ -19,7 +19,7 @@ import TrackexCore
         let second = ZoneEditorModel(store: store, deletions: NoDeletions(), keeper: PurgeOfferKeeper(defaults: defaults))
         await second.askUnanswered()
         #expect(second.offer == asked)
-        second.declinePurge()
+        second.declinePurge(asked)
 
         let third = ZoneEditorModel(store: store, deletions: NoDeletions(), keeper: PurgeOfferKeeper(defaults: defaults))
         await third.askUnanswered()
@@ -47,14 +47,15 @@ import TrackexCore
         model.beginNew(at: here)
         await model.saveDraft()
         let first = try #require(model.offer)
-        model.acceptPurge()
+        model.acceptPurge(first)
         for await _ in deletions.entered { break }
 
         model.beginNew(at: there)
         await model.saveDraft()
-        #expect(model.offer?.id != first.id && model.offer?.outcome == .offered)
+        let other = try #require(model.offer)
+        #expect(other.id != first.id && other.outcome == .offered)
         deletions.fail()
-        model.declinePurge()
+        model.declinePurge(other)
 
         let deadline = Date().addingTimeInterval(10)
         while model.offer?.outcome != .failed, Date() < deadline { try? await Task.sleep(for: .milliseconds(10)) }

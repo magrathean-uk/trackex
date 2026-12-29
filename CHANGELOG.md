@@ -81,6 +81,7 @@ iPhone and Apple Watch apps
 - After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
 - Watch: when the app is ended right after you stop tracking, the next route starts apart from the last one. When the Watch cannot read its state yet after a restart, zones, **Stop** and turning tracking on are kept and applied as soon as it can; they were lost.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
+- Zones: **Delete Points** deletes only inside the circle its question showed. The result of a deletion is followed when you leave the screen at once, and a reset leaves no question or result of an erased zone behind.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - A zone added on the iPhone reaches the Watch also after the app failed to read its zones once. Until the next launch, the Watch went on getting the old list.
 - Settings shows where the history stands without waiting for the Map to open.

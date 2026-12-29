@@ -49,22 +49,59 @@ struct PurgeOffer: Equatable, Identifiable {
     }
 }
 
+/// The question the alert shows. Its buttons act on it, so it is never exchanged for another while the alert is up: the
+/// alert closes first and the open question is put afterwards.
+struct PurgeQuestion {
+    private(set) var shown: PurgeOffer?
+
+    /// The open question changed. True when the alert had to close and `ask` is due once it has.
+    mutating func follow(_ open: PurgeOffer?) -> Bool {
+        guard open != shown else { return false }
+        let wasUp = shown != nil
+        shown = wasUp ? nil : open
+        return wasUp && open != nil
+    }
+
+    /// The alert closed, by a button or by itself.
+    mutating func closed() { shown = nil }
+
+    /// Puts the open question, unless one is up.
+    mutating func ask(_ open: PurgeOffer?) {
+        if shown == nil { shown = open }
+    }
+}
+
 /// The purge offers and their results, one per zone, kept apart from the editor so they outlive it: leaving Zones
 /// and returning shows a pending or refused purge again instead of forgetting it. A question still open when the
-/// app ends is kept in `defaults` by its zone's id alone, so the next visit to Zones asks it again. One per app
-/// (`shared`); a test makes its own, by default without the kept part.
+/// app ends is kept in `defaults` by its zone's id alone, so the next visit to Zones asks it again. One per
+/// installation (`shared`): a reset retires it. A test makes its own, by default without the kept part.
 @MainActor
 @Observable
 final class PurgeOfferKeeper {
-    static let shared = PurgeOfferKeeper(defaults: .standard)
+    private(set) static var shared = PurgeOfferKeeper(defaults: .standard)
     static let unansweredKey = "zones.unansweredPurgeOffers"
 
     private(set) var offers: [PurgeOffer] = []
     @ObservationIgnored private var watchers: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private let defaults: UserDefaults?
+    /// The installation this keeper belonged to was erased: it holds nothing and takes nothing any more.
+    @ObservationIgnored private var retired = false
 
     init(defaults: UserDefaults? = nil) {
         self.defaults = defaults
+    }
+
+    /// Reset Trackex: the offers name zones that are being erased, so none may be shown, answered or followed again.
+    static func replaceShared() {
+        shared.retire()
+        shared = PurgeOfferKeeper(defaults: .standard)
+    }
+
+    func retire() {
+        retired = true
+        for watcher in watchers.values { watcher.cancel() }
+        watchers = [:]
+        offers = []
     }
 
     /// The one offer the screen shows: an open question, then a deletion that did not go through, so saving
@@ -81,6 +118,7 @@ final class PurgeOfferKeeper {
     subscript(zone: UUID) -> PurgeOffer? {
         get { offers.first { $0.id == zone } }
         set {
+            guard !retired else { return }
             let index = offers.firstIndex { $0.id == zone }
             switch (index, newValue) {
             case let (index?, value?): offers[index] = value
@@ -109,14 +147,29 @@ final class PurgeOfferKeeper {
 
     func isWatched(_ zone: UUID) -> Bool { watchers[zone] != nil }
 
+    /// Follows the deletion `ticket` of the zone's offer until it is settled, in place of an earlier one. It runs here
+    /// and not in an editor, so it starts even when the editor that asked for the deletion is gone by now.
+    func follow(_ ticket: DeletionID, for zone: UUID, through deletions: any DeletionCoordinator) {
+        guard !retired else { return }
+        watch(zone, Task {
+            for await state in deletions.updates(for: ticket) {
+                // Only the offer this deletion belongs to is its to change.
+                guard !Task.isCancelled, self[zone]?.ticket == ticket else { return }
+                switch state {
+                case let .pending(phone): self[zone]?.outcome = .pending(phone: phone)
+                case let .confirmed(phone, hub): self[zone]?.outcome = .confirmed(phone: phone, hub: hub)
+                case let .quarantined(phone, code): self[zone]?.outcome = .quarantined(phone: phone, code: code)
+                }
+            }
+            if !Task.isCancelled { watchers[zone] = nil }
+        })
+    }
+
     /// `watcher` takes over from the zone's earlier one; nil only stops it.
-    func watch(_ zone: UUID, _ watcher: Task<Void, Never>?) {
+    private func watch(_ zone: UUID, _ watcher: Task<Void, Never>?) {
         watchers[zone]?.cancel()
         watchers[zone] = watcher
     }
-
-    /// The zone's watcher reached the end of its updates.
-    func watcherEnded(_ zone: UUID) { watchers[zone] = nil }
 
     // MARK: Questions kept over a relaunch
 
@@ -128,14 +181,14 @@ final class PurgeOfferKeeper {
     @discardableResult
     func markUnanswered(_ zone: UUID) -> Bool {
         let kept = unanswered
-        guard !kept.contains(zone) else { return false }
+        guard !retired, !kept.contains(zone) else { return false }
         defaults?.set((kept + [zone]).map(\.uuidString), forKey: Self.unansweredKey)
         return true
     }
 
     func clearUnanswered(_ zone: UUID) {
         let kept = unanswered
-        guard kept.contains(zone) else { return }
+        guard !retired, kept.contains(zone) else { return }
         defaults?.set(kept.filter { $0 != zone }.map(\.uuidString), forKey: Self.unansweredKey)
     }
 }
