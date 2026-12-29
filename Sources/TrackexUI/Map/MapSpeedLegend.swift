@@ -122,7 +122,8 @@ public struct MapSpeedLegend: View {
 
     /// The collapsed key in words: every mode and its range, then the unknown-speed colour.
     nonisolated static func spokenScale(locale: Locale) -> String {
-        let bands = SpeedBand.allCases.map { "\($0.name) \(SpeedBandRows.rangeSpoken($0, locale: locale))" }
+        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
+        let bands = SpeedBand.allCases.map { "\($0.name) \(SpeedBandRows.rangeSpoken($0, edges: edges))" }
         return "Typical speeds: " + bands.joined(separator: ", ") + ". Amber: no speed recorded."
     }
 }
@@ -265,6 +266,7 @@ public struct SpeedBandRows: View {
     @ScaledMetric(relativeTo: .subheadline) private var glyphWidth: CGFloat = 18
 
     public var body: some View {
+        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
         VStack(alignment: .leading, spacing: 0) {
             Text("Typical speeds")
                 .font(TrackexType.footnote)
@@ -273,9 +275,9 @@ public struct SpeedBandRows: View {
             ForEach(SpeedBand.allCases, id: \.self) { band in
                 row(
                     glyph: Image(systemName: band.symbol).foregroundStyle(Color.speedBandColours[band.rawValue]),
-                    name: band.name, range: Self.range(band, locale: locale))
+                    name: band.name, range: Self.range(band, edges: edges, locale: locale))
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Self.rowSpoken(band, locale: locale))
+                    .accessibilityLabel(Self.rowSpoken(band, edges: edges, locale: locale))
             }
             row(glyph: Capsule().fill(Color.routeGlow).frame(height: 4), name: "No speed recorded", range: nil)
                 .accessibilityElement(children: .ignore)
@@ -311,9 +313,9 @@ public struct SpeedBandRows: View {
         .frame(minHeight: 36, alignment: .leading)
     }
 
-    /// A band's range as shown: "Under 7 km/h", "7 to <15 km/h" and so on, "90+ km/h".
-    nonisolated static func range(_ band: SpeedBand, locale: Locale) -> String {
-        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
+    /// A band's range as shown: "Under 7 km/h", "7 to <15 km/h" and so on, "90+ km/h". `edges` are the locale's
+    /// `SpeedBandScale.preciseEdgeLabels`, here and below: made once for all the bands.
+    nonisolated static func range(_ band: SpeedBand, edges: [String], locale: Locale) -> String {
         let unit = DayFormat.speedUnit(locale: locale)
         switch band {
         case .walk: return "Under \(edges[0]) \(unit)"
@@ -323,15 +325,14 @@ public struct SpeedBandRows: View {
     }
 
     /// A band row in words: "Walk, under 7 kilometres per hour", "Fast, 90 kilometres per hour and over".
-    nonisolated static func rowSpoken(_ band: SpeedBand, locale: Locale) -> String {
+    nonisolated static func rowSpoken(_ band: SpeedBand, edges: [String], locale: Locale) -> String {
         let unit = DayFormat.speedUnitSpoken(locale: locale)
-        guard band == .fast else { return "\(band.name), \(rangeSpoken(band, locale: locale)) \(unit)" }
-        return "\(band.name), \(SpeedBandScale.preciseEdgeLabels(locale: locale)[3]) \(unit) and over"
+        guard band == .fast else { return "\(band.name), \(rangeSpoken(band, edges: edges)) \(unit)" }
+        return "\(band.name), \(edges[3]) \(unit) and over"
     }
 
     /// A band's range in words, without the unit: "under 7", "7 to under 15", "90 and over".
-    nonisolated static func rangeSpoken(_ band: SpeedBand, locale: Locale) -> String {
-        let edges = SpeedBandScale.preciseEdgeLabels(locale: locale)
+    nonisolated static func rangeSpoken(_ band: SpeedBand, edges: [String]) -> String {
         switch band {
         case .walk: return "under \(edges[0])"
         case .fast: return "\(edges[3]) and over"
