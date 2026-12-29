@@ -50,6 +50,9 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
     /// Test seam for a retry that has woken but has not reached the main actor yet.
     let retryWoke = Mutex<(@Sendable () async -> Void)?>(nil)
     var pendingRetries: [Task<Void, Never>] { retries.withLock { $0.map { Array($0.values) } ?? [] } }
+    /// Test seams: holds a queued callback before it is delivered, and receives its task.
+    let deliveryHold = Mutex<(@Sendable () async -> Void)?>(nil)
+    let deliveryQueued = Mutex<(@Sendable (Task<Void, Never>) -> Void)?>(nil)
 
     /// Debounced, cancellable loading (M3).
     let scheduler: RouteTileLoadScheduler
@@ -266,19 +269,19 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 // Neither in nor failed: dropped from the store's queue, and asked for again when next drawn.
                 let dropped = changed.filter { tiles.cachedTile($0) == nil && tiles.retryDate(for: [$0]) == nil }
                 renderer.asked.withLock { $0.keys.subtract(dropped) }
-                if !changed.isEmpty, let arrived = renderer.onTilesArrived { Task { @MainActor in arrived() } }
+                if !changed.isEmpty { renderer.deliver { $0.onTilesArrived?() } }
                 let shown = renderer.lastZoomScale.withLock { $0 }
                 let zoom = shown > 0 ? RouteTileGeometry.dataZoom(for: MKZoomScale(shown)) : nil
                 let relevant = changed.filter { RouteTileGeometry.changesDrawing($0, atZoom: zoom, cache: tiles.cachedTile) }
                 guard !relevant.isEmpty else { return }
                 // Tiles far apart are repainted apart: one union box would redraw all the map between them (#301).
                 let areas = MapInvalidation.coalesce(relevant.map(RouteTileGeometry.mapRect))
-                Task { @MainActor in for area in areas { renderer.invalidate(area) } }
+                renderer.deliver { renderer in for area in areas { renderer.invalidate(area) } }
             }
         }
         guard retries.withLock({ $0 != nil }) else { return }
         let missing = scheduleRetries()
-        if let report = onTileCoverage { Task { @MainActor in report(missing) } }
+        deliver { $0.onTileCoverage?(missing) }
     }
 
     /// Sorts the keys whose loads have ended: a partial or failed tile that the zoom shown needs is missing until its
@@ -339,6 +342,22 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
                 }
             }
         }
+    }
+}
+
+// MARK: Delivery
+
+extension RouteTileOverlayRenderer {
+    /// Runs `callback` later on the main actor, unless the renderer has been stopped or released by then: the map
+    /// is torn down there, so a callback queued before that is dropped. Holds the renderer only while it runs.
+    fileprivate func deliver(_ callback: @escaping @MainActor @Sendable (RouteTileOverlayRenderer) -> Void) {
+        let hold = deliveryHold.withLock { $0 }
+        let task = Task { @MainActor [weak self] in
+            await hold?()
+            guard let self, self.retries.withLock({ $0 != nil }) else { return }
+            callback(self)
+        }
+        deliveryQueued.withLock { $0 }?(task)
     }
 }
 #endif

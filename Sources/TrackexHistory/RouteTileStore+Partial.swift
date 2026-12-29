@@ -39,16 +39,16 @@ extension RouteTileStore {
         return false
     }
 
-    /// Sends no request for `backoff` (until the next reload), and postpones `key` if it is partial.
+    /// Sends no request for `backoff` (until the next reload), and postpones `key`.
     func quieten(after key: RouteTileKey, epoch: Int) {
         let until = clock().addingTimeInterval(backoff)
         state.withLock { if $0.epoch == epoch { $0.quietUntil = until } }
         postponePartial(key, epoch: epoch)
     }
 
-    /// A partial tile's retry found no new answer (failed, or skipped while the hub is quiet): its next
-    /// retry waits longer, and never before the quiet time ends, so its area is not drawn again sooner. A key
-    /// with no tile in memory is remembered as failed and waits the same way; a final tile stays as it is.
+    /// A download or check of `key` found no new answer (failed, or skipped while the hub is quiet): the next one
+    /// waits, longer each time, and never less than until the quiet time ends. A tile in memory keeps its lines,
+    /// partial or final, until a 304 or a fresh reply; a key with no tile is remembered as failed.
     func postponePartial(_ key: RouteTileKey, epoch: Int) {
         let now = clock()
         state.withLock { state in
@@ -68,8 +68,8 @@ extension RouteTileStore {
                 }
                 return
             }
-            guard entry.retryAt != nil else { return }
-            entry.retries += 1
+            // A final tile's first failed check waits `partialRetry`; a partial tile already waited that once.
+            if entry.retryAt != nil { entry.retries += 1 }
             entry.retryAt = max(quiet, now.addingTimeInterval(partialDelay(entry.retries)))
             state.memory[key] = entry
         }
