@@ -214,7 +214,8 @@ final class WatchConnectivityLink: NSObject, WCSessionDelegate, @unchecked Senda
                 heldSent = (try? update(held, body: body)) != nil
             }
             heldContext = nil
-            return onActivated.map { [heldSent] handler in { handler(heldSent) } }
+            guard let activated = onActivated else { return nil }
+            return { @Sendable [heldSent] in activated(heldSent) }
         }
         handler?()
         if state == .activated { replayReceivedContext(session) }
