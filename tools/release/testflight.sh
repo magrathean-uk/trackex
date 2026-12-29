@@ -36,6 +36,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
 . "$here/../../scripts/package-resolved-guard.sh"
+. "$here/bundle-check.sh"
 
 # conf <KEY>: the value of KEY in Config/Release.env (the file is never sourced).
 conf() {
@@ -87,21 +88,6 @@ app_id() {
           else error("more than one app has bundle ID \($b)") end'
 }
 
-# plist_value <file> <key>
-plist_value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || true; }
-
-# check_bundle <app dir> <bundle id> <build> <commit>: the bundle carries this identity.
-check_bundle() {
-  local info="$1/Info.plist" got
-  [ -f "$info" ] || fail "missing $info"
-  got="$(plist_value "$info" CFBundleIdentifier)"
-  [ "$got" = "$2" ] || fail "$1: bundle ID is '$got', expected '$2'"
-  got="$(plist_value "$info" CFBundleVersion)"
-  [ "$got" = "$3" ] || fail "$1: build number is '$got', expected '$3'"
-  got="$(plist_value "$info" TrackexCommit)"
-  [ "$got" = "$4" ] || fail "$1: TrackexCommit is '$got', expected '$4'"
-}
-
 cmd_upload() {
   local requested=""
   while [ $# -gt 0 ]; do
@@ -123,10 +109,11 @@ cmd_upload() {
   fi
 
   require_clean_tree
-  local commit bundle watch_bundle team
+  local commit bundle watch_bundle widget_bundle team
   commit="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" || fail "no HEAD commit"
   bundle="$(conf BUNDLE_ID)"
   watch_bundle="$(conf WATCH_BUNDLE_ID)"
+  widget_bundle="$(conf WIDGET_BUNDLE_ID)"
   team="$(conf TEAM_ID)"
   load_credentials
 
@@ -183,8 +170,7 @@ command that sends the dSYMs of that archive later, without which the build's cr
   fi
 
   app_dir="$archive/Products/Applications/Trackex.app"
-  check_bundle "$app_dir" "$bundle" "$build" "$commit"
-  check_bundle "$app_dir/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
+  check_products "$app_dir" "$bundle" "$watch_bundle" "$widget_bundle" "$build" "$commit"
 
   cat >"$options" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -216,10 +202,9 @@ EOF
   ipa="$(find "$export_dir" -maxdepth 1 -name '*.ipa' -print -quit)"
   [ -n "$ipa" ] || fail "export produced no .ipa in $export_dir"
 
-  # The package that is uploaded carries the same identity, watch app included.
+  # The package that is uploaded carries the same identity, the Watch app and its widget included.
   /usr/bin/unzip -qq "$ipa" -d "$out/ipa" || fail "cannot unpack $ipa"
-  check_bundle "$out/ipa/Payload/Trackex.app" "$bundle" "$build" "$commit"
-  check_bundle "$out/ipa/Payload/Trackex.app/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
+  check_products "$out/ipa/Payload/Trackex.app" "$bundle" "$watch_bundle" "$widget_bundle" "$build" "$commit"
   codesign -dvv "$out/ipa/Payload/Trackex.app" 2>&1 | grep "^TeamIdentifier=$team\$" >/dev/null \
     || fail "the exported app is not signed by team $team"
 
