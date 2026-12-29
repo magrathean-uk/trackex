@@ -145,7 +145,8 @@ struct OutboxHandoffSettlingTests {
         let reply = DispatchSemaphore(value: 0)
         defer { reply.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
-            reply.wait()
+            // One signal frees one request: the limit ends any other.
+            _ = reply.wait(timeout: .now() + 30)
             return .json(200, okReply)
         }
         let start = try await Relaunch()
