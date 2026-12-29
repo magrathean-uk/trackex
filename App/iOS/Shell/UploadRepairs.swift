@@ -3,18 +3,23 @@ import TrackexCore
 import TrackexHubClient
 import TrackexUI
 
-/// Upload details: the days whose deletion the hub refused. Such a day is gone from this iPhone and still on the hub,
-/// so no other list shows it. The old request is never sent again: each row makes a new deletion after a new
-/// confirmation, which takes the day off this list unless the hub refuses that one too.
+/// Upload details: the days whose deletion was set aside without the hub's confirmation. Such a day is gone from this
+/// iPhone and the hub may still hold it, so no other list shows it. The old request is never sent again: each row makes
+/// a new deletion after a new confirmation, which takes the day off this list unless that one is set aside too.
 struct RefusedDaysSection: View {
     let days: [LocalDay]
     let deletions: any DeletionCoordinator
 
+    static let title = "Not confirmed on the hub"
+    static let note = "These days were removed from this iPhone. The hub has not confirmed their deletion."
+    static let question = "This sends the hub a new request to remove every point of this day. Any point of it recorded on "
+        + "this iPhone since it was removed goes too."
+
     var body: some View {
         if !days.isEmpty {
             StatusGroup(
-                title: "Not deleted on the hub",
-                notes: ["The hub refused to delete these days. They are gone from this iPhone but still on the hub."]
+                title: Self.title,
+                notes: [Self.note]
             ) {
                 ForEach(days, id: \.self) { RefusedDayRow(day: $0, deletions: deletions) }
             }
@@ -45,8 +50,7 @@ private struct RefusedDayRow: View {
         ) {
             Button("Delete This Day", role: .destructive) { Task { await delete() } }
         } message: {
-            Text("The hub is asked again to remove every point of this day. Any point of it recorded on this iPhone since "
-                + "then goes too. The hub confirms or refuses later.")
+            Text(RefusedDaysSection.question)
         }
     }
 

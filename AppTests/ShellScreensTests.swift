@@ -52,6 +52,15 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 }
 
 @Suite struct ShellWordingTests {
+    /// A day is listed for any quarantined deletion, so the text claims neither a refusal nor what the hub holds.
+    @Test @MainActor func unconfirmedDayDeletionsClaimNoAnswerFromTheHub() {
+        #expect(RefusedDaysSection.title == "Not confirmed on the hub")
+        #expect(RefusedDaysSection.note
+            == "These days were removed from this iPhone. The hub has not confirmed their deletion.")
+        #expect(RefusedDaysSection.question == "This sends the hub a new request to remove every point of this day. "
+            + "Any point of it recorded on this iPhone since it was removed goes too.")
+    }
+
     @Test func theLocationNoteNamesTheCause() {
         let always = LocationSetting(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
         #expect(LocationNote.text(for: always) == nil)

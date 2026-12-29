@@ -75,7 +75,7 @@ For the last two weeks of the 180 days the Map and the **Hub** row in Settings s
 
 1. Open **Settings > Upload details**. The row on the Settings page already says how things stand (**12 waiting**, **3 not sent**, **1 deletion waiting** or **Up to date**). Inside, **From Apple Watch** counts what the Watch has not handed over yet, **On this iPhone** counts what waits for the hub, and **Last upload** says when the hub last took some.
 2. If points are waiting and **Last upload** is old, the hub is not reachable: [The phone cannot reach the hub](#the-phone-cannot-reach-the-hub).
-3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. When Trackex says **This iPhone is still holding back** points instead, the hub refused nothing: it has managed recovery and has not proved that it can accept them. A refused deletion of a day or an area counts under **Operations** and is never sent again, and points in an area you deleted stay held for good, so with only those there the button is off. A day can be deleted again from the same page: see [A deletion the hub refused](#a-deletion-the-hub-refused).
+3. If **Not sent** shows, the hub refused some points. The **Not sent** group lists **Points** and **Operations** with the **Hub reason**. **Send Again** sends the points, and a refused import undo, once more. If it keeps failing, update the hub and the app. When Trackex says **This iPhone is still holding back** points instead, the hub refused nothing: it has managed recovery and has not proved that it can accept them. A deletion of a day or an area that was set aside without the hub's confirmation counts under **Operations** and is never sent again, and points in an area you deleted stay held for good, so with only those there the button is off. A day can be deleted again from the same page: see [A deletion the hub has not confirmed](#a-deletion-the-hub-has-not-confirmed).
 4. If **Deletions waiting** is above zero, they are waiting for the hub and are applied in order.
 5. Uploads run in the background and can lag. Open the app, wait a minute, and look again.
 
@@ -155,19 +155,19 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | **Nothing to export** | Every point of the day is inside your zones or in areas you deleted. Try another day |
 | **No GPX file could be made** | Something went wrong while making the file. Nothing was shared. Try again |
 | A GPX file is refused as too big, or left out of a set | A file can be up to 25 MB and the files you preview together up to 50 MB. Split the file, or choose fewer files at a time |
-| A deleted day is still on the hub | **Deletions waiting** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If the hub refused, see [A deletion the hub refused](#a-deletion-the-hub-refused) |
+| A deleted day is still on the hub | **Deletions waiting** in **Upload details** shows it waiting. The hub applies deletions in order when it is reachable, so keep Trackex installed until it does: removing the app first loses the pending deletion and the hub can return that history after a reinstall. If nothing is waiting and the hub has not confirmed it, see [A deletion the hub has not confirmed](#a-deletion-the-hub-has-not-confirmed) |
 
-### A deletion the hub refused
+### A deletion the hub has not confirmed
 
-If the hub refuses to delete a day, the day says so and **Upload details** counts it under **Not sent**, as an operation. Trackex does not send that deletion again by itself. The day stays hidden on the phone, but it is still on the hub.
+Trackex sets a deletion aside when the hub refuses it, or when the phone cannot send it safely, for example after the hub's history changed. The day says that the hub has not confirmed the deletion, and **Upload details** counts it under **Not sent**, as an operation. Trackex does not send that deletion again by itself. The day stays removed from the phone. Treat it as possibly still on the hub until a deletion is confirmed.
 
-To delete it after all:
+To ask the hub again:
 
-1. Update the hub and the app, so that the same request is not refused again.
-2. Choose **Delete Again** if the day is still open, or open **Settings > Upload details**, where **Not deleted on the hub** lists each such day, and tap **Delete** with the day's date.
-3. Confirm. Each confirmation makes a new deletion, and the list keeps the day only if the hub refuses it again.
+1. Update the hub and the app.
+2. Choose **Delete Again** if the day is still open, or open **Settings > Upload details**, where **Not confirmed on the hub** lists each such day, and tap **Delete** with the day's date.
+3. Confirm. Each confirmation makes a new deletion, and the list keeps the day only if that one is set aside too.
 
-A refused deletion of an area is not in that list. To ask for it again:
+An unconfirmed deletion of an area is not in that list. To ask for it again:
 
 1. Open **Settings > Upload details** and wait until nothing is waiting. The next step erases points the hub has not taken.
 2. Use [Reset Trackex](import-and-export.md#reset-trackex), set up your zones again and pair again. The points come back from the hub.

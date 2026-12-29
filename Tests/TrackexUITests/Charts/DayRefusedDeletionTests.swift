@@ -3,7 +3,8 @@ import Testing
 import TrackexCore
 @testable import TrackexUI
 
-/// A day the hub refused to delete is gone from the phone and still on the hub: the Day offers a new, confirmed delete.
+/// A day whose deletion was set aside is gone from the phone and unconfirmed on the hub: the Day offers a new, confirmed
+/// delete.
 @MainActor
 @Suite("Day refused deletion")
 struct DayRefusedDeletionTests {
@@ -22,10 +23,10 @@ struct DayRefusedDeletionTests {
         #expect(model.deletion == .refused)
         #expect(model.dayIsGone && model.canDelete && !model.canExport)
 
-        // The question alone changes nothing, and the text behind it still says where the day is.
+        // The question alone changes nothing, and the text behind it still says the deletion is unconfirmed.
         model.askToDelete()
         #expect(model.deletion == .confirming)
-        #expect(model.deletionBanner?.contains("still on the hub") == true)
+        #expect(model.deletionBanner == "Removed from this iPhone. The hub has not confirmed the deletion.")
         model.cancelDelete()
         #expect(model.deletion == .refused && model.canDelete)
         #expect(await deletions.targets.count == 1)
@@ -65,6 +66,7 @@ struct DayRefusedDeletionTests {
         await model.load()
         #expect(model.deletion == .refused && model.dayIsGone && model.phase == .ready)
         #expect(model.canDelete)
+        #expect(model.deletionBanner == "Removed from this iPhone. The hub has not confirmed the deletion.")
         await model.confirmDelete()?.value
         #expect(await deletions.targets == [.day(day)])
     }

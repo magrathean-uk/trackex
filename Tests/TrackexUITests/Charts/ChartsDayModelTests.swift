@@ -267,17 +267,17 @@ struct ChartsDayModelTests {
         #expect(model.canExport)
     }
 
-    @Test("A refused deletion says the day is still on the hub and leaves it gone on this phone")
-    func quarantined() async {
-        let rig = make(script: [.pending(localDeleted: 11), .quarantined(localDeleted: 11, errorCode: "bad_request")])
+    @Test("A quarantined deletion says only that the hub has not confirmed it, refused or never proven",
+          arguments: ["bad_request", "history_unavailable", "history_recovery_changed"])
+    func quarantined(code: String) async {
+        let rig = make(script: [.pending(localDeleted: 11), .quarantined(localDeleted: 11, errorCode: code)])
         let model = rig.model
         let history = rig.history
         await model.load()
         model.askToDelete()
         await model.confirmDelete()?.value
-        #expect(model.deletionBanner?.contains("still on the hub") == true)
-        #expect(model.deletionBanner == "The hub refused to delete this day, so it is still on the hub.")
-        #expect(model.deletionBanner?.contains("bad_request") == false)
+        #expect(model.deletion == .refused)
+        #expect(model.deletionBanner == "Removed from this iPhone. The hub has not confirmed the deletion.")
         #expect(model.dayIsGone)
         #expect(await history.invalidated.isEmpty)
     }
