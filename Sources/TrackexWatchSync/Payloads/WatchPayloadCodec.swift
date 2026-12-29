@@ -68,7 +68,13 @@ public enum WatchPayloadCodec {
     }
 
     public static func watchReport(_ dictionary: [String: Any]) throws -> WatchContext {
-        var context = try decodeWatchContext(body(ofWatchTraffic: dictionary))
+        let context = try decodeWatchContext(body(ofWatchTraffic: dictionary))
+        return addingWaitingPoints(of: dictionary, to: context)
+    }
+
+    /// `context` with the point count its envelope carried, for a body already decoded.
+    public static func addingWaitingPoints(of dictionary: [String: Any], to context: WatchContext) -> WatchContext {
+        var context = context
         if let count = dictionary[WatchContext.waitingPointsKey] as? Int, count >= 0 {
             context.waitingPoints = count
         }

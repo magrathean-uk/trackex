@@ -106,21 +106,10 @@ extension WatchConnectivityLink {
         try? session.updateApplicationContext(request.userInfo)
     }
 
-    /// Whether to take `inbound`. A Watch that still holds data from before the last reset is refused and gets the
+    /// Whether to take `delivery`. A Watch that still holds data from before the last reset is refused and gets the
     /// request again. Its batches stay unacknowledged, so it keeps them until it has erased.
-    func admits(_ inbound: WatchInbound, sentAt: Date?) -> Bool {
-        var install: UUID?, oldestFix: Date?
-        switch inbound {
-        case .batch(let body):
-            let batch = try? WatchPayloadCodec.decodeBatch(body)
-            install = batch?.installID
-            oldestFix = batch?.points.map(\.timestamp).min()
-        case .watchContext(let body), .storedWatchContext(let body):
-            install = (try? WatchPayloadCodec.decodeWatchContext(body))?.installID
-        case .presencePing:
-            break
-        }
-        switch eraseJournal.verdict(install: install, oldestFix: oldestFix, sentAt: sentAt) {
+    func admits(_ delivery: WatchDelivery, sentAt: Date?) -> Bool {
+        switch eraseJournal.verdict(install: delivery.installID, oldestFix: delivery.oldestFix, sentAt: sentAt) {
         case .accept: return true
         case .refuse: return false
         case .eraseFirst(let request):
