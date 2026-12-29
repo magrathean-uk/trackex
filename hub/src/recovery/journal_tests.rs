@@ -285,6 +285,8 @@ fn a_retried_backfill_finishes_publication_when_no_record_is_missing() {
     witness
         .accept_input(&mut conn, &f.recovery.deltas, "input-1", &[point(1)])
         .unwrap();
+    // The fixture predates its record store. Publish revision zero before removing just the tip.
+    assert_eq!(witness.backfill_records(&mut conn).unwrap(), 1);
     let published = replicas();
     let old = records::store_stamp(&f.recovery.deltas).unwrap().unwrap();
     let last = witness.read(&mut conn).unwrap().committed_hash;
