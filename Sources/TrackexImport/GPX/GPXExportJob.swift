@@ -68,10 +68,10 @@ public struct GPXExportRules: Sendable, Hashable {
 /// The bytes are built in memory under the rules read when the export runs. Publication (writing the file and
 /// handing it to the share sheet) happens on the main actor with no await before it, and only when the store's
 /// rules revision read right then (`revisionNow`) is the one the bytes were cut by; otherwise the export runs again
-/// under the new rules (round 3 blocker 5). A zone or deletion written after publication reaches the screen as a
-/// revision notification, and `rulesChanged(to:)` closes the share and deletes the file. A file finished after
-/// `cancel()` (the screen went away or changed day) or after `allowed` turned false (a deletion started) is never
-/// written.
+/// under the new rules (round 3 blocker 5). A result with nothing to export is reported under the same check. A
+/// zone or deletion written after publication reaches the screen as a revision notification, and
+/// `rulesChanged(to:)` closes the share and deletes the file. A file finished after `cancel()` (the screen went
+/// away or changed day) or after `allowed` turned false (a deletion started) is never written.
 @MainActor @Observable
 public final class GPXExportJob {
     public typealias Maker = @Sendable (LocalDay, [Point], [ZoneCircle], [PurgedArea]) async -> Data?
@@ -133,15 +133,17 @@ public final class GPXExportJob {
             var why = Failure.couldNotMake
             for _ in 0..<Self.maxAttempts {
                 guard let read = try? await rules(), generation == mine else { break }
-                guard let bytes = await maker(day, points, read.clipCircles, read.purgedAreas) else {
+                let bytes = await maker(day, points, read.clipCircles, read.purgedAreas)
+                guard generation == mine else { return }
+                // From here to the end of the task nothing awaits: a rule written after this check reaches the
+                // screen as a notification and closes the share. An empty result needs the check too: the rules
+                // in force now may leave something to write.
+                guard revisionNow() == read.revision else { continue }
+                guard let bytes else {
                     // The maker gives nil only when the rules leave nothing to write.
                     why = .noEligibleGeometry
                     break
                 }
-                guard generation == mine else { return }
-                // From here to the end of the task nothing awaits: a rule written after this check reaches the
-                // screen as a notification and closes the share.
-                guard revisionNow() == read.revision else { continue }
                 guard allowed() else { break }
                 published = writer(bytes, day).map { ($0, read.revision) }
                 break

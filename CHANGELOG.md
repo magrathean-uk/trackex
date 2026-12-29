@@ -88,6 +88,7 @@ iPhone and Apple Watch apps
 - A GPX time with a comma before its fraction keeps its fraction and time zone. A point whose time zone cannot be read (`+02:00[Europe/Madrid]`, or a space before `+02:00`) is left out and counted; it was stored as if the time were UTC, hours off.
 - **Before you import an old GPX file again:** a file whose namespace is not exactly the one of GPX 1.0 or 1.1, or whose times use a comma, was stored without its time zone when its times named one. Imported again, its points are stored a second time, at the right hour. Undoing the old import first, under **Recent imports**, prevents that, but undo is permanent for the times it removes: a recording that lasts longer than its difference from UTC then stays without the points whose right time is one of the old wrong times.
 - Exported GPX files are deleted from the phone's temporary folder after sharing, and the session log no longer holds positions.
+- **Export GPX** no longer says "Nothing to export" when a zone or a deleted area changed while the file was being made. It tries again under the current rules.
 
 Hub (`trackex-hub`)
 - A phone that missed the reply to a key renewal can fetch its new key later, instead of having to pair again. After the first day the old key is good for nothing else.
