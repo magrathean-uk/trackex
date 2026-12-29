@@ -53,6 +53,8 @@ public struct Stay: Sendable, Hashable, Codable {
 ///   before the last sighting or the arrival). `stationary(false)` alone does not close it, so Core
 ///   Location flapping in one place gives no extra markers. A close less than a minute after the
 ///   arrival logs a `session` `stay_closed_early` line.
+///   A fix inside a zone or beyond the radius that is no newer than the latest sighting within it is ignored.
+/// - An `arrived` marker takes the device zone's offset at its own time, when that zone explains the fix's offset.
 /// - Markers have speed 0 and unknown course. Output timestamps strictly increase in milliseconds, the
 ///   precision that is stored (a marker, or a fix right after a marker, is stamped at least 1 ms after the
 ///   previous output), so no two outputs share an idempotency key.
@@ -115,6 +117,8 @@ public struct TrackingPipeline: Sendable {
     var lastPointSpeed: (time: Date, speed: Double)?
     /// The latest usable fix within the stay radius during the open stay.
     var stayLastSeen: Date?
+    /// How often a speed had to be derived; tests read it to see that no fix pays for an unused one.
+    var speedDerivations = 0
     /// Resolve daylight-saving changes at an inferred marker's own instant.
     var deviceTimeZone: TimeZone = .autoupdatingCurrent
 
@@ -196,7 +200,7 @@ public struct TrackingPipeline: Sendable {
             open.movingSince = nil
             stay = open
         } else if let fix = references.latest, !zones.withholds(Self.point(from: fix)) {
-            step.points.append(openStay(at: fix, time: max(now, fix.timestamp)))
+            step.points.append(openArrival(at: fix, time: max(now, fix.timestamp)))
         } else {
             pendingArrival = now
         }
@@ -211,7 +215,7 @@ public struct TrackingPipeline: Sendable {
             // A coarse one, or one a zone may hold, places nothing.
             guard Self.isUsable(sample), !zones.withholds(Self.point(from: sample)) else { return [] }
             pendingArrival = nil
-            return [openStay(at: sample, time: sample.timestamp)]
+            return [openArrival(at: sample, time: sample.timestamp)]
         case .left:
             guard let open = stay, sample.timestamp > open.arrivedAt else { return [] }
             let marker = closeStay(at: sample.timestamp, offset: sample.utcOffsetMinutes)
@@ -224,13 +228,12 @@ public struct TrackingPipeline: Sendable {
         var step = TrackingStep(diagnostics: fixDiagnostics(sample))
         let usable = Self.isUsable(sample)
         var point = Self.point(from: sample)
-        let inside = usable && zones.contains(point)
+        let containing = usable ? zones.members(containing: point.coordinate) : []
+        let inside = !containing.isEmpty
         let uncertain = usable && !inside && zones.withholds(point)
-        if let open = stay,
-           sample.timestamp < open.arrivedAt || (inside && sample.timestamp == open.arrivedAt) {
-            return step
-        }
-        let speed = speed(of: sample)
+        if predatesStay(point, inside: inside) { return step }
+        // Only a fix that can be sent needs a speed: one inside a zone, or a usable clear one while moving.
+        let speed = inside || (usable && !uncertain && !isStationary) ? speed(of: sample, at: point) : nil
         if usable { references.note(sample) }
         point.speed = speed ?? 0
 
@@ -239,12 +242,12 @@ public struct TrackingPipeline: Sendable {
         if usable { step.usableFix = UsableFix(time: sample.timestamp, inside: inside || uncertain) }
         if inside {
             step.points = enterZone(point)
-            step.sleepZones = zones.circles.filter { ZoneSet(circles: [$0]).contains(point) }
+            step.sleepZones = containing
         } else if uncertain {
             if !lastOutputWasInside { owesBreak = true }
         } else if usable, isStationary, let arrival = pendingArrival {
             pendingArrival = nil
-            step.points = [openStay(at: sample, time: max(arrival, sample.timestamp))]
+            step.points = [openArrival(at: sample, time: max(arrival, sample.timestamp))]
         } else if let open = stay {
             if usable { step.points = stayFix(point, hasSpeed: speed != nil, in: open, diagnostics: &step.diagnostics) }
         } else if !isStationary, speed != nil, outputTime(for: point.timestamp) != nil,
@@ -322,8 +325,10 @@ public struct TrackingPipeline: Sendable {
     // MARK: Helpers
 
     /// The fix's own speed, else a derived one (`SpeedReferences`); nil when neither is known.
-    private func speed(of sample: LocationSample) -> Double? {
-        sample.speed >= 0 ? sample.speed : references.derivedSpeed(for: sample, previous: lastPointSpeed)
+    private mutating func speed(of sample: LocationSample, at point: Point) -> Double? {
+        if sample.speed >= 0 { return sample.speed }
+        speedDerivations += 1
+        return references.derivedSpeed(at: point, previous: lastPointSpeed)
     }
 
     static func isUsable(_ sample: LocationSample) -> Bool {

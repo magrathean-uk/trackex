@@ -33,6 +33,16 @@ public struct ZoneSet: Sendable, Hashable {
 
     public func contains(_ point: Point) -> Bool { contains(point.coordinate) }
 
+    /// Every circle that holds the coordinate, in set order, from one pass. Empty exactly when `contains` is false.
+    public func members(containing coordinate: Coordinate) -> [ZoneCircle] {
+        members(containing: coordinate, distance: ZoneGeometry.distance(from:to:))
+    }
+
+    /// `distance` is a parameter so tests can count the calls.
+    func members(containing coordinate: Coordinate, distance: (Coordinate, Coordinate) -> Double) -> [ZoneCircle] {
+        circles.filter { distance($0.centre, coordinate) - $0.radiusMetres < 0 }
+    }
+
     /// Signed distance in metres to the nearest circle rim: positive outside every circle, negative
     /// inside. Inside overlapping circles it is the depth in the deepest circle, a lower bound of the
     /// distance to the edge of the union. Nil for an empty set.
