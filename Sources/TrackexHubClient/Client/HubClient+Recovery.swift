@@ -121,10 +121,10 @@ extension HubTransportResponse {
             guard served.identity == expected.identity, served.generation == expected.generation,
                   served.revision >= expected.revision else { throw changed }
             guard let receipt = try? JSONDecoder().decode(ManagedMutationReply.self, from: body), receipt.receiptID == operationID,
-                  receipt.appliedRevision > 0, receipt.appliedRevision <= served.revision else { throw HubError.malformedReply }
-            if request.path.hasPrefix("/v1/days/") || request.path == "/v1/points/delete-area" {
-                guard receipt.appliedRevision > expected.revision else { throw HubError.malformedReply }
-            }
+                  // The hub gives every operation a revision of its own, above the one that authorised it, and a
+                  // repeated request gets that original revision back.
+                  receipt.appliedRevision > expected.revision, receipt.appliedRevision <= served.revision
+            else { throw HubError.malformedReply }
             return receipt
         } else if request.isContinuation ? served != expected : !expected.admitsFreshRead(servedAt: served) {
             // A fresh read is served at the hub's current head, which an upload landing meanwhile moves on; a
