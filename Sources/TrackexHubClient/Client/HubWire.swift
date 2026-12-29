@@ -113,31 +113,7 @@ enum HubWire {
     static func isPin(_ text: String) -> Bool { text.range(of: pinPattern, options: .regularExpression) != nil }
 
     /// `defs.utc_timestamp`: `YYYY-MM-DDTHH:MM:SS[.fff]Z`, at most millisecond precision.
-    static func utcDate(_ text: String) -> Date? {
-        let pattern = #"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
-        let field: (Int) -> String? = { index in
-            Range(match.range(at: index), in: text).map { String(text[$0]) }
-        }
-        let numbers = (1...6).compactMap { field($0).flatMap(Int.init) }
-        guard numbers.count == 6, let day = LocalDay(year: numbers[0], month: numbers[1], day: numbers[2]),
-              numbers[3] < 24, numbers[4] < 60, numbers[5] < 60 else { return nil }
-        let fraction = field(7).map { $0.padding(toLength: 3, withPad: "0", startingAt: 0) }.flatMap(Int.init) ?? 0
-        let seconds = daysFromCivil(day) * 86_400 + numbers[3] * 3600 + numbers[4] * 60 + numbers[5]
-        return Date(timeIntervalSince1970: Double(seconds * 1000 + fraction) / 1000)
-    }
-
-    /// Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's algorithm).
-    static func daysFromCivil(_ day: LocalDay) -> Int {
-        let year = day.month <= 2 ? day.year - 1 : day.year
-        let era = (year >= 0 ? year : year - 399) / 400
-        let yearOfEra = year - era * 400
-        let shiftedMonth = day.month > 2 ? day.month - 3 : day.month + 9
-        let dayOfYear = (153 * shiftedMonth + 2) / 5 + day.day - 1
-        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
-        return era * 146_097 + dayOfEra - 719_468
-    }
+    static func utcDate(_ text: String) -> Date? { Date(utcTimestampText: text) }
 
     /// `pair-response.schema.json`, also the rotate reply.
     struct PairReply: Equatable {
