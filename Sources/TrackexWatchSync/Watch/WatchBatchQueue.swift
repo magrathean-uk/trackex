@@ -36,8 +36,8 @@ public enum WatchBatchQueueError: Error, Equatable {
 /// The watch side of interface 7. Every point is persisted until the phone acknowledges its batch;
 /// `installID` is created and persisted at first launch; `seq` is persisted before a batch is
 /// returned for sending and is never reused, also after an older copy of the main value comes back
-/// (`WatchBatchQueue+Generation.swift`). Every mutation is saved before it takes effect, so a
-/// failed save throws and leaves the queue in memory as it was (see `commit` for what is then on disk).
+/// (`WatchBatchQueue+Generation.swift`). Every mutation is saved before it takes effect. A failed save throws; what
+/// the queue holds afterwards, and what is still to be written, is in `WatchBatchQueue+Writes.swift`.
 ///
 /// Storage (#154): the main value holds the install, `lastSeq`, the pending points and the filter checkpoint;
 /// each sealed batch is its own value, written once when sealed and removed when acknowledged. A seal writes its
@@ -109,9 +109,11 @@ public actor WatchBatchQueue {
         var points: [Point]
     }
 
-    private let persistence: any WatchSyncPersistence
+    let persistence: any WatchSyncPersistence
     private let newInstallID: @Sendable () -> UUID
-    private var snapshot: Snapshot
+    var snapshot: Snapshot
+    /// Writes a saved main value still waits for (`WatchBatchQueue+Writes.swift`).
+    var unwritten = Unwritten()
     /// The zones the queue last reconciled against (`reconcile`); every append and seal drops the points they withhold.
     private var zones = ZoneSet(circles: [])
     /// The zone filter checkpoint the queue file held when it was opened; nil for a file without one.
@@ -194,7 +196,7 @@ public actor WatchBatchQueue {
             // Losing the raw fix must not lose its time, or the tracker's older copy would look newer.
             if clean != filter.state { next.filter = FilterCheckpoint(clean, consumedThrough: filter.through) }
         }
-        if next != snapshot { try commit(next) }
+        if next != snapshot { try commit(next) } else { try writeOwed() }
     }
 
     /// `points` without those that have no day and those the queue's zones withhold, a break owed from before applied
@@ -264,10 +266,14 @@ public actor WatchBatchQueue {
 
     /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints` and `maxBodyBytes`,
     /// each with the next sequence, persists them and returns them for sending. Points the queue's zones withhold
-    /// are left out, also after a `reconcile` that could not be saved.
+    /// are left out, also after a `reconcile` that could not be saved. A seal that threw after its main value was saved
+    /// has sealed its points: a later call does not return those batches again, `batchesToSend` does.
     @discardableResult
     public func seal() throws -> [WatchBatch] {
-        guard !snapshot.pending.isEmpty else { return [] }
+        guard !snapshot.pending.isEmpty else {
+            try writeOwed()
+            return []
+        }
         var next = snapshot
         var sealed: [Batch] = []
         let (pending, owed) = Self.strip(next.pending, zones: zones, owed: false)
@@ -310,9 +316,11 @@ public actor WatchBatchQueue {
 
     /// Unacknowledged batches whose transfer is not outstanding (`outstanding` holds the sequences
     /// of the transfers WatchConnectivity still has queued). Send each again. A batch that still holds a point the
-    /// queue's zones withhold, because its `reconcile` could not be saved, waits for one that is.
+    /// queue's zones withhold, because its `reconcile` could not be saved, waits for one that is. While a write is
+    /// still owed and fails again, nothing is sent.
     public func batchesToSend(outstanding: Set<Int>) -> [WatchBatch] {
-        snapshot.unacknowledged
+        guard (try? writeOwed()) != nil else { return [] }
+        return snapshot.unacknowledged
             .filter { !outstanding.contains($0.seq) && (zones.isEmpty || !$0.points.contains(where: zones.withholds)) }
             .map(batch)
     }
@@ -336,7 +344,7 @@ public actor WatchBatchQueue {
         var next = snapshot
         next.unacknowledged.removeAll { $0.seq <= ack.ackedSeq }
         let removed = snapshot.unacknowledged.count - next.unacknowledged.count
-        if removed > 0 { try commit(next) }
+        if removed > 0 { try commit(next) } else { try writeOwed() }
         return removed
     }
 
@@ -354,37 +362,5 @@ public actor WatchBatchQueue {
 
     private func batch(_ stored: Batch) -> WatchBatch {
         WatchBatch(installID: snapshot.installID, seq: stored.seq, points: stored.points)
-    }
-
-    /// For a change that leaves every sealed batch as it is (an append): the main value alone is compared and saved,
-    /// so the cost does not grow with the batches waiting for the phone (#90).
-    private func commitMain(_ next: Snapshot) throws {
-        if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try Self.encodeMain(next)) }
-        snapshot = next
-    }
-
-    /// Writes what changed: new batches, then the main value (only when it changed), then batches a reconcile
-    /// changed, then removes acknowledged batches in ascending order, then the high-water mark when the counter moved
-    /// and the witness when it or the install changed, before any new batch is returned for sending. A failure part
-    /// way leaves the queue in memory as it was; repeating the operation writes the same values again.
-    ///
-    /// The changed batches go in descending order. The break for points removed at the end of a batch is on a later
-    /// batch or in the main value, and once those points are gone nothing shows that it is owed.
-    private func commit(_ next: Snapshot) throws {
-        let before = Dictionary(uniqueKeysWithValues: snapshot.unacknowledged.map { ($0.seq, $0) })
-        let after = Set(next.unacknowledged.map(\.seq))
-        for batch in next.unacknowledged where batch.seq > snapshot.lastSeq {
-            try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
-        }
-        if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try Self.encodeMain(next)) }
-        for batch in next.unacknowledged.reversed() where batch.seq <= snapshot.lastSeq && before[batch.seq] != batch {
-            try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
-        }
-        for seq in before.keys.sorted() where !after.contains(seq) {
-            try persistence.removeBatch(seq: seq)
-        }
-        if next.lastSeq > snapshot.lastSeq { try persistence.saveHighWater(next.lastSeq) }
-        if next.lastSeq > snapshot.lastSeq || next.installID != snapshot.installID { try Self.saveWitness(of: next, persistence) }
-        snapshot = next
     }
 }
