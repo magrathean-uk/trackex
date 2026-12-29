@@ -386,7 +386,7 @@ async fn constructed_zone_tracks_never_cross_or_join_and_survive_rebuilds() {
     let mut previous_lines = 0;
     let mut previous_tag: Option<String> = None;
     for (what, raw, zones) in &scenarios {
-        let filtered = zone_filter(raw, zones);
+        let filtered = synthetic_zone_cut(raw, zones);
         assert!(filtered.iter().any(|p| p.break_before), "{what}: no break");
         // The track starting inside Z has no point before its first rim point.
         if *what == "starts inside a zone" {

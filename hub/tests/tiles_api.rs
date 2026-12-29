@@ -1331,63 +1331,6 @@ async fn tracks_read_of_a_small_cold_history_keeps_its_validator() {
 
 // ------------------------------------------------------------------ test support checks
 
-/// The phone's stored output for each shared zone fixture, from the synthetic filter and after
-/// the hub has stored it and rebuilt the day.
-#[tokio::test]
-async fn zone_fixtures_match_the_phone_and_survive_a_rebuild() {
-    for case in zone_cases(T0 - 3 * 3_600_000) {
-        let name = case.name;
-        let start = ts_ms(&case.raw[0]);
-        let filtered = zone_filter(&case.raw, &case.zones);
-        let got: Vec<_> = filtered
-            .iter()
-            .map(|p| (ts_ms(p) - start, p.synthetic, p.break_before, p.keep))
-            .collect();
-        let want: Vec<_> = case
-            .expected
-            .iter()
-            .map(|&(ms, _, synthetic, broken, keep)| (ms, synthetic, broken, keep))
-            .collect();
-        assert_eq!(got, want, "{name}");
-        for (p, &(_, x, ..)) in filtered.iter().zip(&case.expected) {
-            let east = hub::geo::project(CASE_CENTRE.0, CASE_CENTRE.1, p.lat, p.lon).0;
-            assert!((east - x).abs() < 0.01, "{name}: {east} != {x}");
-            assert_eq!(p.lat, CASE_CENTRE.0, "{name}");
-        }
-
-        let hub = Hub::start("tiles-zone-fixtures").await;
-        hub.ingest(&features(&filtered, None)).await;
-        hub.warm();
-        // A later point on the same day drops its geometry.
-        let later = phone_point(T0, 47.6, 19.0);
-        hub.ingest(&features(std::slice::from_ref(&later), None))
-            .await;
-        hub.warm();
-        let stored = hub
-            .get(&format!("/v1/days/{DAY}"))
-            .await
-            .json::<Detail>()
-            .points;
-        let mut expected = filtered;
-        expected.push(later);
-        assert_eq!(stored, expected, "{name}");
-        for level in 0..4 {
-            let t: Tracks = hub
-                .get(&format!("/v1/tracks?period=day&at={DAY}&level={level}"))
-                .await
-                .json();
-            let lines: usize = t
-                .features
-                .iter()
-                .map(|f| f.geometry.coordinates.len())
-                .sum();
-            assert_eq!(lines, case.lines, "{name}: level {level}");
-            assert_no_line_enters(&t, &case.zones[0], name);
-            assert_no_join_across_breaks(&t, &stored, name);
-        }
-    }
-}
-
 /// The line check refuses a reply whose lines and descriptions do not pair up, so no line goes
 /// unchecked.
 #[test]

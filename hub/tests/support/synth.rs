@@ -1,6 +1,6 @@
 //! Test support for the history API: a hub on a fresh database with one paired device, raw
-//! HTTP over TCP, reply parsing, the phone's zone filter for constructed tracks with its expected
-//! fixtures, line checks and a synthetic history.
+//! HTTP over TCP, reply parsing, a zone cut that builds constructed tracks, line checks and a
+//! synthetic history.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
@@ -478,9 +478,13 @@ fn emit_rim(out: &mut Vec<Point>, mut p: Point, owed: &mut bool) {
     out.push(p);
 }
 
-/// The phone's zone filter (`Sources/TrackexCore/Zones/ZoneFilter.swift`) over one source's raw
-/// track from a fresh state to its finish. [`zone_cases`] pins it to the phone's output.
-pub fn zone_filter(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
+/// Builds synthetic input shaped like a zone-filtered track, from one source's raw track: for the
+/// constructed track tests and the benchmark generator.
+///
+/// This is not a reference for the phone's `ZoneFilter`: it approximates it and, for one, takes
+/// no account of accuracy. Expected phone output is in `fixtures/geometry/zone-filter.json`
+/// (`docs/api/zone-fixtures.md`).
+pub fn synthetic_zone_cut(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::new();
     // The last raw fix (anchored when hidden) with whether it was hidden, and the last outside
     // point, which waits for the raw edge to its successor.
@@ -522,89 +526,6 @@ pub fn zone_filter(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
     }
     out.extend(held);
     out
-}
-
-// ------------------------------------------------------------------ zone fixtures
-
-/// One expected point of a [`ZoneCase`]: milliseconds after its start, metres east of the zone
-/// centre, then `synthetic`, `break_before` and `keep`.
-pub type Expected = (i64, f64, bool, bool, bool);
-
-/// A raw phone track past a zone of radius 100 m and what the phone stores of it, computed by
-/// hand from the phone's rules. Every point lies due east or west of the zone centre.
-pub struct ZoneCase {
-    pub name: &'static str,
-    pub zones: Vec<Circle>,
-    pub raw: Vec<Point>,
-    pub expected: Vec<Expected>,
-    /// Lines the hub draws from the stored points.
-    pub lines: usize,
-}
-
-/// The centre of every [`ZoneCase`] zone.
-pub const CASE_CENTRE: (f64, f64) = (47.5, 19.0);
-
-/// The shared zone fixtures, their tracks starting at `start_ms`.
-pub fn zone_cases(start_ms: i64) -> Vec<ZoneCase> {
-    let zone = Circle {
-        lat: CASE_CENTRE.0,
-        lon: CASE_CENTRE.1,
-        radius_m: 100.0,
-    };
-    let at = |ms: i64, x: f64| {
-        let (lat, lon) = unproject(zone.lat, zone.lon, x, 0.0);
-        phone_point(start_ms + ms, lat, lon)
-    };
-    let mut broken = at(20_000, 300.0);
-    broken.break_before = true;
-    vec![
-        // The hidden fix at +60 m is anchored at the centre, so the way out is timed from there:
-        // a third of the way from 40 s to 60 s, not from the fix itself.
-        ZoneCase {
-            name: "duplicate circles",
-            zones: vec![zone, zone],
-            raw: vec![
-                at(0, -700.0),
-                at(20_000, -300.0),
-                at(40_000, 60.0),
-                at(60_000, 300.0),
-                at(80_000, 700.0),
-            ],
-            expected: vec![
-                (0, -700.0, false, false, false),
-                (20_000, -300.0, false, false, true),
-                (31_111, -100.0, true, false, true),
-                (46_667, 100.0, true, true, true),
-                (60_000, 300.0, false, false, true),
-                (80_000, 700.0, false, false, false),
-            ],
-            lines: 2,
-        },
-        // Neither a break nor a gap over 600 s has a raw edge, so no rim point.
-        ZoneCase {
-            name: "broken incoming edge",
-            zones: vec![zone],
-            raw: vec![at(0, -300.0), broken, at(621_000, -300.0)],
-            expected: vec![
-                (0, -300.0, false, false, false),
-                (20_000, 300.0, false, true, false),
-                (621_000, -300.0, false, false, false),
-            ],
-            lines: 0,
-        },
-        // Both rim points of a 2 ms edge round to 1 ms: the second goes, its break does not.
-        ZoneCase {
-            name: "shared timestamps",
-            zones: vec![zone],
-            raw: vec![at(0, -250.0), at(2, 250.0)],
-            expected: vec![
-                (0, -250.0, false, false, true),
-                (1, -100.0, true, false, true),
-                (2, 250.0, false, true, true),
-            ],
-            lines: 1,
-        },
-    ]
 }
 
 // ------------------------------------------------------------------ checks
