@@ -164,13 +164,15 @@ struct DiagnosticsScreen: View {
 
     private func exportZones() {
         guard let ticket = flow.begin(.zones) else { return }
-        zonesExport.start(export: { try await model.exportZones() }) { result in
-            switch result {
-            case let .success(url): flow.finish(ticket, urls: [url], warning: nil)
-            case let .failure(error):
-                flow.fail(ticket, message: "Zones could not be exported: \(error.localizedDescription)")
-            }
-        }
+        zonesExport.start(
+            export: { try await model.exportZones() },
+            finished: { result in
+                switch result {
+                case let .success(url): flow.finish(ticket, urls: [url], warning: nil)
+                case let .failure(error):
+                    flow.fail(ticket, message: "Zones could not be exported: \(error.localizedDescription)")
+                }
+            })
     }
 
     /// Leaving while the zones file is being prepared leaves no share sheet to delete it.

@@ -57,9 +57,14 @@ import Testing
         return defaults
     }
 
+    private struct HeldRefresh {
+        let coordinator: OnboardingCoordinator
+        let host: HeldHost
+        let refresh: Task<Void, Never>
+    }
+
     /// The coordinator on page 8, with a foreground refresh suspended in its read of the facts.
-    private func heldOnLoading(_ defaults: UserDefaults) async
-        -> (OnboardingCoordinator, HeldHost, Task<Void, Never>) {
+    private func heldOnLoading(_ defaults: UserDefaults) async -> HeldRefresh {
         let host = HeldHost(defaults: defaults)
         host.router.saveOnboarding(OnboardingFlowState.Saved(page: .loading, hubDeferred: false, trackingPassed: true))
         let coordinator = OnboardingCoordinator(host: host)
@@ -68,7 +73,7 @@ import Testing
         host.holds = true
         let refresh = Task { await coordinator.refreshFacts() }
         while !host.isHolding { await Task.yield() }
-        return (coordinator, host, refresh)
+        return HeldRefresh(coordinator: coordinator, host: host, refresh: refresh)
     }
 
     private func expectFinished(_ host: HeldHost, _ defaults: UserDefaults) {
@@ -79,34 +84,34 @@ import Testing
 
     @Test func aRefreshReleasedAfterFinishLeavesTheProgressCleared() async {
         let defaults = countingDefaults()
-        let (coordinator, host, refresh) = await heldOnLoading(defaults)
-        coordinator.finish()
+        let held = await heldOnLoading(defaults)
+        held.coordinator.finish()
         // A lost pairing makes the late page differ from the one saved before.
-        host.facts.paired = false
-        host.release()
-        await refresh.value
-        expectFinished(host, defaults)
+        held.host.facts.paired = false
+        held.host.release()
+        await held.refresh.value
+        expectFinished(held.host, defaults)
     }
 
     /// Sample data ends first run through the app, not through the coordinator.
     @Test func aRefreshReleasedAfterTheAppFinishedLeavesTheProgressCleared() async {
         let defaults = countingDefaults()
-        let (_, host, refresh) = await heldOnLoading(defaults)
-        host.finishOnboarding()
-        host.release()
-        await refresh.value
-        expectFinished(host, defaults)
+        let held = await heldOnLoading(defaults)
+        held.host.finishOnboarding()
+        held.host.release()
+        await held.refresh.value
+        expectFinished(held.host, defaults)
     }
 
     /// The old flow stays silent even once onboarding is reopened (leaving sample data).
     @Test func aRefreshReleasedAfterReopeningKeepsTheReopenedPage() async {
         let defaults = countingDefaults()
-        let (coordinator, host, refresh) = await heldOnLoading(defaults)
-        coordinator.finish()
-        host.router.reopenOnboarding(at: .hubSetup)
-        host.release()
-        await refresh.value
-        #expect(host.router.savedOnboarding?.page == .hubSetup)
+        let held = await heldOnLoading(defaults)
+        held.coordinator.finish()
+        held.host.router.reopenOnboarding(at: .hubSetup)
+        held.host.release()
+        await held.refresh.value
+        #expect(held.host.router.savedOnboarding?.page == .hubSetup)
     }
 
     @Test func onlyAChangedPageIsWritten() async {

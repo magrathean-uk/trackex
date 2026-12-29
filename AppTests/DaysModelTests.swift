@@ -211,7 +211,9 @@ import TrackexUI
         follow.cancel()
         zones.finish()
     }
+}
 
+extension DaysModelTests {
     // MARK: 4. Clip safety
 
     @Test func aFailedClipCircleReadDrawsNoThumbnail() async {
@@ -324,9 +326,7 @@ import TrackexUI
         #expect(!AppModel.rearmSucceeded(restarted: false, permissionCause: nil), "blocked, or Location never answered")
         #expect(!AppModel.rearmSucceeded(restarted: true, permissionCause: .whileUsing))
     }
-}
 
-extension DaysModelTests {
     // MARK: 5. The Settings chooser (item 5): the index alone
 
     /// The chooser lists rows without even starting a tracks read, and builds no thumbnails. Before item 5 it ran
