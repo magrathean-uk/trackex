@@ -121,29 +121,26 @@ final class FakeZones: ZoneStoring, @unchecked Sendable {
     func updates() -> AsyncStream<[Zone]> { AsyncStream { $0.finish() } }
 }
 
-/// A zone store whose save waits until the test releases it, and says when a save has started.
+/// A zone store whose save waits until the test releases it, and records that a save has started.
 private final class HeldZones: ZoneStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [Zone]
     private var held: CheckedContinuation<Void, Never>?
     private var released = false
-    let entered: AsyncStream<Void>
-    private let enteredContinuation: AsyncStream<Void>.Continuation
+    private var entered = false
+    var hasEntered: Bool { lock.withLock { entered } }
 
-    init(_ zones: [Zone] = []) {
-        stored = zones
-        (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
-    }
+    init(_ zones: [Zone] = []) { stored = zones }
 
     func zones() async throws -> [Zone] { lock.withLock { stored } }
     func save(_ zone: Zone) async throws {
         await withCheckedContinuation { continuation in
             let resumeNow = lock.withLock {
+                entered = true
                 if released { return true }
                 held = continuation
                 return false
             }
-            enteredContinuation.yield()
             if resumeNow { continuation.resume() }
         }
         lock.withLock {
@@ -173,6 +170,23 @@ struct NoDeletions: DeletionCoordinator {
 @Suite @MainActor struct ZoneEditorModelTests {
     private let here = Coordinate(latitude: 10, longitude: 20)
 
+    /// Starts a save and returns once the store holds it. Fails as soon as the save returns without reaching the
+    /// store, or after a deadline if it does neither.
+    private func startSave(_ model: ZoneEditorModel, into store: HeldZones) async throws -> Task<Void, Never> {
+        let returned = Locked(false)
+        let save = Task {
+            await model.saveDraft()
+            returned.mutate { $0 = true }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !store.hasEntered, !returned.value, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if !store.hasEntered { store.release() }
+        try #require(store.hasEntered, "the save did not reach the store")
+        return save
+    }
+
     @Test func aBlankNameFallsBackToTheDefaultName() async throws {
         let store = FakeZones()
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
@@ -201,8 +215,8 @@ struct NoDeletions: DeletionCoordinator {
         let store = HeldZones([zone])
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginEdit(zone)
-        let save = Task { await model.saveDraft() }
-        for await _ in store.entered { break }
+        defer { store.release() }
+        let save = try await startSave(model, into: store)
         model.cancelDraft()
         model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
         let newer = model.draft
@@ -221,8 +235,8 @@ struct NoDeletions: DeletionCoordinator {
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginNew(at: here)
         let shown = try #require(model.draft)
-        let save = Task { await model.saveDraft() }
-        for await _ in store.entered { break }
+        defer { store.release() }
+        let save = try await startSave(model, into: store)
         #expect(model.editsLocked)
         model.setRadius(400)
         model.setName("Garden")
@@ -241,8 +255,8 @@ struct NoDeletions: DeletionCoordinator {
         let store = HeldZones([zone])
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginEdit(zone)
-        let save = Task { await model.saveDraft() }
-        for await _ in store.entered { break }
+        defer { store.release() }
+        let save = try await startSave(model, into: store)
         #expect(!model.editsLocked)
         model.setRadius(400)
         store.release()
@@ -259,8 +273,8 @@ struct NoDeletions: DeletionCoordinator {
         let model = ZoneEditorModel(store: store, deletions: NoDeletions())
         model.beginNew(at: here)
         let saved = try #require(model.draft)
-        let save = Task { await model.saveDraft() }
-        for await _ in store.entered { break }
+        defer { store.release() }
+        let save = try await startSave(model, into: store)
         model.cancelDraft()
         let existing = Zone(id: UUID(), name: "Work", circle: ZoneCircle(centre: here, radiusMetres: 300))
         model.beginEdit(existing)
