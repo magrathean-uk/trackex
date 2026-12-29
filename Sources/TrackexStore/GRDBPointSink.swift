@@ -15,7 +15,8 @@ import TrackexCore
 /// written with a break in place of the gap (`releaseReplaced`, `releaseOverdue`). So arrival order adds no other
 /// break beyond those for dropped fixes; a crossing inside a held batch has no rim points. A batch at or below
 /// `acked_seq` is a repeat only when this phone committed it (at or below `committed_seq`, or recorded);
-/// otherwise, below a watch floor, it is committed.
+/// otherwise, below a watch floor, it is committed. A repeat still gives the fixes its stream has never reached:
+/// the number was used a second time (`commitReused`).
 public struct GRDBPointSink: PointSink {
     let store: PhoneStore
     let managedInputAcceptance: @Sendable () async -> HubInputAcceptance?
@@ -93,6 +94,11 @@ public struct GRDBPointSink: PointSink {
         }
         guard (1...Contract.maxWatchSeq).contains(key.seq) else { throw StoreError.invalidSequence(key.seq) }
         let (current, committed) = try Self.ackRow(key.installID, db)
+        if try key.seq <= committed || Self.isRecorded(key, db),
+           let receipt = try commitReused(key, points: points, endOfStream: endOfStream, acceptance: acceptance, db) {
+            return receipt
+        }
+
         // Only a batch this phone has a record of committing is a repeat (DEC-056 fix): one at or below a floor that
         // this phone never committed goes through the normal filtered path below.
         if try key.seq <= committed || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {

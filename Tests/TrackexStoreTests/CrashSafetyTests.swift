@@ -99,6 +99,37 @@ import TrackexCore
         #expect(after.pending.count == before.pending.count + 8)
     }
 
+    /// New fixes under a number the phone has committed (`commitReused`) are written in one transaction too; that number
+    /// is recorded already and the acknowledgement does not move.
+    @Test(arguments: StoreStep.commitSteps.filter { $0 != .batchRecorded && $0 != .ackedSeqWritten })
+    func aReusedNumberAbortedAtAnyStepLeavesNothingAndARetryStoresTheNewFixes(step: StoreStep) async throws {
+        let db = try TempDatabase()
+        do {
+            let store = try db.open()
+            #expect(try await store.pointSink.commit(batch(1), origin: watchOrigin(1), endOfStream: false).ackedSeq == 1)
+        }
+        let before = try await Snapshot(db.open())
+
+        let probe = FaultProbe(step)
+        do {
+            let store = try db.open(fault: probe.hook)
+            await #expect(throws: InjectedAbort(step: step)) {
+                try await store.pointSink.commit(batch(2), origin: watchOrigin(1), endOfStream: false)
+            }
+        }
+        #expect(probe.didFire)
+
+        let reopened = try db.open()
+        #expect(try await Snapshot(reopened) == before)
+        let retry = try await reopened.pointSink.commit(batch(2), origin: watchOrigin(1), endOfStream: false)
+        #expect(retry.ackedSeq == 1 && retry.stored == 4 && !retry.repeatedBatch)
+        let again = try await reopened.pointSink.commit(batch(2), origin: watchOrigin(1), endOfStream: false)
+        #expect(again == PointSinkReceipt(ackedSeq: 1, repeatedBatch: true))
+        let after = try await Snapshot(db.open())
+        #expect(after.pending.count == before.pending.count + 4)
+        #expect(after.recordedBatches == before.recordedBatches)
+    }
+
     @Test func holdingABatchAbortedLeavesNothingHeld() async throws {
         let db = try TempDatabase()
         let probe = FaultProbe(.batchHeld)

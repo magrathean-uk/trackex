@@ -88,7 +88,7 @@ public enum PointOrigin { case phone, watch(WatchBatchKey), health(routeID:), gp
 ```
 
 The only input of the phone store. One `commit` is one GRDB write transaction that, in order:
-1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded, writes nothing and returns `repeatedBatch = true` with the current `ackedSeq`.
+1. For `.watch(key)`: if `(key.installID, key.seq)` is already recorded, writes nothing and returns `repeatedBatch = true` with the current `ackedSeq`. Fixes in it later than the latest raw fix the stream has taken in are the exception: the number was used a second time, so steps 2 to 5 run for those fixes alone, `repeatedBatch` is false and `ackedSeq` does not move.
 2. Applies the stored zones through `ZoneFiltering`, carrying the stream's persisted `ZoneFilterState` (one per stream: the phone; each watch `installID`; each import route). With `endOfStream` it also calls `finish` so the held point is released.
 3. Drops every point that matches a tombstone (its local day for a day tombstone, inside the circle for an area tombstone) and is older than that tombstone's `deleted_at`.
 4. Ignores points whose local identity is already stored (`duplicates`), using the point identity contract above.
