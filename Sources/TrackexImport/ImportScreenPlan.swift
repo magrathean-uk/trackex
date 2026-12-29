@@ -1,8 +1,10 @@
 import Foundation
+import Observation
 import TrackexStore
 
-// What the Import screen shows first, what it explains in place and how often it looks again (#308). Pure, so
-// the order, the wording and the refresh cost are tested without a view or a device.
+// What the Import screen shows first, what it explains in place, how often it looks again (#308), what a tap on
+// Import commits and how far back Recent imports reads. Kept out of the app, so these rules are tested without a
+// view or a device.
 
 /// A finished import as one concise result: the headline, and the counts behind it for the person who opens it.
 public struct ImportResultSummary: Equatable, Sendable {
@@ -114,6 +116,14 @@ public enum ImportRefreshPolicy {
     /// Otherwise a slow look, so a change made elsewhere still shows without the screen polling.
     public static let idleSeconds = 60.0
 
+    /// Whether work is in flight: an import, an undo, or a preview still being read. A preview that is only waiting
+    /// for Import or Cancel changes nothing, so it does not count.
+    @MainActor public static func isWorking(
+        healthImporting: Bool, filesImporting: Bool, undoing: Bool, previews: ImportPreviews
+    ) -> Bool {
+        healthImporting || filesImporting || undoing || previews.healthChecking || previews.fileChecking != nil
+    }
+
     public static func seconds(importActive: Bool, runs: [ImportRun], zonesSettled: Bool) -> Double {
         let undoWaiting = runs.contains { run in
             if case .pending? = run.hubUndo { return true }
@@ -130,5 +140,79 @@ public enum ImportWakePolicy {
         healthImporting: Bool, filesImporting: Bool, healthChecking: Bool, filesChecking: Bool, undoing: Bool
     ) -> Bool {
         healthImporting || filesImporting || healthChecking || filesChecking || undoing
+    }
+}
+
+/// What a tap on Import commits: the previews on screen at the tap, and only those. The checks before an import
+/// suspend, and the owner can cancel and preview something else meanwhile.
+public enum ImportConfirmation {
+    /// Runs `commit` once `ready` allows it, if the file previews are still the ones shown at the tap.
+    @MainActor @discardableResult
+    public static func files(
+        _ previews: ImportPreviews, ready: @escaping @MainActor () async -> Bool, commit: @escaping @MainActor () -> Void
+    ) -> Task<Void, Never> {
+        // Read before the task starts, so nothing can change them between the tap and this.
+        let confirmed = previews.files.map(\.id)
+        return Task { @MainActor in
+            guard !confirmed.isEmpty, await ready(),
+                  previews.fileChecking == nil, previews.files.map(\.id) == confirmed else { return }
+            commit()
+        }
+    }
+
+    /// The same for the Health preview.
+    @MainActor @discardableResult
+    public static func health(
+        _ previews: ImportPreviews, ready: @escaping @MainActor () async -> Bool,
+        commit: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        let confirmed = previews.health
+        return Task { @MainActor in
+            guard confirmed != nil, await ready(), previews.health == confirmed else { return }
+            await commit()
+        }
+    }
+}
+
+/// The import runs under Recent imports: the newest few, and a page more for each "Show More", with no upper end.
+/// The store is asked for one run beyond those listed, to know whether there are older ones.
+@MainActor
+@Observable
+public final class ImportRunHistory {
+    public static let firstCount = 10
+    public static let pageCount = 100
+
+    /// The runs as last read, newest first, including the one beyond the listed ones.
+    public private(set) var runs: [ImportRun] = []
+    /// True after "Show More" could not read the older runs, until it succeeds.
+    public private(set) var olderFailed = false
+    private var count = ImportRunHistory.firstCount
+
+    public init() {}
+
+    public var listed: [ImportRun] { Array(runs.prefix(count)) }
+    public var hasOlder: Bool { runs.count > count }
+
+    /// Reads the listed runs again; a failed read keeps what is shown.
+    public func refresh(from recorder: any ImportRecording) async {
+        let asked = count
+        // A page shown while this was reading makes the reply too short.
+        guard let fresh = try? await recorder.importRuns(limit: asked + 1), asked == count else { return }
+        if fresh != runs { runs = fresh }
+    }
+
+    /// Lists a page more, once it has been read. After a failure nothing changes, so it can be tried again.
+    public func showMore(from recorder: any ImportRecording) async {
+        let next = count + Self.pageCount
+        do {
+            let fresh = try await recorder.importRuns(limit: next + 1)
+            // A second tap may have listed this page already.
+            guard next > count else { return }
+            count = next
+            runs = fresh
+            olderFailed = false
+        } catch {
+            if next > count { olderFailed = true }
+        }
     }
 }

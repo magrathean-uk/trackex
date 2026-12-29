@@ -11,24 +11,24 @@ extension ImportModel {
     /// While an undo removes points no import starts from the screen, so the two never work on the store together.
     var undoRunning: Bool { !undoGuard.inFlight.isEmpty }
 
-    private static let runsAtFirst = 10
+    /// Every run read, for the refresh pace and whether there is anything to list.
+    var runs: [ImportRun] { history.runs }
 
-    /// The runs the screen lists: the newest ten, or every one after "Show All".
-    var listedRuns: [ImportRun] { showsAllRuns ? runs : Array(runs.prefix(Self.runsAtFirst)) }
+    /// The runs the screen lists: the newest ten, and a page more for each "Show More".
+    var listedRuns: [ImportRun] { history.listed }
 
     /// Whether there are older runs than the ones listed.
-    var hasOlderRuns: Bool { !showsAllRuns && runs.count > Self.runsAtFirst }
+    var hasOlderRuns: Bool { history.hasOlder }
 
-    /// Reads the newest import runs again.
+    /// Reads the listed import runs again.
     func refreshRuns() async {
-        let limit = showsAllRuns ? 1_000 : Self.runsAtFirst + 1
-        guard let recorder = runtime.recorder, let fresh = try? await recorder.importRuns(limit: limit) else { return }
-        if fresh != runs { runs = fresh }
+        guard let recorder = runtime.recorder else { return }
+        await history.refresh(from: recorder)
     }
 
-    func showAllRuns() async {
-        showsAllRuns = true
-        await refreshRuns()
+    func showMoreRuns() async {
+        guard let recorder = runtime.recorder else { return }
+        await history.showMore(from: recorder)
     }
 
     /// Removes the import's points from the phone at once and queues the hub delete of their keys behind

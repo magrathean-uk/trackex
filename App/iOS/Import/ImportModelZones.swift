@@ -33,11 +33,8 @@ extension ImportModel {
         }
     }
 
-    /// Import on the file previews, once the gate (read again now) is open.
+    /// Import on the file previews, once the gate (read again now) is open: the previews shown at the tap, or nothing.
     func confirmFilePreview() {
-        Task {
-            guard await zonesReady() else { return }
-            confirmFiles()
-        }
+        ImportConfirmation.files(previews, ready: { await self.zonesReady() }, commit: { self.confirmFiles() })
     }
 }

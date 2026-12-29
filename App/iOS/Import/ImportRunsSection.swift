@@ -28,9 +28,13 @@ struct ImportRunsSection: View {
                     }
             }
             if model.hasOlderRuns {
-                Button("Show All") { Task { await model.showAllRuns() } }
-                    .accessibilityHint("Lists the older imports too.")
+                Button("Show More") { Task { await model.showMoreRuns() } }
+                    .accessibilityHint("Lists older imports.")
                     .accessibilityIdentifier("import.showAllRuns")
+                if model.history.olderFailed {
+                    Text("Older imports could not be read. Choose Show More to try again.")
+                        .font(MagraType.caption).foregroundStyle(MagraColor.warning)
+                }
             }
         } header: {
             Text("Recent imports")

@@ -42,6 +42,8 @@ extension ImportModel {
             fileNote = Self.undoRunningNote
             return
         }
+        // `startImport` refuses while files are importing, so the previews must not be taken then.
+        guard !fileRunning else { return }
         guard let previewer = runtime.previewer else { return errors.append(Self.noPreviewError) }
         let plans = previews.takeFiles()
         guard !plans.isEmpty else { return }

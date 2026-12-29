@@ -40,13 +40,20 @@ struct ImportView: View {
 
     static let gateID = "import.zoneGate"
 
-    private func scroll(_ proxy: ScrollViewProxy, to target: ImportScreenPlan.Target?) {
-        guard let target else { return }
-        let id: String = switch target {
-        case .zoneGate: Self.gateID
+    /// The identifier of a task's row. A scroll finds a row only by an equal value of the same type.
+    static func rowID(_ task: ImportFocus) -> String { task.rawValue }
+
+    static func scrollID(for target: ImportScreenPlan.Target) -> String {
+        switch target {
+        case .zoneGate: gateID
         case .health: ImportFocus.health.rawValue
         case .files: ImportFocus.files.rawValue
         }
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy, to target: ImportScreenPlan.Target?) {
+        guard let target else { return }
+        let id = Self.scrollID(for: target)
         // One turn later, once the list has laid out its sections.
         Task { @MainActor in proxy.scrollTo(id, anchor: .top) }
     }
@@ -67,17 +74,19 @@ struct ImportView: View {
         }
     }
 
-    /// What restarts the refresh loop: the scene, and whether an import or a preview is running (so a finished
-    /// run is read at once and the loop settles to its slow pace).
+    /// What restarts the refresh loop: the scene, and whether work is in flight (so what it changed is read at
+    /// once and the loop settles to the pace that fits).
     private struct RefreshKey: Hashable {
         var active: Bool
-        var importActive: Bool
+        var working: Bool
     }
 
     private var refreshKey: RefreshKey {
         RefreshKey(
             active: scenePhase == .active,
-            importActive: model.healthRunning || model.fileRunning || model.previews.healthBusy || model.previews.filesBusy)
+            working: ImportRefreshPolicy.isWorking(
+                healthImporting: model.healthRunning, filesImporting: model.fileRunning, undoing: model.undoRunning,
+                previews: model.previews))
     }
 
     private var list: some View {
@@ -96,21 +105,18 @@ struct ImportView: View {
             }
             earlierResultsSection
         }
-        .onAppear {
-            // Also on the way back from the zone editor, so zones added there open the gate.
-            Task { await model.refreshZoneGate() }
-        }
         .task(id: refreshKey) {
-            // Recent imports and where each undo stands with the hub; a cheap read of the store. Quick while
-            // something can change under the screen, a slow look otherwise (so a change made elsewhere still
-            // shows), and none while the app is not active.
+            // The zone gate, read first: also on the way back from the zone editor, which starts this again, so
+            // zones added there open it. Then Recent imports and where each undo stands with the hub; a cheap read
+            // of the store. Quick while something can change under the screen, a slow look otherwise (so a change
+            // made elsewhere still shows), and none while the app is not active.
             guard refreshKey.active else { return }
             while !Task.isCancelled {
-                await model.refreshRuns()
                 await model.refreshZoneGate()
+                await model.refreshRuns()
                 await model.refreshHealthDelivery()
                 let seconds = ImportRefreshPolicy.seconds(
-                    importActive: refreshKey.importActive, runs: model.runs, zonesSettled: model.zonesSettled)
+                    importActive: refreshKey.working, runs: model.runs, zonesSettled: model.zonesSettled)
                 try? await Task.sleep(for: .seconds(seconds))
             }
         }
@@ -326,7 +332,7 @@ extension ImportView {
     private var healthSection: some View {
         Section {
             // The scroll target is a row: a list scrolls to rows, not to sections.
-            HealthOfferContent(model: model).id(ImportFocus.health)
+            HealthOfferContent(model: model).id(Self.rowID(.health))
         } header: {
             Text("Apple Health")
         } footer: {
@@ -349,7 +355,7 @@ extension ImportView {
         Section {
             Button("Choose GPX Files") { picking = true }
                 .disabled(model.filesBlocked || !model.zonesSettled)
-                .id(ImportFocus.files)
+                .id(Self.rowID(.files))
         } header: {
             Text("Files")
         } footer: {
