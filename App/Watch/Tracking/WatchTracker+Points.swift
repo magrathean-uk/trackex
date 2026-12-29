@@ -72,7 +72,7 @@ extension WatchTracker {
                 .distance(from: CLLocation(latitude: origin.latitude, longitude: origin.longitude))
         }
         guard let signal else { return }
-        snapshot.motionAnchor = MotionAnchor(latitude: signal.anchor.latitude, longitude: signal.anchor.longitude)
+        snapshot.motionAnchor = MotionAnchor(fix)
         save()
         if signal.moving { moving(signal: "distance") }
     }

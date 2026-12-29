@@ -24,7 +24,7 @@ import TrackexWatchSync
         _ = snapshot.zoneSleep.update(coordinate: zone.centre, accuracy: 10, zones: snapshot.zones)
         snapshot.filterState = StoredFilterState(ZoneFilterState(previousRaw: watchPoint(0, lat: 51), held: watchPoint(0, lat: 51)))
         snapshot.reArm.begin()
-        snapshot.motionAnchor = MotionAnchor(latitude: 51, longitude: 10)
+        snapshot.motionAnchor = MotionAnchor(latitude: 51, longitude: 10, accuracy: 10)
         snapshot.outingID = "outing-1"
         return snapshot
     }
