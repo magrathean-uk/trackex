@@ -8,7 +8,7 @@ import TrackexCore
 /// The newest pending points a map draws, read through the queue's key.
 @Suite struct OutboxSelectionTests {
     /// `count` stored phone and Watch fixes, a second apart; those `pending` names wait for upload.
-    private func store(points count: Int, pending: (Int) -> Bool) async throws -> PhoneStore {
+    private func store(points count: Int, pending: @escaping @Sendable (Int) -> Bool) async throws -> PhoneStore {
         let store = try PhoneStore.inMemory()
         try await store.writer.write { db in
             for index in 0..<count {
@@ -59,7 +59,7 @@ import TrackexCore
         }
     }
 
-    private func work(history: Int, pending: (Int) -> Bool, expected: Int) async throws -> Int {
+    private func work(history: Int, pending: @escaping @Sendable (Int) -> Bool, expected: Int) async throws -> Int {
         let store = try await store(points: history, pending: pending)
         let steps = UnsafeMutablePointer<Int>.allocate(capacity: 1)
         steps.initialize(to: 0)
