@@ -55,7 +55,8 @@ import TrackexCore
         idle.zones.set([home])
         await waitUntil { idle.state.stored?.stay == nil }
         let data = try JSONEncoder().encode(try #require(idle.state.stored))
-        #expect(!String(decoding: data, as: UTF8.self).contains("lastSeenAt"))
+        let saved = try #require(String(bytes: data, encoding: .utf8))
+        #expect(!saved.contains("lastSeenAt"))
         #expect(idle.engine.stay == seen)
     }
 

@@ -21,14 +21,19 @@ import TrackexStore
         tracker = state
     }
 
-    @Test(arguments: Lost.allCases, [false, true])
-    func thePhoneBreaksTheLineBeforeTheNextFix(lost: Lost, witnessed: Bool) async throws {
+    private func afterThreeAcknowledgements(witnessed: Bool) async throws -> ReceiverHarness {
         let h = try await ReceiverHarness(zones: [zone], witnessed: witnessed)
         try await h.launchPhone()
         for second in 0..<3 {
             try await h.transfer(try await h.seal([watchPoint(second)]))
             try await h.deliverLatestContext()
         }
+        return h
+    }
+
+    @Test(arguments: Lost.allCases, [false, true])
+    func thePhoneBreaksTheLineBeforeTheNextFix(lost: Lost, witnessed: Bool) async throws {
+        let h = try await afterThreeAcknowledgements(witnessed: witnessed)
         var tracker = ZoneFilterState()
         try await record(watchPoint(10), h, &tracker)
         let older = try #require(try h.watchStorage.load())
@@ -37,7 +42,8 @@ import TrackexStore
         var fix = watchPoint(20)
         if lost == .uncertain { fix.horizontalAccuracy = 3000 }
         try await record(fix, h, &tracker)
-        try await h.transfer(try await h.watch.seal()[0])
+        let fourth = try await h.watch.seal()
+        try await h.transfer(try #require(fourth.first))
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedPointCount == 0)
         if lost == .clear { tracker = stale }
