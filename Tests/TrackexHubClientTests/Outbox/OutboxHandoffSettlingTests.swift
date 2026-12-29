@@ -88,10 +88,11 @@ struct OutboxHandoffSettlingTests {
         }
 
         /// An outbox with a background session in place of the rig's.
-        func outbox(_ uploader: BackgroundBatchUploader) -> StoreOutbox {
+        func outbox(_ uploader: BackgroundBatchUploader, sendsInProcess: Bool = true) -> StoreOutbox {
             StoreOutbox(
                 store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
-                now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader, sendsInProcess: { true })
+                now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader,
+                sendsInProcess: { sendsInProcess })
         }
 
         func uploader(_ secureStore: InMemorySecureItemStore) -> BackgroundBatchUploader {
@@ -136,14 +137,17 @@ struct OutboxHandoffSettlingTests {
             identity: UploadIdentity(install: outboxDeviceID))
         #expect(await uploader.isUploading(start.batch))
 
-        let outbox = start.outbox(uploader)
+        let outbox = start.outbox(uploader, sendsInProcess: false)
         try start.file.hideQueue()
-        await #expect(throws: (any Error).self) { try await outbox.settledHandoffs() }
+        await outbox.flush()
+        #expect(await outbox.failures == 1)
         #expect(try start.file.handedOff() == [start.batch])
         try start.file.showQueue()
-        try await outbox.settledHandoffs()
+        await outbox.flush(trigger: .relaunch)
+        #expect(await outbox.failures == 0, "the flush settled the marks and waits for the task")
         #expect(try start.file.handedOff() == [start.batch])
         #expect(await start.rig.hub.calls.isEmpty)
+        #expect(try await start.rig.store.operation(start.batch)?.state == .inFlight)
         await outbox.stop()
     }
 
@@ -214,6 +218,20 @@ struct OutboxHandoffSettlingTests {
         #expect(try start.file.run("SELECT unverified_count FROM outbox_operation") == [1])
         #expect(await start.rig.hub.calls.isEmpty)
         #expect(await start.rig.outbox.failures == 1)
+    }
+
+    /// The hub refused the batch in process while its task was still out, and that task then ended with no reply: the hub
+    /// may still finish the request, so the refusal waits for a relaunch, also when the marks could not be settled.
+    @Test func aLostTaskOfARefusedBatchStillWaitsForARelaunch() async throws {
+        let start = try await Relaunch()
+        try await start.rig.store.holdRefusal(start.batch, errorCode: "invalid_point")
+        let outbox = start.outbox(start.uploader(InMemorySecureItemStore()))
+        try start.file.refuseMarks()
+        await outbox.finishBackgroundUpload(start.batch, .lost)
+        try start.file.allowMarks()
+        await outbox.flush(trigger: .relaunch)
+        #expect(try await start.rig.store.operation(start.batch)?.state == .inFlight)
+        #expect(await start.rig.hub.calls.isEmpty)
     }
 
     /// The hub confirmed the batch, so it is not sent again only because the marks could not be written first.
