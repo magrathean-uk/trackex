@@ -89,7 +89,8 @@ extension TrackexAppUITests {
         let text = app.descendants(matching: .any)["licences.text"].firstMatch
         let lower = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
         let upper = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        for _ in 0..<attempts where !element.waitForExistence(timeout: 1) {
+        for _ in 0..<attempts {
+            if element.waitForExistence(timeout: 1) { return }
             lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
         }
     }
