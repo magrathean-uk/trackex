@@ -18,9 +18,11 @@ extension ImportModel {
 
     /// What to say once the run ended; nil when the report line says it all.
     static func healthNote(after r: HealthImportReport) -> String? {
+        // Set both for a real change and when the store's rules could not be read, so the note claims neither.
         if r.rulesChanged {
-            return "Zones or deleted days changed since the preview, so nothing more was imported. "
-                + "Preview again to check the new counts."
+            let imported = r.routesImported == 0 ? "nothing was imported" : "nothing more was imported"
+            return "Zones or deleted days changed since the preview, or Trackex could not check them, "
+                + "so \(imported). Preview again to check the counts."
         }
         if let note = HealthAutomaticImport.unreadableNote(r) { return note }
         if r.routesAlreadyImported > 0 { return alreadyImportedNote(r) }

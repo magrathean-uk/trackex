@@ -32,9 +32,9 @@ The section says when new routes are not coming in by themselves and why, for ex
 
 A route is filed under the time zone its workout was done in. If Health does not have it, Trackex takes the time zone it recorded itself within six hours of the workout. If there is none either, it uses the one your iPhone is in now, and the preview says for how many routes. Such a route from a trip can land on another hour or day. Routes imported before this was added keep the time zone they were given.
 
-If Health cannot read one route, Trackex imports the others and tries that one again at later imports. After failed tries on three different days it leaves the route out.
+If Health cannot read one route, Trackex imports the others and tries that one again at later imports. After three failed tries, each at least 20 hours after the one before, it leaves the route out.
 
-If zones or deleted days change between the preview and **Import**, or Trackex cannot check them, it imports nothing and asks you to preview again.
+If zones or deleted days change between the preview and **Import**, or Trackex cannot check them, it imports nothing and asks you to preview again. If that happens while routes are going in, it stops there, keeps what is already imported and asks the same.
 
 ## Import GPX files
 
@@ -43,7 +43,11 @@ If zones or deleted days change between the preview and **Import**, or Trackex c
 3. Trackex shows **Preview: <file name>** with **Tracks** and the same lines as above. Nothing is imported until you confirm.
 4. Choose **Import**.
 
-Importing the same file twice adds nothing. If Trackex closes during an import, choose the same files again to finish it. **Recent imports** marks an import that did not finish as **Incomplete** and says what adds the rest.
+Files go in one at a time, in the order shown. **Cancel Import** stops after the block of points in hand. A cancel or a failure keeps what is already imported and does not start the later files. If zones or deleted days change while files are going in, Trackex stops, shows a new preview of the remaining files and waits for you to choose **Import** again.
+
+Importing the same file again does not add the same points twice. If an import did not finish, for example because Trackex closed, choose the same file again to add what is missing.
+
+**Recent imports** marks an import that did not finish as **Incomplete**. A later import of a file clears the mark only if it goes in whole, has the same name and number of points, and holds every point the unfinished import stored, at the same time and place. Another recording that merely shares the name and number of points does not clear it. If you have deleted any point that the unfinished import stored, Trackex can no longer compare the two, so the mark stays even after you import the whole file again. Deleted points stay deleted.
 
 ## Two recordings of the same trip
 
@@ -53,7 +57,7 @@ Earlier versions joined two such recordings into one line that jumps between the
 
 ## Undo an import
 
-**Recent imports**, on the same screen, lists the newest imports; **Show All** lists the older ones too. Choose **Undo Import** on one. Trackex asks **Undo <name>?** and says it removes the points that import added, from this iPhone and from the hub. It removes only those points. They disappear from the iPhone at once; clearing a large import from its storage takes a little longer, no other import can start until it is done, and if Trackex closes meanwhile it carries on next time. The hub removes them when Trackex next reaches it, and the row says **Pending** until then.
+**Recent imports**, on the same screen, lists the newest ten imports. Each tap on **Show More** lists up to 100 older ones. Choose **Undo Import** on one. Trackex asks **Undo <name>?** and says it removes the points that import added, from this iPhone and from the hub. It removes only those points. They disappear from the iPhone at once; clearing a large import from its storage takes a little longer, no other import can start until it is done, and if Trackex closes meanwhile it carries on next time. The hub removes them when Trackex next reaches it, and the row says **Pending** until then.
 
 ## Export a day as GPX
 
