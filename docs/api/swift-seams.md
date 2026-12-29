@@ -224,7 +224,9 @@ public protocol ZoneStoring: Sendable {
 
 The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. `updates()` ends when a read fails; the context publisher then observes again after a growing wait, at most a minute. A radius outside `Contract.circleRadiusRange` is refused.
 
-The phone tracking engine follows the latest list from `updates()` for two things: zone sleep, for a running recording, and the saved state (the stay and the journal of commits the sink has not stored), also while idle. When an observation ends it discards the list for both, wakes from zone sleep and observes again after a pause; a recording still running goes on without zone sleep until the new observation's first list, and follows its lists from then on. A recording start also replaces the observation, and its events wait for the new first list. Without a current list the engine saves no state that holds a fix or a stay: the last saved state stays, the write is owed, and it is made, scrubbed against the new list, when that list arrives. Commits still go to the sink meanwhile, in order. The engine's list does not decide what is stored: `PointSink` reads the zone table in its own transaction.
+The phone uses the latest zone list from `updates()` to decide when to sleep while recording. It also uses the list to filter the saved stay and the journal of unconfirmed points, even when idle. When observation ends, the engine discards the list, wakes from zone sleep and tries again after a pause. A recording already in progress continues without zone sleep. Starting a recording opens a new observation and waits for its first list before processing events.
+
+While the list is unavailable, the engine keeps the last saved state and defers any new write that contains a position. Once a fresh list arrives, the engine filters the pending state against it and saves the result. Delivery continues in order throughout. `PointSink` checks the zone table in its own transaction before storing any point.
 
 ## `AppEnvironment`
 
