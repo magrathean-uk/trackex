@@ -10,7 +10,7 @@ public enum SpeedChartModel {
     /// a scrub reads nothing: a gap is a gap however short.
     private static let loneReachHours = 10.0 / 3600
 
-    private struct Sample: Sendable {
+    fileprivate struct Sample: Sendable {
         let hours: Double
         let point: Point
         var metresPerSecond: Double { point.speed }
@@ -18,11 +18,20 @@ public enum SpeedChartModel {
         var utcOffsetMinutes: Int { point.utcOffsetMinutes }
     }
 
-    /// The chart, and the point a scrub position reads: made together, so the readout and the mark on the Day map
-    /// always speak of the same moment.
+    /// The day's readable samples, a run for each drawn run. One object holds them for the chart's readout and for the
+    /// mark on the Day map, so both always speak of the same moment, and the samples go when both let go of it.
+    final class Readings: Sendable {
+        fileprivate let runs: [[Sample]]
+
+        fileprivate init(runs: [[Sample]]) { self.runs = runs }
+
+        /// The point a scrub at `hours` reads.
+        func point(at hours: Double) -> Point? { SpeedChartModel.reading(at: hours, in: runs)?.point }
+    }
+
     struct Prepared: Sendable {
         let chart: TrackexSeriesCanvas.Model
-        let point: @Sendable (Double) -> Point?
+        let readings: Readings
     }
 
     /// Nil when no point has a known speed, so the screen shows an empty state rather than a flat line.
@@ -31,20 +40,18 @@ public enum SpeedChartModel {
     }
 
     static func prepare(points: [Point], locale: Locale) -> Prepared? {
-        let ordered = points.sorted { $0.timestamp < $1.timestamp }
-        guard let first = ordered.first else { return nil }
+        // The earliest point starts the axis, whatever its kind or speed; the first of several at that time.
+        guard let first = points.min(by: { $0.timestamp < $1.timestamp }) else { return nil }
         let start = first.timestamp
-        let plot = plotted(ordered, start: start, locale: locale)
-        let runs = plot.runs, colours = plot.colours, runSamples = plot.runSamples
-        let known = runs.flatMap { $0 }
-        guard let maxY = known.map(\.y).max(), let maxX = known.map(\.x).max() else { return nil }
+        let plot = plotted(points, start: start, locale: locale)
+        // The runs follow each other in time, so the last sample is the latest.
+        guard let maxX = plot.runSamples.last?.last?.hours else { return nil }
+        let maxY = plot.maxY, changesOffset = plot.changesOffset
         let top = niceCeiling(maxY)
         let xTop = max(maxX, 1.0 / 60)
-        let readable = runSamples.flatMap { $0 }
-        let fallbackOffset = first.utcOffsetMinutes
-        let changesOffset = Set(readable.map(\.utcOffsetMinutes)).count > 1
+        let readings = Readings(runs: plot.runSamples)
         let chart = TrackexSeriesCanvas.Model(
-            series: [TrackexSeriesCanvas.Series(id: "speed", runs: runs, role: .motion, segmentColours: colours)],
+            series: [TrackexSeriesCanvas.Series(id: "speed", runs: plot.runs, role: .motion, segmentColours: plot.colours)],
             xDomain: 0...xTop,
             primaryDomain: 0...top,
             gridLineCount: 3,
@@ -53,34 +60,33 @@ public enum SpeedChartModel {
                 DayFormat.speedUnitSpoken(locale: locale), maxX),
             yLabels: (0..<3).map { number(top * Double($0) / 2, locale: locale) },
             xLabels: xLabels(
-                domainEnd: xTop, start: start, samples: readable, fallbackOffset: fallbackOffset, locale: locale),
+                domainEnd: xTop, start: start, runs: plot.runSamples, fallbackOffset: first.utcOffsetMinutes, locale: locale),
             readout: { hours in
                 // Only inside a drawn run, snapped to that run's own samples; a lone sample reads only beside itself.
-                guard let near = reading(at: hours, in: runSamples) else { return nil }
+                guard let near = reading(at: hours, in: readings.runs) else { return nil }
                 var time = DayFormat.clock(
                     start.addingTimeInterval(near.hours * 3600), offsetMinutes: near.utcOffsetMinutes, locale: locale)
                 // A day with a clock change can read one wall-clock time twice: name the offset then.
                 if changesOffset { time += " " + DayFormat.offsetName(minutes: near.utcOffsetMinutes) }
                 return "\(time), \(DayFormat.speed(near.metresPerSecond, locale: locale))"
             })
-        return Prepared(chart: chart, point: { hours in reading(at: hours, in: runSamples)?.point })
+        return Prepared(chart: chart, readings: readings)
     }
 
-    /// The day's runs in chart units, each stretch's band colour and each run's readable samples. Segments and
-    /// unknown or implausible speeds end a run.
-    private static func plotted(
-        _ ordered: [Point], start: Date, locale: Locale
-    ) -> Plotted {
-        var runs: [[CGPoint]] = []
-        var colours: [[Color]] = []
-        var runSamples: [[Sample]] = []
-        for segment in DayRoute.segments(of: ordered) {
+    /// The day's runs in chart units, each stretch's band colour and each run's readable samples, with the highest
+    /// value and whether the readable samples' UTC offset changes. Segments and unknown or implausible speeds end a
+    /// run. `points` may come in any order: the split into segments puts them in time order.
+    private static func plotted(_ points: [Point], start: Date, locale: Locale) -> Plotted {
+        let unit = DayFormat.roadSpeedUnit(locale)
+        var plot = Plotted()
+        var firstOffset: Int?
+        for segment in DayRoute.segments(of: points) {
             var run: [CGPoint] = []
             var runColours: [Color] = []
             var samples: [Sample] = []
             var previous: Double?
             func close() {
-                if !run.isEmpty { runs.append(run); colours.append(runColours); runSamples.append(samples) }
+                if !run.isEmpty { plot.runs.append(run); plot.colours.append(runColours); plot.runSamples.append(samples) }
                 run = []; runColours = []; samples = []
             }
             for point in segment {
@@ -90,21 +96,27 @@ public enum SpeedChartModel {
                     continue
                 }
                 let hours = point.timestamp.timeIntervalSince(start) / 3600
+                let value = DayFormat.speedValue(speed, in: unit)
                 // Each stretch takes the band of its mean speed, as on the route (principle 2, N6).
                 if let previous { runColours.append(bandColour((previous + speed) / 2)) }
                 previous = speed
-                run.append(CGPoint(x: hours, y: DayFormat.speedValue(speed, locale: locale)))
+                run.append(CGPoint(x: hours, y: value))
                 samples.append(Sample(hours: hours, point: point))
+                plot.maxY = max(plot.maxY, value)
+                if point.utcOffsetMinutes != firstOffset ?? point.utcOffsetMinutes { plot.changesOffset = true }
+                firstOffset = firstOffset ?? point.utcOffsetMinutes
             }
             close()
         }
-        return Plotted(runs: runs, colours: colours, runSamples: runSamples)
+        return plot
     }
 
     private struct Plotted {
-        let runs: [[CGPoint]]
-        let colours: [[Color]]
-        let runSamples: [[Sample]]
+        var runs: [[CGPoint]] = []
+        var colours: [[Color]] = []
+        var runSamples: [[Sample]] = []
+        var maxY = 0.0
+        var changesOffset = false
     }
 
     /// The sample a scrub at `hours` reads: the nearest of the run that holds `hours` (a drawn run of two or more
@@ -138,11 +150,11 @@ public enum SpeedChartModel {
     /// Clock labels at the start, middle and end of the domain, each in the UTC offset of the sample
     /// nearest to it. On a domain so short that labels repeat, the middle one is dropped first.
     private static func xLabels(
-        domainEnd: Double, start: Date, samples: [Sample], fallbackOffset: Int, locale: Locale
+        domainEnd: Double, start: Date, runs: [[Sample]], fallbackOffset: Int, locale: Locale
     ) -> [TrackexSeriesCanvas.AxisLabel] {
         let all = [0, domainEnd / 2, domainEnd].map { position -> Tick in
             // The start label is the first point's own clock, known speed or not.
-            let offset = position <= 0 ? fallbackOffset : nearest(to: position, in: samples)?.utcOffsetMinutes ?? fallbackOffset
+            let offset = position <= 0 ? fallbackOffset : nearest(to: position, inRuns: runs)?.utcOffsetMinutes ?? fallbackOffset
             let text = DayFormat.clock(start.addingTimeInterval(position * 3600), offsetMinutes: offset, locale: locale)
             return (TrackexSeriesCanvas.AxisLabel(position: position, text: text), offset)
         }
@@ -166,6 +178,16 @@ public enum SpeedChartModel {
 
     private static func number(_ value: Double, locale: Locale) -> String {
         value.formatted(.number.precision(.fractionLength(0)).locale(locale))
+    }
+
+    /// The sample closest to `hours` in all `runs`, which follow each other in time.
+    private static func nearest(to hours: Double, inRuns runs: [[Sample]]) -> Sample? {
+        guard let index = runs.firstIndex(where: { ($0.last?.hours ?? 0) >= hours }) else { return runs.last?.last }
+        // Ahead of a run's first sample, the one before `hours` is the last of the run before.
+        if index > 0, let before = runs[index - 1].last, let after = runs[index].first, after.hours >= hours {
+            return hours - before.hours <= after.hours - hours ? before : after
+        }
+        return nearest(to: hours, in: runs[index])
     }
 
     /// The sample closest to `hours` in time-ordered `samples`.
@@ -268,8 +290,14 @@ public enum DayFormat {
 
     /// A speed in the locale's road unit, as a number.
     public static func speedValue(_ metresPerSecond: Double, locale: Locale = .autoupdatingCurrent) -> Double {
-        let unit: UnitSpeed = usesMiles(locale) ? .milesPerHour : .kilometersPerHour
-        return Measurement(value: metresPerSecond, unit: UnitSpeed.metersPerSecond).converted(to: unit).value
+        speedValue(metresPerSecond, in: roadSpeedUnit(locale))
+    }
+
+    /// The locale's road unit, for a caller that converts many speeds and need ask for it only once.
+    static func roadSpeedUnit(_ locale: Locale) -> UnitSpeed { usesMiles(locale) ? .milesPerHour : .kilometersPerHour }
+
+    static func speedValue(_ metresPerSecond: Double, in unit: UnitSpeed) -> Double {
+        Measurement(value: metresPerSecond, unit: UnitSpeed.metersPerSecond).converted(to: unit).value
     }
 
     /// Fixed road-sign symbol, as on the map legend.

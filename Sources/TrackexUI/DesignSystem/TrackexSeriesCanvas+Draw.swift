@@ -56,15 +56,10 @@ extension TrackexSeriesCanvas {
         for series in model.series {
             drawLoneSamples(of: series, context: &context, plot: plot)
             let style = StrokeStyle(lineWidth: series.lineWidth, lineCap: .round, lineJoin: .round, dash: series.dash)
-            for (index, original) in series.runs.enumerated() where original.count > 1 {
-                // A dense run is drawn from what its width can show (#307); a stepped series needs every sample.
-                let columns = RunReduction.columns(plotWidth: plot.width)
-                let coloured = series.segmentColours?[safe: index].flatMap { $0.count == original.count - 1 ? $0 : nil }
-                let reduced = series.isStepped
-                    ? (points: original, tags: coloured)
-                    : model.reductions.reduced(series.id, run: index, columns: columns) {
-                        RunReduction.reduce(original, tags: coloured, domain: model.xDomain, columns: columns)
-                    }
+            let columns = RunReduction.columns(plotWidth: plot.width)
+            for index in series.runs.indices where series.runs[index].count > 1 {
+                // A dense run is drawn from what its width can show (#307).
+                let reduced = model.drawnRun(index, of: series, columns: columns)
                 if let colours = reduced.tags {
                     drawColouredRun(reduced.points, colours: colours, series: series, context: &context, plot: plot)
                 } else {
@@ -138,8 +133,4 @@ extension TrackexSeriesCanvas {
             context.fill(Path(ellipseIn: dot), with: .color(series.role.color))
         }
     }
-}
-
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
