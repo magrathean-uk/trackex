@@ -56,7 +56,7 @@ func withUploadRigTeardown(_ body: @Sendable () async throws -> Void) async thro
     await registry.stopAll()
 }
 
-struct UploadRigTeardown: SuiteTrait, TestScoping {
+struct UploadRigTeardown: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 
     func provideScope(for test: Test, testCase: Test.Case?,
