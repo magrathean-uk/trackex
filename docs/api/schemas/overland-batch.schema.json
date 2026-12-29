@@ -5,7 +5,7 @@
   "required": [
     "locations"
   ],
-  "description": "Unknown top-level members (Overland sends current and trip) are ignored.",
+  "description": "Unknown top-level members (Overland sends current and trip) are ignored. Each timestamp follows offset_timestamp: its local and UTC dates lie in years 0001 to 9999.",
   "properties": {
     "locations": {
       "type": "array",

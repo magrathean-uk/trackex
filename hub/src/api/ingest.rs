@@ -538,6 +538,12 @@ fn feature_point(f: Feature) -> Result<NewPoint, String> {
             echo(&p.timestamp)
         ));
     }
+    if crate::geo::is_after_last_date(ts_ms, utc_offset_min) {
+        return Err(format!(
+            "timestamp {} falls after 9999-12-31",
+            echo(&p.timestamp)
+        ));
+    }
     if p.course.is_some_and(|c| c >= 360.0) {
         return Err("course must be below 360".into());
     }

@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 SUPPORT = Path("Library/Application Support")
+CHUNK_BYTES = 64 * 1024
 LOG = "reset-log.txt"  # ResetLog
 STORE = Path("Trackex/trackex.sqlite")
 # What may stand in Application Support after a reset: the folder of the fresh store, the empty folder for logs from
@@ -68,7 +69,22 @@ def filled_tables(container):
     return [f"the store's table {name} still holds rows" for name in filled]
 
 
+def holds_any(path, wanted):
+    """Whether the file holds one of the byte strings, read in chunks that overlap by the longest mark less one."""
+    overlap = max(len(mark) for mark in wanted) - 1
+    tail = b""
+    with path.open("rb") as file:
+        while chunk := file.read(CHUNK_BYTES):
+            data = tail + chunk
+            if any(mark in data for mark in wanted):
+                return True
+            tail = data[max(0, len(data) - overlap):]
+    return False
+
+
 def marked_files(container, marks):
+    if not marks:
+        return []
     wanted = [mark.encode() for mark in marks]
     found = []
     for folder, folders, files in os.walk(container):
@@ -76,10 +92,10 @@ def marked_files(container, marks):
         for name in sorted(files):
             path = Path(folder) / name
             try:
-                data = path.read_bytes()
+                marked = holds_any(path, wanted)
             except OSError:
                 continue  # a socket or a file the system took away meanwhile
-            if any(mark in data for mark in wanted):
+            if marked:
                 found.append(f"{path.relative_to(container)} still names the old hub")
     return found
 

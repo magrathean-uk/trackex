@@ -20,10 +20,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True  # before the import below: -I ignores PYTHONDONTWRITEBYTECODE
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pilot"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contract"))
 import hubdb  # noqa: E402
+import reference as ref  # noqa: E402
 
-EARTH_RADIUS_M = 6371008.8  # Contract.earthRadiusMetres
-RIM_TOLERANCE_M = 0.1  # Contract.rimToleranceMetres
 RADIUS_RANGE_M = (10.0, 5000.0)  # Contract.circleRadiusRange
 LEVELS = range(4)
 
@@ -59,31 +59,19 @@ def load_zones(path):
     return zones
 
 
-def offset(lat, lon, zone):
-    lat0 = math.radians(zone[0])
-    return (math.radians(lon - zone[1]) * math.cos(lat0) * EARTH_RADIUS_M, math.radians(lat - zone[0]) * EARTH_RADIUS_M)
-
-
-def segment_distance(zone, a, b):
-    """Distance from the zone centre to the segment a-b, both given as (lon, lat)."""
-    px, py = offset(a[1], a[0], zone)
-    qx, qy = offset(b[1], b[0], zone)
-    dx, dy = qx - px, qy - py
-    length2 = dx * dx + dy * dy
-    t = min(max(-(px * dx + py * dy) / length2, 0.0), 1.0) if length2 > 0 else 0.0
-    return math.hypot(px + t * dx, py + t * dy)
+def circle(zone):
+    return {"lat": zone[0], "lon": zone[1], "radius_m": zone[2]}
 
 
 def inside(lat, lon, zone):
-    x, y = offset(lat, lon, zone)
-    return math.hypot(x, y) < zone[2]
+    return ref.point_circle_gap({"lat": lat, "lon": lon}, circle(zone)) < 0
 
 
 def enters(line, zone):
-    limit = zone[2] - RIM_TOLERANCE_M
-    if len(line) == 1:
-        return segment_distance(zone, line[0], line[0]) < limit
-    return any(segment_distance(zone, a, b) < limit for a, b in zip(line, line[1:]))
+    """Whether a line of (lon, lat) pairs enters the zone, longitude taken the short way as the reference does."""
+    points = [{"lat": lat, "lon": lon} for lon, lat in line]
+    edges = zip(points, points[1:]) if len(points) > 1 else [(points[0], points[0])]
+    return any(ref.edge_circle_gap(a, b, circle(zone)) < -ref.RIM_TOLERANCE_M for a, b in edges)
 
 
 def numbers(value, count):

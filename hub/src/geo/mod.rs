@@ -37,6 +37,14 @@ pub const FIRST_DATE: &str = "0001-01-01";
 /// [`FIRST_DATE`] at midnight, in milliseconds from 1970.
 const FIRST_DATE_MS: i64 = -62_135_596_800_000;
 
+/// 9999-12-31T23:59:59.999, the last millisecond the phone has a day for, from 1970.
+const LAST_DATE_MS: i64 = 253_402_300_799_999;
+
+/// Whether the UTC or the local date of an instant falls after 9999-12-31.
+pub fn is_after_last_date(ts_ms: i64, utc_offset_min: i32) -> bool {
+    ts_ms.max(ts_ms.saturating_add(i64::from(utc_offset_min) * 60_000)) > LAST_DATE_MS
+}
+
 /// Whether the UTC or the local date of an instant falls before [`FIRST_DATE`].
 pub fn is_before_first_date(ts_ms: i64, utc_offset_min: i32) -> bool {
     ts_ms.min(ts_ms.saturating_add(i64::from(utc_offset_min) * 60_000)) < FIRST_DATE_MS

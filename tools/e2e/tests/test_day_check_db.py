@@ -222,6 +222,50 @@ class DayCheckDbTests(unittest.TestCase):
             self.zone(radius)
             self.assertIn(self.run_tool(DAY, "--zones", self.zones)[0], (0, 1), radius)
 
+    def antimeridian_day(self, points, line, zone_lon=179.9999):
+        """A day on the equator near the antimeridian; `points` and `line` are longitudes."""
+        Path(self.zones).write_text(json.dumps([{"lat": 0.0, "lon": zone_lon, "radius_m": 100}]))
+        levels = {lv: (len(line), feature([[[lon, 0.0] for lon in line]])) for lv in range(4)} if line else {}
+        self.seed(point_offsets=(), levels=levels)
+        conn = sqlite3.connect(self.db)
+        conn.executemany("INSERT INTO points (day, lat, lon) VALUES (?, 0.0, ?)", [(DAY, lon) for lon in points])
+        conn.commit()
+        conn.close()
+        code, out = self.run_tool(DAY, "--zones", self.zones)
+        os.remove(self.db)
+        return code, out
+
+    def test_a_zone_over_the_antimeridian_holds_the_far_side(self):
+        code, out = self.antimeridian_day([-179.9999], [-179.99, -179.98])
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 point(s) lie inside zone 1", out)
+
+    def test_a_line_across_the_antimeridian_enters_in_either_order(self):
+        for line in ([179.998, -179.998], [-179.998, 179.998]):
+            with self.subTest(line=line):
+                code, out = self.antimeridian_day(line, line)
+                self.assertEqual(code, 1, out)
+                self.assertIn("1 line(s) at level 0 enter zone 1", out)
+                self.assertNotIn("lie inside", out)
+
+    def test_a_crossing_line_does_not_enter_a_distant_zone(self):
+        for line in ([179.998, -179.998], [-179.998, 179.998]):
+            with self.subTest(line=line):
+                code, out = self.antimeridian_day(line, line, zone_lon=0.0)
+                self.assertEqual(code, 0, out)
+
+    def test_the_rim_tolerance_holds_across_the_antimeridian(self):
+        # A line of one vertex just inside the rim: within 0.1 m it stays outside, 1 m in it enters.
+        for depth, want in ((0.05, 0), (1.0, 1)):
+            with self.subTest(depth=depth):
+                lon = 179.9999 + (100 - depth) * M - 360
+                code, out = self.antimeridian_day([-179.99], [lon])
+                self.assertEqual(code, want, out)
+
+    def test_an_uncached_crossing_cannot_be_judged(self):
+        code, out = self.antimeridian_day([179.998, -179.998], [])
+        self.assertEqual(code, 3, out)
+
     def test_bad_input_exits_2(self):
         self.seed()
         self.assertEqual(self.run_tool(DAY)[0], 2)
