@@ -121,6 +121,9 @@ final class ChainRig {
             #expect(chain.receiptTimes == [Fix.time(0)], "the fix at 10 s is held and no later one comes")
         }
         #expect(chain.lastRecordedAt == Fix.time(0))
+        chain.source.push(Fix.event(at: 700, north: 900), Fix.event(at: 710, north: 960))
+        await settle("recording again") { chain.receiptTimes.contains(Fix.time(700)) }
+        #expect(chain.receiptTimes == [Fix.time(0), Fix.time(10), Fix.time(700)], "the held fix was there all along")
         chain.engine.stop()
     }
 
