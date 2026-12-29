@@ -174,8 +174,13 @@ import TrackexCore
         let one = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(1), endOfStream: false)
         #expect(one.ackedSeq == 2)
         #expect(one.stored == 0)
-        // The deletion already emptied the held batch, so only the released point of batch 1 is dropped here.
-        #expect(one.droppedByTombstone == 1)
+        // The deletion already emptied the held batch of 2. Both points of batch 1 are dropped here: the released one,
+        // and the last one, which the unfinished stream would hold but a delete covers, so it is not kept at all.
+        #expect(one.droppedByTombstone == 2)
+        let state = try await store.writer.read { db in
+            try FilterStateRows.load(GRDBPointSink.streamKey(watchOrigin(1)), db)
+        }
+        #expect(state.previousRaw == nil && state.held == nil)
         #expect(try store.rowCount("watch_held") == 0)
         #expect(try await store.pendingPoints().isEmpty)
     }

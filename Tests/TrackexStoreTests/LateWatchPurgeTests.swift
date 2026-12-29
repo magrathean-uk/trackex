@@ -132,9 +132,12 @@ import TrackexCore
         let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 7200))
         let store = try PhoneStore.inMemory(clock: clock.function)
         let last = makePoint(10, source: .watch)
-        let later = makePoint(10_800, source: .watch)
+        // Dated after the deletion, but already on the phone when it runs: a Watch clock ahead. It goes with the day.
+        let ahead = makePoint(10_800, source: .watch)
+        let nextDay = makePoint(86_400, source: .watch)
         _ = try await store.pointSink.commit([makePoint(0, source: .watch), last], origin: watchOrigin(1), endOfStream: true)
-        _ = try await store.pointSink.commit([makePoint(3600, source: .watch), later], origin: watchOrigin(3), endOfStream: true)
+        _ = try await store.pointSink.commit(
+            [makePoint(3600, source: .watch), ahead, nextDay], origin: watchOrigin(3), endOfStream: true)
 
         _ = try await store.deleteLocally(.day(day1))
         try await store.writer.read { db in
@@ -144,11 +147,19 @@ import TrackexCore
             let batches = try Data.fetchAll(db, sql: "SELECT points FROM watch_held").map(HeldBatch.decoded)
             #expect(state.previousRaw == nil && state.held == nil)
             #expect(watermark == last.timestamp.storeMilliseconds)
-            #expect(batches.map { $0.points.map(\.timestamp) } == [[later.timestamp]], "a point after the deletion stays")
+            #expect(batches.map { $0.points.map(\.timestamp) } == [[nextDay.timestamp]], "another day's point stays")
         }
-        let receipt = try await store.pointSink.commit([], origin: watchOrigin(2), endOfStream: true)
+        #expect(try store.rowCount("deleted_fix") == 1, "only the clock-ahead fix needs a key")
+        // Recorded after the deletion and received after it: the delete does not reach it.
+        let since = makePoint(7300, source: .watch)
+        let receipt = try await store.pointSink.commit([since], origin: watchOrigin(2), endOfStream: true)
         #expect(receipt.ackedSeq == 3)
-        #expect(receipt.stored == 1)
+        #expect(receipt.stored == 2)
+        #expect(receipt.droppedByTombstone == 0)
+        // A new install sending the removed fix again does not restore it.
+        let replay = try await store.pointSink.commit([ahead], origin: watchOrigin(1, install: UUID()), endOfStream: true)
+        #expect(replay.stored == 0 && replay.droppedByTombstone == 1)
+        #expect(try await store.pendingPoints().map(\.timestamp) == [since.timestamp, nextDay.timestamp])
     }
 
     /// A store an earlier build left with positions of a deleted day in both places is cleaned when it opens.
