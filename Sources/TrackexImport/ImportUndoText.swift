@@ -41,13 +41,14 @@ public enum ImportUndoText {
             : "\(count.formatted()) points also belong to an earlier import and were kept on the hub."
     }
 
-    /// The line under a run that did not go in whole and what adds the rest; nil for a complete or undone run, for one
-    /// from before this was kept, and while an import runs, since the run may be the one still going in.
+    /// The line under a run that did not go in whole and what to do about it; nil for a complete or undone run, for one
+    /// from before this was kept, and while an import runs, since the run may be the one still going in. A GPX run
+    /// stays marked when one of its points was deleted (#77), so its line does not promise that a retry finishes it.
     public static func incompleteText(for run: ImportRun, importing: Bool) -> String? {
         guard run.completion == .unfinished, run.undone == nil, !importing else { return nil }
         return run.source == .health
             ? "Incomplete: the next Health import adds the rest."
-            : "Incomplete: choose the file again to add the rest."
+            : "Incomplete: choose the same file again to add missing points. This note may stay."
     }
 
     /// The row state: from the stored run, so it is the same after the screen is reopened. A run that is

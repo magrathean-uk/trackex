@@ -148,7 +148,8 @@ To leave sample data, see [sample-data.md](sample-data.md#leave-it).
 | --- | --- |
 | Health shows no routes | Check iPhone Settings > Health > Data Access & Devices > Trackex. Routes inside your zones are left out, and the preview counts them as **Dropped in zones** |
 | **Health is locked** | Unlock the phone and try again |
-| **Zones or deleted days changed since the preview** | Preview again to check the new counts |
+| **Zones or deleted days changed since the preview, or Trackex could not check them** | A Health import stopped, either because they changed or because Trackex could not read them. The message says whether nothing or nothing more was imported, and what was already imported is kept. Preview again to check the counts |
+| **Zones or deletions changed since the preview** | A GPX import stopped. Check the new counts and choose **Import** again |
 | **Imports are off while sample data is shown** | Leave sample data first |
 | A GPX file imports nothing | It may be a duplicate (importing twice adds nothing), inside your zones, or in an area you deleted |
 | **Nothing to export** | Every point of the day is inside your zones or in areas you deleted. Try another day |

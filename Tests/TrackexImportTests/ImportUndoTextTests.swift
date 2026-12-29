@@ -70,13 +70,13 @@ struct ImportUndoTextTests {
         #expect(!changed.text.contains("refused"))
     }
 
-    /// Only a run known to have been cut off says so, and with what adds the rest.
+    /// Only a run known to have been cut off says so, and what to do. A GPX retry may leave the run marked (#77).
     @Test func aRunCutOffSaysWhatAddsTheRest() {
         var cut = run()
         #expect(ImportUndoText.incompleteText(for: cut, importing: false) == nil, "an older run is unknown, not incomplete")
         cut.completion = .unfinished
         #expect(ImportUndoText.incompleteText(for: cut, importing: false)
-            == "Incomplete: choose the file again to add the rest.")
+            == "Incomplete: choose the same file again to add missing points. This note may stay.")
         #expect(ImportUndoText.incompleteText(for: cut, importing: true) == nil, "it may still be going in")
         cut.source = .health
         #expect(ImportUndoText.incompleteText(for: cut, importing: false)
