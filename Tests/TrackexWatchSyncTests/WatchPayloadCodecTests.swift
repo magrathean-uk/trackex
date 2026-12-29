@@ -183,8 +183,14 @@ private enum Kind: String, CaseIterable {
         #expect(try WatchPayloadCodec.decodeWatchContext(Data(once.utf8)).lastSeq == 3)
         let twice = #"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3,"last_seq":2,"acked_seq":2}"#
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodeWatchContext(Data(twice.utf8)) }
-        let nested = #"{"lat":1,"lon":2,"radius_m":100,"lat":1}"#
-        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodePoint(Data(nested.utf8)) }
+
+        let head = #"{"schema":1,"heartbeat_at":"2026-06-16T10:20:00Z","zones":[{"lat":1,"lon":2,"radius_m":150"#
+        let tail = #"}],"mode":"a","stale_after_s":180,"config_version":1,"ack":null}"#
+        #expect(try WatchPayloadCodec.decodePhoneContext(Data((head + tail).utf8)).zones.map(\.centre.latitude) == [1])
+        let repeated = head + #","lat":1"#
+        #expect(throws: WatchPayloadError("duplicate member \"lat\" at byte \(repeated.utf8.count)")) {
+            try WatchPayloadCodec.decodePhoneContext(Data((repeated + tail).utf8))
+        }
     }
 
     /// The refusal names every unknown and missing member, sorted, for both context schemas.

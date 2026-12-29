@@ -117,8 +117,6 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
 
     @Test func rejectionsBeyondTheFixtures() throws {
         let ts = #""timestamp":"2026-06-15T09:00:00Z""#
-        #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(Data(#"{"locations":[]} x"#.utf8)) }
-        #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(Data(#"{"locations":[],"locations":[]}"#.utf8)) }
         #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(Data("[]".utf8)) }
         #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(Data()) }
         #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(body(ts + #","course":360"#)) }
@@ -129,6 +127,30 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
         #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(body(ts, coordinates: "[10.0,50.0,")) }
         #expect(throws: OverlandCodecError.self) { try OverlandCodec.decode(body(ts, coordinates: "[NaN,50.0]")) }
         #expect(try OverlandCodec.decode(body(ts, coordinates: "[10.0,50.0,120.5]")).count == 1)
+    }
+
+    /// Each body is a valid one-feature batch with a single defect that only the parser can see.
+    @Test func parserRejectsOneDefectInAnOtherwiseValidBatch() throws {
+        let ts = #""timestamp":"2026-06-15T09:00:00Z""#
+        let valid = text(body(ts))
+        #expect(try OverlandCodec.decode(Data(valid.utf8)).count == 1)
+
+        #expect(throws: OverlandCodecError.invalid("trailing content")) {
+            try OverlandCodec.decode(Data((valid + " x").utf8))
+        }
+
+        let member = valid.dropFirst().dropLast()
+        let repeated = "{\(member),\(member)}"
+        #expect(throws: OverlandCodecError.invalid("duplicate member \"locations\" at byte \(repeated.utf8.count - 1)")) {
+            try OverlandCodec.decode(Data(repeated.utf8))
+        }
+
+        // The model ignores unknown members, so it cannot reject this value on the parser's behalf.
+        let notANumber = text(body(ts + #","wifi":NaN"#))
+        let offset = notANumber.utf8.count - "NaN}}]}".utf8.count
+        #expect(throws: OverlandCodecError.invalid("invalid value at byte \(offset)")) {
+            try OverlandCodec.decode(Data(notANumber.utf8))
+        }
     }
 
     @Test func unknownMembersAreIgnored() throws {
