@@ -1123,6 +1123,46 @@ class NewVocabularySummaryTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("Q5: watch fixes by source: gps 3, phone 1", out)
 
+    def test_q5_counts_a_fix_once_when_its_summary_falls_in_the_next_phase(self):
+        log = Log()
+        log.add(T0, "watch", "session", event="phase", phase=1)
+        log.fix(T0 + 59.999, PHONE)  # kept by a build whose first summary is in phase 2
+        log.add(T0 + 60, "watch", "session", event="phase", phase=2)
+        log.summary(T0 + 60, gps=1)  # a line at the marker's time belongs to the new phase
+        log.write(self.dir)
+        code, out = run(["summary", self.dir])
+        self.assertEqual(code, 0, out)
+        sections = phase_sections(out)
+        self.assertIn("Q5: no data\n", sections["1"])
+        self.assertIn("Q5: watch fixes by source: gps 1\n", sections["2"])
+
+    def test_q5_keeps_legacy_fixes_in_their_own_phase_beside_a_summarising_build(self):
+        log = Log()
+
+        def legacy(t, build, commit):
+            log.fix(t, PHONE, source="phone")
+            log.lines[-1].update(build=build, commit=commit)
+
+        log.add(T0, "watch", "session", event="phase", phase=1)
+        log.summary(T0 + 10, gps=2)
+        legacy(T0 + 20, "6", "abc1234")
+        log.fix(T0 + 59, PHONE)
+        log.add(T0 + 60, "watch", "session", event="phase", phase=2)
+        log.summary(T0 + 61, gps=1)
+        legacy(T0 + 70, "7", "def5678")  # the same build number from another commit is another build
+        log.add(T0 + 120, "watch", "session", event="phase", phase=3)
+        log.fix(T0 + 121, PHONE)  # no later summary: a raw line of a summarising build is still not counted
+        legacy(T0 + 122, "6", "abc1234")
+        for name, lines in (("full", log.lines), ("exported", exported(log.lines))):
+            with self.subTest(name):
+                write_lines(Path(self.dir) / "watch.jsonl", lines)
+                code, out = run(["summary", self.dir])
+                self.assertEqual(code, 0, out)
+                sections = phase_sections(out)
+                self.assertIn("Q5: watch fixes by source: gps 2, phone 1\n", sections["1"])
+                self.assertIn("Q5: watch fixes by source: gps 1, phone 1\n", sections["2"])
+                self.assertIn("Q5: watch fixes by source: phone 1\n", sections["3"])
+
     def test_q2_and_q6_use_presence_lines(self):
         log = Log()
         log.add(T0, "watch", "session", event="tracking_start", trigger="auto", touches=0, mechanism="A")
