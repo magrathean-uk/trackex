@@ -8,7 +8,7 @@
 //! `PROPTEST_CASES / 10` (at least the default) because each case builds two hubs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -16,6 +16,7 @@ use axum::http::{Request, StatusCode, header};
 use hub::api::ApiState;
 use hub::api::ingest::{WATCH_GAPS_PATH, parse_timestamp};
 use hub::auth::token;
+use hub::geo::day::{build_levels, next_cold, write_built};
 use hub::store::{Store, geometry, invitations};
 use proptest::prelude::*;
 use rusqlite::Connection;
@@ -27,6 +28,8 @@ const DEFAULT_CASES: u32 = 24;
 const DAYS: [&str; 2] = ["2026-06-14", "2026-06-15"];
 /// Twelve one-second slots straddling UTC midnight, so a successor can fall on the next day.
 const SLOTS: i64 = 12;
+/// The first slot of the second day: [`BASE`] is six seconds before midnight.
+const MIDNIGHT_SLOT: i64 = 6;
 const BASE: &str = "2026-06-14T23:59:54Z";
 
 fn config() -> ProptestConfig {
@@ -286,18 +289,103 @@ struct Outcome {
     gaps: Vec<(String, i64)>,
     /// (device, ts, source, effective break) per day in reply order.
     effective: Vec<Vec<(String, i64, String, bool)>>,
-    /// Reply bodies of [`reads`], with partial (no-store) tile bodies left out.
-    bodies: Vec<(String, u16, Option<Vec<u8>>)>,
+    /// Final reply bodies of [`reads`].
+    bodies: Vec<(String, Vec<u8>)>,
 }
 
-async fn read_all(hub: &TempHub) -> Vec<(String, u16, Option<Vec<u8>>)> {
+/// (status, `Cache-Control`, body).
+type Reply = (StatusCode, Option<String>, Vec<u8>);
+
+/// A successful reply drawn from only the warm days, which the next one may complete.
+fn is_partial((status, cache, _): &Reply) -> bool {
+    *status == StatusCode::OK && cache.as_deref() == Some("no-store")
+}
+
+/// The body of a reply that can be compared: successful and complete.
+fn final_body(path: &str, reply: Reply) -> Vec<u8> {
+    assert!(!is_partial(&reply), "{path}: still partial after warm-up");
+    let (status, _, body) = reply;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{path}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    body
+}
+
+/// Builds the geometry of every cold day, with the steps the background warmer takes.
+fn warm(db: &Path) {
+    let conn = Connection::open(db).unwrap();
+    let mut before: Option<String> = None;
+    while let Some(next) = next_cold(&conn, None, before.as_deref()).unwrap() {
+        let read = next.read.expect("a cold day can be read");
+        assert!(write_built(&conn, &build_levels(read)).unwrap());
+        before = Some(next.day);
+    }
+}
+
+async fn get(hub: &TempHub, path: &str) -> Reply {
+    call(&hub.app, "GET", path, &hub.bearer, String::new()).await
+}
+
+/// The complete body of `path`, warming the cold days when the first reply is partial.
+async fn read_final(hub: &TempHub, path: &str) -> Vec<u8> {
+    let mut reply = get(hub, path).await;
+    if is_partial(&reply) {
+        warm(&hub.db);
+        reply = get(hub, path).await;
+    }
+    final_body(path, reply)
+}
+
+async fn read_all(hub: &TempHub) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
     for path in reads() {
-        let (status, cache, body) = call(&hub.app, "GET", &path, &hub.bearer, String::new()).await;
-        let partial = cache.as_deref() == Some("no-store");
-        out.push((path, status.as_u16(), (!partial).then_some(body)));
+        let body = read_final(hub, &path).await;
+        out.push((path, body));
     }
     out
+}
+
+/// The effective breaks of each day, in reply order.
+fn effective_breaks(conn: &Connection) -> Vec<Vec<(String, i64, String, bool)>> {
+    DAYS.iter()
+        .map(|d| {
+            geometry::day_points(conn, d)
+                .unwrap()
+                .into_iter()
+                .map(|p| {
+                    (
+                        p.device_id,
+                        p.ts_ms,
+                        p.source.as_str().to_owned(),
+                        p.break_before,
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn stored_gaps(conn: &Connection) -> Vec<(String, i64)> {
+    conn.prepare("SELECT device_id, t_ms FROM watch_privacy_gap ORDER BY device_id, t_ms")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The markers the deliveries carry, one of each, by device and time.
+fn expected_gaps(deliveries: &[Delivery]) -> Vec<(String, i64)> {
+    deliveries
+        .iter()
+        .flat_map(|d| &d.gaps)
+        .map(|&(stream, after)| (STREAMS[stream].0.to_owned(), after))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 async fn run(deliveries: &[Delivery], order: &[usize], read_between: bool) -> Outcome {
@@ -338,30 +426,8 @@ async fn run(deliveries: &[Delivery], order: &[usize], read_between: bool) -> Ou
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    let gaps = conn
-        .prepare("SELECT device_id, t_ms FROM watch_privacy_gap ORDER BY device_id, t_ms")
-        .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap();
-    let effective = DAYS
-        .iter()
-        .map(|d| {
-            geometry::day_points(&conn, d)
-                .unwrap()
-                .into_iter()
-                .map(|p| {
-                    (
-                        p.device_id,
-                        p.ts_ms,
-                        p.source.as_str().to_owned(),
-                        p.break_before,
-                    )
-                })
-                .collect()
-        })
-        .collect();
+    let gaps = stored_gaps(&conn);
+    let effective = effective_breaks(&conn);
     Outcome {
         rows,
         gaps,
@@ -411,10 +477,12 @@ fn expected_effective(deliveries: &[Delivery]) -> Vec<Vec<(String, i64, String, 
         })
         .collect();
     rows.sort();
-    DAYS.iter()
-        .map(|day| {
+    let midnight = ts(MIDNIGHT_SLOT);
+    [false, true]
+        .into_iter()
+        .map(|second_day| {
             rows.iter()
-                .filter(|r| hub::store::points::day_key(r.0, 0) == *day)
+                .filter(|r| (r.0 >= midnight) == second_day)
                 .map(|r| (r.2.clone(), r.0, r.3.clone(), r.4))
                 .collect()
         })
@@ -430,20 +498,111 @@ proptest! {
         let warm = runtime.block_on(run(&deliveries, &first, true));
         let cold = runtime.block_on(run(&deliveries, &second, false));
         prop_assert_eq!(&warm.effective, &expected_effective(&deliveries));
+        prop_assert_eq!(&warm.gaps, &expected_gaps(&deliveries));
         prop_assert_eq!(&warm.rows, &cold.rows);
         prop_assert_eq!(&warm.gaps, &cold.gaps);
         prop_assert_eq!(&warm.effective, &cold.effective);
-        for (w, c) in warm.bodies.iter().zip(&cold.bodies) {
-            prop_assert_eq!(w.1, c.1, "{}", w.0);
-            if let (Some(wb), Some(cb)) = (&w.2, &c.2) {
-                prop_assert!(
-                    wb == cb,
-                    "{} differs after reordering:\nwarm {}\ncold {}",
-                    w.0,
-                    String::from_utf8_lossy(wb),
-                    String::from_utf8_lossy(cb)
-                );
-            }
+        prop_assert_eq!(warm.bodies.len(), cold.bodies.len());
+        for ((path, wb), (_, cb)) in warm.bodies.iter().zip(&cold.bodies) {
+            prop_assert!(
+                wb == cb,
+                "{} differs after reordering:\nwarm {}\ncold {}",
+                path,
+                String::from_utf8_lossy(wb),
+                String::from_utf8_lossy(cb)
+            );
         }
     }
+}
+
+#[test]
+#[should_panic(expected = "500")]
+fn a_failed_read_is_not_comparable() {
+    final_body(
+        "/v1/days",
+        (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new()),
+    );
+}
+
+#[test]
+#[should_panic(expected = "still partial")]
+fn a_partial_read_is_not_comparable() {
+    let partial = (StatusCode::OK, Some("no-store".to_owned()), Vec::new());
+    final_body("/v1/tiles", partial);
+}
+
+/// A tile of a cold day is partial; [`read_final`] warms the day and returns only the whole tile.
+#[tokio::test]
+async fn reading_completes_a_partial_tile() {
+    let hub = start().await;
+    let delivery = Delivery {
+        points: vec![Occurrence {
+            stream: 0,
+            slot: 0,
+            explicit_break: false,
+        }],
+        gaps: Vec::new(),
+    };
+    let (path, body) = delivery.request();
+    let (status, _, _) = call(&hub.app, "POST", path, &hub.bearer, body).await;
+    assert_eq!(status, StatusCode::OK);
+    let (x, y) = tile_of(8);
+    let tile = format!("/v1/tiles/8/{x}/{y}?v=2");
+    // Nothing has built the day yet, and a partial read builds nothing.
+    let cold = get(&hub, &tile).await;
+    assert!(is_partial(&cold), "{:?}", cold.1);
+    let whole = read_final(&hub, &tile).await;
+    assert_eq!(final_body(&tile, get(&hub, &tile).await), whole);
+}
+
+/// A marker shifted by one millisecond would pass over a point that arrives late, 1 ms after it.
+#[tokio::test]
+async fn a_late_point_one_millisecond_after_a_marker_takes_its_break() {
+    let hub = start().await;
+    let after = base_ms() + 5_500;
+    let watch = |ts: i64| {
+        json!({"type": "Feature", "geometry": {"type": "Point", "coordinates": [-0.1, 51.5]},
+            "properties": {"timestamp": hub::auth::iso_utc_ms(ts), "device_id": "watch-a",
+                "trackex_source": "watch"}})
+    };
+    let row = |ts: i64, broken: bool| ("watch-a".to_owned(), ts, "watch".to_owned(), broken);
+    // The marker is half a second before midnight and its first successor on the next day.
+    let successor = base_ms() + 7_000;
+    let body = json!({
+        "locations": [watch(successor)],
+        "watch_privacy_gaps": [{"device_id": "watch-a", "after_ms": after}]
+    });
+    let (status, _, _) = call(
+        &hub.app,
+        "POST",
+        WATCH_GAPS_PATH,
+        &hub.bearer,
+        body.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    read_all(&hub).await;
+    let conn = Connection::open(&hub.db).unwrap();
+    assert_eq!(stored_gaps(&conn), [("watch-a".to_owned(), after)]);
+    assert_eq!(
+        effective_breaks(&conn),
+        [vec![], vec![row(successor, true)]]
+    );
+
+    let late = json!({"locations": [watch(after + 1)]});
+    let (status, _, _) = call(
+        &hub.app,
+        "POST",
+        "/v1/ingest/overland",
+        &hub.bearer,
+        late.to_string(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    read_all(&hub).await;
+    assert_eq!(stored_gaps(&conn), [("watch-a".to_owned(), after)]);
+    assert_eq!(
+        effective_breaks(&conn),
+        [vec![row(after + 1, true)], vec![row(successor, false)]]
+    );
 }

@@ -191,6 +191,7 @@ async fn whole_day(hub: &Hub) -> Vec<Point> {
     let base = "/v1/days/2020-01-01";
     let mut got = Vec::new();
     let mut cursor: Option<String> = None;
+    let mut seen = std::collections::HashSet::new();
     loop {
         let path = cursor
             .as_ref()
@@ -198,8 +199,9 @@ async fn whole_day(hub: &Hub) -> Vec<Point> {
         let page: Detail = hub.get(&path).await.json();
         got.extend(page.points);
         cursor = page.cursor;
-        if cursor.is_none() {
-            return got;
+        match &cursor {
+            None => return got,
+            Some(c) => assert!(seen.insert(c.clone()), "repeated cursor {c}"),
         }
     }
 }
@@ -262,36 +264,43 @@ async fn history_day_detail_cursor_is_refused_after_the_day_changes() {
 }
 
 /// A page ends between points of one instant when sources share it: the next page goes on from the
-/// last point in the full order (time, source priority, device), so none is lost or repeated.
+/// last point in the full order (time, source priority, device, source), so none is lost or
+/// repeated. With 4,998 earlier points the priority decides at the boundary; with 4,996 it falls
+/// between GPX and timeline, which share a priority and a device, so only the source decides.
 #[tokio::test]
 async fn history_day_detail_pages_split_points_of_the_same_instant() {
-    let hub = Hub::start("detail-ties").await;
-    let run: Vec<Point> = (0..4998)
-        .map(|i| phone_point(D0 + i * 1000, 47.5, 19.0))
-        .collect();
-    insert_direct(&mut hub.db(), &run, "p");
-    let shared = D0 + 5_000_000;
-    let sources = ["phone", "watch", "health", "gpx", "timeline", "overland"];
-    for source in sources.iter().rev() {
-        let mut p = phone_point(shared, 47.5, 19.0);
-        p.source = (*source).to_owned();
-        insert_direct(&mut hub.db(), &[p], "device:with:colons");
-    }
-    let mut later = phone_point(shared + 1000, 47.5, 19.0);
-    later.source = "watch".into();
-    insert_direct(&mut hub.db(), &[later], "p");
+    for (earlier, last_of_first_page) in [(4998, "watch"), (4996, "gpx")] {
+        let hub = Hub::start(&format!("detail-ties-{earlier}")).await;
+        let run: Vec<Point> = (0..earlier)
+            .map(|i| phone_point(D0 + i * 1000, 47.5, 19.0))
+            .collect();
+        insert_direct(&mut hub.db(), &run, "p");
+        let shared = D0 + 5_000_000;
+        let sources = ["phone", "watch", "health", "gpx", "timeline", "overland"];
+        for source in sources.iter().rev() {
+            let mut p = phone_point(shared, 47.5, 19.0);
+            p.source = (*source).to_owned();
+            insert_direct(&mut hub.db(), &[p], "device:with:colons");
+        }
+        let mut later = phone_point(shared + 1000, 47.5, 19.0);
+        later.source = "watch".into();
+        insert_direct(&mut hub.db(), &[later], "p");
 
-    let first: Detail = hub.get("/v1/days/2020-01-01").await.json();
-    assert_eq!(first.points.len(), 5000);
-    assert_eq!(
-        first.points[4999].source, "watch",
-        "the page splits the tie"
-    );
-    let all = whole_day(&hub).await;
-    assert_eq!(all.len(), 4998 + 7);
-    let end: Vec<&str> = all[4998..].iter().map(|p| p.source.as_str()).collect();
-    assert_eq!(&end[..6], sources);
-    assert_eq!(end[6], "watch");
+        let first: Detail = hub.get("/v1/days/2020-01-01").await.json();
+        assert_eq!(first.points.len(), 5000);
+        assert_eq!(
+            first.points[4999].source, last_of_first_page,
+            "the page splits the tie"
+        );
+        let want: Vec<(i64, &str)> = (0..earlier)
+            .map(|i| (D0 + i * 1000, "phone"))
+            .chain(sources.map(|s| (shared, s)))
+            .chain([(shared + 1000, "watch")])
+            .collect();
+        let all = whole_day(&hub).await;
+        let got: Vec<(i64, &str)> = all.iter().map(|p| (ts_ms(p), p.source.as_str())).collect();
+        assert_eq!(got, want, "{earlier} earlier points");
+    }
 }
 
 /// `n` phone points `step_ms` apart heading east 5 m at a time with up to 20 m of sideways

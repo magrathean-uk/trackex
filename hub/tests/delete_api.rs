@@ -9,6 +9,8 @@ mod synth;
 use hub::geo::{KEEP_MARGIN_M, edge_circle_gap};
 use rusqlite::Connection;
 use serde::Deserialize;
+use std::io;
+use std::path::Path;
 use synth::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -494,6 +496,47 @@ async fn delete_day_removes_only_that_local_day() {
     assert_eq!(detail(&hub, "2026-06-13").await.len(), 5);
 }
 
+/// Whether the database and its log hold `needle`. The database must be readable and only the log
+/// may be absent, so a file that cannot be read never passes for a clean one.
+/// `deletion_traces.rs` has the same rule.
+fn carvable(
+    database: &Path,
+    needle: &[u8],
+    read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<(bool, bool)> {
+    let holds = |bytes: Vec<u8>| bytes.windows(needle.len()).any(|w| w == needle);
+    let in_database = holds(read(database)?);
+    let mut wal = database.as_os_str().to_owned();
+    wal.push("-wal");
+    let in_wal = match read(Path::new(&wal)) {
+        Ok(bytes) => holds(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+    Ok((in_database, in_wal))
+}
+
+#[test]
+fn only_an_absent_log_reads_as_clean() {
+    let database = Path::new("hub.sqlite");
+    let failing = |log: bool, kind: io::ErrorKind| {
+        carvable(database, b"x", move |path| {
+            if path.to_string_lossy().ends_with("-wal") == log {
+                Err(kind.into())
+            } else {
+                Ok(Vec::new())
+            }
+        })
+    };
+    assert!(failing(false, io::ErrorKind::NotFound).is_err());
+    assert!(failing(false, io::ErrorKind::PermissionDenied).is_err());
+    assert!(failing(true, io::ErrorKind::PermissionDenied).is_err());
+    assert_eq!(
+        failing(true, io::ErrorKind::NotFound).unwrap(),
+        (false, false)
+    );
+}
+
 /// S1: a deletion leaves no frame of the deleted point in the write-ahead log, even while the hub
 /// (and a reader) keep the database open, and none in the database file.
 #[tokio::test]
@@ -506,22 +549,19 @@ async fn delete_area_leaves_no_deleted_coordinates_in_the_wal() {
         .query_row("SELECT lat FROM points", [], |r| r.get(0))
         .unwrap();
     let needle = lat.to_be_bytes();
-    let carvable = |suffix: &str| {
-        let bytes = std::fs::read(hub.dir.join(format!("hub.sqlite{suffix}"))).unwrap_or_default();
-        bytes.windows(needle.len()).any(|w| w == needle)
-    };
-    assert!(
-        carvable("-wal") || carvable(""),
-        "fixture must hold the point"
-    );
+    let database = hub.dir.join("hub.sqlite");
+    let read = |path: &Path| std::fs::read(path);
+    let (in_database, in_wal) = carvable(&database, &needle, read).unwrap();
+    assert!(in_database || in_wal, "fixture must hold the point");
     let c = Circle {
         lat,
         lon: 10.0,
         radius_m: 10.0,
     };
     assert_eq!(delete_area(&hub, &c).await, 1);
-    assert!(!carvable("-wal"), "the deleted point is still in the WAL");
-    assert!(!carvable(""), "the deleted point is still in the database");
+    let (in_database, in_wal) = carvable(&database, &needle, read).unwrap();
+    assert!(!in_wal, "the deleted point is still in the WAL");
+    assert!(!in_database, "the deleted point is still in the database");
     drop(reader);
 }
 

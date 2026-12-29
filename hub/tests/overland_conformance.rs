@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use hub::api::ApiState;
-use hub::api::ingest::parse_timestamp;
+use hub::api::ingest::{WATCH_GAPS_PATH, parse_timestamp};
 use hub::auth::token;
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
@@ -123,7 +123,7 @@ impl Hub {
                  ts_ms || '|' || utc_offset_min || '|' || day || '|' || lat || '|' || lon || '|' ||
                  quote(altitude) || '|' || horizontal_accuracy || '|' || speed || '|' || course ||
                  '|' || source || '|' || quote(event) || '|' || synthetic || '|' || break_before ||
-                 '|' || keep AS row FROM points ORDER BY device_id, ts_ms, source)",
+                 '|' || keep || '|' || quote(import_run) AS row FROM points ORDER BY device_id, ts_ms, source)",
                 [],
                 |r| r.get(0),
             )
@@ -189,7 +189,7 @@ struct Props {
 }
 
 /// Expected counts of a valid fixture.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Expected {
     rows: i64,
     synthetic: i64,
@@ -236,16 +236,32 @@ fn expected(bytes: &[u8]) -> Expected {
     }
 }
 
+/// The counts of the stored points, from one snapshot; all zero for an empty table.
 fn stored(hub: &Hub) -> Expected {
-    Expected {
-        rows: hub.points(),
-        synthetic: hub.count("SELECT count(*) FROM points WHERE synthetic = 1"),
-        break_before: hub.count("SELECT count(*) FROM points WHERE break_before = 1"),
-        keep: hub.count("SELECT count(*) FROM points WHERE keep = 1"),
-        arrived: hub.count("SELECT count(*) FROM points WHERE event = 'arrived'"),
-        left: hub.count("SELECT count(*) FROM points WHERE event = 'left'"),
-        overland: hub.count("SELECT count(*) FROM points WHERE source = 'overland'"),
-    }
+    hub.db()
+        .query_row(
+            "SELECT count(*),
+                    count(*) FILTER (WHERE synthetic = 1),
+                    count(*) FILTER (WHERE break_before = 1),
+                    count(*) FILTER (WHERE keep = 1),
+                    count(*) FILTER (WHERE event = 'arrived'),
+                    count(*) FILTER (WHERE event = 'left'),
+                    count(*) FILTER (WHERE source = 'overland')
+             FROM points",
+            [],
+            |r| {
+                Ok(Expected {
+                    rows: r.get(0)?,
+                    synthetic: r.get(1)?,
+                    break_before: r.get(2)?,
+                    keep: r.get(3)?,
+                    arrived: r.get(4)?,
+                    left: r.get(5)?,
+                    overland: r.get(6)?,
+                })
+            },
+        )
+        .unwrap()
 }
 
 fn fixtures(kind: &str) -> Vec<PathBuf> {
@@ -273,6 +289,7 @@ async fn overland_valid_fixtures_store_once_and_replay_adds_nothing() {
         let bytes = std::fs::read(&path).unwrap();
         let want = expected(&bytes);
         let hub = Hub::start(&name).await;
+        assert_eq!(stored(&hub), Expected::default(), "{name}: empty hub");
 
         hub.ingest(&bytes).await.assert_ok();
         assert_eq!(stored(&hub), want, "{name}: first replay");
@@ -282,6 +299,28 @@ async fn overland_valid_fixtures_store_once_and_replay_adds_nothing() {
         assert_eq!(stored(&hub), want, "{name}: second replay");
         assert_eq!(hub.dump(), first, "{name}: second replay changed a row");
     }
+}
+
+/// The dump the replay checks compare covers import ownership, so a change of nothing else shows.
+#[tokio::test]
+async fn overland_dump_tells_apart_a_change_of_import_ownership_alone() {
+    let hub = Hub::start("ownership").await;
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fixtures/overland/valid/overland-batch--import-sources.json");
+    let bytes = std::fs::read(path).unwrap();
+    hub.ingest(&bytes).await.assert_ok();
+    let first = hub.dump();
+    hub.ingest(&bytes).await.assert_ok();
+    assert_eq!(hub.dump(), first);
+    let cleared = hub
+        .db()
+        .execute(
+            "UPDATE points SET import_run = NULL WHERE import_run IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert_eq!(cleared, 3);
+    assert_ne!(hub.dump(), first);
 }
 
 #[tokio::test]
@@ -433,7 +472,7 @@ async fn overland_first_feature_with_a_key_wins_and_only_a_break_is_merged() {
     .assert_ok();
     assert_eq!(
         hub.dump(),
-        "d1|1781510400000|60|2026-06-15|50.0|10.0|NULL|-1.0|-1.0|-1.0|phone|NULL|0|1|1"
+        "d1|1781510400000|60|2026-06-15|50.0|10.0|NULL|-1.0|-1.0|-1.0|phone|NULL|0|1|1|NULL"
     );
 }
 
@@ -454,9 +493,9 @@ async fn overland_maps_defaults_offsets_and_unknown_values() {
     assert_eq!(
         hub.dump(),
         [
-            "|1781567999000|0|2026-06-15|51.5072|-0.1276|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0",
-            "|1781568001250|0|2026-06-16|51.5073|-0.1277|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0",
-            "d1|1781519400000|-150|2026-06-15|50.0|10.0|-12.5|-1.0|-1.0|-1.0|phone|'arrived'|1|0|0",
+            "|1781567999000|0|2026-06-15|51.5072|-0.1276|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0|NULL",
+            "|1781568001250|0|2026-06-16|51.5073|-0.1277|NULL|-1.0|-1.0|-1.0|overland|NULL|0|0|0|NULL",
+            "d1|1781519400000|-150|2026-06-15|50.0|10.0|-12.5|-1.0|-1.0|-1.0|phone|'arrived'|1|0|0|NULL",
         ]
         .join("\n")
     );
@@ -588,11 +627,10 @@ async fn overland_refuses_positional_arrays_at_every_object_position() {
     let good = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
     for body in [
         // The batch, a feature, its geometry and its properties as arrays.
-        r#"[[{"type":"Feature"}]]"#.to_owned(),
+        format!("[[{good}]]"),
         r#"{"locations":[["Feature",{"type":"Point","coordinates":[10,50]},{"timestamp":"2026-06-15T09:00:00+01:00"}]]}"#.to_owned(),
         r#"{"locations":[{"type":"Feature","geometry":["Point",[10,50]],"properties":{"timestamp":"2026-06-15T09:00:00+01:00"}}]}"#.to_owned(),
         r#"{"locations":[{"type":"Feature","geometry":{"type":"Point","coordinates":[10,50]},"properties":["2026-06-15T09:00:00+01:00"]}]}"#.to_owned(),
-        format!(r#"{{"locations":[{good}],"watch_privacy_gaps":[["abc",1]]}}"#),
     ] {
         hub.ingest(body.as_bytes())
             .await
@@ -600,6 +638,26 @@ async fn overland_refuses_positional_arrays_at_every_object_position() {
     }
     assert_eq!(hub.points(), 0);
     hub.ingest(&batch(&[good])).await.assert_ok();
+
+    // A Watch gap on its own route, with a later point of its install: the object form is taken,
+    // the same values as an array are refused and store nothing.
+    let later = feature("2026-06-14T11:00:40Z", 10.0, 50.0, "")
+        .replace("\"d1\"", "\"watch-a\"")
+        .replace("\"phone\"", "\"watch\"");
+    let after = T0 + 20_000;
+    let gap_batch =
+        |gap: String| format!(r#"{{"locations":[{later}],"watch_privacy_gaps":[{gap}]}}"#);
+    let array = gap_batch(format!(r#"["watch-a",{after}]"#));
+    let object = gap_batch(format!(r#"{{"device_id":"watch-a","after_ms":{after}}}"#));
+    let gaps = || hub.count("SELECT count(*) FROM watch_privacy_gap");
+    hub.post(WATCH_GAPS_PATH, Some(&hub.bearer), array.as_bytes())
+        .await
+        .assert_error(400, "invalid_body");
+    assert_eq!((hub.points(), gaps()), (1, 0));
+    hub.post(WATCH_GAPS_PATH, Some(&hub.bearer), object.as_bytes())
+        .await
+        .assert_ok();
+    assert_eq!((hub.points(), gaps()), (2, 1));
 }
 
 /// Review residual: a message that repeats request text stays inside the error schema's

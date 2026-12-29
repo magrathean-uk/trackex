@@ -581,15 +581,23 @@ async fn managed_watch_gap_marks_only_its_install_and_follows_the_nearest_late_s
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, first);
     let conn = Connection::open(&fixture.database).unwrap();
-    let broken = || {
+    // Every stored point: its install, seconds from the marker and effective break.
+    let rows = || {
         hub::store::geometry::day_points_page(&conn, "2026-06-14", 0, 50)
             .unwrap()
             .into_iter()
-            .filter(|p| p.break_before)
-            .map(|p| (p.device_id, (p.ts_ms - marker_time) / 1_000))
+            .map(|p| (p.device_id, (p.ts_ms - marker_time) / 1_000, p.break_before))
             .collect::<Vec<_>>()
     };
-    assert_eq!(broken(), vec![("watch-a".to_owned(), 20)]);
+    let row = |install: &str, offset: i64, broken: bool| (install.to_owned(), offset, broken);
+    assert_eq!(
+        rows(),
+        [
+            row("watch-a", -10, false),
+            row("watch-b", 10, false),
+            row("watch-a", 20, true),
+        ]
+    );
 
     let later = json!({"locations":[watch("watch-a",30)]}).to_string();
     let (status, _, result) = send(
@@ -601,7 +609,15 @@ async fn managed_watch_gap_marks_only_its_install_and_follows_the_nearest_late_s
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{result}");
-    assert_eq!(broken(), vec![("watch-a".to_owned(), 10)]);
+    assert_eq!(
+        rows(),
+        [
+            row("watch-a", -10, false),
+            row("watch-a", 10, true),
+            row("watch-b", 10, false),
+            row("watch-a", 20, false),
+        ]
+    );
     assert_eq!(
         conn.query_row("SELECT COUNT(*) FROM watch_privacy_gap", [], |r| r
             .get::<_, i64>(0))
