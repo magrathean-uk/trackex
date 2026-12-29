@@ -76,7 +76,7 @@ Schema `point.schema.json` (the JSON form used in day detail and watch batches; 
  "synthetic":true,"break_before":false,"keep":true}
 ```
 
-A synthetic rim point takes its position on the rim of the circle the raw edge crosses, its timestamp interpolated along the raw edge by length, and every other numeric field from the edge's outside raw point.
+A synthetic rim point takes its position on the rim of the circle the raw edge crosses, its timestamp interpolated along the raw edge by length, and every other numeric field from the edge's outside raw point. After a fix inside a zone, the device starts the next edge at the centre of the circle that contained it most deeply, at the time of that fix. This lets it time the way out without keeping the hidden position.
 
 ## Interface 2: Ingest
 

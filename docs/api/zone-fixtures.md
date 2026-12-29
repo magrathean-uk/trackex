@@ -1,6 +1,6 @@
 # Shared zone filter fixtures
 
-`fixtures/geometry/valid/zone-filter--cases.json` holds synthetic phone tracks past a zone and what the phone stores of each. The expected points were computed by hand from the rules in [hub-v1.md](hub-v1.md). They are the reference. No test helper is.
+`fixtures/geometry/valid/zone-filter--cases.json` holds synthetic phone tracks past a zone and what the phone stores of each. Both suites use the same expected points, calculated by hand from the rules in [hub-v1.md](hub-v1.md).
 
 | Test | What it checks |
 | --- | --- |
