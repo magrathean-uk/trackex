@@ -1,6 +1,6 @@
 //! Test support for the history API: a hub on a fresh database with one paired device, raw
-//! HTTP over TCP, reply parsing, the phone's zone filter (interface 3 rule 5 and the synthetic
-//! rim points of interface 1) for constructed tracks, line checks and a synthetic history.
+//! HTTP over TCP, reply parsing, the phone's zone filter for constructed tracks with its expected
+//! fixtures, line checks and a synthetic history.
 #![allow(dead_code)]
 
 use std::net::SocketAddr;
@@ -382,105 +382,229 @@ fn gap(p: &Point, c: &Circle) -> f64 {
     edge_circle_gap((p.lat, p.lon), (p.lat, p.lon), (c.lat, c.lon), c.radius_m)
 }
 
-fn edge_gap(a: &Point, b: &Point, c: &Circle) -> f64 {
-    edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (c.lat, c.lon), c.radius_m)
-}
-
-/// Rim crossings of the edge `a`-`b` with circle `c`, as edge fractions in `[0, 1]`.
-fn rim_fractions(a: &Point, b: &Point, c: &Circle) -> Vec<f64> {
-    let pa = project(c.lat, c.lon, a.lat, a.lon);
-    let pb = project(c.lat, c.lon, b.lat, b.lon);
-    let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
-    let qa = dx * dx + dy * dy;
-    let qb = 2.0 * (pa.0 * dx + pa.1 * dy);
-    let qc = pa.0 * pa.0 + pa.1 * pa.1 - c.radius_m * c.radius_m;
-    let disc = qb * qb - 4.0 * qa * qc;
-    if qa == 0.0 || disc < 0.0 {
-        return Vec::new();
-    }
-    let s = disc.sqrt();
-    [(-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa)]
-        .into_iter()
-        .filter(|t| (0.0..=1.0).contains(t))
-        .collect()
-}
-
 fn inside_any(p: &Point, zones: &[Circle]) -> bool {
     zones.iter().any(|c| gap(p, c) < 0.0)
 }
 
-/// A rim point at fraction `t` of `a`-`b`, numeric fields from the outside point `outside`.
-fn rim_point(a: &Point, b: &Point, t: f64, outside: &Point) -> Point {
+/// The parts `(start, end)`, as fractions of the raw edge `a`-`b`, inside the union of the zones,
+/// overlapping parts merged; and whether the edge comes within the keep margin of a zone.
+fn inside_parts(a: &Point, b: &Point, zones: &[Circle]) -> (bool, Vec<(f64, f64)>) {
+    let mut near = false;
+    let mut parts = Vec::new();
+    for c in zones {
+        let edge = edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (c.lat, c.lon), c.radius_m);
+        near |= edge <= KEEP_MARGIN_M;
+        let pa = project(c.lat, c.lon, a.lat, a.lon);
+        let pb = project(c.lat, c.lon, b.lat, b.lon);
+        let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+        let len2 = dx * dx + dy * dy;
+        let ends_outside = gap(a, c) >= 0.0 && gap(b, c) >= 0.0;
+        if len2 == 0.0 || (ends_outside && edge > -RIM_TOLERANCE_M) {
+            continue;
+        }
+        let qb = 2.0 * (pa.0 * dx + pa.1 * dy);
+        let disc = qb * qb - 4.0 * len2 * (pa.0 * pa.0 + pa.1 * pa.1 - c.radius_m * c.radius_m);
+        if disc <= 0.0 {
+            continue;
+        }
+        let start = ((-qb - disc.sqrt()) / (2.0 * len2)).max(0.0);
+        let end = ((-qb + disc.sqrt()) / (2.0 * len2)).min(1.0);
+        if end > start {
+            parts.push((start, end));
+        }
+    }
+    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for part in parts {
+        match merged.last_mut() {
+            Some(last) if part.0 <= last.1 => last.1 = last.1.max(part.1),
+            _ => merged.push(part),
+        }
+    }
+    (near, merged)
+}
+
+/// A rim point at fraction `t` of `a`-`b`, moved by millimetres until no zone holds it. An entry
+/// point (back outside) takes its fields from `b` and carries the break; an exit point from `a`.
+fn rim_point(a: &Point, b: &Point, t: f64, zones: &[Circle], entry: bool) -> Point {
+    let length = hub::geo::haversine_m(a.lat, a.lon, b.lat, b.lon);
+    let step = if length > 0.0 { 0.001 / length } else { 0.0 };
+    let mut p = if entry { b } else { a }.clone();
+    let mut u = t;
+    for tries in 0.. {
+        p.lat = a.lat + (b.lat - a.lat) * u;
+        p.lon = a.lon + (b.lon - a.lon) * u;
+        if step == 0.0 || tries == 2000 || !inside_any(&p, zones) {
+            break;
+        }
+        u = (u + if entry { step } else { -step }).clamp(0.0, 1.0);
+    }
     let (ta, tb) = (ts_ms(a), ts_ms(b));
-    let mut p = outside.clone();
-    p.lat = a.lat + (b.lat - a.lat) * t;
-    p.lon = a.lon + (b.lon - a.lon) * t;
-    p.timestamp = format_utc_ms(ta + ((tb - ta) as f64 * t).round() as i64);
-    p.synthetic = true;
+    p.timestamp = format_utc_ms(ta + ((tb - ta) as f64 * u).round() as i64);
     p.event = None;
+    p.synthetic = true;
+    p.break_before = entry;
+    p.keep = true;
     p
 }
 
-/// The phone's zone filter over one source's raw track: drops points inside a zone, puts a
-/// synthetic rim point where an edge enters or leaves the union of zones (the leaving one with
-/// `break_before`), then sets `keep` per interface 3 rule 5.
+/// What the phone keeps of a hidden fix: its time, at the centre of the zone it lies deepest in.
+fn anchored(p: &Point, zones: &[Circle]) -> Point {
+    let mut a = p.clone();
+    if let Some(c) = zones
+        .iter()
+        .filter(|c| gap(p, c) < 0.0)
+        .min_by(|a, b| gap(p, a).total_cmp(&gap(p, b)))
+    {
+        (a.lat, a.lon) = (c.lat, c.lon);
+        a.altitude = None;
+        (a.horizontal_accuracy, a.speed, a.course) = (-1.0, -1.0, -1.0);
+    }
+    a
+}
+
+/// Appends a rim point, unless it shares the storage key (source and millisecond) of the point
+/// before it: a sink would drop it, so the break it carries passes to the next point.
+fn emit_rim(out: &mut Vec<Point>, mut p: Point, owed: &mut bool) {
+    p.break_before |= *owed;
+    if out
+        .last()
+        .is_some_and(|l| l.source == p.source && ts_ms(l) == ts_ms(&p))
+    {
+        *owed = p.break_before;
+        return;
+    }
+    *owed = false;
+    out.push(p);
+}
+
+/// The phone's zone filter (`Sources/TrackexCore/Zones/ZoneFilter.swift`) over one source's raw
+/// track from a fresh state to its finish. [`zone_cases`] pins it to the phone's output.
 pub fn zone_filter(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
     let mut out: Vec<Point> = Vec::new();
-    let mut prev: Option<&Point> = None;
-    let mut broken = false;
+    // The last raw fix (anchored when hidden) with whether it was hidden, and the last outside
+    // point, which waits for the raw edge to its successor.
+    let mut previous: Option<(Point, bool)> = None;
+    let mut held: Option<Point> = None;
     for p in raw {
-        if let Some(a) = prev {
-            // Every rim crossing of this edge with any zone, in order along the edge; keep the
-            // ones where the edge passes between outside and inside the union of zones.
-            let mut ts: Vec<f64> = zones.iter().flat_map(|c| rim_fractions(a, p, c)).collect();
-            ts.sort_by(f64::total_cmp);
-            for t in ts {
-                let probe = |dt: f64| {
-                    let q = rim_point(a, p, (t + dt).clamp(0.0, 1.0), a);
-                    inside_any(&q, zones)
-                };
-                let (before, after) = (probe(-1e-6), probe(1e-6));
-                if !before && after {
-                    out.push(rim_point(a, p, t, a));
-                } else if before && !after {
-                    let mut r = rim_point(a, p, t, p);
-                    r.break_before = true;
-                    out.push(r);
-                    broken = false;
+        // No raw edge joins across a break or a sampling gap.
+        if previous
+            .as_ref()
+            .is_some_and(|(a, _)| p.break_before || ts_ms(p) - ts_ms(a) > 600_000)
+        {
+            out.extend(held.take());
+            previous = None;
+        }
+        let inside = inside_any(p, zones);
+        let mut candidate = p.clone();
+        candidate.keep |= zones.iter().any(|c| gap(p, c) <= KEEP_MARGIN_M);
+        if let Some((a, hidden)) = &previous {
+            let (near, parts) = inside_parts(a, p, zones);
+            if let Some(mut h) = held.take() {
+                h.keep |= near;
+                out.push(h);
+            }
+            let mut owed = *hidden;
+            for (start, end) in parts {
+                if start > 0.0 {
+                    emit_rim(&mut out, rim_point(a, p, start, zones, false), &mut owed);
+                }
+                owed = true;
+                if end < 1.0 {
+                    emit_rim(&mut out, rim_point(a, p, end, zones, true), &mut owed);
                 }
             }
+            candidate.keep |= near;
+            candidate.break_before |= owed;
         }
-        if inside_any(p, zones) {
-            broken = true;
-        } else {
-            let mut q = p.clone();
-            if broken && out.last().is_none_or(|l| !l.synthetic) {
-                q.break_before = true;
-            }
-            broken = false;
-            out.push(q);
-        }
-        prev = Some(p);
+        previous = Some((anchored(p, zones), inside));
+        held = (!inside).then_some(candidate);
     }
-    mark_keep(&mut out, zones);
+    out.extend(held);
     out
 }
 
-/// Interface 3 rule 5 against `circles` for one source sequence.
-pub fn mark_keep(points: &mut [Point], circles: &[Circle]) {
-    let n = points.len();
-    let near: Vec<bool> = (0..n)
-        .map(|i| {
-            circles.iter().any(|c| {
-                gap(&points[i], c) <= KEEP_MARGIN_M
-                    || (i > 0 && edge_gap(&points[i - 1], &points[i], c) <= KEEP_MARGIN_M)
-                    || (i + 1 < n && edge_gap(&points[i], &points[i + 1], c) <= KEEP_MARGIN_M)
-            })
-        })
-        .collect();
-    for (p, near) in points.iter_mut().zip(near) {
-        p.keep |= near;
-    }
+// ------------------------------------------------------------------ zone fixtures
+
+/// One expected point of a [`ZoneCase`]: milliseconds after its start, metres east of the zone
+/// centre, then `synthetic`, `break_before` and `keep`.
+pub type Expected = (i64, f64, bool, bool, bool);
+
+/// A raw phone track past a zone of radius 100 m and what the phone stores of it, computed by
+/// hand from the phone's rules. Every point lies due east or west of the zone centre.
+pub struct ZoneCase {
+    pub name: &'static str,
+    pub zones: Vec<Circle>,
+    pub raw: Vec<Point>,
+    pub expected: Vec<Expected>,
+    /// Lines the hub draws from the stored points.
+    pub lines: usize,
+}
+
+/// The centre of every [`ZoneCase`] zone.
+pub const CASE_CENTRE: (f64, f64) = (47.5, 19.0);
+
+/// The shared zone fixtures, their tracks starting at `start_ms`.
+pub fn zone_cases(start_ms: i64) -> Vec<ZoneCase> {
+    let zone = Circle {
+        lat: CASE_CENTRE.0,
+        lon: CASE_CENTRE.1,
+        radius_m: 100.0,
+    };
+    let at = |ms: i64, x: f64| {
+        let (lat, lon) = unproject(zone.lat, zone.lon, x, 0.0);
+        phone_point(start_ms + ms, lat, lon)
+    };
+    let mut broken = at(20_000, 300.0);
+    broken.break_before = true;
+    vec![
+        // The hidden fix at +60 m is anchored at the centre, so the way out is timed from there:
+        // a third of the way from 40 s to 60 s, not from the fix itself.
+        ZoneCase {
+            name: "duplicate circles",
+            zones: vec![zone, zone],
+            raw: vec![
+                at(0, -700.0),
+                at(20_000, -300.0),
+                at(40_000, 60.0),
+                at(60_000, 300.0),
+                at(80_000, 700.0),
+            ],
+            expected: vec![
+                (0, -700.0, false, false, false),
+                (20_000, -300.0, false, false, true),
+                (31_111, -100.0, true, false, true),
+                (46_667, 100.0, true, true, true),
+                (60_000, 300.0, false, false, true),
+                (80_000, 700.0, false, false, false),
+            ],
+            lines: 2,
+        },
+        // Neither a break nor a gap over 600 s has a raw edge, so no rim point.
+        ZoneCase {
+            name: "broken incoming edge",
+            zones: vec![zone],
+            raw: vec![at(0, -300.0), broken, at(621_000, -300.0)],
+            expected: vec![
+                (0, -300.0, false, false, false),
+                (20_000, 300.0, false, true, false),
+                (621_000, -300.0, false, false, false),
+            ],
+            lines: 0,
+        },
+        // Both rim points of a 2 ms edge round to 1 ms: the second goes, its break does not.
+        ZoneCase {
+            name: "shared timestamps",
+            zones: vec![zone],
+            raw: vec![at(0, -250.0), at(2, 250.0)],
+            expected: vec![
+                (0, -250.0, false, false, true),
+                (1, -100.0, true, false, true),
+                (2, 250.0, false, true, true),
+            ],
+            lines: 1,
+        },
+    ]
 }
 
 // ------------------------------------------------------------------ checks
@@ -518,6 +642,12 @@ pub fn assert_no_join_across_breaks(tracks: &Tracks, detail: &[Point], what: &st
         // previous one, so a later point at the same place (an `arrived` then `left` stop) maps
         // to its own stored point.
         let mut last_of: std::collections::HashMap<&str, usize> = Default::default();
+        assert_eq!(
+            f.geometry.coordinates.len(),
+            f.properties.lines.len(),
+            "{what}: level {} lines and descriptions differ in number",
+            tracks.level
+        );
         for (line, props) in f.geometry.coordinates.iter().zip(&f.properties.lines) {
             let seq: Vec<&Point> = detail.iter().filter(|p| p.source == props.source).collect();
             let mut from = last_of.get(props.source.as_str()).map_or(0, |i| i + 1);
