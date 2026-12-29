@@ -116,6 +116,7 @@ extension OutboxStaleRescueTests {
         let relaunched = StoreOutbox(
             store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: rig.uploader, diagnostics: rig.log)
+        UploadRigRegistry.stopAtTeardown(relaunched)
         await relaunched.flush(trigger: .relaunch)
         // The task that ended with no reply may still land (#91): the delete is sent once it cannot.
         try await eventually("the refused batch settled") { try await rig.store.operation(1)?.state == .acknowledged }

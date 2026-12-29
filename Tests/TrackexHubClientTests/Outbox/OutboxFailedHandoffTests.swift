@@ -55,7 +55,7 @@ private extension StoreOutbox {
 }
 
 /// A handover that fails once the background time has run out leaves no task and no timer unless one is scheduled.
-@Suite("Outbox: retries after a failed handover", .serialized)
+@Suite("Outbox: retries after a failed handover", .serialized, .stopsUploadRigs)
 struct OutboxFailedHandoverRetryTests {
     @Test func aPrivacyGapAfterExpiryRetriesWithThePointGapAndOrderKept() async throws {
         let certificate = try StubCertificate.hub.get()
@@ -67,6 +67,7 @@ struct OutboxFailedHandoverRetryTests {
             store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: rig.clock.function, sleep: sleeper.sleep, fault: nil, uploader: rig.uploader,
             runWithBackgroundTime: expiry.grant)
+        UploadRigRegistry.stopAtTeardown(outbox)
         var hidden = outboxTrack(from: 10, count: 1, startMetres: 150)[0]
         hidden.source = .watch
         var successor = outboxTrack(from: 30, count: 1, startMetres: 300)[0]

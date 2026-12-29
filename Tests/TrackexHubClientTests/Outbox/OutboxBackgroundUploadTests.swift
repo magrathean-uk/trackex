@@ -49,6 +49,7 @@ struct UploadRig {
         fault: (@Sendable (OutboxStep) async throws -> Void)? = nil,
         paused: @escaping @Sendable () -> Bool = { false }
     ) throws {
+        let teardown = try #require(UploadRigRegistry.current, "The suite needs .stopsUploadRigs")
         database = try OutboxDatabase()
         store = try PhoneStore.inMemory(clock: clock.function)
         try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
@@ -63,7 +64,7 @@ struct UploadRig {
             now: clock.function, sleep: retries.sleep, fault: fault, uploader: uploader, diagnostics: log,
             runWithBackgroundTime: runWithBackgroundTime, deadlineSleep: deadlineSleep, paused: paused,
             sendsInProcess: sendsInProcess)
-        UploadRigRegistry.current?.add(self)
+        teardown.add(self)
     }
 
     func commit(_ points: [Point]) async throws {
@@ -260,6 +261,7 @@ struct OutboxBackgroundUploadTests {
     @Test func aBatchWhoseUploadIsStillRunningIsNotSentTwice() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
             return .json(200, okReply)
@@ -282,6 +284,7 @@ struct OutboxBackgroundUploadTests {
     @Test func aDeletionThatEmptiesTheBatchInUploadWaitsForThatUploadBeforeTheHubDelete() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
             return .json(200, okReply)

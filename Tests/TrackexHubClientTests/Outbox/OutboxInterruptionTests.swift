@@ -7,7 +7,7 @@ import TrackexStore
 
 /// A rescue acknowledges its batch and then cancels the old task. A process that dies in between, or before the
 /// task's landing window is stored, must not let a later delete overtake that task.
-@Suite("Outbox: a rescue interrupted before its landing window", .serialized)
+@Suite("Outbox: a rescue interrupted before its landing window", .serialized, .stopsUploadRigs)
 struct OutboxInterruptionTests {
     enum Boundary: CaseIterable { case acknowledged, cancelled }
 
@@ -48,6 +48,7 @@ struct OutboxInterruptionTests {
         let relaunched = StoreOutbox(
             store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
             now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader)
+        UploadRigRegistry.stopAtTeardown(relaunched)
         await relaunched.flush(trigger: .relaunch)
 
         #expect(try await rig.store.pendingCancellations().isEmpty)

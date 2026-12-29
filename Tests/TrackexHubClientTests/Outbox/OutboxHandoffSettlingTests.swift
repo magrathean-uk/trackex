@@ -84,7 +84,7 @@ private extension StoreOutbox {
 
 /// At the start of a process the outbox settles which batches in flight a transport still holds. When the store cannot
 /// be read or written then, nothing is known: the settling is tried again before anything is handed off.
-@Suite("Outbox: settling the handoffs of an earlier process", .serialized)
+@Suite("Outbox: settling the handoffs of an earlier process", .serialized, .stopsUploadRigs)
 struct OutboxHandoffSettlingTests {
     /// The new process's outbox over a store file whose one batch an earlier process had handed to a transport.
     private struct Relaunch {
@@ -107,16 +107,20 @@ struct OutboxHandoffSettlingTests {
 
         /// An outbox with a background session in place of the rig's.
         func outbox(_ uploader: BackgroundBatchUploader, sendsInProcess: Bool = true) -> StoreOutbox {
-            StoreOutbox(
+            let outbox = StoreOutbox(
                 store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
                 now: rig.clock.function, sleep: rig.retries.sleep, fault: nil, uploader: uploader,
                 sendsInProcess: { sendsInProcess })
+            UploadRigRegistry.stopAtTeardown(outbox)
+            return outbox
         }
 
         func uploader(_ secureStore: InMemorySecureItemStore) -> BackgroundBatchUploader {
-            BackgroundBatchUploader(
+            let uploader = BackgroundBatchUploader(
                 identifier: "trackex-handoff-settling", configuration: .ephemeral, secureStore: secureStore,
                 directory: database.directory.appendingPathComponent("uploads", isDirectory: true))
+            UploadRigRegistry.stopAtTeardown(uploader)
+            return uploader
         }
     }
 

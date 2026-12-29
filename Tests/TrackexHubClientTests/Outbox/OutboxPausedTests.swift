@@ -7,7 +7,7 @@ import TrackexStore
 
 /// Sample data (item 12G) pauses the outbox: no flush, background wake or "Send again" reaches the hub while
 /// it is on, and the queue is sent as usual once it is off.
-@Suite struct OutboxPausedTests {
+@Suite(.stopsUploadRigs) struct OutboxPausedTests {
     @Test func nothingIsSentWhilePausedAndTheQueueGoesOnceResumed() async throws {
         let paused = Mutex(true)
         let rig = try OutboxRig(paused: { paused.withLock { $0 } })

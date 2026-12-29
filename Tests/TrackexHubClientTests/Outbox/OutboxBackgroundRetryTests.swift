@@ -5,7 +5,7 @@ import TrackexCore
 @testable import TrackexHubClient
 import TrackexStore
 
-@Suite("Outbox background uploads: busy replies, unverified replies and stale tasks", .serialized)
+@Suite("Outbox background uploads: busy replies, unverified replies and stale tasks", .serialized, .stopsUploadRigs)
 struct OutboxBackgroundRetryTests {
     @Test(arguments: [408, 425, 429])
     func aBusyReplyBacksOffInsteadOfQuarantining(status: Int) async throws {

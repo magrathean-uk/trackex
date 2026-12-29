@@ -47,6 +47,7 @@ struct OutboxStaleRescueTests {
     @Test func aFailedInProcessAttemptLeavesTheTaskAndTheBatchAndIsRepeatedNoSoonerThanTheStaleAge() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
         let stub = try await TLSStub(certificate: certificate) { _ in
             gate.wait()
             return .json(200, okReply)

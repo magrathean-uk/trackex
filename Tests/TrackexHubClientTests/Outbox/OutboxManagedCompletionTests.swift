@@ -4,7 +4,7 @@ import TrackexCore
 @testable import TrackexHubClient
 import TrackexStore
 
-@Suite("A background completion settled under managed recovery", .serialized)
+@Suite("A background completion settled under managed recovery", .serialized, .stopsUploadRigs)
 struct OutboxManagedCompletionTests {
     /// F4: the batch went to the background session before the hub became recovery-managed. Its completion
     /// releases the handoff, and the flush that follows must not stop at "still uploading" with nothing scheduled.
