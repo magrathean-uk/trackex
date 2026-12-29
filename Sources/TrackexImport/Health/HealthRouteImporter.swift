@@ -34,6 +34,8 @@ public struct HealthRouteImporter: Sendable {
     public static let defaultConcurrency = 6
     /// Routes per stretch of background time.
     static let routesPerChunk = 24
+    /// Routes looked up in the import record at a time.
+    static let routesPerLookup = 250
     /// Failed reads (`HealthImportStateStoring.routeReadFailed`) after which a route is given up.
     static let readAttempts = 3
 
@@ -108,20 +110,43 @@ public struct HealthRouteImporter: Sendable {
             report.cancelled = true
             return
         }
-        var pending: [UUID] = []
-        for id in batch.routeIDs {
-            report.routesSeen += 1
-            if try await state.isRouteImported(id) {
-                report.routesAlreadyImported += 1
-            } else {
-                pending.append(id)
-            }
-        }
+        guard let pending = try await pendingRoutes(of: batch.routeIDs, into: &report) else { return }
         try await importPending(pending, into: &report, progress: progress)
         if !report.cancelled, report.routesToRetry == 0, batch.newAnchor != anchor {
             try await state.setHealthAnchor(batch.newAnchor)
             report.anchorAdvanced = true
         }
+    }
+
+    /// The routes of `ids` not recorded as imported, in their order, for a run: `report` counts every route looked
+    /// up. Nil when the run was cancelled, which it then says.
+    func pendingRoutes(of ids: [UUID], into report: inout HealthImportReport) async throws -> [UUID]? {
+        do {
+            return try await pendingRoutes(of: ids) { seen, imported in
+                report.routesSeen += seen
+                report.routesAlreadyImported += imported
+            }
+        } catch is CancellationError {
+            report.cancelled = true
+            return nil
+        }
+    }
+
+    /// The routes of `ids` not recorded as imported, in their order. They are looked up `routesPerLookup` at a time,
+    /// and a cancelled task throws `CancellationError` between two lookups. `lookedUp` gets each lookup's number of
+    /// routes and how many of them were imported.
+    func pendingRoutes(of ids: [UUID], lookedUp: (Int, Int) -> Void = { _, _ in }) async throws -> [UUID] {
+        var pending: [UUID] = []
+        try Task.checkCancellation()
+        for start in stride(from: 0, to: ids.count, by: Self.routesPerLookup) {
+            let group = Array(ids[start..<min(start + Self.routesPerLookup, ids.count)])
+            let imported = try await state.importedRoutes(among: group)
+            try Task.checkCancellation()
+            let new = group.filter { !imported.contains($0) }
+            lookedUp(group.count, group.count - new.count)
+            pending += new
+        }
+        return pending
     }
 
     /// Reads and commits `pending` a chunk of background time at a time; a cancel sets `cancelled` and

@@ -82,6 +82,8 @@ public protocol HealthImportStateStoring: Sendable {
     func healthAnchor() async throws -> Data?
     func setHealthAnchor(_ anchor: Data) async throws
     func isRouteImported(_ uuid: UUID) async throws -> Bool
+    /// Which of these routes are recorded as imported. A state that cannot look up several at once asks for each.
+    func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID>
     func markRouteImported(_ uuid: UUID, source: PointSource) async throws
     /// Counts a failed read of the route and returns how many count so far. A state that keeps no count answers 1,
     /// so the route is tried again at every run.
@@ -92,6 +94,15 @@ public protocol HealthImportStateStoring: Sendable {
 
 extension HealthImportStateStoring {
     public func routeReadFailed(_ uuid: UUID) async throws -> Int { 1 }
+
+    public func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
+        var imported: Set<UUID> = []
+        for uuid in uuids {
+            try Task.checkCancellation()
+            if try await isRouteImported(uuid) { imported.insert(uuid) }
+        }
+        return imported
+    }
 
     public func adoptHealthState(anchor: Data?, routes: [UUID]) async throws {
         for route in routes { try await markRouteImported(route, source: .health) }
