@@ -11,12 +11,17 @@ public enum HeartbeatFeed {
         public var actions: [WatchTrackingPolicy.Action]
     }
 
+    /// The heartbeat counts at `now` at the latest, but the policy keeps the stamp the phone sent: the same context
+    /// handed over again after a relaunch would otherwise look new each time while its stamp is ahead of `now`.
     public static func apply(heartbeatAt: Date, to policy: inout WatchTrackingPolicy, now: Date) -> Outcome {
         // A phone clock ahead of the watch must not stretch presence into the future.
         let stamp = min(heartbeatAt, now)
         var actions: [WatchTrackingPolicy.Action] = []
-        let fed = shouldFeed(stamp, policy: policy, now: now)
-        if fed { actions += policy.handle(.heartbeat, at: stamp) }
+        let fed = heartbeatAt != policy.lastHeartbeatSentAt && shouldFeed(stamp, policy: policy, now: now)
+        if fed {
+            actions += policy.handle(.heartbeat, at: stamp)
+            policy.lastHeartbeatSentAt = heartbeatAt
+        }
         actions += policy.handle(.tick, at: now)
         return Outcome(fed: fed, actions: actions)
     }

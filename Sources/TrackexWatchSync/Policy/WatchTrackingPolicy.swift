@@ -87,6 +87,8 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     public private(set) var state: WatchState = .idle
     public private(set) var staleAfter: TimeInterval
     public private(set) var lastHeartbeat: Date?
+    /// The stamp the phone gave that heartbeat, ahead of `lastHeartbeat` when its clock is (`HeartbeatFeed`).
+    public internal(set) var lastHeartbeatSentAt: Date?
     public private(set) var phoneAbsent = false
     public private(set) var insideZone = false
     public private(set) var bootID: String?
@@ -165,14 +167,15 @@ public struct WatchTrackingPolicy: Sendable, Hashable, Codable {
     }
 
     /// Nothing from a tracking stretch outlives it: the takeover mark goes, and the ping that led to it, so its
-    /// late answer is no longer matched. A near answer that ended the stretch keeps counting for its validity
-    /// (a takeover clears `answeredNearAt`, so no other near answer is left at this point).
+    /// late answer is no longer matched, and the wait for a first fix. A near answer that ended the stretch keeps
+    /// counting for its validity (a takeover clears `answeredNearAt`, so no other near answer is left at this point).
     private mutating func forgetStretch(wasTracking: Bool) {
         guard !isTracking else { return }
         elsewhereSince = nil
         guard wasTracking else { return }
         activePing = nil
         exitTakeoverPing = nil
+        awaitsFix = nil
     }
 
     /// A moving signal, a kept point while tracking, or leaving a zone (a long zone sleep must not end

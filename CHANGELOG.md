@@ -75,6 +75,9 @@ iPhone and Apple Watch apps
 - **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
 - The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
 - An inaccurate fix no longer makes the Watch leave a zone too early.
+- When the iPhone's clock was ahead of the Watch's, an old message from the iPhone, delivered again as the Watch app started, could end a Watch recording. It no longer does.
+- A Watch recording that starts after an earlier one was ended by the iPhone stops after 10 minutes without movement, also when the app had restarted during the earlier one and no position arrives.
+- After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - Settings shows where the history stands without waiting for the Map to open.
