@@ -111,11 +111,12 @@ extension PhoneTrackingEngine {
 
     /// Saves the stay and the journal together, in one write, with every position the latest zones withhold removed from
     /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
-    /// before the store's first zone list has arrived: one read from an older build may lie inside a zone, and the
-    /// first write also clears the legacy copy (round 3 high 1). A write held back is owed (`journalWrites.dirty`)
-    /// and made when the list comes. A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also
-    /// while nothing else happens, and a snapshot equal to the last one written is not written again (round 3
-    /// high 4). Returns whether the state on disk is now this snapshot.
+    /// without a current zone list (before the first one, and from the end or replacement of an observation until the
+    /// next one's first): a zone may cover them, and the first write of a process also clears the legacy copy (round 3
+    /// high 1). A write held back is owed (`journalWrites.dirty`) and made when the list comes.
+    /// A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also while nothing
+    /// else happens, and a snapshot equal to the last one written is not written again (round 3 high 4).
+    /// Returns whether the state on disk is now this snapshot.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
@@ -211,8 +212,8 @@ extension PhoneTrackingEngine {
         return true
     }
 
-    /// The zones every write is scrubbed against: the latest list the zone observation delivered. No write
-    /// with a stay or a fix happens before the first one.
+    /// The zones every write is scrubbed against: the latest list of the current zone observation. No write
+    /// with a stay or a fix happens without one.
     var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
     /// The stay as saved: none while the latest zones withhold its position (`ZoneSet.withholds`).

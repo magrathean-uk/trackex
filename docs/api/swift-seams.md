@@ -224,7 +224,7 @@ public protocol ZoneStoring: Sendable {
 
 The store's zone table, read by `PointSink` and the watch context publisher, edited by the zones feature. `updates()` ends when a read fails; the context publisher then observes again after a growing wait, at most a minute. A radius outside `Contract.circleRadiusRange` is refused.
 
-The phone tracking engine keeps a snapshot of the latest list from `updates()` for zone sleep and its saved journal. When an observation ends it discards the snapshot, wakes from zone sleep and observes again after a pause; a recording still running follows the new observation's lists. This snapshot does not decide what is stored: `PointSink` reads the zone table in its own transaction.
+The phone tracking engine follows the latest list from `updates()` for two things: zone sleep, for a running recording, and the saved state (the stay and the journal of commits the sink has not stored), also while idle. When an observation ends it discards the list for both, wakes from zone sleep and observes again after a pause; a recording still running goes on without zone sleep until the new observation's first list, and follows its lists from then on. A recording start also replaces the observation, and its events wait for the new first list. Without a current list the engine saves no state that holds a fix or a stay: the last saved state stays, the write is owed, and it is made, scrubbed against the new list, when that list arrives. Commits still go to the sink meanwhile, in order. The engine's list does not decide what is stored: `PointSink` reads the zone table in its own transaction.
 
 ## `AppEnvironment`
 

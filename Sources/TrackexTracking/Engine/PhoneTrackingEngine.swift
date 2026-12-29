@@ -44,7 +44,7 @@ import TrackexCore
 ///   commit is saved with the stay in `EngineStateStoring` before it is sent and removed once the sink has
 ///   stored it, so after a process exit the next launch replays what the store never confirmed, in order,
 ///   before anything new (#143). Every write first removes the fixes and the stay inside the latest zones, and
-///   none happens until a stored state that was unreadable at launch has been read.
+///   none happens until an unreadable stored state has been read; no fix or stay is saved without a current zone list.
 ///   A stay, `stop` and the end of the stream commit with `endOfStream`; a `stop` inside a zone does not.
 ///   Each commit's receipt reports the newest phone fix it inserted to `onRecorded`, marked current only
 ///   for the recording that made it.
@@ -218,8 +218,9 @@ public final class PhoneTrackingEngine {
     var journalWriteFailing = false
     /// No event has gone through the pipeline yet, so a stay recovered late can still be adopted.
     var pipelineUntouched = true
-    /// The latest zone list the store published, kept for the life of the engine (not only while recording):
-    /// the journal and the stay are scrubbed against it before every write (#143 review).
+    /// The latest zone list of the current observation, followed for the life of the engine (not only while
+    /// recording): the journal and the stay are scrubbed against it before every write (#143 review). Nil until its
+    /// first list and after it ended, which holds those writes back (#190, #164).
     var journalZones: ZoneSet?
     /// Writes of the stay and journal still owed, and their retry (round 3).
     var journalWrites = JournalWrites()
