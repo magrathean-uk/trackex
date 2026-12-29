@@ -137,13 +137,14 @@ extension WatchTracker {
     func resend(
         reason: String = "resend", after reply: PhoneContextAck? = nil, flushing: Bool = false, throttled: Bool = false
     ) async -> Bool {
+        // Until the stored state is read the zones are unknown, so nothing may go out.
+        guard !stateLoadPending else { return false }
         guard let queue = openedQueue() else { return true }
         // Nothing a zone covers goes out, also from batches sealed before the zone arrived or by an older build, or
-        // under zones a context brought while this waited on the queue (round 3 blocker 4). The one exception is a
-        // sealed batch the zones cover entirely: it cannot be empty, so it goes out whole and the phone drops its
-        // points on commit (`WatchBatchQueue.reconcile`), so the phone's own check is needed. The zones are checked
-        // again after the last await, and nothing here awaits between that check and `link.send`. When the
-        // reconcile cannot be saved, or the zones keep changing, nothing is sent now.
+        // under zones a context brought while this waited on the queue (round 3 blocker 4). A sealed batch the zones
+        // cover entirely is removed and never sent (`WatchBatchQueue.reconcile`); the floor passes its number. The
+        // zones are checked again after the last await, and nothing here awaits between that check and `link.send`.
+        // When the reconcile cannot be saved, or the zones keep changing, nothing is sent now.
         let selected: [WatchBatch]?
         do {
             selected = try await WatchBatchQueue.batchesUnderCurrentZones(

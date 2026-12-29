@@ -3,7 +3,7 @@ import TrackexCore
 
 /// Durable storage for the watch's sync state: one main value and the sealed batches beside it, one value per
 /// sequence, so saving a fix never rewrites a sealed batch (#154). Every save replaces its value atomically.
-public protocol WatchSyncPersistence: Sendable {
+public protocol WatchSyncPersistence: WatchQueueWitnessing {
     func load() throws -> Data?
     func save(_ data: Data) throws
     /// Every stored batch value by sequence.
@@ -362,9 +362,9 @@ public actor WatchBatchQueue {
     }
 
     /// Writes what changed: new batches, then the main value (only when it changed), then batches a reconcile
-    /// changed, then removes acknowledged batches in ascending order, then the high-water mark when the counter moved,
-    /// before any new batch is returned for sending. A failure part way leaves the queue in memory
-    /// as it was; repeating the operation writes the same values again.
+    /// changed, then removes acknowledged batches in ascending order, then the high-water mark when the counter moved
+    /// and the witness when it or the install changed, before any new batch is returned for sending. A failure part
+    /// way leaves the queue in memory as it was; repeating the operation writes the same values again.
     ///
     /// The changed batches go in descending order. The break for points removed at the end of a batch is on a later
     /// batch or in the main value, and once those points are gone nothing shows that it is owed.
@@ -382,6 +382,7 @@ public actor WatchBatchQueue {
             try persistence.removeBatch(seq: seq)
         }
         if next.lastSeq > snapshot.lastSeq { try persistence.saveHighWater(next.lastSeq) }
+        if next.lastSeq > snapshot.lastSeq || next.installID != snapshot.installID { try Self.saveWitness(of: next, persistence) }
         snapshot = next
     }
 }

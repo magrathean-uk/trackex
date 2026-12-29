@@ -24,6 +24,9 @@ extension WatchBatchQueue {
         // Read before anything is moved: an unreadable batch leaves every value where it is.
         let main = try persistence.load(), batches = try persistence.loadBatches()
         let highWater = try persistence.loadHighWater() ?? 0
+        let witness = try persistence.keepsWitness ? persistence.loadWitness() : nil
+        // The highest number either of them has seen.
+        let used = max(highWater, witness?.lastSeq ?? 0)
         var repairs: [WatchQueueRepair] = []
         if let main {
             if var snapshot = stored(Snapshot.self, from: main) {
@@ -31,15 +34,18 @@ extension WatchBatchQueue {
                     try persistence.keepMainAside()
                     repairs.append(.mainSetAside)
                 }
-                // An older copy of the main value came back: the numbers above its counter are used already.
-                let rolledBack = highWater > snapshot.lastSeq
+                // Nothing says that this copy is the latest one: it goes on as a new install (#88).
+                let renews = persistence.keepsWitness && witness?.installID != snapshot.installID
+                // An older copy came back: the numbers above its counter are used already, or it is of another install.
+                let rolledBack = used > snapshot.lastSeq || (renews && witness != nil)
+                if renews { snapshot.installID = newInstallID() }
                 if rolledBack {
-                    snapshot.lastSeq = highWater
+                    snapshot.lastSeq = max(snapshot.lastSeq, used)
                     // What it did not yet hold may be lost, so no line is drawn to the next point.
                     snapshot.owedBreak = true
                 }
                 let opened = try joined(snapshot, batches, persistence, repairs)
-                if rolledBack { try persistence.save(try encodeMain(opened.snapshot)) }
+                if renews || rolledBack { try persistence.save(try encodeMain(opened.snapshot)) }
                 return try marked(opened, highWater: highWater, persistence)
             }
             try persistence.setAsideMain()
@@ -51,7 +57,7 @@ extension WatchBatchQueue {
         // The first launch, or batches whose main value is gone and with it the install and the last sequence. The
         // batches keep their numbers under a new install, the counter goes on from the highest number known, and the
         // floor tells the phone where it starts.
-        let lastSeq = max(batches.keys.max() ?? 0, highWater)
+        let lastSeq = max(batches.keys.max() ?? 0, used)
         var fresh = Snapshot(installID: newInstallID(), lastSeq: lastSeq, pending: [], unacknowledged: [])
         // The pending points went with the main value, also when no batch was waiting.
         if fresh.lastSeq > 0 || !repairs.isEmpty { fresh.owedBreak = true }

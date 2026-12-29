@@ -180,12 +180,16 @@ final class WatchTracker {
         guard !erasing else { return nil }
         if let queue { return queue }
         do {
-            let opened = try WatchBatchQueue(persistence: FileWatchSyncPersistence(url: TrackerPaths.sync))
+            let storage = FileWatchSyncPersistence(url: TrackerPaths.sync, witness: TrackerPaths.syncWitness)
+            let opened = try WatchBatchQueue(persistence: storage)
             queue = opened
             recordRepairs(opened.openingRepairs)
             // A restart between the queue's write and the state file's keeps the queue's filter state (issue 80);
             // a held fix an older build saved after a rollback (later than the queue's checkpoint) stays.
-            let resolved = StoredFilterState(opened.openedFilterState(orStored: snapshot.filterState.state))
+            // The checkpoint may be older than the zones: positions they withhold are dropped before it is used again.
+            let checkpoint = opened.openedFilterState(orStored: snapshot.filterState.state)
+            let zones = snapshot.phoneZones
+            let resolved = StoredFilterState(zones.isEmpty ? checkpoint : checkpoint.withoutInterior(zones: zones))
             if resolved != snapshot.filterState { snapshot.filterState = resolved; save() }
             if queueOpenFailing {
                 record(.session, ["event": .string("queue_opened_after_retry")])

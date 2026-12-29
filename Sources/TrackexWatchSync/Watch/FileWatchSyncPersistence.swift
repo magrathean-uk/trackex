@@ -6,10 +6,34 @@ import TrackexCore
 /// unlock, so background launches can append points while the watch is locked. None is backed up: a copy that comes
 /// back later repeats batch numbers the phone has already committed, and the phone takes a repeated number for a
 /// repeated batch.
+///
+/// The witness (#88) is a file of its own at `witness`, which the caller puts outside the folder of `url`; without one
+/// none is kept. It is not backed up either.
 public struct FileWatchSyncPersistence: WatchSyncPersistence {
     private let url: URL
 
-    public init(url: URL) { self.url = url }
+    private let witness: URL?
+
+    public init(url: URL, witness: URL? = nil) {
+        self.url = url
+        self.witness = witness
+    }
+
+    public var keepsWitness: Bool { witness != nil }
+
+    public func loadWitness() throws -> WatchQueueWitness? {
+        guard let witness, FileManager.default.fileExists(atPath: witness.path) else { return nil }
+        // A value that cannot be read throws; one that reads but does not decode counts as none.
+        let data = try Data(contentsOf: witness)
+        let stored = try? JSONDecoder().decode(WatchQueueWitness.self, from: data)
+        return stored.flatMap { (0...Contract.maxWatchSeq).contains($0.lastSeq) ? $0 : nil }
+    }
+
+    public func saveWitness(_ value: WatchQueueWitness) throws {
+        guard let witness else { return }
+        try Self.write(try JSONEncoder().encode(value), to: witness)
+        Self.excludeFromBackup(witness)
+    }
 
     var batchDirectory: URL { url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".batches") }
 

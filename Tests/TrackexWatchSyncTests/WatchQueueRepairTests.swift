@@ -216,30 +216,28 @@ import TrackexCore
 
     // MARK: A counter that went back
 
-    /// An older copy of the queue comes back after the phone committed five batches, and no high-water mark says so (a
-    /// copy from an earlier build). The next points reuse numbers the phone has already seen; its acknowledgement must
-    /// not delete them, and they must reach it.
-    @Test func anAcknowledgementAboveTheCounterDeletesNothingAndStartsANewInstall() async throws {
-        let h = try await ReceiverHarness()
+    /// An older copy of the queue comes back after the phone committed two batches, with no high-water mark and no
+    /// witness (a copy from an earlier build). The next point takes the number 2 again: opening has already renewed the
+    /// install, so the phone's acknowledgement of the old 2 cannot delete it.
+    @Test func aCopyWithoutAWitnessTakesANewInstallBeforeANumberIsReused() async throws {
+        let h = try await ReceiverHarness(witnessed: true)
         try await h.launchPhone()
         try await h.transfer(try await h.seal([watchPoint(0)]))
         try await h.deliverLatestContext()
         let olderCopy = try #require(try h.watchStorage.load())
-        for second in 1..<5 {
-            try await h.transfer(try await h.seal([watchPoint(second)]))
-            try await h.deliverLatestContext()
-        }
+        try await h.transfer(try await h.seal([watchPoint(1)]))
+        try await h.deliverLatestContext()
         let install = await h.watch.installID
 
         h.watchStorage.setMain(olderCopy)
         h.watchStorage.setHighWater(nil)
+        h.watchStorage.setWitness(nil)
         try h.restartWatch()
         let reused = try await h.seal([watchPoint(100)])
-        #expect(reused.seq == 2 && reused.installID == install)
-        try await h.transfer(reused)
+        #expect(reused.seq == 2 && reused.installID != install)
         try await h.deliverLatestContext()
-        #expect(await h.watch.installID != install)
-        #expect(await h.watch.unacknowledgedPointCount == 1, "the phone took it for a repeat")
+        #expect(await h.watch.unacknowledgedPointCount == 1, "the old acknowledgement covers nothing new")
+        try await h.transfer(reused)
 
         // What the watch app does after a context: it sends the batch again and publishes its context.
         try await h.resendUnacknowledged()

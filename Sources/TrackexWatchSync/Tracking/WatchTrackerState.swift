@@ -148,6 +148,8 @@ public enum TrackerPaths {
 
     public static var state: URL { support.appendingPathComponent("tracker-state.json") }
     public static var sync: URL { support.appendingPathComponent("watch-sync.json") }
+    /// The queue's witness (#88): beside the folder, so that a copy of the folder does not carry it.
+    public static var syncWitness: URL { support.deletingLastPathComponent().appendingPathComponent("watch-sync-witness.json") }
     public static var diagnostics: URL { support.appendingPathComponent("diagnostics", isDirectory: true) }
 }
 

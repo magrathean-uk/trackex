@@ -41,6 +41,38 @@ final class MemoryPersistence: WatchSyncPersistence, @unchecked Sendable {
     private(set) var highWaterWrites = 0
     private var failHighWater = false
     private(set) var keptAside: [Data] = []
+    private var witness: WatchQueueWitness?
+    private(set) var witnessWrites = 0
+    let keepsWitness: Bool
+
+    /// `witnessed` stands for the watch, which keeps a witness outside the queue's folder (#88).
+    init(witnessed: Bool = false) { keepsWitness = witnessed }
+
+    func loadWitness() throws -> WatchQueueWitness? { lock.withLock { witness } }
+
+    func saveWitness(_ value: WatchQueueWitness) throws {
+        try lock.withLock {
+            try allowWrite()
+            witnessWrites += 1
+            witness = value
+        }
+    }
+
+    /// Replaces the witness; nil stands for a queue that never had one.
+    func setWitness(_ value: WatchQueueWitness?) { lock.withLock { witness = value } }
+
+    /// Everything in the queue's folder, as a copy of it holds: the witness is not part of it.
+    struct Folder {
+        fileprivate let data: Data?
+        fileprivate let batches: [Int: Data]
+        fileprivate let highWater: Int?
+    }
+
+    func copyFolder() -> Folder { lock.withLock { Folder(data: data, batches: batches, highWater: highWater) } }
+
+    func restore(_ folder: Folder) {
+        lock.withLock { (data, batches, highWater) = (folder.data, folder.batches, folder.highWater) }
+    }
 
     func load() throws -> Data? { lock.withLock { data } }
 
