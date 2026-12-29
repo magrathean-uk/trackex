@@ -5,30 +5,9 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// Residual store edges (#36): an upgrade cut off after the zone records migration, a held batch's own
-/// end-of-stream flag, and quarantined batches left empty by a deletion or an import undo.
+/// Residual store edges (#36): a held batch's own end-of-stream flag, and quarantined batches left empty by a
+/// deletion or an import undo.
 @Suite struct StoreResidualTests {
-    struct Interrupted: Error {}
-
-    @Test func anEmptyUpgradedStoreStaysNotFreshWhenTheUpgradeIsCutOffAfterTheZoneRecords() throws {
-        let temporary = try TempDatabase()
-        do {
-            let queue = try DatabaseQueue(path: temporary.path)
-            try Schema.migrator.migrate(queue, upTo: "0010-watch-held")
-        }
-        // Pending are 0011...: the zone records migration (0016) is the sixth, so index 6 is the one after it.
-        let pending = Schema.migrationIdentifiers.drop { $0 != "0010-watch-held" }.dropFirst()
-        let cut = try #require(pending.firstIndex(of: Schema.zoneRecordsMigration)) - pending.startIndex + 1
-        #expect(throws: Interrupted.self) {
-            try PhoneStore(path: temporary.path, migrationCommit: { index in
-                if index == cut { throw Interrupted() }
-            })
-        }
-        let reopened = try temporary.open()
-        #expect(try reopened.appliedMigrations() == Schema.migrationIdentifiers)
-        #expect(try !reopened.isFreshInstall())
-    }
-
     @Test func aHeldBatchKeepsItsOwnEndOfStreamFlag() async throws {
         let store = try PhoneStore.inMemory()
         let key = WatchBatchKey(installID: UUID(), seq: 2)

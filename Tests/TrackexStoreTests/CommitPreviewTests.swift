@@ -5,21 +5,63 @@ import TrackexCore
 
 /// `GRDBPointSink.preview` (the import preview's dry run) predicts the commit and writes nothing.
 @Suite struct CommitPreviewTests {
-    @Test func watchPreviewUsesInstallIdentityForStoredAndSeenKeys() async throws {
+    @Test func watchPreviewKeysStoredAndSeenPointsByInstall() async throws {
         let store = try PhoneStore.inMemory()
         let a = UUID(), b = UUID()
+        // The same time at two positions: two Watches' own fixes, not one fix sent twice.
         let point = makePoint(0, source: .watch)
-        let firstOrigin = PointOrigin.watch(WatchBatchKey(installID: a, seq: 1))
-        let secondOrigin = PointOrigin.watch(WatchBatchKey(installID: b, seq: 1))
+        let other = makePoint(0, metresNorth: 200, source: .watch)
+        let firstOrigin = watchOrigin(1, install: a)
+        let secondOrigin = watchOrigin(1, install: b)
         let first = try await store.pointSink.preview([point], origin: firstOrigin)
-        let second = try await store.pointSink.preview([point], origin: secondOrigin, excluding: Set(first.keys))
+        let second = try await store.pointSink.preview([other], origin: secondOrigin, excluding: Set(first.keys))
         #expect(first.receipt.stored == 1)
         #expect(second.receipt.stored == 1)
         _ = try await store.pointSink.commit([point], origin: firstOrigin, endOfStream: true)
-        let after = try await store.pointSink.preview([point], origin: secondOrigin)
+        let after = try await store.pointSink.preview([other], origin: secondOrigin)
         #expect(after.receipt.stored == 1)
         let duplicate = try await store.pointSink.preview([point], origin: firstOrigin)
         #expect(duplicate.receipt.duplicates == 1)
+        let commit = try await store.pointSink.commit([other], origin: secondOrigin, endOfStream: true)
+        #expect(commit.stored == after.receipt.stored)
+        #expect(commit.duplicates == after.receipt.duplicates)
+        #expect(try await store.pendingPoints().count == 2)
+    }
+
+    @Test func anIdenticalWatchReplayStoresAndQueuesNothingMore() async throws {
+        let store = try PhoneStore.inMemory()
+        let a = UUID(), b = UUID()
+        let point = makePoint(0, source: .watch)
+        _ = try await store.pointSink.commit([point], origin: watchOrigin(1, install: a), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(pending.count == 1)
+
+        // The same batch sent again.
+        let resent = try await store.pointSink.commit([point], origin: watchOrigin(1, install: a), endOfStream: true)
+        #expect(resent == PointSinkReceipt(ackedSeq: 1, repeatedBatch: true))
+
+        // The same fix under the same install's next number.
+        let sameInstall = try await store.pointSink.preview([point], origin: watchOrigin(2, install: a))
+        let sameCommit = try await store.pointSink.commit([point], origin: watchOrigin(2, install: a), endOfStream: true)
+        #expect(sameInstall.receipt.stored == sameCommit.stored)
+        #expect(sameInstall.receipt.duplicates == sameCommit.duplicates)
+        #expect(sameCommit == PointSinkReceipt(duplicates: 1, ackedSeq: 2))
+
+        // The same time and position under another install: the commit takes it as the fix already stored.
+        let twin = try await store.pointSink.preview([point], origin: watchOrigin(1, install: b))
+        let twinCommit = try await store.pointSink.commit([point], origin: watchOrigin(1, install: b), endOfStream: true)
+        #expect(twinCommit == PointSinkReceipt(duplicates: 1, ackedSeq: 1))
+        // `preview` has no `storedByAnotherInstall` check. When it gets one, this records no issue and fails: drop
+        // the wrapper then.
+        withKnownIssue("The preview counts another install's identical fix as new") {
+            #expect(twin.receipt.stored == twinCommit.stored)
+            #expect(twin.receipt.duplicates == twinCommit.duplicates)
+        }
+
+        #expect(try await store.pendingPoints() == pending)
+        #expect(try store.rowCount("point") == 1)
+        #expect(try await store.pointSink.ackedSeq(installID: a) == 2)
+        #expect(try await store.pointSink.ackedSeq(installID: b) == 1)
     }
 
     @Test func previewMatchesTheCommitAndWritesNothing() async throws {

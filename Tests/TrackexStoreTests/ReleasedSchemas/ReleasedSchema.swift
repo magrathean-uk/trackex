@@ -18,6 +18,10 @@ struct ReleasedSchema: Sendable, CustomTestStringConvertible {
     /// Whether the release had a migration, for the rows of the tables it added.
     private func has(_ migration: String) -> Bool { migrations.contains(migration) }
 
+    /// When the fixture's held batch arrived: 10 s before `noonDay1`, the test clock's default, so an upgrade opened
+    /// then keeps it and one opened more than `GRDBPointSink.heldLimit` later releases it.
+    static let heldReceivedMs: Int64 = 1_772_366_390_000
+
     /// Creates the store at `path` with synthetic rows in every table. Its zone lies far from its points.
     func makeStore(at path: String) throws {
         let queue = try DatabaseQueue(path: path)
@@ -38,15 +42,21 @@ struct ReleasedSchema: Sendable, CustomTestStringConvertible {
                     """)
             }
             if has("0025-watch-privacy-gaps") {
-                try db.execute(sql: "INSERT INTO watch_privacy_gap (watch_install, after_ms) VALUES ('w', 1772366390000)")
+                try db.execute(sql: "INSERT INTO watch_privacy_gap (watch_install, after_ms) VALUES (?, 1772366390000)",
+                               arguments: [watchInstall.uuidString])
             }
             if has("0026-managed-input") {
+                // The reserved upload is batch 2: its position belongs to that batch's Watch point, and it names the
+                // privacy gap that lies before it.
                 try db.execute(sql: """
-                    INSERT INTO point_input_position (point_id, recovery_identity, generation, revision) VALUES (1, 'history', 2, 7);
+                    INSERT INTO point_input_position (point_id, recovery_identity, generation, revision) VALUES (2, 'history', 2, 7)
+                    """)
+                let gaps = #"[{"device_id":"\#(watchInstall.uuidString)","after_ms":1772366390000}]"#
+                try db.execute(sql: """
                     INSERT INTO managed_input_attempt (batch_id, operation_id, recovery_identity, generation, revision,
                         body_digest, watch_privacy_gaps, received_count, created_ms)
-                    VALUES (2, 'input', 'history', 2, 7, zeroblob(32), CAST('[]' AS BLOB), 1, 5);
-                    """)
+                    VALUES (2, 'input', 'history', 2, 7, zeroblob(32), ?, 1, 5)
+                    """, arguments: [Data(gaps.utf8)])
             }
             if has("0027-delete-own-operations") {
                 try db.execute(sql: "INSERT INTO recovery_delete_own (operation_id, input_id) VALUES (5, 'input')")
@@ -55,8 +65,12 @@ struct ReleasedSchema: Sendable, CustomTestStringConvertible {
                 try db.execute(sql: "INSERT INTO hub_store_mark (id, instance, deletions, seen_ms) VALUES (1, 'aa', 3, 9)")
             }
             try db.execute(
-                sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES ('w', 9, ?, 6)",
-                arguments: [try HeldBatch(points: [makePoint(900, source: .watch)], breakAfter: false).encoded()])
+                sql: "INSERT INTO watch_held (install_id, seq, points, received_ms) VALUES (?, 9, ?, ?)",
+                arguments: [
+                    watchInstall.uuidString,
+                    try HeldBatch(points: [makePoint(900, source: .watch)], breakAfter: false).encoded(),
+                    Self.heldReceivedMs
+                ])
             let last = makePoint(30)
             try FilterStateRows.save(ZoneFilterState(previousRaw: last, held: last), stream: "phone", db)
         }
@@ -77,7 +91,8 @@ struct ReleasedSchema: Sendable, CustomTestStringConvertible {
         INSERT INTO point (id, t_ms, utc_offset_min, day, lat, lon, altitude, horizontal_accuracy, speed, course,
             source, event, synthetic, break_before, keep, import_id, watch_install, upload_withdrawn)
         VALUES (1, 1772366400000, 0, '2026-03-01', 10, -30, 5, 5, 1, 0, 'phone', NULL, 0, 1, 0, NULL, NULL, 0),
-               (2, 1772366401000, 0, '2026-03-01', 10, -30, NULL, 5, 1, 0, 'watch', 'arrived', 0, 0, 1, NULL, 'w', 0),
+               (2, 1772366401000, 0, '2026-03-01', 10, -30, NULL, 5, 1, 0, 'watch', 'arrived', 0, 0, 1, NULL,
+                   '\(watchInstall.uuidString)', 0),
                (3, 1772366402000, 0, '2026-03-01', 10, -30, NULL, -1, 1, 0, 'gpx', NULL, 1, 0, 0, 12, NULL, 0),
                (8, 1772366403000, 60, '2026-03-01', 10, -30, NULL, 5, 1, 0, 'health', NULL, 0, 0, 0, NULL, NULL, 1);
         INSERT INTO marker (point_id, event) VALUES (2, 'arrived');
@@ -94,8 +109,8 @@ struct ReleasedSchema: Sendable, CustomTestStringConvertible {
         INSERT INTO pending_upload (point_id, batch_id, held_by) VALUES (1, 1, 4), (2, 2, NULL), (3, NULL, NULL);
         INSERT INTO tombstone (kind, day, lat, lon, radius_m, deleted_ms, operation_id)
         VALUES ('day', '2026-02-01', NULL, NULL, NULL, 3, 3), ('area', NULL, 11, -31, 50, 4, 4);
-        INSERT INTO watch_ack (install_id, acked_seq, committed_seq) VALUES ('w', 7, 5);
-        INSERT INTO watch_batch (install_id, seq, committed_ms) VALUES ('w', 7, 5);
+        INSERT INTO watch_ack (install_id, acked_seq, committed_seq) VALUES ('\(watchInstall.uuidString)', 7, 5);
+        INSERT INTO watch_batch (install_id, seq, committed_ms) VALUES ('\(watchInstall.uuidString)', 7, 5);
         INSERT INTO health_anchor (id, anchor) VALUES (1, x'0102');
         INSERT INTO imported_route (uuid, source, imported_ms) VALUES ('route', 'health', 5);
         """
