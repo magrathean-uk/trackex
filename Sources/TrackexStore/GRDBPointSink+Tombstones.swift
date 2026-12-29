@@ -3,12 +3,13 @@ import GRDB
 import TrackexCore
 
 extension GRDBPointSink {
-    /// The points no tombstone covers and whose key no import undo removed, and the last point of each run of
-    /// points of one source that an area tombstone dropped (`breakAfter`). Reads only.
+    /// The points no tombstone covers and whose key no import undo removed or has still to remove, and the last point
+    /// of each run of points of one source that an area tombstone dropped (`breakAfter`). Reads only.
     static func tombstoneFiltered(
         _ points: [Point], tombstones: [Tombstone], _ db: Database
     ) throws -> (kept: [Point], areaGaps: [Point]) {
         let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
+        let awaiting = try KeysAwaitingUndo(db)
         var kept: [Point] = []
         var open: [PointSource: Point] = [:]
         var gaps: [Point] = []
@@ -22,10 +23,32 @@ extension GRDBPointSink {
             }
             let key = StoredPointKey(p)
             if try Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false { continue }
+            if try awaiting.contains(key) { continue }
             if let gap = open.removeValue(forKey: p.source) { gaps.append(gap) }
             kept.append(p)
         }
         return (kept, gaps + open.values)
+    }
+
+    /// The keys of undos that are decided and not yet in `undone_key`: those of an unfinished run from
+    /// `undo_next_ms` on. A day or area deletion may have removed such a point already, and a later import could
+    /// otherwise store its key again, under another day or place.
+    private struct KeysAwaitingUndo {
+        private let runs: [(id: Int64, source: String, next: Int64)]
+        private let statement: Statement
+
+        init(_ db: Database) throws {
+            runs = try Row.fetchAll(db, sql: "SELECT id, source, undo_next_ms FROM import_run WHERE undo_next_ms IS NOT NULL")
+                .map { row -> (id: Int64, source: String, next: Int64) in (row["id"], row["source"], row["undo_next_ms"]) }
+            statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM import_run_key WHERE import_id = ? AND t_ms = ?)")
+        }
+
+        func contains(_ key: StoredPointKey) throws -> Bool {
+            try runs.contains { run in
+                guard run.source == key.source.rawValue, key.milliseconds >= run.next else { return false }
+                return try Bool.fetchOne(statement, arguments: [run.id, key.milliseconds]) ?? false
+            }
+        }
     }
 
     /// Finish a covered Watch tail now, so an unfinished delivery retains only

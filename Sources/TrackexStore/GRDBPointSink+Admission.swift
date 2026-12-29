@@ -85,10 +85,12 @@ extension GRDBPointSink {
                 """)
             for p in kept {
                 let key = StoredPointKey(p, watchInstall: watchInstall)
-                let stored = try Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) ?? false
-                if stored || seen.contains(key) || !added.insert(key).inserted {
+                // The keys in memory first: a repeat needs no read.
+                if try seen.contains(key) || added.contains(key)
+                    || Bool.fetchOne(statement, arguments: [key.milliseconds, key.source.rawValue, key.watchInstall]) == true {
                     result.receipt.duplicates += 1
                 } else {
+                    added.insert(key)
                     result.keys.append(key)
                 }
             }

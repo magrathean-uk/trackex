@@ -81,7 +81,7 @@ public struct GRDBPointSink: PointSink {
 
     // MARK: Transaction body
 
-    fileprivate func commit(
+    func commit(
         _ points: [Point], origin: PointOrigin, endOfStream: Bool, nowMs: Int64,
         acceptance: HubInputAcceptance? = nil, _ db: Database
     ) throws -> PointSinkReceipt {
