@@ -17,7 +17,7 @@ All notable changes to Trackex are listed here, in the [Keep a Changelog](https:
 iPhone and Apple Watch apps
 - After a hub is restored from an older copy, the phone sends the points it still holds again, and asks again for the deletions and import undos that the copy had lost.
 - **Send History Again** in **Upload details** queues every point the iPhone still stores, for a hub that lost history.
-- **Send Again** also works for an import undo that the hub refused. A refused deletion of a day can be asked for again under **Not deleted on the hub**, or with **Delete Again** on the day.
+- **Send Again** also works for an import undo that the hub refused. If the hub has not confirmed a day deletion and Trackex has set it aside, ask again under **Not confirmed on the hub** or choose **Delete Again** on the day.
 - **Start a New History** when the history file on the iPhone is damaged. If the history cannot be opened in the background, a notification says so.
 - One notification after a day without an upload, one before a pairing reaches its 180 days, and one when the hub no longer accepts the iPhone. The Settings badge also shows for uploads that have waited a day.
 - Settings says when Background App Refresh is off.
@@ -83,6 +83,7 @@ iPhone and Apple Watch apps
 - A Watch recording that starts after an earlier one was ended by the iPhone stops after 10 minutes without movement, also when the app had restarted during the earlier one and no position arrives.
 - After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
 - Watch: when the app is ended right after you stop tracking, the next route starts apart from the last one. When the Watch cannot read its state yet after a restart, zones, **Stop** and turning tracking on are kept and applied as soon as it can; they were lost.
+- A delayed location can no longer end a stay before the last sighting there, even after the app restarts.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - Zones: **Delete Points** deletes only inside the circle its question showed. The result of a deletion is followed when you leave the screen at once, and a reset leaves no question or result of an erased zone behind.
 - "Tracking is off" stays when Location is switched off again while the iPhone still handles an earlier change, and "Tracking has stopped" no longer follows a restart that waits for the zones to be restored.
@@ -98,7 +99,7 @@ iPhone and Apple Watch apps
 - Map: a tap and **Show My Routes** go by the lines you can see, and the first view of your routes no longer includes one that was hidden or deleted while the map opened.
 - Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
-- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.
+- Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show More** lists up to 100 older imports at a time so they can still be undone.
 - The Import screen says when the last automatic Health import failed or is held back, and why.
 - A Health import that is cancelled while Trackex looks up which routes it already has ends as cancelled. It was shown as failed.
 - GPX files with an unusual or missing version or namespace keep the time zone and fractions of their times, and their speed and course. One point with an unreadable time is left out and counted; next to another program's time it stopped the whole file.
