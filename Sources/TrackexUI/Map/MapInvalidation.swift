@@ -11,6 +11,8 @@ enum MapInvalidation {
     static let comparisonLimit = 96
 
     /// `rects` merged where they overlap, touch or whose union is at most `wasteFactor` times their own area.
+    /// Two areas that are both a line or a point cover nothing to weigh a union against, so they merge only where they
+    /// overlap or touch: a union along one line is empty too, however far apart they are, until a halo widens it.
     /// Null rects are dropped. Every input is covered by an output; nothing outside the unions is added.
     static func coalesce(_ rects: [MKMapRect]) -> [MKMapRect] {
         var result = rects.filter { !$0.isNull }
@@ -23,7 +25,7 @@ enum MapInvalidation {
                     let a = result[i], b = result[j]
                     let union = a.union(b)
                     let covered = area(a) + area(b)
-                    if a.intersects(b) || touches(a, b) || area(union) <= covered * wasteFactor {
+                    if a.intersects(b) || touches(a, b) || (covered > 0 && area(union) <= covered * wasteFactor) {
                         result[i] = union
                         result.remove(at: j)
                         merged = true
@@ -37,8 +39,9 @@ enum MapInvalidation {
 
     private static func area(_ rect: MKMapRect) -> Double { max(rect.width, 0) * max(rect.height, 0) }
 
+    /// Whether the two are at most one map point apart. Both are widened, so that neither is a line without an area.
     private static func touches(_ a: MKMapRect, _ b: MKMapRect) -> Bool {
-        a.insetBy(dx: -1, dy: -1).intersects(b)
+        a.insetBy(dx: -0.5, dy: -0.5).intersects(b.insetBy(dx: -0.5, dy: -0.5))
     }
 }
 #endif

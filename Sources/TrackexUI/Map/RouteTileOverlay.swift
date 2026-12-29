@@ -160,9 +160,6 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         strokeParts(parts, lineWidth: lineWidth, haloWidth: haloWidth, in: context)
     }
 
-    /// Tiles whose strokes stopped at their share of the segment budget, over the renderer's life (the bench reads it).
-    let truncatedDraws = Mutex<Int>(0)
-
     /// One drawn tile's strokes, with the clip of a stand-in ancestor (nil: none).
     private typealias Part = (clip: [CGRect]?, paths: [RouteTileStroke: [CGMutablePath]])
 
@@ -189,7 +186,6 @@ public final class RouteTileOverlayRenderer: MKOverlayRenderer, @unchecked Senda
         for ((item, place), share) in zip(zip(plan, drawn), shares) where share > 0 {
             guard let place else { continue }
             var budget = share
-            defer { if budget <= 0 { truncatedDraws.withLock { $0 += 1 } } }
             let paths = RouteTileGeometry.paths(
                 of: item.tile, within: place.within, origin: origin, byBand: true, budget: &budget, hiding: hiding)
             guard item.clips != nil else {

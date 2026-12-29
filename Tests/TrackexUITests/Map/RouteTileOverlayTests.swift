@@ -85,6 +85,11 @@ import TrackexCore
         #expect(limited.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 4)
         let (all, rest) = paths(tile, budget: 100)
         #expect(rest == 90)
+        // A share that is exactly the tile's segments is a complete draw, and one of nothing strokes nothing.
+        let (exact, none) = paths(tile, budget: 10)
+        #expect(none == 0)
+        #expect(exact.values.first!.flatMap(elements) == all.values.first!.flatMap(elements))
+        #expect(paths(tile, budget: 0).0.isEmpty)
         #expect(all.values.first!.flatMap(elements).filter { $0 == .addLineToPoint }.count == 10)
         #expect(RouteTileGeometry.maxSegmentsPerDraw >= RouteTilePayload.segmentBudget)
     }

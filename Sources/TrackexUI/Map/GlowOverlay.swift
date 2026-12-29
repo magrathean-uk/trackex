@@ -123,17 +123,21 @@ public struct GlowOverlayContent: Sendable {
             if index % Self.cancellationStride == 0, cancelled() { return nil }
             counts[Fingerprint(entry), default: 0] += 1
         }
+        var unmatched = previous.entries.count
         var areas: [MKMapRect] = []
         for (index, entry) in entries.enumerated() {
             if index % Self.cancellationStride == 0, cancelled() { return nil }
             let key = Fingerprint(entry)
             if let count = counts[key], count > 0 {
                 counts[key] = count - 1
+                unmatched -= 1
             } else {
                 areas.append(entry.bounds)
                 if areas.count > Self.maxChangedAreas { return nil }
             }
         }
+        // Every previous line was found again, so none is gone: no digest of them all once more.
+        guard unmatched > 0 else { return cancelled() ? nil : areas }
         return Self.adding(gone: previous, counts: counts, to: areas, cancelled: cancelled)
     }
 

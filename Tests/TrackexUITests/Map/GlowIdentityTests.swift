@@ -49,6 +49,49 @@ import TrackexCore
         #expect(try #require(content([b], revision: 2).changedAreas(from: content([a], revision: 1))).count == 2)
     }
 
+    /// The lines gone since are looked for only while a previous line has no match; the checks for cancellation, one a
+    /// stride, count the passes.
+    @Test func previousLinesAreReadAgainOnlyWhenOneIsGone() throws {
+        let stride = GlowOverlayContent.cancellationStride
+        let lines = (0..<stride * 2).map { line([(10, Double($0) * 0.01), (10.005, Double($0) * 0.01)]) }
+        let extra = line([(20, 20), (20.01, 20.01)])
+        let before = content(lines, revision: 1)
+        func compare(_ next: [TrackLine], cancelAt: Int = .max) -> (areas: [MKMapRect]?, checks: Int) {
+            var checks = 0
+            let areas = content(next, revision: 2).changedAreas(from: before) {
+                checks += 1
+                return checks >= cancelAt
+            }
+            return (areas, checks)
+        }
+        let same = compare(lines)
+        #expect(try #require(same.areas).isEmpty)
+        #expect(same.checks == 5, "two strides of each side and the last check, no third pass")
+        #expect(compare(lines, cancelAt: 5).areas == nil, "the last check still ends it")
+
+        let reordered = compare(lines.reversed())
+        #expect(try #require(reordered.areas).isEmpty)
+        #expect(reordered.checks == 5)
+
+        let added = compare(lines + [extra])
+        #expect(try #require(added.areas).count == 1)
+        #expect(added.checks == 6, "a third stride of new lines, no third pass")
+
+        let duplicated = compare(lines + [lines[0]])
+        #expect(try #require(duplicated.areas).count == 1, "a second copy of a line is an addition")
+
+        let removed = compare(Array(lines.dropFirst()))
+        let gone = try #require(removed.areas)
+        #expect(gone.count == 1 && MKMapRectEqualToRect(gone[0], before.entries[0].bounds))
+        #expect(removed.checks == 6, "the previous lines are read once more")
+
+        // One gone and one new: as many lines as before, and still both areas.
+        #expect(try #require(compare(lines.dropFirst() + [extra]).areas).count == 2)
+        // One copy fewer of a line that was there twice.
+        let twice = content([extra, extra], revision: 1)
+        #expect(try #require(content([extra], revision: 2).changedAreas(from: twice)).count == 1)
+    }
+
     /// Preparation cost on a large update: one comparison pass, off the main actor, repainting only the changed lines.
     @Test func aLargeUpdateRepaintsOnlyTheChangedLines() throws {
         var lines: [TrackLine] = []

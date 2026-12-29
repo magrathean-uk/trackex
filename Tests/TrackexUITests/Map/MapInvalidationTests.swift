@@ -31,6 +31,34 @@ import TrackexCore
         print("invalidation bench: union box \(Int(before.width * before.height / tile)) tiles, now \(Int(area(merged) / tile))")
     }
 
+    @Test func farApartLinesWithoutAnAreaAreRepaintedApart() {
+        // A line due east, or due north, has bounds without a height or a width. The box over two of them in a row has
+        // no area either, but it gets one when it is widened by a halo's reach.
+        let west = MKMapRect(x: 1_000, y: 1_000, width: 10, height: 0)
+        let east = MKMapRect(x: 11_000, y: 1_000, width: 10, height: 0)
+        let north = MKMapRect(x: 1_000, y: 1_000, width: 0, height: 10)
+        let south = MKMapRect(x: 1_000, y: 11_000, width: 0, height: 10)
+        for pair in [[west, east], [east, west], [north, south], [south, north]] {
+            let merged = MapInvalidation.coalesce(pair)
+            #expect(merged.count == 2)
+            #expect(area(merged.map { $0.insetBy(dx: -2, dy: -2) }) == 112, "not the 40,056 of one box over both")
+        }
+        let points = [MKMapRect(x: 1_000, y: 1_000, width: 0, height: 0), MKMapRect(x: 11_000, y: 1_000, width: 0, height: 0)]
+        #expect(MapInvalidation.coalesce(points).count == 2)
+    }
+
+    @Test func linesWithoutAnAreaMergeWhereTheyMeet() {
+        let line = MKMapRect(x: 1_000, y: 1_000, width: 10, height: 0)
+        let next = MKMapRect(x: 1_010, y: 1_000, width: 10, height: 0)
+        let overlapping = MKMapRect(x: 1_005, y: 1_000, width: 10, height: 0)
+        let crossing = MKMapRect(x: 1_005, y: 995, width: 0, height: 10)
+        let up = MKMapRect(x: 1_000, y: 1_000, width: 0, height: 10), further = MKMapRect(x: 1_000, y: 1_010, width: 0, height: 10)
+        for (a, b) in [(line, line), (line, next), (line, overlapping), (line, crossing), (up, up), (up, further)] {
+            let merged = MapInvalidation.coalesce([a, .null, b])
+            #expect(merged.count == 1 && same(merged[0], a.union(b)))
+        }
+    }
+
     @Test func neighbouringAndOverlappingAreasMergeAndNullsAreDropped() {
         let a = RouteTileGeometry.mapRect(RouteTileKey(z: 12, x: 2_000, y: 1_300)!)
         let next = RouteTileGeometry.mapRect(RouteTileKey(z: 12, x: 2_001, y: 1_300)!)
