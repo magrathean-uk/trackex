@@ -5,8 +5,8 @@ import TrackexStore
 extension StoreOutbox {
     /// The original task's own report decides, since the hub may have accepted that upload. A task that ended
     /// with no reply is not proof in this process (`lostAfterRefusal`, which does not outlive it). A session can
-    /// stop listing a finished task before it delivers the completion, so while the task's body file shows that
-    /// none has arrived, the refusal waits out one window stored with the batch: a relaunch neither skips nor
+    /// stop listing a finished task before it delivers the completion, so while the task's body file, emptied
+    /// here, shows that none has been settled, the refusal waits out one window stored with the batch: a relaunch neither skips nor
     /// restarts it, and a check ends the wait when no completion ever comes. After that, or with no body left,
     /// the kept code (the hub's refusal of this body) applies.
     ///
@@ -14,6 +14,7 @@ extension StoreOutbox {
     /// refusal applied.
     func settleKeptRefusal(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {
         if await uploader.isUploading(operation) { throw OutboxWaiting() }
+        uploader.emptyBodies(operation)
         if uploader.awaitsCompletion(operation), let end = try await store.awaitUnreportedUpload(operation) {
             scheduleStaleCheck(in: end.timeIntervalSince(now()))
             throw OutboxWaiting()

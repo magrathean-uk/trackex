@@ -12,10 +12,8 @@ extension StoreOutbox {
             return
         }
         let task = Task { [weak self, store] in
-            // A refused batch still in flight keeps its body: it shows that its task has not reported.
-            let refused = try? await store.operations()
-                .filter { $0.kind == .batch && $0.state == .inFlight && $0.errorCode != nil }
-                .map(\.id)
+            // A refused batch still in flight keeps an empty body file: its task's result has not been settled.
+            let refused = try? await store.refusedBatchesInFlight()
             await uploader.attach(keeping: refused.map(Set.init)) { [weak self] operation, outcome in
                 await self?.finishBackgroundUpload(operation, outcome)
             }

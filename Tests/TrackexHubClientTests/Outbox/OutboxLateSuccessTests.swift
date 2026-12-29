@@ -49,6 +49,10 @@ private struct Unreported {
         return Relaunched(outbox: outbox, uploader: uploader, sleeper: sleeper)
     }
 
+    func bodySizes() throws -> [Int] {
+        try rig.leftoverBodies.map { try Data(contentsOf: rig.bodies.appendingPathComponent($0)).count }
+    }
+
     /// Still the one batch in flight: not split, held or retired, nothing sent, and the delete behind it.
     func expectWaiting() async throws {
         #expect(try await rig.store.operation(1)?.state == .inFlight)
@@ -77,7 +81,7 @@ struct OutboxLateSuccessTests {
 
         await outbox.flush(trigger: .relaunch)
         try await left.expectWaiting()
-        #expect(left.rig.leftoverBodies.count == 1, "the sweep keeps the evidence")
+        #expect(try left.bodySizes() == [0], "the sweep keeps the evidence and none of its points")
         try await eventually("a check at the window's end") { sleeper.requested == [PhoneStore.landingWindow + 1] }
 
         await outbox.finishBackgroundUpload(1, outcome)
@@ -106,6 +110,7 @@ struct OutboxLateSuccessTests {
         let first = left.relaunch().outbox
         await first.flush(trigger: .relaunch)
         try await left.expectWaiting()
+        #expect(try left.bodySizes() == [0])
         await first.stop()
 
         left.rig.clock.advance(60)
