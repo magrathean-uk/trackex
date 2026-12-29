@@ -68,6 +68,23 @@ enum WatchPrivacyGapRows {
             let time = point.timestamp.storeMilliseconds
             latest[install] = max(latest[install] ?? time, time)
         }
+        return try pending(before: latest, db)
+    }
+
+    /// The same for the points a batch still holds, without reading them: only the latest time of each known Watch
+    /// install counts.
+    static func pending(inBatch id: Int64, _ db: Database) throws -> [WatchPrivacyGap] {
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT point.watch_install AS install, MAX(point.t_ms) AS latest
+            FROM pending_upload JOIN point ON point.id = pending_upload.point_id
+            WHERE pending_upload.batch_id = ? AND point.source = 'watch' AND point.watch_install IS NOT NULL
+            GROUP BY point.watch_install
+            """, arguments: [id])
+        return try pending(before: Dictionary(uniqueKeysWithValues: rows.map { ($0["install"], $0["latest"]) }), db)
+    }
+
+    /// The unconfirmed gaps of each install that lie before the given time, strictly.
+    private static func pending(before latest: [String: Int64], _ db: Database) throws -> [WatchPrivacyGap] {
         var result: [WatchPrivacyGap] = []
         for (install, time) in latest {
             let markers = try Int64.fetchAll(db, sql: """
