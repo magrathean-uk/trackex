@@ -97,7 +97,7 @@ case "$2 $3" in
     else
       while read -r u; do echo "    iPhone 17 ($u) (Booted)"; done <"$STUB/booted"
     fi ;;
-  "list runtimes") echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2"}]}' ;;
+  "list runtimes") echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-10"},{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2"}]}' ;;
   create*) touch "$STUB/has-device"; echo "$STUB_UDID" ;;
   bootstatus*) [ "${STUB_BOOTSTATUS:-ok}" != hang ] || exec sleep 300 ;;
   boot*)
@@ -315,6 +315,8 @@ setup 1.00 0
 run
 expect "a device created now is erased and booted once" \
   'has "simctl create trackex-ui-test" && has "simctl erase $UDID" && [ "$(grep -c "simctl boot $UDID" "$STUB/calls.log")" -eq 1 ]'
+expect "it gets the newest iOS runtime, by number" \
+  'has "simctl create trackex-ui-test iPhone 17 com.apple.CoreSimulator.SimRuntime.iOS-27-10"'
 
 # A failed build: no boot, still a shutdown and a peak line.
 setup 1.00 1
@@ -486,6 +488,12 @@ if out="$(python3 -I -B "$ROOT/tools/e2e/tests/test_reset_check.py" 2>&1)"; then
 else
   printf '%s\n' "$out" >&2
   fail "test_reset_check.py"
+fi
+if out="$(python3 -I -B "$ROOT/tools/e2e/tests/test_newest_runtime.py" 2>&1)"; then
+  pass "the newest simulator runtime is chosen by its numbers"
+else
+  printf '%s\n' "$out" >&2
+  fail "test_newest_runtime.py"
 fi
 
 # export_shots on its own, against an xcrun stand-in that exports a fixture manifest and files.

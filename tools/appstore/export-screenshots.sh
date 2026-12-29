@@ -70,13 +70,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 trackex_guard_package_resolved
 
-# newest_runtime <platform prefix, e.g. iOS- or watchOS->
-newest_runtime() {
-  xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
-p=sys.argv[1]
-r=[x["identifier"] for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith(p) and "iPhone19" not in x["identifier"]]
-print(sorted(r)[-1] if r else "")' "$1"
-}
+# newest_runtime <iOS|watchOS>
+newest_runtime() { xcrun simctl list runtimes available -j | python3 -I -B "$ROOT/tools/e2e/newest_runtime.py" "$1"; }
 
 # boot_settled <udid>: gate on the load, boot, then the fixed warm-up and the settle wait.
 boot_settled() {
@@ -107,7 +102,7 @@ clean_status_bar() {
 
 capture_iphone() {
   local runtime udid log app build
-  runtime="$(newest_runtime iOS-)"
+  runtime="$(newest_runtime iOS)"
   [ -n "$runtime" ] || fail "no iOS simulator runtime is installed"
   udid="$(xcrun simctl create "trackex-appstore-iphone-$$" "$PHONE_TYPE" "$runtime")" || fail "could not create the iPhone simulator"
   created+=("$udid")
@@ -151,7 +146,7 @@ capture_iphone() {
 
 capture_watch() {
   local runtime devtype devname udid name="trackex-appstore-watch-$$" app build log
-  runtime="$(newest_runtime watchOS-)"
+  runtime="$(newest_runtime watchOS)"
   [ -n "$runtime" ] || fail "no watchOS simulator runtime is installed"
   devtype="$(xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
 r=[x for x in json.load(sys.stdin)["runtimes"] if x["identifier"]==sys.argv[1]][0]

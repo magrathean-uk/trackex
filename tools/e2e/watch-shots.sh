@@ -135,13 +135,8 @@ udid="$(xcrun simctl list devices available | grep -F "    $SIM_NAME (" | head -
   | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/' || true)"
 if [ -z "$udid" ]; then
   # The newest watchOS runtime and, among the device types it supports, an Ultra (G's watch) if there is one.
-  read -r runtime devtype <<<"$(xcrun simctl list runtimes available -j | python3 -I -c 'import json,sys
-r=[x for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith("watchOS-")]
-r.sort(key=lambda x: x["identifier"])
-if not r: print(""); raise SystemExit
-t=[d["identifier"] for d in r[-1].get("supportedDeviceTypes", [])]
-u=[i for i in t if "Ultra" in i]
-print(r[-1]["identifier"], (u or t or [""])[-1])')"
+  read -r runtime devtype <<<"$(xcrun simctl list runtimes available -j \
+    | python3 -I -B "$ROOT/tools/e2e/newest_runtime.py" watchOS --device-type)"
   [ -n "$runtime" ] || fail "no watchOS simulator runtime is installed"
   [ -n "$devtype" ] || fail "no Apple Watch simulator device type is available"
   udid="$(xcrun simctl create "$SIM_NAME" "$devtype" "$runtime")" || fail "could not create simulator $SIM_NAME"
