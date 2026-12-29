@@ -40,8 +40,8 @@ import TrackexUI
         let start = ContinuousClock.now
         let (waits, waiting) = AsyncStream<Duration>.makeStream()
         let (ends, end) = AsyncStream<Void>.makeStream()
-        var elapsed: Duration = .zero
-        let uploads = DaysUploadRefresh(now: { start + elapsed }, sleep: { wait in
+        let elapsed = Locked(Duration.zero)
+        let uploads = DaysUploadRefresh(now: { start + elapsed.value }, sleep: { wait in
             waiting.yield(wait)
             for await _ in ends { return }
         })
@@ -53,18 +53,18 @@ import TrackexUI
         }
         await uploads.uploaded(load)
         #expect(count == 1, "the first upload loads at once")
-        elapsed = .seconds(5)
+        elapsed.mutate { $0 = .seconds(5) }
         await uploads.uploaded(load)
         await uploads.uploaded(load)
         let wait = await next(waits)
         #expect(wait == .seconds(55))
         #expect(count == 1, "nothing is loaded inside the minute")
-        elapsed = .seconds(60)
+        elapsed.mutate { $0 = .seconds(60) }
         end.yield()
         _ = await next(loads)
         let second = await next(loads)
         #expect(second == 2, "one load when the minute ends, for every upload inside it")
-        elapsed = .seconds(121)
+        elapsed.mutate { $0 = .seconds(121) }
         await uploads.uploaded(load)
         #expect(count == 3, "a minute later the next upload loads at once again")
     }
@@ -227,11 +227,11 @@ import TrackexUI
     @Test func offlineIsReadWhenItIsShown() async {
         let history = FakeDaysHistory()
         history.daysError = .unreachable
-        var offline = false
-        let days = DaysModel(history: history, zones: nil, isOffline: { offline }, today: { d2 })
+        let offline = Locked(false)
+        let days = DaysModel(history: history, zones: nil, isOffline: { offline.value }, today: { d2 })
         await days.load()
         #expect(DaysStateText.unavailable(offline: days.offline, cause: days.cacheCause).title == "Hub unreachable")
-        offline = true
+        offline.mutate { $0 = true }
         #expect(DaysStateText.unavailable(offline: days.offline, cause: days.cacheCause).title == "Offline")
     }
 

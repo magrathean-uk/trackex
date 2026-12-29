@@ -112,13 +112,13 @@ import TrackexHistory
         let defaults = UserDefaults(suiteName: name)!
         defaults.removePersistentDomain(forName: name)
         let routing = Count()
-        var fresh = false
-        let demo = DemoMode(defaults: defaults, isFresh: { fresh }, changed: {},
+        let fresh = Locked(false)
+        let demo = DemoMode(defaults: defaults, isFresh: { fresh.value }, changed: {},
                             resolveRoutes: { routing.value += 1 }, arguments: [])
         #expect(routing.value == 0)
         #expect(await demo.enter() == false)
         #expect(routing.value == 0)
-        fresh = true
+        fresh.mutate { $0 = true }
         #expect(await demo.enter())
         #expect(routing.value == 1)
 

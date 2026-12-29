@@ -4,6 +4,7 @@ import XCTest
 let minimumTargetSide: CGFloat = 44 - 0.01
 
 /// The system Back of a pushed Day (N1): the navigation bar's leading button.
+@MainActor
 func dayBack(_ app: XCUIApplication) -> XCUIElement {
     app.navigationBars.firstMatch.buttons.element(boundBy: 0)
 }

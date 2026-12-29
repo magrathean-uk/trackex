@@ -21,12 +21,12 @@ import TrackexUI
     }
 
     @MainActor @Test func modelRecordsTheConnectionWhenTheResultArrives() async {
-        var offline = true
+        let offline = Locked(true)
         let model = DaysModel(
-            history: DaysUITestHistory(base: NoHistory(), mode: .unreachable), zones: nil, isOffline: { offline })
+            history: DaysUITestHistory(base: NoHistory(), mode: .unreachable), zones: nil, isOffline: { offline.value })
         await model.load()
         #expect(model.phase == .failed && model.offline)
-        offline = false
+        offline.mutate { $0 = false }
         await model.load()
         #expect(model.phase == .failed && !model.offline)
     }
