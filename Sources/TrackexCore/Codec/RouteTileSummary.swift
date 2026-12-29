@@ -101,33 +101,17 @@ public struct RouteTileSummary: Sendable, Hashable {
 }
 
 extension LocalDay {
-    /// Days since 1970-01-01 in the proleptic Gregorian calendar (H. Hinnant's `days_from_civil`).
-    var civilDayNumber: Int {
-        let y = month <= 2 ? year - 1 : year
-        let era = (y >= 0 ? y : y - 399) / 400
-        let yoe = y - era * 400
-        let mp = (month + 9) % 12
-        let doy = (153 * mp + 2) / 5 + day - 1
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-        return era * 146_097 + doe - 719_468
-    }
+    /// Days since 1970-01-01 in the proleptic Gregorian calendar.
+    var civilDayNumber: Int { CivilTime.daysFromCivil(year: year, month: month, day: day) }
 
-    /// The day `number` days after 1970-01-01 (`civil_from_days`), nil outside years 1 to 9999. No calendar
-    /// lookup, so a summary of hundreds of thousands of days decodes quickly.
+    /// The day `number` days after 1970-01-01, nil outside years 1 to 9999. No calendar lookup, so a summary of
+    /// hundreds of thousands of days decodes quickly.
     init?(civilDayNumber number: Int) {
-        let z = number + 719_468
-        let era = (z >= 0 ? z : z - 146_096) / 146_097
-        let doe = z - era * 146_097
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
-        let mp = (5 * doy + 2) / 153
-        let day = doy - (153 * mp + 2) / 5 + 1
-        let month = mp < 10 ? mp + 3 : mp - 9
-        let year = yoe + era * 400 + (month <= 2 ? 1 : 0)
-        guard (1...9999).contains(year) else { return nil }
-        self.year = year
-        self.month = month
-        self.day = day
+        let date = CivilTime.civilFromDays(number)
+        guard (1...9999).contains(date.year) else { return nil }
+        self.year = date.year
+        self.month = date.month
+        self.day = date.day
     }
 }
 
