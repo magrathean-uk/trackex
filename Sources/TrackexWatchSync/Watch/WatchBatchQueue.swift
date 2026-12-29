@@ -178,15 +178,17 @@ public actor WatchBatchQueue {
     public func reconcile(zones circles: [ZoneCircle]) throws {
         zones = ZoneSet(circles: circles)
         var next = snapshot
-        var owed = false
-        for index in next.unacknowledged.indices {
-            (next.unacknowledged[index].points, owed) = Self.strip(
-                next.unacknowledged[index].points, zones: zones, owed: owed)
+        if !zones.isEmpty {
+            var owed = false
+            for index in next.unacknowledged.indices {
+                (next.unacknowledged[index].points, owed) = Self.strip(
+                    next.unacknowledged[index].points, zones: zones, owed: owed)
+            }
+            next.unacknowledged.removeAll { $0.points.isEmpty }
+            let (pending, stillOwed) = Self.strip(next.pending, zones: zones, owed: owed)
+            next.pending = pending
+            if stillOwed { next.owedBreak = true }
         }
-        next.unacknowledged.removeAll { $0.points.isEmpty }
-        let (pending, stillOwed) = Self.strip(next.pending, zones: zones, owed: owed)
-        next.pending = pending
-        if stillOwed { next.owedBreak = true }
         if let filter = next.filter {
             let clean = filter.state.withoutInterior(zones: circles)
             // Losing the raw fix must not lose its time, or the tracker's older copy would look newer.
@@ -311,7 +313,7 @@ public actor WatchBatchQueue {
     /// queue's zones withhold, because its `reconcile` could not be saved, waits for one that is.
     public func batchesToSend(outstanding: Set<Int>) -> [WatchBatch] {
         snapshot.unacknowledged
-            .filter { !outstanding.contains($0.seq) && !$0.points.contains(where: zones.withholds) }
+            .filter { !outstanding.contains($0.seq) && (zones.isEmpty || !$0.points.contains(where: zones.withholds)) }
             .map(batch)
     }
 
