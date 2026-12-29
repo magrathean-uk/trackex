@@ -5,13 +5,8 @@ import UIKit
 
 /// Pairing with the hub, pairing again and unpairing from Settings.
 extension AppModel {
-    /// Redeems the invitation; nil on success, else the message to show. Waits for a bearer refresh in
-    /// flight, so its reply cannot replace the new pairing.
-    func pair(_ invitation: HubInvitation) async -> String? {
-        await pairFailure(invitation).map(Self.message(for:))
-    }
-
-    /// `pair(_:)` with the error itself (nil on success), for a page that words some failures on its own.
+    /// Redeems the invitation; nil on success, else the error, which the pairing screens word themselves. Waits
+    /// for a bearer refresh in flight, so its reply cannot replace the new pairing.
     func pairFailure(_ invitation: HubInvitation) async -> (any Error)? {
         changingPairing = true
         defer { changingPairing = false }
@@ -98,9 +93,5 @@ extension AppModel {
         BearerRotation(defaults: .standard).forget()
         await router.refresh()
         return nil
-    }
-
-    static func message(for error: any Error) -> String {
-        PairingMessage.text(for: error)
     }
 }

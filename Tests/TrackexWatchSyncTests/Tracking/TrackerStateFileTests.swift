@@ -25,7 +25,6 @@ import TrackexWatchSync
         snapshot.filterState = StoredFilterState(ZoneFilterState(previousRaw: watchPoint(0, lat: 51), held: watchPoint(0, lat: 51)))
         snapshot.reArm.begin()
         snapshot.motionAnchor = MotionAnchor(latitude: 51, longitude: 10)
-        snapshot.phonePosition = MotionAnchor(latitude: 52, longitude: 10)
         snapshot.outingID = "outing-1"
         return snapshot
     }
@@ -54,8 +53,7 @@ import TrackexWatchSync
         let current = try object(JSONEncoder().encode(snapshot))
         let members = Set(current.keys).subtracting(["policy"])
         #expect(members == [
-            "phoneZones", "appliedConfigVersion", "boot", "zoneSleep", "filterState", "reArm", "motionAnchor", "phonePosition",
-            "outingID"
+            "phoneZones", "appliedConfigVersion", "boot", "zoneSleep", "filterState", "reArm", "motionAnchor", "outingID"
         ])
         for member in members.sorted() {
             var older = current
@@ -64,7 +62,7 @@ import TrackexWatchSync
         }
 
         let whole = try load(current)
-        #expect(whole.motionAnchor == snapshot.motionAnchor && whole.phonePosition == snapshot.phonePosition)
+        #expect(whole.motionAnchor == snapshot.motionAnchor)
         #expect(whole.filterState == snapshot.filterState && whole.zoneSleep == snapshot.zoneSleep)
 
         let oldest = try load(current.filter { $0.key == "policy" })
@@ -72,7 +70,23 @@ import TrackexWatchSync
         #expect(oldest.phoneZones.isEmpty && oldest.zoneSleep == ZoneSleepTracker())
         #expect(oldest.filterState == StoredFilterState() && oldest.reArm == ReArmEpisode())
         #expect(oldest.appliedConfigVersion == nil && oldest.boot == nil && oldest.outingID == nil)
-        #expect(oldest.motionAnchor == nil && oldest.phonePosition == nil)
+        #expect(oldest.motionAnchor == nil)
+    }
+
+    /// Older builds also stored where the phone was left. Such a file loads whole, and the next save leaves that
+    /// position out.
+    @Test func aPhonePositionFromAnOlderBuildIsNotWrittenAgain() throws {
+        let snapshot = fullSnapshot()
+        var older = try object(JSONEncoder().encode(snapshot))
+        older["phonePosition"] = ["latitude": 52.00078, "longitude": 10.00089]
+        let loaded = try load(older)
+        #expect(loaded.policy == snapshot.policy && loaded.motionAnchor == snapshot.motionAnchor)
+        #expect(loaded.outingID == snapshot.outingID && loaded.filterState == snapshot.filterState)
+
+        let written = try JSONEncoder().encode(loaded)
+        #expect(try object(written)["phonePosition"] == nil)
+        let text = String(bytes: written, encoding: .utf8) ?? ""
+        #expect(!text.contains("52.00078") && !text.contains("10.00089"))
     }
 
     /// Positions inside a zone stay in memory only: they are not written, and a file that already holds them (from an
@@ -82,16 +96,15 @@ import TrackexWatchSync
         held.longitude = 10.00067
         var snapshot = TrackerSnapshot()
         snapshot.motionAnchor = MotionAnchor(latitude: 50.00012, longitude: 10.00023)
-        snapshot.phonePosition = MotionAnchor(latitude: 50.00034, longitude: 10.00045)
         snapshot.filterState = StoredFilterState(ZoneFilterState(previousRaw: held, held: held))
-        let inside = ["50.00012", "10.00023", "50.00034", "10.00045", "50.00056", "10.00067"]
+        let inside = ["50.00012", "10.00023", "50.00056", "10.00067"]
         func found(in data: Data) -> [String] {
             let text = String(bytes: data, encoding: .utf8) ?? ""
             return inside.filter { text.contains($0) }
         }
         func expectNoPosition(_ loaded: TrackerSnapshot) {
             #expect(loaded.phoneZones == [zone])
-            #expect(loaded.motionAnchor == nil && loaded.phonePosition == nil && loaded.filterState.held == nil)
+            #expect(loaded.motionAnchor == nil && loaded.filterState.held == nil)
             #expect(loaded.filterState.previousRaw?.coordinate == zone.centre && loaded.filterState.previousRawInside)
         }
 

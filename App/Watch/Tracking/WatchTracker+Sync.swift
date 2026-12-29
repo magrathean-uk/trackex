@@ -219,7 +219,6 @@ extension WatchTracker {
     func refreshQueueCounts() async {
         guard let queue else { return }
         pendingPoints = await queue.pendingPointCount
-        unacknowledgedSeqs = await queue.unacknowledgedSeqs
         unacknowledgedPoints = await queue.unacknowledgedPointCount
     }
 

@@ -18,9 +18,6 @@ public struct TrackerSnapshot: Codable, Sendable {
     /// Where the distance signal measures from while the phone is absent; set where the phone was last
     /// heard, moved by each signal.
     public var motionAnchor: MotionAnchor?
-    /// Where the phone was left: where the watch was at the last fresh phone heartbeat (the watch's own
-    /// position; no phone position is ever stored).
-    public var phonePosition: MotionAnchor?
     /// The open outing's identifier, nil between outings.
     public var outingID: String?
 
@@ -28,7 +25,7 @@ public struct TrackerSnapshot: Codable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case policy, phoneZones, appliedConfigVersion, boot, zoneSleep, filterState, reArm
-        case motionAnchor, phonePosition, outingID
+        case motionAnchor, outingID
     }
 
     public init() {}
@@ -44,13 +41,12 @@ public struct TrackerSnapshot: Codable, Sendable {
         reArm = try c.decodeIfPresent(ReArmEpisode.self, forKey: .reArm) ?? reArm
         // A file an older build wrote may hold positions inside a zone: they are dropped on open.
         motionAnchor = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .motionAnchor), phoneZones)
-        phonePosition = Self.persistable(try c.decodeIfPresent(MotionAnchor.self, forKey: .phonePosition), phoneZones)
         filterState = StoredFilterState(filterState.state.withoutInterior(zones: phoneZones))
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
     }
 
-    /// Positions inside a zone stay in memory only (round 2 review): the motion anchor and where the phone was
-    /// left are written to the file only when no zone covers them.
+    /// Positions inside a zone stay in memory only (round 2 review): the motion anchor is written to the file
+    /// only when no zone covers it.
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(policy, forKey: .policy)
@@ -61,7 +57,6 @@ public struct TrackerSnapshot: Codable, Sendable {
         try c.encode(StoredFilterState(filterState.state.withoutInterior(zones: phoneZones)), forKey: .filterState)
         try c.encode(reArm, forKey: .reArm)
         try c.encodeIfPresent(Self.persistable(motionAnchor, phoneZones), forKey: .motionAnchor)
-        try c.encodeIfPresent(Self.persistable(phonePosition, phoneZones), forKey: .phonePosition)
         try c.encodeIfPresent(outingID, forKey: .outingID)
     }
 
