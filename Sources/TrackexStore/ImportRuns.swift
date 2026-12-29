@@ -168,6 +168,20 @@ extension PhoneStore {
 }
 
 extension GRDBPointSink {
+    /// The stream of a delivery that is no Watch batch. A route of a GPX file is named after the file, so the last fix
+    /// of a run the app was ended in could pass to another file of that name, which then stored it as its own. Each
+    /// run therefore has a stream of its own, and removes what an earlier one left in the same route. Nothing is
+    /// lost: choosing the earlier file again reads that fix again.
+    func importStream(_ origin: PointOrigin, _ db: Database) throws -> String {
+        let route = Self.streamKey(origin)
+        guard let importRun, importRun.source == .gpx else { return route }
+        let own = "\(route)|\(importRun.token)"
+        try db.cachedStatement(sql: """
+            DELETE FROM filter_state WHERE stream != ? AND (stream = ? OR substr(stream, 1, length(?)) = ?)
+            """).execute(arguments: [own, route, "\(route)|", "\(route)|"])
+        return own
+    }
+
     /// This sink for an import that reads `points` points, kept with the run its first commit creates.
     public func expecting(_ points: Int) -> GRDBPointSink {
         guard var tag = importRun else { return self }
@@ -175,18 +189,73 @@ extension GRDBPointSink {
         return GRDBPointSink(store: store, importRun: tag, managedInputAcceptance: managedInputAcceptance)
     }
 
-    /// Records that this sink's import went in whole; until then its run is listed as unfinished. An earlier
-    /// unfinished run of the same import is whole now too: the same file chosen again (its name and its number of
-    /// points), or the next Health run, adds what that one left out. Nothing for a sink that is no import.
-    public func finishImportRun() async throws {
+    /// Records that this sink's import went in whole; until then its run is listed as unfinished. `tracks` are the
+    /// points the import read. An earlier unfinished run of the same import is whole now too, since this one added
+    /// what it left out: for Health any earlier run, for GPX one that `continues` finds in `tracks`. Nothing for a
+    /// sink that is no import.
+    public func finishImportRun(reading tracks: [[Point]] = []) async throws {
         guard let tag = importRun else { return }
         let nowMs = store.clock().storeMilliseconds
+        let earlier = try await store.writer.read { db in try Self.unfinishedRuns(like: tag, db) }
+        // Built only when there is something to compare, and before the write, so recording does not wait for it.
+        let file = FileFixes(earlier.isEmpty || tag.source == .health ? [] : tracks)
         try await store.writer.write { db in
-            try db.execute(sql: """
-                UPDATE import_run SET finished_ms = ?
-                WHERE token = ? OR (finished_ms IS NULL AND source = ? AND title = ?
-                                    AND (source = 'health' OR expected_count = ?))
-                """, arguments: [nowMs, tag.token, tag.source.rawValue, tag.title, tag.expected])
+            let finish = try db.cachedStatement(sql: "UPDATE import_run SET finished_ms = ? WHERE id = ? AND finished_ms IS NULL")
+            for run in earlier where try tag.source == .health || Self.continues(run, in: file, db) {
+                try finish.execute(arguments: [nowMs, run])
+            }
+            try db.execute(sql: "UPDATE import_run SET finished_ms = ? WHERE token = ?", arguments: [nowMs, tag.token])
         }
+    }
+
+    /// The fixes of a file, to look one up by its time alone or with its position. Two can share a time.
+    private struct FileFixes {
+        private var places: [Int64: Set<Coordinate>] = [:]
+
+        init(_ tracks: [[Point]]) {
+            for point in tracks.joined() {
+                places[point.timestamp.storeMilliseconds, default: []].insert(point.coordinate)
+            }
+        }
+
+        func holds(_ time: Int64, at place: Coordinate? = nil) -> Bool {
+            guard let known = places[time] else { return false }
+            return place.map(known.contains) ?? true
+        }
+    }
+
+    /// The earlier runs that this import may complete: unfinished, with its source and title and, for a file, its
+    /// number of points. Other files can share all three.
+    private static func unfinishedRuns(like tag: ImportRunTag, _ db: Database) throws -> [Int64] {
+        try Int64.fetchAll(db, sql: """
+            SELECT id FROM import_run WHERE finished_ms IS NULL AND source = ? AND title = ? AND token != ?
+                AND (source = 'health' OR expected_count = ?)
+            """, arguments: [tag.source.rawValue, tag.title, tag.token, tag.expected])
+    }
+
+    /// Whether `file` is the one `run` was cut off in: it holds every fix that `run` stored, by time and position, or
+    /// by the time alone, which the run keeps for its undo, for one deleted since. The rim points of zones are in no
+    /// file and do not count; a deleted one cannot be told from a fix, and then the run stays unfinished, as one with
+    /// nothing to go by does.
+    private static func continues(_ run: Int64, in file: FileFixes, _ db: Database) throws -> Bool {
+        var stored: [Int64: Coordinate?] = [:]
+        let points = try Row.fetchCursor(
+            db, sql: "SELECT t_ms, lat, lon, synthetic FROM point WHERE import_id = ?", arguments: [run])
+        while let row = try points.next() {
+            let rim: Bool = row["synthetic"]
+            stored[row["t_ms"]] = .some(rim ? nil : Coordinate(latitude: row["lat"], longitude: row["lon"]))
+        }
+        var compared = false
+        let keys = try Int64.fetchCursor(db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ?", arguments: [run])
+        while let time = try keys.next() {
+            if let kept = stored[time] {
+                guard let place = kept else { continue }
+                guard file.holds(time, at: place) else { return false }
+            } else {
+                guard file.holds(time) else { return false }
+            }
+            compared = true
+        }
+        return compared
     }
 }

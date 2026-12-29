@@ -88,7 +88,7 @@ public struct GRDBPointSink: PointSink {
         guard case .watch(let key) = origin else {
             var receipt = PointSinkReceipt()
             try store.step(.batchChecked)
-            try write(points, stream: Self.streamKey(origin), endOfStream: endOfStream,
+            try write(points, stream: importStream(origin, db), endOfStream: endOfStream,
                       inputAcceptance: acceptance, into: &receipt, db)
             return receipt
         }
