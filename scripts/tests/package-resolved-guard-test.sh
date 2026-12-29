@@ -106,7 +106,7 @@ echo BUILT"
 trackex_guard_package_resolved
 echo BUILT"
   ! grep -q BUILT "$tmp/log" || fail "the build ran without a saved copy"
-  intact
+  intact; nothing_kept
 
   for word in fail partial; do
     start "restore: $word$kind"
@@ -183,17 +183,20 @@ exit $status"
 done
 
 release_build="$(function_of tools/release/install-device.sh release_build)"
-for words in "fail:1" "ok fail:1" "ok ok:0"; do
-  start "release_build with cp ${words%:*}"
+for words in "fail:1:could not save" "ok fail:1:the build succeeded, but" "ok ok:0:"; do
+  cps="${words%%:*}" want="${words#*:}"
+  start "release_build with cp $cps"
   # shellcheck disable=SC2086
-  plan ${words%:*}
-  script 0 "derived= CLEAN_DEV_BUILDS=
+  plan $cps
+  script 0 "derived= CLEAN_DEV_BUILDS= build_trouble=
 xcodebuild() { echo BUILT >'$tmp/root/built'; $build; }
 $release_build
 status=0
 release_build '$tmp/root/log' team 1 commit || status=\$?
-[ \"\$status\" = ${words#*:} ]"
-  [ "${words%:*}" != fail ] || [ ! -e "$tmp/root/built" ] || fail "the build ran without a saved copy"
+[ \"\$status\" = ${want%%:*} ]
+echo \"trouble: \$build_trouble\""
+  grep -qF "trouble: ${want#*:}" "$tmp/log" || fail "the wrong reason is given"
+  [ "$cps" != fail ] || [ ! -e "$tmp/root/built" ] || fail "the build ran without a saved copy"
   intact
 done
 echo "ok"

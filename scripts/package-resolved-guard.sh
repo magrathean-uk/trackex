@@ -13,34 +13,43 @@
 # EXIT trap runs on a kill as well as on failure.
 #
 # _trackex_pr_saved names a complete copy, or stays empty: a restore acts only on what was really saved.
+# _trackex_pr_copy names a copy still being made, which an interrupted run removes.
 _trackex_pr_saved=""
+_trackex_pr_copy=""
 _trackex_pr_present=0
 
 trackex_guard_package_resolved() {
   [ -z "$_trackex_pr_saved" ] || return 0
   local file="$ROOT/Package.resolved" copy present=0
-  copy="$(mktemp "${TMPDIR:-/tmp}/trackex-package-resolved.XXXXXX")" || return 1
-  if [ -e "$file" ] || [ -L "$file" ]; then
-    if ! cp -p "$file" "$copy" || ! cmp -s "$file" "$copy"; then
-      rm -f "$copy"
-      echo "error: could not save Package.resolved before the build" >&2
-      return 1
-    fi
-    present=1
-  fi
-  # The name comes last: a signal between the two lines leaves nothing to restore instead of a wrong answer.
-  _trackex_pr_present="$present"
-  _trackex_pr_saved="$copy"
   if [ -z "$(trap -p EXIT)" ]; then
     trap _trackex_pr_on_exit EXIT
     [ -n "$(trap -p INT)" ] || trap 'exit 130' INT
     [ -n "$(trap -p TERM)" ] || trap 'exit 143' TERM
     [ -n "$(trap -p HUP)" ] || trap 'exit 129' HUP
   fi
+  copy="$(mktemp "${TMPDIR:-/tmp}/trackex-package-resolved.XXXXXX")" || return 1
+  _trackex_pr_copy="$copy"
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    if ! cp -p "$file" "$copy" || ! cmp -s "$file" "$copy"; then
+      rm -f "$copy"
+      _trackex_pr_copy=""
+      echo "error: could not save Package.resolved before the build" >&2
+      return 1
+    fi
+    present=1
+  fi
+  # The name comes last: a signal between these lines leaves nothing to restore instead of a wrong answer.
+  _trackex_pr_present="$present"
+  _trackex_pr_saved="$copy"
+  _trackex_pr_copy=""
 }
 
 trackex_restore_package_resolved() {
-  [ -n "$_trackex_pr_saved" ] || return 0
+  if [ -z "$_trackex_pr_saved" ]; then
+    [ -z "$_trackex_pr_copy" ] || rm -f "$_trackex_pr_copy"
+    _trackex_pr_copy=""
+    return 0
+  fi
   local file="$ROOT/Package.resolved" saved="$_trackex_pr_saved"
   if [ "$_trackex_pr_present" = 1 ]; then
     if ! cmp -s "$saved" "$file"; then

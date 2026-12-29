@@ -295,13 +295,15 @@ end_install() {
 }
 
 # release_build <log> <team> <build> <commit> <extra xcodebuild arguments>...:
-# the install's Release build of the iPhone app with its embedded Watch app.
+# the install's Release build of the iPhone app with its embedded Watch app. When Package.resolved could not be saved
+# or put back, build_trouble says so, since the build itself is then not what failed.
+build_trouble=""
 release_build() {
   local blog="$1" team="$2" build="$3" commit="$4"
   shift 4
   local rc=0
   # The callers test this function's status, which switches off "set -e" in here, and show the log when it fails.
-  trackex_guard_package_resolved >"$blog" 2>&1 || return 1
+  trackex_guard_package_resolved >"$blog" 2>&1 || { build_trouble="could not save Package.resolved, so nothing was built"; return 1; }
   xcodebuild build \
     -project "$ROOT/Trackex.xcodeproj" -scheme Trackex -configuration Release \
     -destination 'generic/platform=iOS' \
@@ -310,7 +312,10 @@ release_build() {
     "$@" -quiet \
     CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$team" \
     CURRENT_PROJECT_VERSION="$build" TRACKEX_COMMIT="$commit" >"$blog" 2>&1 || rc=$?
-  trackex_restore_package_resolved || [ "$rc" -ne 0 ] || rc=1
+  if ! trackex_restore_package_resolved && [ "$rc" -eq 0 ]; then
+    build_trouble="the build succeeded, but Package.resolved could not be put back"
+    rc=1
+  fi
   return "$rc"
 }
 
@@ -460,7 +465,11 @@ preflight() {
       pf_fail lead "Release build" "xcodegen generate failed; log: $work/xcodegen.log. lead: fix project.yml"
     elif ! release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; then
       tail -n 30 "$blog" >&2
-      pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
+      if [ -n "$build_trouble" ]; then
+        pf_fail lead "Release build" "$build_trouble. lead: check the disk and Package.resolved, then run --preflight again"
+      else
+        pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
+      fi
     elif ! msg="$( (check_bundle "$app" "$(conf_value BUNDLE_ID)" "$build" "$commit" \
       && check_bundle "$app/Watch/TrackexWatch.app" "$(conf_value WATCH_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
       pf_fail lead "Release build" "the built app is wrong: ${msg#FAIL: }. lead: fix project.yml"
@@ -560,7 +569,7 @@ main() {
         "Open Xcode > Settings > Accounts and sign in with the Apple Account that belongs to team $team." \
         "Select the team there and click Download Manual Profiles if it offers it."
     fi
-    fail "xcodebuild build failed; full log: $blog"
+    fail "${build_trouble:-xcodebuild build failed}; full log: $blog"
   fi
   require_clean_tree
 
