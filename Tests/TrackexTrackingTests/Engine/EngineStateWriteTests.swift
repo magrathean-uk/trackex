@@ -47,6 +47,18 @@ import TrackexCore
         engine.stop()
     }
 
+    /// A stay the zones withhold is left out of the file whole: its last sighting does not reach it either.
+    @Test func aWithheldStayKeepsNoLastSighting() async throws {
+        var seen = stay(north: 1025)
+        seen.lastSeenAt = Fix.time(100)
+        let idle = IdleEngine(retryBase: .seconds(3600), stay: seen)
+        idle.zones.set([home])
+        await waitUntil { idle.state.stored?.stay == nil }
+        let data = try JSONEncoder().encode(try #require(idle.state.stored))
+        #expect(!String(decoding: data, as: UTF8.self).contains("lastSeenAt"))
+        #expect(idle.engine.stay == seen)
+    }
+
     /// High 4, with recording stopped: a saved stay 25 m from the centre of a newly added zone, and the write that
     /// scrubs it fails once. With no further activity the owed write is retried and the stay leaves the file.
     @Test func aFailedScrubIsRetriedWhileIdle() async throws {

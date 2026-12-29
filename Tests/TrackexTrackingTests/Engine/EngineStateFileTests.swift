@@ -29,6 +29,22 @@ import TrackexCore
         #expect(throws: (any Error).self) { _ = try FileEngineStateStore(url: blocked).load() }
     }
 
+    /// A file written before the stay kept its last sighting has no key for it and is still read, not set aside.
+    @Test func aStaySavedWithoutALastSightingIsStillRead() throws {
+        let root = directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("engine-state.json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let old = #"""
+        {"bootTime":42,"stay":{"latitude":10,"longitude":20,"horizontalAccuracy":5,"utcOffsetMinutes":60,
+        "arrivedAt":0}}
+        """#
+        try Data(old.utf8).write(to: url)
+        let stay = try #require(try FileEngineStateStore(url: url).load()?.stay)
+        #expect(stay.arrivedAt == Date(timeIntervalSinceReferenceDate: 0))
+        #expect(stay.lastSeenAt == nil)
+    }
+
     @Test func aDamagedFileIsSetAsideAndTheLegacyStoreMigratesOnce() throws {
         let root = directory()
         defer { try? FileManager.default.removeItem(at: root) }

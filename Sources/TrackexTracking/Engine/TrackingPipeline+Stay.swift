@@ -22,7 +22,7 @@ extension TrackingPipeline {
     func predatesStay(_ point: Point, inside: Bool) -> Bool {
         guard let open = stay else { return false }
         if point.timestamp < open.arrivedAt || (inside && point.timestamp == open.arrivedAt) { return true }
-        guard let seen = stayLastSeen, point.timestamp <= seen else { return false }
+        guard let seen = open.lastSeenAt, point.timestamp <= seen else { return false }
         return inside || point.distance(to: Self.marker(.left, at: open.arrivedAt, place: open)) > Self.stayRadiusMetres
     }
 }

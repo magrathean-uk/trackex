@@ -11,7 +11,6 @@ extension TrackingPipeline {
             horizontalAccuracy: sample.horizontalAccuracy, utcOffsetMinutes: sample.utcOffsetMinutes,
             arrivedAt: stamp)
         stay = place
-        stayLastSeen = nil
         return noteMarker(Self.marker(.arrived, at: stamp, place: place))
     }
 
@@ -34,7 +33,6 @@ extension TrackingPipeline {
         var point = Self.marker(.left, at: stamp, place: place)
         point.utcOffsetMinutes = offset
         stay = nil
-        stayLastSeen = nil
         return noteMarker(point)
     }
 

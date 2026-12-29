@@ -14,10 +14,14 @@ public struct Stay: Sendable, Hashable, Codable {
     /// When the source last reported movement during the stay; the earliest `left` time if a fix
     /// then leaves the stay radius.
     public var movingSince: Date?
+    /// The latest usable fix seen within the stay radius. A departure must be newer, also after a relaunch
+    /// (#187). The time only, never the position. Nil before a sighting, and in stays saved before this was kept.
+    public var lastSeenAt: Date?
 
     public init(
         latitude: Double, longitude: Double, altitude: Double?, horizontalAccuracy: Double,
-        utcOffsetMinutes: Int, arrivedAt: Date, movingSince: Date? = nil
+        utcOffsetMinutes: Int, arrivedAt: Date, movingSince: Date? = nil,
+        lastSeenAt: Date? = nil
     ) {
         self.latitude = latitude
         self.longitude = longitude
@@ -26,6 +30,7 @@ public struct Stay: Sendable, Hashable, Codable {
         self.utcOffsetMinutes = utcOffsetMinutes
         self.arrivedAt = arrivedAt
         self.movingSince = movingSince
+        self.lastSeenAt = lastSeenAt
     }
 }
 
@@ -116,8 +121,6 @@ public struct TrackingPipeline: Sendable {
     /// The time and speed of the last emitted fix point (not a marker), the plausibility reference for
     /// the next derived speed.
     var lastPointSpeed: (time: Date, speed: Double)?
-    /// The latest usable fix within the stay radius during the open stay.
-    var stayLastSeen: Date?
     /// Test hook, nil in the app: called when a speed has to be derived.
     var onSpeedDerivation: (@Sendable () -> Void)?
     /// Resolve daylight-saving changes at an inferred marker's own instant.
@@ -189,7 +192,6 @@ public struct TrackingPipeline: Sendable {
     private mutating func forgetWithheldStay(_ zones: ZoneSet) {
         guard let open = stay, zones.withholds(Self.marker(.left, at: open.arrivedAt, place: open)) else { return }
         stay = nil
-        stayLastSeen = nil
         owesBreak = true
     }
 
@@ -219,7 +221,7 @@ public struct TrackingPipeline: Sendable {
             return [openArrival(at: sample, time: sample.timestamp)]
         case .left:
             // A delayed departure no newer than the arrival or the last sighting is stale.
-            guard let open = stay, sample.timestamp > max(open.arrivedAt, stayLastSeen ?? open.arrivedAt) else { return [] }
+            guard let open = stay, sample.timestamp > max(open.arrivedAt, open.lastSeenAt ?? open.arrivedAt) else { return [] }
             let marker = closeStay(at: sample.timestamp, offset: sample.utcOffsetMinutes)
             spacing = PointSpacing(lastKept: marker)
             return [marker]
@@ -288,15 +290,15 @@ public struct TrackingPipeline: Sendable {
         let distance = point.distance(to: Self.marker(.left, at: open.arrivedAt, place: open))
         let away = distance > Self.stayRadiusMetres
         guard away else {
-            stayLastSeen = max(stayLastSeen ?? point.timestamp, point.timestamp)
+            stay?.lastSeenAt = max(open.lastSeenAt ?? point.timestamp, point.timestamp)
             return []
         }
         guard !isStationary, point.timestamp > open.arrivedAt else { return [] }
-        let seen = [open.movingSince, stayLastSeen].compactMap { $0 }.max() ?? point.timestamp
+        let seen = [open.movingSince, open.lastSeenAt].compactMap { $0 }.max() ?? point.timestamp
         var leftTime = min(seen, point.timestamp - Self.timestampStep)
         if hasSpeed {
             let travel = distance / max(point.speed, 1)
-            let earliest = max(open.arrivedAt, stayLastSeen ?? .distantPast)
+            let earliest = max(open.arrivedAt, open.lastSeenAt ?? .distantPast)
             leftTime = min(leftTime, max(earliest, point.timestamp.addingTimeInterval(-travel)))
         }
         let left = closeStay(at: leftTime, offset: inferredOffset(at: leftTime, from: point))
