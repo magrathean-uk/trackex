@@ -1,3 +1,4 @@
+// Archived walkthrough: the page order and install text no longer follow the app (see onboarding.html).
 // Each hash is a reviewable state. No hardware, network or Health access.
 const glyph = (name, tone = '') => `<svg class="i ${tone}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const group = (...rows) => `<div class="group">${rows.join('')}</div>`;
@@ -5,7 +6,7 @@ const fact = (icon, title, body = '', tone = '') => `<div class="fact">${glyph(i
   ${body ? `<small class="t-footnote">${body}</small>` : ''}</div></div>`;
 const action = (title, href) => [title, href];
 const next = href => action('Continue', href);
-const later = action('Set up later', '#later-alerts');
+const later = action('Set up later', '#later-places');
 const sample = action('Try with sample data', 'tabs.html#sample');
 const note = text => `<div class="fixture-note t-label">${text}</div>`;
 const install = (title, instruction) => `<div class="fact"><div class="t-cardTitle">${title}<small class="t-code">${instruction}</small></div>
@@ -75,6 +76,11 @@ const pages = {
     action('Try again','#loading'), action('Continue in the background','#alerts')],
   alerts: [8,null,'bell','Know if tracking stops','Allow a notification if Trackex stops recording and needs your attention.', '',
     action('Allow notifications','tabs.html#map'),action('Not now','tabs.html#map')],
+  // "Set up later" still asks about the zones: nothing is recorded until they are settled.
+  'later-places': [7,'setup','zones','Places to leave out','Choose places such as home or work. Nothing inside a zone is recorded or imported.',
+    group(fact('zones','Excluded zones','Restore your saved zones or add one on the map.')),action('Choose places','#later-zones'),action('Start without zones','#later-alerts')],
+  'later-zones': [7,'later-places','zones','Your excluded places','Review the zones to leave out.',
+    group(fact('zones','Home','150 m')),action('Done adding zones','#later-alerts')],
   'later-alerts': [8,null,'bell','Know if tracking stops','Allow a notification if Trackex stops recording and needs your attention.', '',
     action('Allow notifications','tabs.html#unpaired'),action('Not now','tabs.html#unpaired')]
 };

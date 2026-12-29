@@ -1,6 +1,6 @@
 # Trackex design
 
-The App Store design builds on the three-tab layout accepted for build 13. First run ends on Map. Days holds recorded dates and Settings holds tracking, hub and data controls. Open the [first-run walkthrough](mockups/onboarding.html), [interactive tabs](mockups/tabs.html) or [route colour study](mockups/speed-study.html).
+The App Store design builds on the three-tab layout accepted for build 13. First run ends on Map. Days holds recorded dates and Settings holds tracking, hub and data controls. Open the [interactive tabs](mockups/tabs.html) or [route colour study](mockups/speed-study.html). The old first-run walkthrough, `mockups/onboarding.html`, is archived: its page order and installation text are out of date.
 
 Every colour and font named here becomes a token in `Sources/TrackexUI/DesignSystem/` (colour sets in `Sources/TrackexUI/Resources/Colors.xcassets/`). Nothing outside that module names a colour or a font; `scripts/lint-design.sh` enforces it. The hex values below are the token values, written once here and once in the colour sets; the mockups read the same values from `docs/design/mockups/tokens.css`.
 
@@ -335,7 +335,7 @@ Save the current page and reconcile it with live permissions, pairing, zones and
 
 A phone that finished first run before it could be told gets one system alert over the tabs, once: “Crash reports and usage counts”, with “Read the Privacy Notice” and “OK”. Either button settles it. It never shows over sample data, and finishing first run settles it too, because the Privacy page says the same.
 
-[Walk through first run](mockups/onboarding.html) or inspect the [deferred setup](mockups/tabs.html#unpaired) and [sample map](mockups/tabs.html#sample).
+Inspect the [deferred setup](mockups/tabs.html#unpaired) and [sample map](mockups/tabs.html#sample).
 
 ### Watch app
 
