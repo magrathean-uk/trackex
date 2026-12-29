@@ -11,7 +11,7 @@ extension StoreOutbox {
             await attachment.value
             return
         }
-        let task = Task {
+        let task = Task { [weak self] in
             await uploader.attach { [weak self] operation, outcome in
                 await self?.finishBackgroundUpload(operation, outcome)
             }

@@ -78,20 +78,21 @@ extension WatchTracker {
     func acknowledge(_ ack: WatchAck?) async -> Int {
         guard let ack, let queue = openedQueue() else { return 0 }
         var deleted = 0
+        let install = await queue.installID
         do {
-            let install = await queue.installID
             deleted = try await queue.acknowledge(ack)
-            if await queue.installID != install {
-                record(.alert, ["type": .string("queue_rolled_back"), "acked_seq": .int(ack.ackedSeq)])
-                // What went out under the old install counts for nothing now.
-                syncThrottle = WatchSyncThrottle()
-            }
             if deleted > 0 {
                 record(.transfer, ["direction": .string("acked"), "acked_seq": .int(ack.ackedSeq), "batches_deleted": .int(deleted)])
                 onReceipt?(deleted)
             }
         } catch {
             record(.transfer, ["direction": .string("ack_failed"), "error": .string("\(error)")])
+        }
+        // The install may have changed even when the final counter write failed.
+        if await queue.installID != install {
+            record(.alert, ["type": .string("queue_rolled_back"), "acked_seq": .int(ack.ackedSeq)])
+            // What went out under the old install counts for nothing now.
+            syncThrottle = WatchSyncThrottle()
         }
         await refreshQueueCounts()
         return deleted
