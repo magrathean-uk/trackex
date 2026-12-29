@@ -2,6 +2,22 @@ import Foundation
 import TrackexCore
 import TrackexTracking
 
+/// What the re-arm paths ask of iOS, and how long they wait for a fix; tests answer for the simulator.
+struct RearmSystem {
+    var locationAnswer: @MainActor (PermissionRequester) -> PermissionAnswer
+    var permissionCause: @MainActor () -> MapStopCause?
+    var fixWait: Duration
+
+    @MainActor static var live: Self {
+        Self(
+            locationAnswer: { $0.locationAnswer() },
+            permissionCause: {
+                MapStopCause.current(location: PermissionRequester.currentLocationSetting(), runtimeStopped: false)
+            },
+            fixWait: AppModel.rearmFixWait)
+    }
+}
+
 extension AppModel {
     /// Reads the confirmed runtime stop again (episode change, foreground, Fix).
     func refreshRuntimeStop() {
@@ -30,13 +46,17 @@ extension AppModel {
     /// from before it does nothing, as on every other path that starts the engine.
     func handleNotificationTap(reason raw: String?) async {
         guard let raw, let reason = WatchdogReason(rawValue: raw), !router.recordingHeld else { return }
-        let fixesBefore = services.watchdog.usableFixes
         switch await services.watchdog.handleTap(reason) {
         // Restarts even a silent stream or a zone sleep (it reopens or wakes); only once Location was answered.
         case .rearmTracking:
-            let outcome = permissions.locationAnswer() != .notAsked ? services.engine.restart(.tap) : nil
-            let permissionCause = MapStopCause.current(
-                location: PermissionRequester.currentLocationSetting(), runtimeStopped: false)
+            // A reset that began during that wait has stopped the engine; a restart would reopen it and the
+            // reset would never finish.
+            guard !resetting else { return }
+            // Read after the wait: only a fix from the restarted recording counts as its recovery.
+            let fixesBefore = services.watchdog.usableFixes
+            let answered = rearmSystem.locationAnswer(permissions) != .notAsked
+            let outcome = answered ? services.engine.restart(.tap) : nil
+            let permissionCause = rearmSystem.permissionCause()
             let restarted = outcome.map { $0 != .blocked } ?? false
             if !Self.rearmSucceeded(restarted: restarted, permissionCause: permissionCause) {
                 trackingEvidence.recoveryRefused(at: .now)
@@ -62,8 +82,9 @@ extension AppModel {
         restartGeneration += 1
         let generation = restartGeneration
         let watchdog = services.watchdog
+        let wait = rearmSystem.fixWait
         Task { [weak self] in
-            let arrived = await watchdog.usableFix(since: fixesBefore, within: Self.rearmFixWait)
+            let arrived = await watchdog.usableFix(since: fixesBefore, within: wait)
             guard let self else { return }
             if !arrived, generation == self.restartGeneration {
                 self.trackingEvidence.recoveryWaitEnded()
@@ -93,9 +114,11 @@ extension AppModel {
     /// stopped alerts back and the engine restarts (only once Location was answered). Only a recorded point
     /// closes the episode, which then clears the badge.
     func rearmTracking() async {
-        let fixesBefore = services.watchdog.usableFixes
         _ = await services.watchdog.handleTap(.notRunningWhileMoving)
-        if permissions.locationAnswer() != .notAsked, services.engine.restart(.tap) != .blocked {
+        // As for the notification tap: a retiring model restarts nothing, and the fix count is read here.
+        guard !resetting else { return }
+        let fixesBefore = services.watchdog.usableFixes
+        if rearmSystem.locationAnswer(permissions) != .notAsked, services.engine.restart(.tap) != .blocked {
             watchRestart(fixesBefore: fixesBefore)
         } else {
             trackingEvidence.recoveryRefused(at: .now)

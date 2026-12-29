@@ -48,6 +48,8 @@ final class AppModel {
     var trackingEvidence = TrackingEvidence()
     /// Counts the restarts being waited on, so an older wait cannot mark a newer restart stalled.
     @ObservationIgnored var restartGeneration = 0
+    /// The iOS answers and the wait behind a re-arm.
+    @ObservationIgnored var rearmSystem = RearmSystem.live
     /// The last Send Again in Upload details: idle, in progress, or its one result.
     var sendAgain = SendAgainState.idle
     @ObservationIgnored private var statusTask: Task<Void, Never>?
@@ -81,7 +83,7 @@ final class AppModel {
         return AppModel(services: services)
     }
 
-    private init(services: AppServices) {
+    init(services: AppServices) {
         self.services = services
         identity = services.environment.build
         settingsStore = HeartbeatSettingsStore(defaults: .standard)
@@ -96,7 +98,8 @@ final class AppModel {
             terminate: {
                 log.flush()
                 kill(getpid(), SIGKILL)
-            })
+            },
+            inBackground: { UIApplication.shared.applicationState == .background })
         router.onConnection = { [weak self] in self?.pairingRead($0) }
         // Leaving sample data ("Connect your own hub") reopens onboarding at Hub setup; nothing else starts.
         services.demo.returnToHubSetup = { [weak self] in self?.router.reopenOnboarding(at: .hubSetup) }
