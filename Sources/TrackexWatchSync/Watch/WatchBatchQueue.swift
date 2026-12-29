@@ -77,6 +77,9 @@ public actor WatchBatchQueue {
             ZoneFilterState(previousRaw: previousRaw, previousRawInside: previousRawInside, held: held)
         }
 
+        /// The latest raw fix time taken in, also for a checkpoint written before `consumedThrough` existed.
+        var through: Int64? { consumedThrough ?? previousRaw?.timestamp.epochMilliseconds }
+
         /// The tracker's own copy (`stored`) or this checkpoint, whichever is newer. The queue's checkpoint is
         /// written first, so normally the tracker's copy is equal or a write behind it. An older build (build 12)
         /// keeps its filter state only in the tracker's file and leaves this checkpoint untouched when it releases
@@ -84,7 +87,6 @@ public actor WatchBatchQueue {
         /// its state (with the fix it holds) wins.
         func newer(than stored: ZoneFilterState) -> ZoneFilterState {
             guard let storedRaw = stored.previousRaw?.timestamp.epochMilliseconds else { return state }
-            let through = consumedThrough ?? previousRaw?.timestamp.epochMilliseconds
             guard let through else { return stored }
             return storedRaw > through ? stored : state
         }
@@ -102,8 +104,9 @@ public actor WatchBatchQueue {
     private var zones = ZoneSet(circles: [])
     /// The zone filter checkpoint the queue file held when it was opened; nil for a file without one.
     private nonisolated let openedCheckpoint: FilterCheckpoint?
-    /// The latest raw fix time of a tracker state that won over this queue's checkpoint (`filterState(orStored:)`);
-    /// the next checkpoint records it, so a `finish` straight after cannot look older than that state.
+    /// The latest raw fix time of a tracker state used in place of this queue's checkpoint, or because it has none
+    /// (`filterState(orStored:)`); the next checkpoint records it, so a `finish` straight after cannot look older
+    /// than that state.
     private var adoptedThrough: Int64?
     /// What opening the queue had to put right, for the diagnostics.
     public nonisolated let openingRepairs: [WatchQueueRepair]
@@ -178,7 +181,9 @@ public actor WatchBatchQueue {
         next.pending = pending
         if stillOwed { next.owedBreak = true }
         if let filter = next.filter {
-            next.filter = FilterCheckpoint(filter.state.withoutInterior(zones: circles), consumedThrough: filter.consumedThrough)
+            let clean = filter.state.withoutInterior(zones: circles)
+            // Losing the raw fix must not lose its time, or the tracker's older copy would look newer.
+            if clean != filter.state { next.filter = FilterCheckpoint(clean, consumedThrough: filter.through) }
         }
         if next != snapshot { try commit(next) }
     }
@@ -216,7 +221,7 @@ public actor WatchBatchQueue {
     /// restart can never find the released points without the point the filter now holds, or the other way round.
     public func append(_ points: [Point], filterState: ZoneFilterState) throws {
         guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
-        let through = [snapshot.filter?.consumedThrough, adoptedThrough, filterState.previousRaw?.timestamp.epochMilliseconds]
+        let through = [snapshot.filter?.through, adoptedThrough, filterState.previousRaw?.timestamp.epochMilliseconds]
             .compactMap { $0 }.max()
         let checkpoint = FilterCheckpoint(filterState, consumedThrough: through)
         guard !points.isEmpty || snapshot.filter != checkpoint else { return }
@@ -230,9 +235,8 @@ public actor WatchBatchQueue {
     /// has none yet, as in a file from before the checkpoint moved here, or when `stored` holds a later raw fix
     /// than the checkpoint took in (an older build ran after a rollback and kept its held fix only there).
     public func filterState(orStored stored: ZoneFilterState) -> ZoneFilterState {
-        guard let filter = snapshot.filter else { return stored }
-        let chosen = filter.newer(than: stored)
-        if chosen != filter.state, let raw = stored.previousRaw?.timestamp.epochMilliseconds {
+        let chosen = snapshot.filter?.newer(than: stored) ?? stored
+        if chosen != snapshot.filter?.state, let raw = stored.previousRaw?.timestamp.epochMilliseconds {
             adoptedThrough = max(adoptedThrough ?? raw, raw)
         }
         return chosen
@@ -335,6 +339,9 @@ public actor WatchBatchQueue {
     /// Writes what changed: new batches, then the main value (only when it changed), then batches a reconcile
     /// changed, then removes acknowledged batches in ascending order. A failure part way leaves the queue in memory
     /// as it was; repeating the operation writes the same values again.
+    ///
+    /// The changed batches go in descending order. The break for points removed at the end of a batch is on a later
+    /// batch or in the main value, and once those points are gone nothing shows that it is owed.
     private func commit(_ next: Snapshot) throws {
         let before = Dictionary(uniqueKeysWithValues: snapshot.unacknowledged.map { ($0.seq, $0) })
         let after = Set(next.unacknowledged.map(\.seq))
@@ -342,7 +349,7 @@ public actor WatchBatchQueue {
             try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
         }
         if next.withoutBatches != snapshot.withoutBatches { try persistence.save(try Self.encodeMain(next)) }
-        for batch in next.unacknowledged where batch.seq <= snapshot.lastSeq && before[batch.seq] != batch {
+        for batch in next.unacknowledged.reversed() where batch.seq <= snapshot.lastSeq && before[batch.seq] != batch {
             try persistence.saveBatch(try JSONEncoder().encode(batch), seq: batch.seq)
         }
         for seq in before.keys.sorted() where !after.contains(seq) {
