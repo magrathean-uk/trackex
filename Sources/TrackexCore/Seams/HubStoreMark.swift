@@ -30,11 +30,13 @@ public struct HubStoreMark: Sendable, Hashable {
 public final class HubStoreMarks: Sendable {
     @TaskLocal public static var current: HubStoreMarks?
 
-    private let seen = OSAllocatedUnfairLock<[HubStoreMark]>(initialState: [])
+    /// Only the newest arrival: nothing reads an earlier mark.
+    private let seen = OSAllocatedUnfairLock<HubStoreMark?>(initialState: nil)
 
     public init() {}
 
-    public func record(_ mark: HubStoreMark) { seen.withLock { $0.append(mark) } }
-    /// The mark of the last reply, nil when no reply carried one.
-    public var latest: HubStoreMark? { seen.withLock { $0.last } }
+    public func record(_ mark: HubStoreMark) { seen.withLock { $0 = mark } }
+    /// The mark of the last reply to carry one, even when its count is lower than an earlier one (a restored hub),
+    /// nil when no reply carried one.
+    public var latest: HubStoreMark? { seen.withLock { $0 } }
 }
