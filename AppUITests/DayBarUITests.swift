@@ -33,15 +33,22 @@ extension TrackexAppUITests {
 
         openDayDetails(app)
         let details = app.descendants(matching: .any).matching(identifier: "day.detailsSheet").firstMatch
+        let dragSheetUp = {
+            details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
+                .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
+            sleep(1)
+        }
+        // Export GPX sits above the readings. The list is lazy and drops its row once it has scrolled far past,
+        // so it is checked here, before any scrolling towards the readings and Delete this day.
+        let export = app.buttons["day.exportGPX"]
+        _ = export.waitForExistence(timeout: 5)
+        for _ in 0..<6 where !export.exists || !export.isHittable { dragSheetUp() }
+        XCTAssertTrue(export.exists && export.isHittable, "Export GPX is reachable at the largest text size")
         for figure in ["Distance", "Duration", "Max speed", "Mean speed"] {
             let element = details.descendants(matching: .any).matching(NSPredicate(format: "label == %@", figure)).firstMatch
             // At the largest text size the readings are taller than the sheet, and the list is lazy, so a
             // reading below the fold is not in the tree until the sheet scrolls.
-            for _ in 0..<6 where !element.exists {
-                details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.85))
-                    .press(forDuration: 0.05, thenDragTo: details.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.25)))
-                sleep(1)
-            }
+            for _ in 0..<6 where !element.exists { dragSheetUp() }
             XCTAssertTrue(element.waitForExistence(timeout: 5), "\(figure) shows in Day details")
         }
         designShot(app, "design-day-details-large-text")
@@ -57,7 +64,7 @@ extension TrackexAppUITests {
             sleep(1)
         }
         XCTAssertTrue(screen.contains(delete.frame), "Delete this day is reachable at the largest text size")
-        XCTAssertTrue(app.buttons["day.exportGPX"].exists, "Export GPX is reachable at the largest text size")
+        XCTAssertTrue(delete.isHittable, "Delete this day is hittable at the largest text size")
         XCTAssertGreaterThanOrEqual(delete.frame.height, minimumTargetSide, "Delete this day is a 44 pt row")
         designShot(app, "design-day-details-large-text-actions")
         app.buttons["day.detailsDone"].tap()
