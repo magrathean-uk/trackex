@@ -149,7 +149,7 @@ struct DeadlineCostTests {
     /// The maximum on its own, as the store runs it and, with the index, as a hinted query would.
     private func maximum(_ run: Run, indexed: Bool) async throws {
         let statements = try await DeadlineIndex.statements(run.store, beforeDelete: run.delete)
-        let plain = try #require(statements.first { $0.contains("MAX(b.") })
+        let plain = try #require(statements.first { $0.contains("SELECT MAX(") })
         var queries = [("max", plain)]
         if indexed {
             let hinted = plain.replacingOccurrences(
