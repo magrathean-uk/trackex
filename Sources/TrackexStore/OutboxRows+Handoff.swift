@@ -17,7 +17,7 @@ extension PhoneStore {
     /// Batches whose upload task has still to be cancelled, also after a relaunch.
     public func pendingCancellations() async throws -> [Int64] {
         try await writer.read { db in
-            // The state narrows the search to the index; only an acknowledged batch can wait for this.
+            // Only an acknowledged batch can wait for this; an index narrows the search by state or by the sentinel.
             try Int64.fetchAll(db, sql: """
                 SELECT id FROM outbox_operation
                 WHERE state = 'acknowledged' AND kind = 'batch' AND landing_until_ms = ? ORDER BY id

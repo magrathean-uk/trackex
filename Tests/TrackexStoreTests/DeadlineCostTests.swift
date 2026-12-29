@@ -5,13 +5,14 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// #86: what the candidate landing-window index costs and saves on a long outbox history. Opt in with
+/// #86: what the landing-window index costs and saves on a long outbox history, against the statements and schema
+/// before it (`ReleasedDeadline`, the index dropped). Both run on the same connection settings and rows. Opt in with
 /// TRACKEX_DEADLINE_BENCH=1 and read the DEADLINE_BENCH lines. Times are those of the machine the test runs on and
 /// say nothing about a phone. All rows are synthetic.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TRACKEX_DEADLINE_BENCH"] == "1"))
 struct DeadlineCostTests {
     /// How many of the acknowledged batches once had a request with no reply. Their windows have ended, but nothing
-    /// clears them, so they stay in the candidate index.
+    /// clears them, so they stay in the index.
     enum Retries: Int, CaseIterable {
         case rare = 1000
         case frequent = 4
@@ -60,8 +61,8 @@ struct DeadlineCostTests {
     }
 
     /// Counts every step SQLite takes on the store's connection into `steps`; nil stops counting.
-    private func count(into steps: UnsafeMutablePointer<Int>?, _ store: PhoneStore) throws {
-        try store.writer.write { db in
+    private func count(into steps: UnsafeMutablePointer<Int>?, _ store: PhoneStore) {
+        store.writer.writeWithoutTransaction { db in
             guard let steps else { return sqlite3_progress_handler(db.sqliteConnection, 0, nil, nil) }
             sqlite3_progress_handler(db.sqliteConnection, 1, { pointer in
                 pointer?.assumingMemoryBound(to: Int.self).pointee += 1
@@ -79,10 +80,10 @@ struct DeadlineCostTests {
         return value
     }
 
-    /// Creates the candidate index and returns the bytes of its pages.
-    private func build(_ store: PhoneStore, label: String) async throws -> Int {
+    /// Builds the index over the filled table, as the upgrade does, and returns the bytes of its pages.
+    private func build(_ sql: String, _ store: PhoneStore, label: String) async throws -> Int {
         var times: [Duration] = []
-        try await timed(&times) { try DeadlineIndex.create(store) }
+        try await timed(&times) { try DeadlineIndex.create(sql, store) }
         let bytes = try await store.writer.read { db in
             try Int.fetchOne(
                 db, sql: "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat WHERE name = ?",
@@ -92,8 +93,29 @@ struct DeadlineCostTests {
         return bytes
     }
 
+    /// The product with the index; the released statements, in the same kind of transaction, without it.
+    private func readDeadline(_ delete: Int64, _ store: PhoneStore, _ clock: TestClock, indexed: Bool) async throws -> Date? {
+        if indexed { return try await store.landingDeadline(beforeDelete: delete) }
+        let nowMs = clock.now.storeMilliseconds
+        return try await store.writer.write { db in
+            try ReleasedDeadline.landing(beforeDelete: delete, nowMs: nowMs, db).map(Date.init(storeMilliseconds:))
+        }
+    }
+
+    private func acknowledge(
+        _ delete: Int64, hubDeleted: Int, _ store: PhoneStore, _ clock: TestClock, indexed: Bool
+    ) async throws -> Date? {
+        if indexed { return try await store.acknowledgeDelete(delete, hubDeleted: hubDeleted) }
+        let nowMs = clock.now.storeMilliseconds
+        return try await store.writer.write { db in
+            try ReleasedDeadline.acknowledge(delete, hubDeleted: hubDeleted, nowMs: nowMs, db)
+                .map(Date.init(storeMilliseconds:))
+        }
+    }
+
     /// Delete latency: queued here, held while a window is open, confirmed once all have ended. Returns the waits.
-    private func deleteLatency(_ store: PhoneStore, clock: TestClock, label: String) async throws -> [Date?] {
+    private func deleteLatency(_ run: Run) async throws -> [Date?] {
+        let (store, clock, label) = (run.store, run.clock, run.label)
         let now = clock.now
         var waits: [Date?] = []
         var queued: [Duration] = []
@@ -104,11 +126,11 @@ struct DeadlineCostTests {
             let day = try #require(LocalDay(String(format: "2025-01-%02d", round)))
             let id = try await timed(&queued) { try await store.deleteLocally(.day(day)) }.id.rawValue
             try execute("UPDATE outbox_operation SET state = 'in_flight' WHERE id = ?", [id], store)
-            let until = try await timed(&held) { try await store.acknowledgeDelete(id, hubDeleted: 0) }
+            let until = try await timed(&held) { try await acknowledge(id, hubDeleted: 0, store, clock, indexed: run.indexed) }
             #expect(until == now.addingTimeInterval(PhoneStore.landingWindow))
             waits.append(until)
             clock.set(now.addingTimeInterval(PhoneStore.landingWindow))
-            let done = try await timed(&confirmed) { try await store.acknowledgeDelete(id, hubDeleted: 1) }
+            let done = try await timed(&confirmed) { try await acknowledge(id, hubDeleted: 1, store, clock, indexed: run.indexed) }
             #expect(done == nil)
         }
         print("""
@@ -127,6 +149,7 @@ struct DeadlineCostTests {
         /// The delete behind them, in flight.
         let delete: Int64
         let label: String
+        let indexed: Bool
     }
 
     /// The steady state: neither update finds a row, and the maximum is one of the open windows.
@@ -134,41 +157,20 @@ struct DeadlineCostTests {
         let steps = UnsafeMutablePointer<Int>.allocate(capacity: 1)
         steps.initialize(to: 0)
         defer { steps.deallocate() }
-        try count(into: steps, run.store)
-        let deadline = try await run.store.landingDeadline(beforeDelete: run.delete)
-        try count(into: nil, run.store)
+        count(into: steps, run.store)
+        let deadline = try await {
+            defer { count(into: nil, run.store) }
+            return try await readDeadline(run.delete, run.store, run.clock, indexed: run.indexed)
+        }()
         #expect(deadline == run.clock.now.addingTimeInterval(60))
         var times: [Duration] = []
         for _ in 0..<Self.rounds {
-            _ = try await timed(&times) { try await run.store.landingDeadline(beforeDelete: run.delete) }
+            _ = try await timed(&times) {
+                try await self.readDeadline(run.delete, run.store, run.clock, indexed: run.indexed)
+            }
         }
         print("DEADLINE_BENCH \(run.label) deadline_steps=\(steps.pointee) deadline=\(median(times))")
         return (steps.pointee, deadline)
-    }
-
-    /// The maximum on its own, as the store runs it and, with the index, as a hinted query would.
-    private func maximum(_ run: Run, indexed: Bool) async throws {
-        let statements = try await DeadlineIndex.statements(run.store, beforeDelete: run.delete)
-        let plain = try #require(statements.first { $0.contains("SELECT MAX(") })
-        var queries = [("max", plain)]
-        if indexed {
-            let hinted = plain.replacingOccurrences(
-                of: "outbox_operation b,", with: "outbox_operation b INDEXED BY \(DeadlineIndex.name),")
-            try #require(hinted != plain)
-            queries.append(("hinted_max", hinted))
-        }
-        let expected = run.clock.now.addingTimeInterval(60).storeMilliseconds
-        for (name, sql) in queries {
-            var times: [Duration] = []
-            for _ in 0..<Self.rounds {
-                let value = try await timed(&times) {
-                    try await run.store.writer.read { db in try Int64.fetchOne(db, sql: sql) }
-                }
-                #expect(value == expected)
-            }
-            let plan = try DeadlineIndex.plan(sql, run.store)
-            print("DEADLINE_BENCH \(run.label) \(name)=\(median(times)) plan=[\(plan)]")
-        }
     }
 
     /// A first window written by a request with no reply.
@@ -200,7 +202,7 @@ struct DeadlineCostTests {
                 }
                 _ = try pagesWritten(run.store)
                 let until = try await timed(&times) {
-                    try await run.store.landingDeadline(beforeDelete: run.delete)
+                    try await self.readDeadline(run.delete, run.store, run.clock, indexed: run.indexed)
                 }
                 pages += try pagesWritten(run.store)
                 #expect(until == lowered)
@@ -213,42 +215,44 @@ struct DeadlineCostTests {
         let database = try TempDatabase()
         let clock = TestClock()
         let store = try database.open(clock: clock)
+        let index = try DeadlineIndex.drop(store)
         let open = try fill(store, retries: retries, nowMs: clock.now.storeMilliseconds)
-        let schema = try DeadlineIndex.schema(store)
         let label = "retries=\(retries) indexed=\(indexed)"
         var result = Result()
-        if indexed { result.indexBytes = try await build(store, label: label) }
+        if indexed { result.indexBytes = try await build(index, store, label: label) }
 
         let delete = try await store.deleteLocally(.day(day2)).id.rawValue
         try execute("UPDATE outbox_operation SET state = 'in_flight' WHERE id = ?", [delete], store)
-        let run = Run(store: store, clock: clock, open: open, delete: delete, label: label)
+        let run = Run(
+            store: store, clock: clock, open: open, delete: delete, label: label, indexed: indexed)
         let steady = try await steadyState(run)
         result.steps = steady.steps
         result.deadlines.append(steady.deadline)
-        try await maximum(run, indexed: indexed)
         try await windowWrite(run)
         try await updatesWithRows(run)
-        result.deadlines += try await deleteLatency(store, clock: clock, label: label)
-
-        if indexed { try DeadlineIndex.drop(store) }
-        #expect(try DeadlineIndex.schema(store) == schema)
+        result.deadlines += try await deleteLatency(run)
         #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
         try store.close()
         return result
     }
 
-    @Test func theCandidateIndexAgainstTheReleasedSchema() async throws {
+    @Test func theLandingIndexAgainstTheSchemaBeforeIt() async throws {
         var bytes: [Retries: Int] = [:]
+        var steps: [Retries: Int] = [:]
         for retries in Retries.allCases {
             let baseline = try await measure(retries: retries, indexed: false)
             let indexed = try await measure(retries: retries, indexed: true)
             #expect(indexed.deadlines == baseline.deadlines)
-            // Fewer steps because neither update reads the whole history any more.
             #expect(indexed.steps < baseline.steps)
             bytes[retries] = indexed.indexBytes
+            steps[retries] = indexed.steps
         }
         let rare = try #require(bytes[.rare])
         let frequent = try #require(bytes[.frequent])
         #expect(rare < frequent)
+        // 250 times as many ended windows cost the product nothing more.
+        let few = try #require(steps[.rare])
+        let many = try #require(steps[.frequent])
+        #expect(abs(many - few) < 100)
     }
 }

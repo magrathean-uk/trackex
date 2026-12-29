@@ -45,16 +45,25 @@ extension PhoneStore {
         }
     }
 
-    /// The latest `landing_until_ms` of the batches ahead of delete `id` in the FIFO. A batch whose upload task is
-    /// still to be cancelled counts as a whole window from now: its window has not started.
+    /// The latest time that a batch ahead of delete `id` in the FIFO can still land, or nil when none can. A batch
+    /// whose upload task is still to be cancelled counts as a whole window from now: its window has not started.
+    /// Only those batches and the windows ending after `nowMs` are searched, never the ended ones (#86). Call after
+    /// `openLegacyWindows`: the -1 it replaces is in neither search.
     private static func landingUntil(beforeDelete id: Int64, nowMs: Int64, _ db: Database) throws -> Int64? {
-        try Int64.fetchOne(db, sql: """
-            SELECT MAX(CASE b.landing_until_ms WHEN ? THEN ? ELSE b.landing_until_ms END)
-            FROM outbox_operation b, outbox_operation d
-            WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
+        // Two searches, since SQLite does not take one partial index for an OR of the two ranges without statistics.
+        let ahead = """
+            FROM outbox_operation d, outbox_operation b INDEXED BY \(Schema.landingIndex)
+            WHERE d.id = ? AND b.kind = 'batch'
               AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
                    OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
-            """, arguments: [cancellationPending, nowMs + Int64(landingWindow * 1000), id])
+            """
+        return try Int64.fetchOne(db, sql: """
+            SELECT MAX(until) FROM (
+                SELECT ? AS until \(ahead) AND b.landing_until_ms = ?
+                UNION ALL
+                SELECT b.landing_until_ms \(ahead) AND b.landing_until_ms > ?
+            )
+            """, arguments: [nowMs + Int64(landingWindow * 1000), id, cancellationPending, id, nowMs])
     }
 
     /// Acknowledges a queued or in-flight batch left with no points (a deletion removed them all)
