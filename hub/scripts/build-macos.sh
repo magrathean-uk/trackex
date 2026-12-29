@@ -7,7 +7,8 @@
 # Default identity "-" signs ad hoc (local use and tests). A Developer ID identity signs with a
 # secure timestamp; hub/scripts/release-macos.sh drives that and notarises. Both executables get
 # the hardened runtime. Output (default $CLEAN_DEV_BUILDS/trackex/macos): 'Trackex Hub.app',
-# Trackex-Hub-<version>.dmg and its .sha256. Cargo output goes to $CARGO_TARGET_DIR, default
+# Trackex-Hub-<version>.dmg and, for an ad hoc build only, its .sha256 (a release checksum is
+# written by release-macos.sh after the last check). Cargo output goes to $CARGO_TARGET_DIR, default
 # $CLEAN_DEV_BUILDS/trackex/cargo. --dmg-from only packages (and signs) an existing app.
 set -euo pipefail
 
@@ -23,7 +24,7 @@ while [ "$#" -gt 0 ]; do
     --out) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out="$2"; shift 2 ;;
     --no-dmg) make_dmg=0; shift ;;
     --dmg-from) [ "$#" -ge 2 ] && [ -n "$2" ] || die "--dmg-from needs an app"; dmg_from="$2"; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
@@ -66,7 +67,10 @@ package_dmg() {
     codesign --force "$timestamp" --sign "$identity" "$dmg"
   fi
   hdiutil verify -quiet "$dmg" || die "hdiutil verify failed for $dmg"
-  (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+  # A Developer ID image is not final until it is notarised, stapled and assessed.
+  if [ "$identity" = "-" ]; then
+    (cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+  fi
   echo "build-macos: $dmg"
 }
 

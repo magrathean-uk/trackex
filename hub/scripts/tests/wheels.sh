@@ -23,14 +23,17 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/trackex-wheels-test.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 version="$(sed -n 's/^version = "\([^"]*\)"$/\1/p' "$hub_dir/Cargo.toml" | head -n 1)"
 pipx_spec="pipx==1.19.1"
+# shellcheck source=hub/scripts/tests/platforms.sh
+. "$hub_dir/scripts/tests/platforms.sh"
 
 # 1. Scripts parse and pass shellcheck.
-for f in "$hub_dir/scripts/build-wheels.sh" "$0"; do
+for f in "$hub_dir/scripts/build-wheels.sh" "$hub_dir/scripts/tests/platforms.sh" "$0"; do
   bash -n "$f" || fail "bash -n $f"
   [ -x "$f" ] || fail "$f is not executable"
-  if command -v shellcheck >/dev/null; then shellcheck "$f" || fail "shellcheck $f"; fi
+  if command -v shellcheck >/dev/null; then shellcheck -x -P "$repo_dir" "$f" || fail "shellcheck $f"; fi
 done
 pass "scripts parse"
+"$hub_dir/scripts/tests/platforms.sh" || fail "platform selectors"
 
 # 2. Package metadata: name, the version taken from Cargo, licence, binary bindings, pinned
 # maturin (the same pin in the build backend and the build script).
@@ -65,7 +68,7 @@ pass "pyproject: trackex-hub, version from Cargo ($version), AGPL-3.0-only, bin 
 # shellcheck disable=SC2016 # the literal text of the script
 grep -q '"$scripts/build-wheels.sh" --out' "$hub_dir/scripts/release-hub.sh" || fail "release-hub.sh does not build the wheels"
 if grep -nE '(twine|maturin) (upload|publish)|^[^#]*[^"]uv publish' "$hub_dir/scripts/release-hub.sh" "$hub_dir/scripts/build-wheels.sh" \
-  | grep -v 'say "PyPI upload'; then
+  | grep -vE ':[[:space:]]*say "PyPI[ ,:]'; then
   fail "a release script uploads"
 fi
 [ -s "$repo_dir/docs/hub/install-pipx.md" ] || fail "docs/hub/install-pipx.md missing"
@@ -166,10 +169,10 @@ while IFS= read -r w; do wheels+=("$w"); done < <(find "$dir" -maxdepth 1 -name 
 [ "${#wheels[@]}" -gt 0 ] || { echo "not ok - no trackex_hub $version wheels in $dir" >&2; exit 1; }
 if command -v pipx >/dev/null; then pipx_cmd=(pipx); else pipx_cmd=(uvx --from "$pipx_spec" pipx); fi
 case "$(uname -s)-$(uname -m)" in
-  Darwin-*) runs_here='*universal2*.whl' ;;
-  Linux-x86_64) runs_here='*_x86_64*.whl' ;;
-  Linux-aarch64|Linux-arm64) runs_here='*_aarch64*.whl' ;;
-  *) runs_here='none' ;;
+  Darwin-*) runs_here=macos ;;
+  Linux-x86_64) runs_here=linux-x86_64 ;;
+  Linux-aarch64|Linux-arm64) runs_here=linux-aarch64 ;;
+  *) runs_here=none ;;
 esac
 ran=0
 for wheel in "${wheels[@]}"; do
@@ -195,10 +198,10 @@ for wheel in "${wheels[@]}"; do
   leaks="$(LC_ALL=C grep -a -o -h -E '/(Users|home)/[[:alnum:]._-]+' -r "$x" | sort -u | head -n 5 || true)"
   [ -z "$leaks" ] || fail "$name: carries build paths: $(tr '\n' ' ' <<<"$leaks")"
   kind="$(file -b "$bin")"
-  case "$name" in
-    *universal2*.whl) want='Mach-O universal binary with 2 architectures' ;;
-    *_x86_64*.whl) want='ELF 64-bit LSB*x86-64*static' ;;
-    *_aarch64*.whl) want='ELF 64-bit LSB*ARM aarch64*static' ;;
+  case "$(wheel_platform "$name")" in
+    macos) want='Mach-O universal binary with 2 architectures' ;;
+    linux-x86_64) want='ELF 64-bit LSB*x86-64*static' ;;
+    linux-aarch64) want='ELF 64-bit LSB*ARM aarch64*static' ;;
     *) want='unknown platform' ;;
   esac
   # shellcheck disable=SC2053 # $want is a pattern on purpose
@@ -208,8 +211,7 @@ for wheel in "${wheels[@]}"; do
   esac
   pass "$name: binary ($kind), metadata and licence files"
 
-  # shellcheck disable=SC2053
-  [[ "$name" == $runs_here ]] || continue
+  wheel_runs_on "$runs_here" "$name" || continue
   home="$tmp/pipx-$ran"
   mkdir -p "$home/bin" "$home/man"
   if ! PIPX_HOME="$home" PIPX_BIN_DIR="$home/bin" PIPX_MAN_DIR="$home/man" \

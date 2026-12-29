@@ -14,7 +14,7 @@
 # build directory first, so nothing is written into the repository.
 # Output: $CLEAN_DEV_BUILDS/trackex/hub-wheels/<version> unless --out is given (the old wheels of
 # the platforms being built are removed first). Heavy: it compiles the hub for every platform.
-# Nothing is uploaded: publishing is the separate command in hub/README.md.
+# Nothing is uploaded: the publishing workflow uploads the artefacts it built (hub/README.md).
 set -euo pipefail
 
 say() { echo "build-wheels: $*"; }

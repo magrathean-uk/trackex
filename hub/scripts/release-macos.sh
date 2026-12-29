@@ -81,6 +81,9 @@ notarise() {
 # 2. Build and sign the app, then notarise and staple it (offline first launch works).
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
+dmg="$out/Trackex-Hub-$version.dmg"
+# No checksum of an earlier run may sit beside what this run leaves behind if it fails.
+rm -f "$dmg.sha256"
 "$build_script" --identity "$identity" --out "$out" --no-dmg
 app="$out/Trackex Hub.app"
 [ -d "$app" ] || die "the build left no app at $app"
@@ -93,7 +96,6 @@ xcrun stapler staple "$app" || die "stapling the app failed"
 
 # 3. Package, sign, notarise and staple the DMG.
 "$build_script" --identity "$identity" --out "$out" --dmg-from "$app"
-dmg="$out/Trackex-Hub-$version.dmg"
 [ -f "$dmg" ] || die "the build left no DMG in $out"
 notarise "$dmg"
 xcrun stapler staple "$dmg" || die "stapling the DMG failed"
@@ -103,6 +105,7 @@ xcrun stapler validate "$dmg" || die "the DMG's ticket does not validate"
 spctl -a -vv -t exec "$app" || die "Gatekeeper rejects the app"
 # A DMG is judged by its own signature and ticket (`-t install` is meant for installer packages).
 spctl -a -vv -t open --context context:primary-signature "$dmg" || die "Gatekeeper rejects the DMG"
-(cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+sum="$(cd "$out" && shasum -a 256 "$(basename "$dmg")")" || die "cannot checksum the DMG"
+printf '%s\n' "$sum" > "$dmg.sha256"
 echo "release-macos: $dmg"
 cat "$dmg.sha256"

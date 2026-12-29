@@ -170,6 +170,10 @@ if [ "${1:-}" = "--output-guard-only" ]; then
   exit
 fi
 
+# The Mac release and the PyPI version check have their own stub-only tests.
+"$hub_dir/scripts/tests/release-macos.sh" || fail "tests/release-macos.sh"
+python3 -I -B "$hub_dir/scripts/tests/pypi-version.py" || fail "tests/pypi-version.py"
+
 sums_cover_all() { # <dir>: SHA256SUMS verifies and lists every file but itself
   local dir="$1" listed actual
   (cd "$dir" && shasum -a 256 -c --quiet SHA256SUMS) || return 1
@@ -204,10 +208,19 @@ grep -q '^commit: 0123456789abcdef0123456789abcdef01234567$' "$rel/RELEASE.txt" 
 cmp -s "$rel/THIRD-PARTY-NOTICES.md" "$repo_dir/docs/legal/hub-third-party-notices.md" || fail "third-party notices differ"
 grep -q '^build-deb amd64$' "$tmp/calls" && grep -q '^build-deb arm64$' "$tmp/calls" || fail "both Debian packages not built"
 grep -q "^build-wheels --out $rel/.work.[A-Za-z0-9]*/pypi$" "$tmp/calls" || fail "the PyPI wheels were not built"
-grep -q "uv publish $rel/trackex_hub-$version\\*" "$tmp/log" || fail "the PyPI upload command is not printed"
+# The wheels and sdist built here are never what gets published (hub/README.md): the only upload command
+# names the original workflow artefacts.
+[ "$(grep -o 'uv publish[^;]*' "$tmp/log")" = "uv publish <missing files from the original artefact>" ] \
+  || fail "the instructions publish something other than the original artefacts: $(grep 'publish' "$tmp/log")"
+grep -q "never upload the wheels or sdist built here" "$tmp/log" \
+  && grep -q "failed before any upload: rerun the failed job" "$tmp/log" \
+  && grep -q "download the original workflow artefact trackex-hub-$version and upload only the missing files" "$tmp/log" \
+  && grep -q "replace the wheels and sdist here with the files from PyPI" "$tmp/log" \
+  || fail "the PyPI publication instructions are incomplete"
 grep -q "read -rs UV_PUBLISH_TOKEN;" "$tmp/log" && ! grep -q "UV_PUBLISH_TOKEN=" "$tmp/log" \
   || fail "the PyPI upload command puts the token on the command line"
-grep -q '^pypi: trackex_hub-' "$rel/RELEASE.txt" || fail "RELEASE.txt does not name the PyPI files"
+grep -q '^pypi: trackex_hub-.* not for upload; use the original workflow artefacts' "$rel/RELEASE.txt" \
+  || fail "RELEASE.txt does not send PyPI publication to the original artefacts"
 pass "no Developer ID: Debian, PyPI wheels, Docker and notices built and checksummed; the step for G named; exit 3"
 
 # The Docker kit holds the build context, compose, the guides and the notices, and was built.
