@@ -1879,6 +1879,125 @@ fn setup_sudo_fallback_rerun_gives_the_restart_command() {
     );
 }
 
+/// What `setup` writes for `installed`: standard output, then the progress, and whether the person
+/// has to act.
+fn outcome(installed: &Installed) -> (String, String, bool) {
+    let (mut requested, mut progress) = (Vec::new(), Vec::new());
+    let act = setup::output::write_outcome(installed, &mut requested, &mut progress).unwrap();
+    (
+        String::from_utf8(requested).unwrap(),
+        String::from_utf8(progress).unwrap(),
+        act,
+    )
+}
+
+/// The progress names no account, unit or path; a needed command is alone on standard output.
+#[test]
+fn setup_messages_repeat_no_account_detail_and_give_the_command() {
+    // A name and paths that no fixed prose holds by chance.
+    let unit = PathBuf::from("/synthetic-home/zq-account/trackex-hub-zq-account.service");
+    let command = setup::system_unit_command(
+        &unit,
+        "trackex-hub-zq-account.service",
+        Path::new("/synthetic-units"),
+        Path::new("/synthetic-home/zq-account/pending"),
+    );
+    let needing_action = [
+        Installed::NeedsSudo {
+            unit: unit.clone(),
+            command: command.clone(),
+        },
+        Installed::SystemServiceOutdated {
+            unit,
+            command: command.clone(),
+        },
+    ];
+    let ready = [
+        Installed::SystemService,
+        Installed::Service { changed: true },
+        Installed::Service { changed: false },
+    ];
+    let private = |progress: &str| {
+        for detail in ["zq-account", "synthetic-", ".service", "sudo "] {
+            assert!(!progress.contains(detail), "{detail:?} in {progress}");
+        }
+    };
+    for installed in &needing_action {
+        let (requested, progress, act) = outcome(installed);
+        assert!(act);
+        assert_eq!(requested, format!("{command}\n"));
+        private(&progress);
+        assert!(progress.contains("this one command"), "{progress}");
+        assert!(progress.contains("trackex-hub setup again"), "{progress}");
+    }
+    for installed in &ready {
+        let (requested, progress, act) = outcome(installed);
+        assert!(!act);
+        assert_eq!(requested, "");
+        private(&progress);
+        assert!(progress.contains("hub"), "{progress}");
+    }
+}
+
+/// A command that cannot be written fails `setup`, and the error does not carry it elsewhere.
+#[test]
+fn setup_reports_an_unwritten_command_without_repeating_it() {
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let installed = Installed::NeedsSudo {
+        unit: PathBuf::from("/synthetic-home/unit"),
+        command: "sudo synthetic-command zq-account".to_owned(),
+    };
+    let error = setup::output::write_outcome(&installed, &mut Closed, &mut Vec::new())
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("standard output"), "{error}");
+    assert!(!error.contains("zq-account"), "{error}");
+    assert!(!error.contains("synthetic"), "{error}");
+}
+
+/// The unit name holds the user's name, which the shell must read as it is: one word, nothing run.
+#[test]
+#[cfg(unix)]
+fn setup_sudo_command_quotes_an_unusual_user_name() {
+    let home = scratch("odd-user");
+    let name = setup::system_unit_name("o'dd $(false) name");
+    let unit = home.join(&name);
+    std::fs::write(&unit, "synthetic unit\n").unwrap();
+    let units = home.join("units");
+    std::fs::create_dir(&units).unwrap();
+    let pending = home.join("pending");
+    std::fs::write(&pending, "").unwrap();
+    let command = setup::system_unit_command(&unit, &name, &units, &pending);
+    // The stand-in `systemctl` records its last argument for each step.
+    let seen = home.join("seen");
+    let script = format!(
+        "sudo() {{ shift 2; eval \"$1\"; }}\n\
+         install() {{ cp \"$7\" \"$8\"; }}\n\
+         systemctl() {{ for last; do :; done; printf '%s\\n' \"$last\" >>\"$SEEN\"; }}\n\
+         {command}\n"
+    );
+    let status = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env("SEEN", &seen)
+        .status()
+        .unwrap();
+    assert!(status.success(), "{command}");
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("daemon-reload\n{name}\n{name}\n")
+    );
+    assert!(units.join(&name).exists());
+    assert!(!pending.exists());
+}
+
 /// Uninstall keeps the one-owner rule: a service the Mac app (or another copy) runs is left alone.
 #[test]
 fn setup_uninstall_leaves_another_copys_service_alone() {

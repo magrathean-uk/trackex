@@ -33,6 +33,8 @@ use crate::cli::{self, CliError, LockAttempt};
 use crate::config::{self, Config};
 use crate::tls;
 
+pub mod output;
+
 /// The launchd label, shared with the Mac app (`HubEnvironment.defaultLabel`).
 pub const LAUNCHD_LABEL: &str = "com.magrathean.trackex.hub";
 
@@ -560,6 +562,19 @@ fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// A unit name as one shell word: as it is when the shell reads it literally, else quoted, because
+/// it holds the user's name.
+fn sh_word(text: &str) -> String {
+    if text
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "._@-".contains(c))
+    {
+        text.to_owned()
+    } else {
+        sh_quote(text)
+    }
+}
+
 /// The marker in the data directory for a service update whose restart has not succeeded yet.
 const SERVICE_UPDATE_PENDING: &str = "service-update-pending";
 
@@ -568,6 +583,7 @@ const SERVICE_UPDATE_PENDING: &str = "service-update-pending";
 /// restart does it remove the `pending` marker, so an interrupted run is asked for again.
 pub fn system_unit_command(unit: &Path, name: &str, unit_dir: &Path, pending: &Path) -> String {
     let quoted = |path: &Path| sh_quote(&path.display().to_string()).replace('\'', r"'\''");
+    let name = sh_word(name).replace('\'', r"'\''");
     format!(
         "sudo sh -c 'install -m 0644 -o root -g root {} {}/ && systemctl daemon-reload && \
          systemctl enable {name} && systemctl restart {name} && rm -f {}'",
@@ -1220,6 +1236,7 @@ pub fn uninstall(
     }
     let name = system_unit_name(&host.user);
     let system_unit = layout.system_unit_dir.join(&name);
+    let name = sh_word(&name).replace('\'', r"'\''");
     let system_unit_command = (host.os == Os::Linux && system_unit.exists()).then(|| {
         format!(
             "sudo sh -c 'systemctl disable --now {name} && rm {} && systemctl daemon-reload'",
@@ -1786,7 +1803,7 @@ pub fn log_hint(host: &Host, layout: &Layout, installed: &Installed) -> String {
         Some(logs) => format!("its log is {}", logs.join("hub.err.log").display()),
         None if *installed == Installed::SystemService => format!(
             "its log: sudo journalctl -u {} -e",
-            system_unit_name(&host.user)
+            sh_word(&system_unit_name(&host.user))
         ),
         None => format!("its log: journalctl --user -u {SYSTEMD_UNIT} -e"),
     }
@@ -1800,47 +1817,12 @@ pub fn run_setup(options: &SetupOptions, sys: &mut dyn System) -> Result<(), Cli
         .and_then(|p| p.canonicalize())
         .map_err(|e| CliError(format!("cannot find this program's path: {e}")))?;
     let installed = install(&host, &layout, &exe, options, sys)?;
-    match &installed {
-        Installed::NeedsSudo { unit, command } => {
-            println!(
-                "This session cannot reach your systemd user manager, so the hub needs a system \
-                 service that runs as {}. The unit is written to {}; install and start it with \
-                 this one command, then run trackex-hub setup again for the pairing code:\n\n  \
-                 {command}\n",
-                host.user,
-                unit.display()
-            );
-            return Ok(());
-        }
-        Installed::SystemService => {
-            println!(
-                "the hub runs as the system service {}",
-                system_unit_name(&host.user)
-            );
-        }
-        Installed::SystemServiceOutdated { unit, command } => {
-            println!(
-                "The hub runs as the system service {}, which is not confirmed to run the \
-                 present binary and config. The unit is written to {}; install it and restart the \
-                 hub with this one command, then run trackex-hub setup again for the pairing code:\n\n  \
-                 {command}\n",
-                system_unit_name(&host.user),
-                unit.display()
-            );
-            return Ok(());
-        }
-        Installed::Service { changed: true } => {
-            println!(
-                "installed and started the hub service ({})",
-                layout.service_file.display()
-            );
-        }
-        Installed::Service { changed: false } => {
-            println!(
-                "the hub service is already installed ({})",
-                layout.service_file.display()
-            );
-        }
+    if output::write_outcome(
+        &installed,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    )? {
+        return Ok(());
     }
     let config = Config::load(&layout.config)
         .map_err(|e| CliError(format!("{}: {e}", layout.config.display())))?;
