@@ -121,6 +121,23 @@ import TrackexUI
         #expect(days.days.map(\.date) == [old, d1])
     }
 
+    /// The fake's limit is the older hub's: 3660 civil days, both ends counted, not a difference of years.
+    @Test func theOlderHubFakeRefusesMoreThan3660Days() async throws {
+        let history = FakeDaysHistory()
+        history.refuseLongRanges = true
+        let start = LocalDay(year: 2016, month: 1, day: 1)!
+        _ = try await history.days(from: start, to: LocalDay(year: 2026, month: 1, day: 7)!)  // 3660 days
+        // 3661 days, and 4018 days: eleven calendar years.
+        for end in [LocalDay(year: 2026, month: 1, day: 8)!, LocalDay(year: 2026, month: 12, day: 31)!] {
+            let error = await #expect(throws: HubError.self) { _ = try await history.days(from: start, to: end) }
+            guard case let .rejected(status, code, _)? = error else {
+                Issue.record("\(end) was not refused as an older hub refuses it")
+                continue
+            }
+            #expect(status == 400 && code == "invalid_query")
+        }
+    }
+
     // MARK: 2. A local deletion leaves at once
 
     @Test func aLocalDeletionLeavesAtOnceAndACacheMissKeepsItGone() async {
@@ -279,6 +296,8 @@ import TrackexUI
         await days.load()
         await days.thumbnailsSettled()
         history.holdNextIndex()
+        let refresh = Task { await days.load() }
+        await until("the refresh to park on its index read") { history.parked }
         let follow = Task { await days.followZones() }
         let first = ZoneCircle(centre: Coordinate(latitude: 10.002, longitude: 20), radiusMetres: 100)
         let second = ZoneCircle(centre: Coordinate(latitude: 10.007, longitude: 20), radiusMetres: 100)
@@ -291,7 +310,9 @@ import TrackexUI
         let points = days.thumbnails[d1]?.flatMap(\.points) ?? []
         #expect(days.thumbnails[d1]?.count == 3, "the route is cut at both zones")
         #expect(!points.isEmpty && points.allSatisfy { (set.distanceToEdge($0) ?? 0) > -0.01 })
+        #expect(history.parked, "both zones were taken while the read was still stalled")
         history.release()
+        await refresh.value
         follow.cancel()
         zones.finish()
     }
@@ -308,29 +329,21 @@ import TrackexUI
 extension DaysModelTests {
     // MARK: 5. The Settings chooser (item 5): the index alone
 
-    /// The chooser lists rows without waiting for, or even starting, the whole-history tracks read, and builds
-    /// no thumbnails. Before item 5 it ran the Days pipeline and its load parked on the held tracks read.
+    /// The chooser lists rows without even starting a tracks read, and builds no thumbnails. Before item 5 it ran
+    /// the Days pipeline, which reads the tracks. No read is held, so a tracks request fails here and cannot hang.
     @Test func aListOnlyModelReadsTheIndexWithoutTracksOrThumbnails() async {
         let history = FakeDaysHistory()
         history.index = [summary(d1), summary(d2)]
         history.tracks = [track(d1), track(d2)]
-        history.holdNextLoad()  // parks a tracks read, if one is made
         let days = DaysModel(history: history, zones: StreamZones(), isOffline: { false }, today: { today }, listOnly: true)
-        let finished = Flag()
-        let load = Task {
-            await days.load()
-            finished.done = true
-        }
-        await until("the load to finish or park on the tracks") { finished.done || history.parked }
-        #expect(!history.parked, "the chooser asked for the tracks")
+        await days.load()
         #expect(days.phase == .ready)
         #expect(days.days.map(\.date) == [d1, d2])
         await days.thumbnailsSettled()
+        #expect(history.trackPeriods.isEmpty, "the chooser asked for the tracks")
         #expect(days.tracks.isEmpty)
         #expect(days.thumbnails.isEmpty)
         #expect(days.clipCircles == nil, "no clip circles were read")
-        history.release()
-        await load.value
     }
 
     /// The chooser keeps Days' rules: the saved copy first, and a day with an unconfirmed deletion stays hidden
@@ -363,10 +376,4 @@ extension DaysModelTests {
         #expect(ChooseDayPurpose.delete.title == "Delete a day")
         #expect(ChooseDayPurpose.export.title == "Export a day")
     }
-}
-
-/// Set when a test's background task finishes.
-@MainActor
-private final class Flag {
-    var done = false
 }

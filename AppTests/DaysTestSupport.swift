@@ -88,11 +88,23 @@ final class FakeDaysHistory: HistoryReading, @unchecked Sendable {
         }
     }
 
+    /// The civil days from `start` to `end`, both counted, in the proleptic Gregorian calendar as the hub counts
+    /// them (Foundation's Gregorian calendar turns Julian before 1582).
+    private static func inclusiveDays(from start: LocalDay, to end: LocalDay) -> Int {
+        func number(_ date: LocalDay) -> Int {
+            // Years counted from March, so that a leap day is the last day of its year.
+            let year = date.month > 2 ? date.year : date.year - 1
+            let dayOfYear = (153 * ((date.month + 9) % 12) + 2) / 5 + date.day - 1
+            return year * 365 + year / 4 - year / 100 + year / 400 + dayOfYear
+        }
+        return number(end) - number(start) + 1
+    }
+
     func days(from start: LocalDay, to end: LocalDay) async throws -> HistoryValue<[DaySummary]> {
         let (hold, refuse) = lock.withLock {
             state.windows.append((start, end))
             defer { state.holdIndex = false }
-            return (state.holdIndex, state.refuseLongRanges && end.year - start.year > 10)
+            return (state.holdIndex, state.refuseLongRanges && Self.inclusiveDays(from: start, to: end) > 3660)
         }
         if hold { await park() }
         if refuse { throw HubError.rejected(status: 400, code: "invalid_query", message: "at most 3660 days") }

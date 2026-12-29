@@ -73,9 +73,15 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
 
     @Test func everyCheckPassesInOrderOnASuccessfulRead() async {
         let hub = ReadScriptHub([nil])
-        let run = test(hub)
+        // Each of the pace's sleeps records what is on screen while it lasts.
+        let screen = RevealRecorder()
+        let run = ConnectionTest(
+            hub: hub, retry: .init(attempts: 2, delay: .zero), pace: .milliseconds(1),
+            localNetworkDenied: { false }, sleep: { _ in await screen.record() })
+        screen.run = run
         #expect(run.phase == .idle)
         await run.run()
+        #expect(screen.seen == [[.passed, .running, .pending], [.passed, .passed, .running]])
         #expect(run.states == [.passed, .passed, .passed] && run.phase == .passed && run.failure == nil)
         #expect(hub.readCount == 1 && run.hubHost == "hub.example")
     }
@@ -249,6 +255,15 @@ private final class ReadScriptHub: HubAPI, @unchecked Sendable {
         await task.value
         #expect(run.states == [.pending, .pending, .pending] && run.phase == .idle)
     }
+}
+
+/// The checks as they stand at each sleep of a run.
+@MainActor
+private final class RevealRecorder {
+    weak var run: ConnectionTest?
+    private(set) var seen: [[ConnectionCheckState]] = []
+
+    func record() { seen.append(run?.states ?? []) }
 }
 
 /// A sleep that waits in the reveal until the test cancels the run, then returns.
