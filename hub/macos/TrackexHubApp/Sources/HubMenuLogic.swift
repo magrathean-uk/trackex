@@ -200,12 +200,16 @@ struct HubMenuPlan: Equatable {
 
     static let logLineLimit = 100
 
-    /// What Quit does, said in the menu without hovering.
+    /// What Quit does, said in the menu without hovering. It says that the hub runs, or does not, only when
+    /// that is known: a loaded service may have no process.
     static func quitNote(_ snapshot: HubSnapshot) -> String {
-        guard snapshot.read else { return "Quit closes this menu only. It does not change the hub." }
-        return snapshot.loaded
-            ? "Quit closes this menu only. The hub keeps running."
-            : "Quit closes this menu only. The hub is not running."
+        let neutral = "Quit closes this menu only. It does not change the hub."
+        guard snapshot.read else { return neutral }
+        if !snapshot.loaded { return "Quit closes this menu only. The hub is not running." }
+        switch snapshot.readiness {
+        case .answering, .notReady, .migrating: return "Quit closes this menu only. The hub keeps running."
+        case .notSetUp, .stopped, .checking, .portTaken, .failing, .starting, .unavailable: return neutral
+        }
     }
 
     static func make(_ snapshot: HubSnapshot, refreshing: Bool = false, now: Date = Date()) -> HubMenuPlan {
@@ -223,6 +227,8 @@ struct HubMenuPlan: Equatable {
         }
         entries.append(.separator)
         let pair = pairAvailability(snapshot)
+        // A migrating hub must not be stopped or restarted, and its data must stay.
+        let mayChangeService = snapshot.readiness != .migrating
         if snapshot.foreignOwner != nil {
             entries.append(Entry(id: .pair, title: "Pair a Phone…", enabled: pair.enabled))
             if let reason = pair.reason { entries.append(Entry(id: .pairNote, title: reason, enabled: false)) }
@@ -239,18 +245,21 @@ struct HubMenuPlan: Equatable {
         } else {
             entries.append(Entry(id: .pair, title: "Pair a Phone…", enabled: pair.enabled))
             if let reason = pair.reason { entries.append(Entry(id: .pairNote, title: reason, enabled: false)) }
-            entries.append(Entry(id: .startOrStop, title: snapshot.loaded ? "Stop Hub" : "Start Hub"))
             entries.append(Entry(
-                id: .keepAwake, title: "Keep Mac Awake While Hub Runs", enabled: snapshot.installed,
-                checked: snapshot.keepAwake))
+                id: .startOrStop, title: snapshot.loaded ? "Stop Hub" : "Start Hub", enabled: mayChangeService))
+            entries.append(Entry(
+                id: .keepAwake, title: "Keep Mac Awake While Hub Runs",
+                enabled: snapshot.installed && mayChangeService, checked: snapshot.keepAwake))
         }
         entries.append(.separator)
         entries.append(Entry(id: .openLog, title: "Open Hub Log"))
         entries.append(Entry(id: .showData, title: "Show Hub Data in Finder"))
         entries.append(Entry(
             id: .removeService, title: "Remove Hub Service…",
-            enabled: snapshot.installed && snapshot.foreignOwner == nil))
-        entries.append(Entry(id: .deleteData, title: "Delete Hub and Data…", enabled: snapshot.foreignOwner == nil))
+            enabled: snapshot.installed && snapshot.foreignOwner == nil && mayChangeService))
+        entries.append(Entry(
+            id: .deleteData, title: "Delete Hub and Data…",
+            enabled: snapshot.foreignOwner == nil && mayChangeService))
         entries.append(.separator)
         entries.append(Entry(id: .about, title: "About Trackex Hub"))
         entries.append(Entry(id: .quitNote, title: quitNote(snapshot), enabled: false))
