@@ -132,7 +132,7 @@ A systemd user service normally stops when you log out. `setup` turns on lingeri
 sudo loginctl enable-linger "$USER"
 ```
 
-If the session cannot reach your systemd user manager at all (for example after `su` to another user), `setup` writes a system unit that runs the hub as you and prints the one `sudo` command that installs and starts it. Run that, then `trackex-hub setup` again for the QR code. After a `pipx upgrade` or a config change, `setup` prints the same kind of command to update that unit and restart the hub.
+If the session cannot reach your systemd user manager at all (for example after `su` to another user), `setup` writes a system unit that runs the hub as you and prints the one `sudo` command that installs and starts it. Run that, then `trackex-hub setup` again for the QR code. After a `pipx upgrade` or a config change, `setup` prints the same kind of command to update that unit and restart the hub. If that command fails part way, `setup` keeps printing it until the restart has succeeded.
 
 ## WSL2 notes
 
@@ -162,7 +162,7 @@ trackex-hub setup --uninstall
 pipx uninstall trackex-hub
 ```
 
-This stops and removes the service, turns lingering off again if `setup` turned it on, and keeps your data. It removes nothing if it cannot confirm the hub stopped, and it leaves a service the Mac app installed to the app. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. Before it stops the service it checks each folder it would delete and refuses, naming the reason, a folder that is not the hub's own (the data folder must hold the hub's config or database, the log folder only `.log` files), a symbolic link anywhere between your home folder and the folder, and a folder outside or directly inside your home folder. It then takes the hub's own database lock, plus a second lock file kept beside the data folder (a small hidden file that stays after the delete), and refuses while any hub still uses the data (one started in a terminal, a system service, a container), naming it. It cannot be undone.
+This stops and removes the service, turns lingering off again if `setup` turned it on (it leaves lingering alone if it could not tell whether it was already on), and keeps your data. On Linux, if the service is in `~/.config` but `XDG_CONFIG_HOME` now points elsewhere, it removes nothing; run `env -u XDG_CONFIG_HOME trackex-hub setup --uninstall`. It removes nothing if it cannot confirm the hub stopped, and it leaves a service the Mac app installed to the app. To delete the data too (your whole history, the certificate your phones pin), take a backup first ([maintenance.md](maintenance.md)), then run `trackex-hub setup --uninstall --delete-data` before `pipx uninstall`. Before it stops the service it checks each folder it would delete and refuses, naming the reason, a folder that is not the hub's own (the data folder must hold the hub's config or database, the log folder only `.log` files), a symbolic link anywhere between your home folder and the folder, and a folder outside or directly inside your home folder. It then takes the hub's own database lock, plus a second lock file kept beside the data folder (a small hidden file that stays after the delete), and refuses while any hub still uses the data (one started in a terminal, a system service, a container), naming it. It cannot be undone.
 
 ## Other ways to install
 

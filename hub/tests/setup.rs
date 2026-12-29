@@ -12,11 +12,68 @@ use hub::setup::{
     self, Host, Installed, LAUNCHD_LABEL, Layout, Os, Ran, SYSTEMD_UNIT, SetupOptions, System,
 };
 
-fn scratch(tag: &str) -> PathBuf {
+/// A test's own temporary directory, removed with everything in it on drop.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scratch(tag: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("trackex-setup-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    Scratch(dir.canonicalize().unwrap())
+}
+
+/// The layout for a fixture: system units are looked for in the test's own directory, never in the
+/// computer's, where an installed hub would change what `setup` does.
+fn fixture_layout(host: &Host) -> Layout {
+    let mut layout = Layout::for_host(host);
+    layout.system_unit_dir = host.home.join("etc-systemd-system");
+    layout
+}
+
+/// The config and history bytes, to show that nothing truncated or replaced them.
+fn kept(layout: &Layout) -> (Vec<u8>, Vec<u8>) {
+    (
+        std::fs::read(&layout.config).unwrap(),
+        std::fs::read(&layout.database).unwrap(),
+    )
+}
+
+/// Runs the printed sudo command in a shell whose `sudo`, `install` and `systemctl` are stand-ins,
+/// so no service or system directory is touched. The `systemctl` step named `failing` fails.
+#[cfg(unix)]
+fn run_sudo_command(command: &str, failing: &str) -> bool {
+    let script = format!(
+        "sudo() {{ shift 2; eval \"$1\"; }}\n\
+         install() {{ cp \"$7\" \"$8\"; }}\n\
+         systemctl() {{ [ \"$1\" != \"$FAILING\" ]; }}\n\
+         {command}\n"
+    );
+    std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .env("FAILING", failing)
+        .status()
+        .unwrap()
+        .success()
 }
 
 fn host(os: Os, home: &Path) -> Host {
@@ -349,7 +406,7 @@ fn setup_refuses_root_before_it_writes_anything() {
         user: "root".to_owned(),
         ..host(Os::Linux, &home)
     };
-    let layout = Layout::for_host(&root);
+    let layout = fixture_layout(&root);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     let error = setup::install(&root, &layout, &exe, &options(), &mut fake)
@@ -385,7 +442,7 @@ fn setup_names_the_log_of_the_service_that_runs() {
 fn setup_mac_install_is_idempotent_and_restarts_only_on_change() {
     let home = scratch("mac");
     let host = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let target = format!("gui/501/{LAUNCHD_LABEL}");
 
@@ -465,7 +522,7 @@ fn setup_mac_install_is_idempotent_and_restarts_only_on_change() {
 fn setup_refuses_a_service_another_copy_runs_and_replaces_a_stale_one() {
     let home = scratch("other");
     let host = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let app = home.join("Applications/Trackex Hub.app/Contents/MacOS/trackex-hub");
     std::fs::create_dir_all(app.parent().unwrap()).unwrap();
@@ -499,7 +556,7 @@ fn setup_refuses_a_service_another_copy_runs_and_replaces_a_stale_one() {
 fn setup_linux_user_service_is_idempotent_and_lingers() {
     let home = scratch("linux");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let unit = SYSTEMD_UNIT;
 
@@ -553,7 +610,7 @@ fn setup_linux_user_service_is_idempotent_and_lingers() {
 fn setup_linux_without_systemd_or_user_manager() {
     let home = scratch("nosystemd");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
 
     let mut fake = Fake::default();
@@ -597,17 +654,18 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("uninstall-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-        std::fs::write(&layout.database, "history").unwrap();
+        std::fs::write(&layout.database, "synthetic history").unwrap();
+        let before = kept(&layout);
         fake.take();
 
         let done = setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
         assert!(done.removed_service && !done.deleted_data);
         assert!(!layout.service_file.exists());
-        assert!(layout.config.exists() && layout.database.exists());
+        assert_eq!(kept(&layout), before, "{os:?}");
         let calls = fake.take();
         match os {
             Os::MacOs => assert!(
@@ -628,7 +686,13 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
         // Again: nothing installed, nothing fails, the data still there.
         let again = setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
         assert!(!again.removed_service);
-        assert!(layout.database.exists());
+        assert_eq!(kept(&layout), before, "{os:?}: repeated");
+
+        // A refused deletion changes nothing either.
+        let held = cli::lock_database(&layout.database).unwrap();
+        assert!(setup::uninstall(&host, &layout, &exe, true, &mut fake).is_err());
+        assert_eq!(kept(&layout), before, "{os:?}: refused");
+        drop(held);
 
         // --delete-data removes the data directory (and the Mac logs), nothing else in home.
         let done = setup::uninstall(&host, &layout, &exe, true, &mut fake).unwrap();
@@ -645,7 +709,7 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
 fn setup_rerun_after_a_crash_loop_resets_the_start_limit() {
     let home = scratch("startlimit");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -674,7 +738,7 @@ fn setup_refuses_open_state_before_installing_the_service() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("openstate-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -705,11 +769,12 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("stuck-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-        std::fs::write(&layout.database, "history").unwrap();
+        std::fs::write(&layout.database, "synthetic history").unwrap();
+        let before = kept(&layout);
 
         // The stop is accepted but the hub keeps running: nothing is deleted, and why is said.
         fake.stuck = true;
@@ -717,19 +782,13 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
             .unwrap_err()
             .to_string();
         assert!(error.contains("nothing was removed"), "{error}");
-        assert!(
-            layout.database.exists(),
-            "{os:?}: data deleted under a live hub"
-        );
+        assert_eq!(kept(&layout), before, "{os:?}: stop not confirmed");
 
         // The stop itself fails.
         fake.stuck = false;
         fake.failing = vec!["/bin/launchctl bootout", "systemctl --user disable"];
         assert!(setup::uninstall(&host, &layout, &exe, true, &mut fake).is_err());
-        assert!(
-            layout.database.exists(),
-            "{os:?}: data deleted after a failed stop"
-        );
+        assert_eq!(kept(&layout), before, "{os:?}: after a failed stop");
         fake.failing.clear();
 
         if os == Os::Linux {
@@ -739,7 +798,8 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("user manager"), "{error}");
-            assert!(layout.database.exists() && layout.service_file.exists());
+            assert_eq!(kept(&layout), before, "no user manager");
+            assert!(layout.service_file.exists());
             fake.failing.clear();
         }
 
@@ -755,8 +815,8 @@ fn setup_delete_data_needs_the_hub_stopped_first() {
 fn setup_delete_data_refuses_a_directory_outside_home() {
     let home = scratch("refuse");
     let host = host(Os::Linux, &home);
-    let mut layout = Layout::for_host(&host);
-    layout.data_dir = home.clone();
+    let mut layout = fixture_layout(&host);
+    layout.data_dir = home.to_path_buf();
     let error = setup::uninstall(&host, &layout, &exe(&home), true, &mut Fake::linux())
         .unwrap_err()
         .to_string();
@@ -795,7 +855,7 @@ fn setup_delete_data_refuses_a_directory_that_is_not_the_hubs() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("notmine-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -819,7 +879,7 @@ fn setup_delete_data_refuses_a_directory_that_is_not_the_hubs() {
 fn setup_delete_data_refuses_a_log_directory_with_other_content() {
     let home = scratch("notlogs");
     let host = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -843,7 +903,7 @@ fn setup_delete_data_refuses_a_log_directory_with_other_content() {
 fn setup_delete_data_refuses_a_redirect_to_another_tree_inside_home() {
     let home = scratch("redirect-inside");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -867,11 +927,11 @@ fn setup_delete_data_refuses_a_redirect_to_another_tree_inside_home() {
 /// An installed layout whose first directory below home (`Library` or `.local`) is moved outside
 /// home and replaced by a symlink to it: every removal target resolves outside the home tree.
 #[cfg(unix)]
-fn install_behind_a_link(os: Os, tag: &str) -> (Host, Layout, PathBuf, Fake, PathBuf, PathBuf) {
+fn install_behind_a_link(os: Os, tag: &str) -> (Scratch, Scratch, Host, Layout, PathBuf, Fake) {
     let home = scratch(&format!("{tag}-{os:?}"));
     let outside = scratch(&format!("{tag}-outside-{os:?}"));
     let host = host(os, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -889,7 +949,7 @@ fn install_behind_a_link(os: Os, tag: &str) -> (Host, Layout, PathBuf, Fake, Pat
     std::os::unix::fs::symlink(&moved, &linked).unwrap();
     // The service file may live under the moved tree too; it still has to be there afterwards.
     fake.take();
-    (host, layout, exe, fake, moved, outside)
+    (home, outside, host, layout, exe, fake)
 }
 
 /// #104: a data directory that resolves outside home (a link above it) is refused before the
@@ -898,7 +958,8 @@ fn install_behind_a_link(os: Os, tag: &str) -> (Host, Layout, PathBuf, Fake, Pat
 #[cfg(unix)]
 fn setup_delete_data_refuses_a_target_that_resolves_outside_home() {
     for os in [Os::MacOs, Os::Linux] {
-        let (host, layout, exe, mut fake, moved, outside) = install_behind_a_link(os, "linked");
+        let (_home, outside, host, layout, exe, mut fake) = install_behind_a_link(os, "linked");
+        let moved = outside.join("moved");
         let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
             .unwrap_err()
             .to_string();
@@ -911,7 +972,7 @@ fn setup_delete_data_refuses_a_target_that_resolves_outside_home() {
         );
         assert!(layout.database.exists(), "{os:?}: data deleted");
         assert!(layout.service_file.exists(), "{os:?}: service removed");
-        assert!(moved.exists() && outside.exists());
+        assert!(moved.exists());
     }
 }
 
@@ -923,7 +984,7 @@ fn setup_delete_data_refuses_a_linked_data_or_log_directory() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("leaf-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -963,7 +1024,7 @@ fn setup_delete_data_refuses_a_linked_data_or_log_directory() {
 fn setup_removal_lock_survives_the_removed_tree() {
     let home = scratch("lockoutlives");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe(&home), &options(), &mut fake).unwrap();
     std::fs::write(&layout.database, "history").unwrap();
@@ -995,7 +1056,7 @@ fn setup_delete_data_keeps_the_lock_outside_the_tree_and_shares_it() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("lockshare-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1028,7 +1089,7 @@ fn setup_delete_data_keeps_the_lock_outside_the_tree_and_shares_it() {
 fn setup_delete_data_refuses_a_nested_database() {
     let home = scratch("nested");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1077,7 +1138,7 @@ fn setup_delete_data_refuses_data_kept_elsewhere() {
         for (managed, inside) in [(false, false), (true, false), (true, true)] {
             let home = scratch(&format!("elsewhere-{os:?}-{managed}-{inside}"));
             let host = host(os, &home);
-            let layout = Layout::for_host(&host);
+            let layout = fixture_layout(&host);
             let exe = exe(&home);
             let mut fake = Fake::linux();
             setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1127,7 +1188,7 @@ fn setup_delete_data_refuses_a_relative_database_a_legacy_hub_holds() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("relative-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1183,7 +1244,7 @@ fn setup_delete_data_keeps_a_live_database_a_broken_config_names() {
         for os in [Os::MacOs, Os::Linux] {
             let home = scratch(&format!("broken-config-{tag}-{os:?}"));
             let host = host(os, &home);
-            let layout = Layout::for_host(&host);
+            let layout = fixture_layout(&host);
             let exe = exe(&home);
             let mut fake = Fake::linux();
             setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1213,7 +1274,7 @@ fn setup_delete_data_keeps_a_live_database_the_config_no_longer_names() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("renamed-database-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1253,7 +1314,7 @@ fn deleting_data_refuses_a_managed_history_however_its_config_spells_it() {
     ] {
         let home = scratch(&format!("managed-{tag}"));
         let host = host(Os::Linux, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1288,8 +1349,7 @@ fn remove_data_takes_a_folder_setup_made() {
     ] {
         let home = scratch(&format!("remove-after-setup-{os:?}"));
         let host = host(os, &home);
-        let mut layout = Layout::for_host(&host);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&host);
         let mut fake = Fake {
             failing,
             ..Fake::linux()
@@ -1315,7 +1375,7 @@ fn remove_data_takes_a_folder_setup_made() {
 fn setup_names_a_listen_address_the_computer_no_longer_has() {
     let home = scratch("moved-address");
     let host = host(Os::Linux, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake::linux();
     setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1343,8 +1403,7 @@ fn setup_does_not_offer_a_second_service_when_the_user_manager_is_unreachable() 
     for xdg_second_session in [false, true] {
         let home = scratch(&format!("manager-gone-{xdg_second_session}"));
         let first = host(Os::Linux, &home);
-        let mut layout = Layout::for_host(&first);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&first);
         let exe = exe(&home);
         setup::install(&first, &layout, &exe, &options(), &mut Fake::linux()).unwrap();
         assert!(layout.service_file.exists());
@@ -1354,8 +1413,7 @@ fn setup_does_not_offer_a_second_service_when_the_user_manager_is_unreachable() 
         if xdg_second_session {
             second.xdg_config_home = Some(home.join("elsewhere"));
         }
-        let mut layout = Layout::for_host(&second);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&second);
         let mut fake = Fake {
             failing: vec!["systemctl --user"],
             ..Fake::linux()
@@ -1515,7 +1573,7 @@ fn setup_never_listens_on_all_interfaces() {
     ] {
         let home = scratch(&format!("bind-{advertised}"));
         let host = host(Os::MacOs, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let options = SetupOptions {
             port: Some(18443),
             advertise_host: Some(advertised.to_owned()),
@@ -1530,7 +1588,7 @@ fn setup_never_listens_on_all_interfaces() {
     // check refuses a listener that cannot serve it, before anything is written.
     let home = scratch("bind-public");
     let public = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&public);
+    let layout = fixture_layout(&public);
     let options = SetupOptions {
         port: Some(18443),
         advertise_host: Some("203.0.113.5".to_owned()),
@@ -1550,7 +1608,7 @@ fn setup_never_listens_on_all_interfaces() {
     // No private address: refused before anything is written or started.
     let home = scratch("bind-none");
     let host = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let mut fake = Fake {
         no_lan: true,
         ..Fake::default()
@@ -1575,19 +1633,65 @@ fn setup_never_listens_on_all_interfaces() {
     assert!(setup::setup_bind("localhost..", 1, &fake).is_err());
 }
 
-/// Service files and the config are 0600 and the directories setup creates 0700, under the
-/// common umask 022.
+/// Set in the child process that runs the umask case: the file it writes its result to.
+#[cfg(unix)]
+const UMASK_RESULT: &str = "TRACKEX_TEST_UMASK_RESULT";
+#[cfg(unix)]
+const UMASK_START: &str = "TRACKEX_TEST_UMASK";
+
+/// The mode a new file gets now: it shows this process's umask without changing it.
+#[cfg(unix)]
+fn new_file_mode(dir: &Path, name: &str) -> u32 {
+    let file = dir.join(name);
+    std::fs::File::create(&file).unwrap();
+    mode(&file)
+}
+
+/// Service files and the config are 0600 and the directories setup creates 0700, whatever the
+/// umask. The umask belongs to the whole process, so each case runs in a process of its own.
 #[test]
 #[cfg(unix)]
 fn setup_writes_private_files_whatever_the_umask() {
-    // SAFETY: umask has no preconditions; 022 is the usual default, so parallel tests see no
-    // change.
-    unsafe { libc::umask(0o022) };
+    if let Some(result) = std::env::var_os(UMASK_RESULT) {
+        let mask: libc::mode_t = std::env::var(UMASK_START).unwrap().parse().unwrap();
+        // SAFETY: umask has no preconditions, and this child process runs only this test.
+        unsafe { libc::umask(mask) };
+        check_private_files();
+        std::fs::write(result, "private").unwrap();
+        return;
+    }
+    let dir = scratch("umask-parent");
+    let before = new_file_mode(&dir, "before");
+    let children: Vec<_> = [0o000, 0o022, 0o077]
+        .into_iter()
+        .map(|mask: u32| {
+            let result = dir.join(format!("result-{mask}"));
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "setup_writes_private_files_whatever_the_umask"])
+                .env(UMASK_RESULT, &result)
+                .env(UMASK_START, mask.to_string())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            (mask, result, child)
+        })
+        .collect();
+    for (mask, result, child) in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "umask {mask:o}: {output:?}");
+        // A filter that matched nothing would succeed too.
+        assert_eq!(std::fs::read_to_string(result).unwrap(), "private");
+    }
+    assert_eq!(new_file_mode(&dir, "after"), before);
+}
+
+#[cfg(unix)]
+fn check_private_files() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("umask-{os:?}"));
         let host = host(os, &home);
-        let mut layout = Layout::for_host(&host);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&host);
         setup::install(&host, &layout, &exe(&home), &options(), &mut Fake::linux()).unwrap();
         assert_eq!(mode(&layout.service_file), 0o600, "{os:?} service file");
         assert_eq!(mode(&layout.config), 0o600, "{os:?} config");
@@ -1601,8 +1705,7 @@ fn setup_writes_private_files_whatever_the_umask() {
             // The sudo fallback's unit too (a fresh install: an existing user unit refuses it).
             let home = scratch("umask-fallback");
             let fresh = self::host(os, &home);
-            let mut layout = Layout::for_host(&fresh);
-            layout.system_unit_dir = home.join("etc-systemd-system");
+            let layout = fixture_layout(&fresh);
             let mut fake = Fake {
                 failing: vec!["systemctl --user"],
                 ..Fake::linux()
@@ -1633,8 +1736,7 @@ fn setup_retries_a_service_update_after_manager_failure() {
     ] {
         let home = scratch(&format!("retry-update-{os:?}"));
         let host = host(os, &home);
-        let mut layout = Layout::for_host(&host);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         let install = |fake: &mut Fake| setup::install(&host, &layout, &exe, &options(), fake);
@@ -1645,18 +1747,28 @@ fn setup_retries_a_service_update_after_manager_failure() {
         }
         std::fs::write(&exe, b"updated hub binary").unwrap();
         fake.failing.push(failed_command);
-        assert!(install(&mut fake).is_err(), "{os:?}");
+        let error = install(&mut fake).unwrap_err().to_string();
+        assert!(error.contains(failed_command), "{os:?}: {error}");
         fake.failing.clear();
         fake.take();
-        assert!(matches!(
-            install(&mut fake).unwrap(),
-            Installed::Service { changed: true }
-        ));
-        assert!(
+        let restarts = |fake: &mut Fake| {
             fake.take()
                 .iter()
-                .any(|call| call.starts_with(retry_action))
+                .filter(|call| call.starts_with(retry_action))
+                .count()
+        };
+        assert_eq!(
+            install(&mut fake).unwrap(),
+            Installed::Service { changed: true },
+            "{os:?}"
         );
+        assert_eq!(restarts(&mut fake), 1, "{os:?}: recovery restart");
+        assert_eq!(
+            install(&mut fake).unwrap(),
+            Installed::Service { changed: false },
+            "{os:?}"
+        );
+        assert_eq!(restarts(&mut fake), 0, "{os:?}: restarted again");
     }
 }
 
@@ -1667,8 +1779,7 @@ fn setup_rerun_restarts_after_an_upgrade_or_a_port_change() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("upgrade-{os:?}"));
         let host = host(os, &home);
-        let mut layout = Layout::for_host(&host);
-        layout.system_unit_dir = home.join("etc-systemd-system");
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
@@ -1706,11 +1817,11 @@ fn setup_rerun_restarts_after_an_upgrade_or_a_port_change() {
 /// After the sudo fallback, a rerun never installs a competing user unit, and an upgrade gives
 /// the one sudo command that updates the system unit and restarts the hub.
 #[test]
+#[cfg(unix)]
 fn setup_sudo_fallback_rerun_gives_the_restart_command() {
     let home = scratch("sudo-rerun");
     let host = host(Os::Linux, &home);
-    let mut layout = Layout::for_host(&host);
-    layout.system_unit_dir = home.join("etc-systemd-system");
+    let layout = fixture_layout(&host);
     let exe = exe(&home);
     let mut fake = Fake {
         failing: vec!["systemctl --user"],
@@ -1728,7 +1839,11 @@ fn setup_sudo_fallback_rerun_gives_the_restart_command() {
     // The person runs the sudo command.
     std::fs::create_dir_all(&layout.system_unit_dir).unwrap();
     let installed = layout.system_unit_dir.join("trackex-hub-tester.service");
-    std::fs::copy(&unit, &installed).unwrap();
+    assert!(run_sudo_command(&command, ""));
+    assert_eq!(
+        std::fs::read(&unit).unwrap(),
+        std::fs::read(&installed).unwrap()
+    );
     assert_eq!(
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap(),
         Installed::SystemService
@@ -1769,7 +1884,7 @@ fn setup_sudo_fallback_rerun_gives_the_restart_command() {
 fn setup_uninstall_leaves_another_copys_service_alone() {
     let home = scratch("uninstall-owner");
     let host = host(Os::MacOs, &home);
-    let layout = Layout::for_host(&host);
+    let layout = fixture_layout(&host);
     let app = home.join("Applications/Trackex Hub.app/Contents/MacOS/trackex-hub");
     std::fs::create_dir_all(app.parent().unwrap()).unwrap();
     std::fs::write(&app, "").unwrap();
@@ -1800,11 +1915,12 @@ fn setup_uninstall_refuses_when_the_stop_is_unconfirmed() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("unknown-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-        std::fs::write(&layout.database, "history").unwrap();
+        std::fs::write(&layout.database, "synthetic history").unwrap();
+        let before = kept(&layout);
 
         let cases: &[&[&'static str]] = match os {
             Os::MacOs => &[&["/bin/launchctl print"]],
@@ -1824,8 +1940,10 @@ fn setup_uninstall_refuses_when_the_stop_is_unconfirmed() {
                     error.contains("nothing was removed"),
                     "{os:?} {failing:?}: {error}"
                 );
-                assert!(
-                    layout.service_file.exists() && layout.database.exists(),
+                assert!(layout.service_file.exists(), "{os:?} {failing:?}");
+                assert_eq!(
+                    kept(&layout),
+                    before,
                     "{os:?} {failing:?} delete_data={delete_data}"
                 );
                 fake.failing.clear();
@@ -1844,11 +1962,12 @@ fn setup_delete_data_refuses_while_a_hub_holds_the_database() {
     for os in [Os::MacOs, Os::Linux] {
         let home = scratch(&format!("held-{os:?}"));
         let host = host(os, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-        std::fs::write(&layout.database, "history").unwrap();
+        std::fs::write(&layout.database, "synthetic history").unwrap();
+        let before = kept(&layout);
         // The service is removed first; then a hub is started in a terminal on the same data.
         setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
         let held = cli::lock_database(&layout.database).unwrap();
@@ -1858,9 +1977,10 @@ fn setup_delete_data_refuses_while_a_hub_holds_the_database() {
             .to_string();
         assert!(error.contains("in use by a running hub"), "{error}");
         assert!(error.contains("not deleted"), "{error}");
-        assert!(
-            layout.database.exists(),
-            "{os:?}: data deleted under a live hub"
+        assert_eq!(
+            kept(&layout),
+            before,
+            "{os:?}: data changed under a live hub"
         );
 
         drop(held);
@@ -1875,7 +1995,7 @@ fn setup_uninstall_restores_lingering() {
     for (initially, want_disable) in [("Linger=no\n", true), ("Linger=yes\n", false)] {
         let home = scratch(&format!("linger-{want_disable}"));
         let host = host(Os::Linux, &home);
-        let layout = Layout::for_host(&host);
+        let layout = fixture_layout(&host);
         let exe = exe(&home);
         let mut fake = Fake::linux();
         fake.stdout = vec![("loginctl show-user", initially)];
@@ -1925,4 +2045,173 @@ fn setup_readiness_read_ends_at_the_deadline() {
         .expect("the readiness read outlived its deadline");
     assert!(failed);
     assert!(took < Duration::from_secs(4), "{took:?}");
+}
+
+/// A sudo command that stopped part way (after the copy, the reload or the enable) leaves the unit
+/// file current while the old process may still run, so setup keeps asking for the command until a
+/// restart has succeeded, on a first install and on an upgrade.
+#[test]
+#[cfg(unix)]
+fn setup_sudo_fallback_asks_until_the_restart_succeeds() {
+    for failing in ["daemon-reload", "enable", "restart"] {
+        // The quote and space check the command's quoting of the marker's path.
+        let home = scratch(&format!("unfinished o'{failing} x"));
+        let host = host(Os::Linux, &home);
+        let layout = fixture_layout(&host);
+        let exe = exe(&home);
+        let mut fake = Fake {
+            failing: vec!["systemctl --user"],
+            ..Fake::linux()
+        };
+        std::fs::create_dir_all(&layout.system_unit_dir).unwrap();
+        let installed = layout.system_unit_dir.join("trackex-hub-tester.service");
+        let Installed::NeedsSudo { unit, mut command } =
+            setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
+        else {
+            panic!("expected NeedsSudo");
+        };
+        for version in ["first install", "upgrade"] {
+            if version == "upgrade" {
+                std::fs::write(&exe, "#!/bin/sh\n# 1.0.1\n").unwrap();
+                let Installed::SystemServiceOutdated { command: next, .. } =
+                    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
+                else {
+                    panic!("{failing}: expected SystemServiceOutdated");
+                };
+                command = next;
+            }
+            assert!(!run_sudo_command(&command, failing), "{failing} {version}");
+            assert_eq!(
+                std::fs::read(&unit).unwrap(),
+                std::fs::read(&installed).unwrap()
+            );
+            // Twice: asking again must not forget that the restart is still owed.
+            for _ in 0..2 {
+                let again = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+                let Installed::SystemServiceOutdated { command: next, .. } = again else {
+                    panic!("{failing} {version}: reported {again:?}");
+                };
+                command = next;
+            }
+            assert!(run_sudo_command(&command, ""), "{failing} {version}");
+            assert_eq!(
+                setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap(),
+                Installed::SystemService,
+                "{failing} {version}"
+            );
+        }
+    }
+}
+
+/// A failed, empty or unrecognised lingering query does not show that lingering was off, so
+/// uninstall must not turn it off.
+#[test]
+fn setup_leaves_lingering_it_could_not_confirm_was_off() {
+    for (tag, answer, failing) in [
+        ("failed", "Linger=no\n", vec!["loginctl show-user"]),
+        ("empty", "", vec![]),
+        ("unknown", "Linger=maybe\n", vec![]),
+    ] {
+        let home = scratch(&format!("linger-{tag}"));
+        let host = host(Os::Linux, &home);
+        let layout = fixture_layout(&host);
+        let exe = exe(&home);
+        let mut fake = Fake {
+            stdout: vec![("loginctl show-user", answer)],
+            failing,
+            ..Fake::linux()
+        };
+        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
+        assert!(
+            !layout.data_dir.join(setup::LINGER_MARKER).exists(),
+            "{tag}"
+        );
+        fake.take();
+        setup::uninstall(&host, &layout, &exe, false, &mut fake).unwrap();
+        let calls = fake.take();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.starts_with("loginctl disable-linger")),
+            "{tag}: {calls:?}"
+        );
+    }
+}
+
+/// A unit installed at the default location is neither reported absent nor guessed at when this
+/// session has another `XDG_CONFIG_HOME`, also when it is stopped but enabled.
+#[test]
+#[cfg(unix)]
+fn setup_uninstall_refuses_a_default_unit_under_another_config_home() {
+    for second_unit in [false, true] {
+        let home = scratch(&format!("changed-config-{second_unit}"));
+        let first = host(Os::Linux, &home);
+        let layout = fixture_layout(&first);
+        let exe = exe(&home);
+        let mut fake = Fake::linux();
+        setup::install(&first, &layout, &exe, &options(), &mut fake).unwrap();
+        std::fs::write(&layout.database, "synthetic history").unwrap();
+        let wants = layout
+            .service_file
+            .with_file_name("default.target.wants")
+            .join(SYSTEMD_UNIT);
+        std::fs::create_dir_all(wants.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&layout.service_file, &wants).unwrap();
+        let before = kept(&layout);
+
+        let mut changed = first.clone();
+        changed.xdg_config_home = Some(home.join("other/config"));
+        let changed_layout = fixture_layout(&changed);
+        if second_unit {
+            std::fs::create_dir_all(changed_layout.service_file.parent().unwrap()).unwrap();
+            std::fs::copy(&layout.service_file, &changed_layout.service_file).unwrap();
+        }
+        fake.unit_stopped = true;
+        fake.take();
+        for delete_data in [false, true] {
+            let error = setup::uninstall(&changed, &changed_layout, &exe, delete_data, &mut fake)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains(&layout.service_file.display().to_string()),
+                "{error}"
+            );
+            assert!(error.contains("nothing was removed"), "{error}");
+            assert!(fake.calls.is_empty(), "{:?}", fake.calls);
+            assert!(layout.service_file.exists() && wants.exists());
+            assert_eq!(kept(&layout), before);
+        }
+
+        // Naming the default config home is not a change, and removes the unit.
+        let mut same = first.clone();
+        same.xdg_config_home = Some(home.join(".config"));
+        let done = setup::uninstall(&same, &fixture_layout(&same), &exe, false, &mut fake).unwrap();
+        assert!(done.removed_service);
+        assert!(!layout.service_file.exists());
+    }
+}
+
+/// An installed system unit elsewhere (as the computer's own would be) is not what a fixture sees.
+#[test]
+fn setup_fixtures_keep_to_their_own_system_unit_directory() {
+    let home = scratch("own-units");
+    let elsewhere = scratch("own-units-host");
+    let host = host(Os::Linux, &home);
+    let layout = fixture_layout(&host);
+    assert!(layout.system_unit_dir.starts_with(&home));
+    let outside = elsewhere.join(setup::system_unit_name(&host.user));
+    std::fs::write(&outside, "synthetic installed unit").unwrap();
+    let installed =
+        setup::install(&host, &layout, &exe(&home), &options(), &mut Fake::linux()).unwrap();
+    assert_eq!(installed, Installed::Service { changed: true });
+}
+
+#[test]
+fn setup_scratch_directories_are_removed() {
+    let dir = scratch("cleanup");
+    let path = dir.to_path_buf();
+    std::fs::create_dir_all(path.join("a/b")).unwrap();
+    std::fs::write(path.join("a/b/file"), "x").unwrap();
+    drop(dir);
+    assert!(!path.exists());
 }
