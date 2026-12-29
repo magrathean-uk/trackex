@@ -143,6 +143,23 @@ private struct OneByOneState: HealthImportStateStoring {
         #expect(retry.routesImported == (everyRouteRecorded ? 0 : Self.group))
     }
 
+    /// The first group is in the count by then, but not what the rest holds: no total is better than a wrong one.
+    @Test func aCancelInALaterLookupReportsNoPartialTotal() async throws {
+        let seeded = try await seeded(Self.group * 3) { $0 < Self.group }
+        let plan = HealthImportPlan(
+            preview: ImportPreview(), routeIDs: seeded.ids, anchor: nil, newAnchor: Data("1".utf8))
+        for confirmed in [false, true] {
+            let state = CountingState(seeded.store) { if $0 == 2 { withUnsafeCurrentTask { $0?.cancel() } } }
+            let cancelling = importer(seeded.health, seeded.store, state)
+            let (report, error) = await Task {
+                confirmed ? await cancelling.importRoutes(of: plan) : await cancelling.importRoutes()
+            }.value
+            #expect(error == nil && report.cancelled)
+            #expect(report.routesSeen == 0 && report.routesAlreadyImported == 0 && report.routesImported == 0)
+            #expect(state.lookups.count == 2)
+        }
+    }
+
     @Test func aCancelDuringTheLookupEndsAPreviewAndAConfirmedImport() async throws {
         let seeded = try await seeded(Self.group + 1) { _ in false }
         let (health, store) = (seeded.health, seeded.store)

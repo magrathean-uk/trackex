@@ -119,7 +119,8 @@ public struct HealthRouteImporter: Sendable {
     }
 
     /// The routes of `ids` not recorded as imported, in their order, for a run: `report` counts every route looked
-    /// up. Nil when the run was cancelled, which it then says.
+    /// up. Nil when the run was cancelled, which it then says, without a count: only a finished lookup knows how many
+    /// routes there were to import, and the screen says "0 of 12".
     func pendingRoutes(of ids: [UUID], into report: inout HealthImportReport) async throws -> [UUID]? {
         do {
             return try await pendingRoutes(of: ids) { seen, imported in
@@ -128,6 +129,7 @@ public struct HealthRouteImporter: Sendable {
             }
         } catch is CancellationError {
             report.cancelled = true
+            (report.routesSeen, report.routesAlreadyImported) = (0, 0)
             return nil
         }
     }

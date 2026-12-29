@@ -120,8 +120,8 @@ final class ImportModel {
     private func apply(_ update: HealthImportUpdate) {
         healthTracker.apply(update)
         // A cancelled run gets its report line here, whatever started it; the screen's own runs that
-        // were not cancelled are reported by `importHealth`.
-        if case let .imported(r) = update.outcome, r.cancelled {
+        // were not cancelled are reported by `importHealth`. One stopped before it knew its routes has no line.
+        if case let .imported(r) = update.outcome, r.cancelled, r.routesSeen > 0 {
             addReport(healthLine(r))
         }
         if let outcome = update.outcome {
