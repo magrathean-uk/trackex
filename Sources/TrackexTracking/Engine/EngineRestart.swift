@@ -20,7 +20,7 @@ public enum EngineRestartOutcome: Sendable, Hashable {
     case woke
     /// A reopen of the draining stream was already pending.
     case coalesced
-    /// An explicit stop blocks automatic recovery.
+    /// Nothing opened: an explicit stop blocks automatic recovery, or the zones are not settled.
     case blocked
 
     /// The request opened, or will open, a new stream.

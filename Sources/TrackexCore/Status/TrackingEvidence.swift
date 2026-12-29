@@ -82,7 +82,7 @@ public struct TrackingEvidence: Equatable, Sendable {
     /// positive state from older evidence.
     public func live(engineRunning: Bool) -> Live {
         if case .stalled = recovery { return .restartStalled }
-        // A restart asked for is progress even while the engine is still idle (it may be held for zones).
+        // A restart asked for is progress even while the engine is still idle.
         if case .restarting = recovery { return .starting }
         guard engineRunning else { return .notRunning }
         // With no start seen, all evidence is from this process's run.

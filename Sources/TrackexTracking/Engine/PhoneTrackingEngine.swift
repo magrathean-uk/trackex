@@ -312,8 +312,8 @@ public final class PhoneTrackingEngine {
     }
 
     /// Restarts recording for the watchdog or a notification tap: from idle it starts, a streaming or
-    /// draining engine reopens its stream after the drain, a sleeping one wakes. Logs `wake` with the
-    /// cause and the outcome.
+    /// draining engine reopens its stream after the drain, a sleeping one wakes. A start held for unsettled
+    /// zones is `blocked`; the shell starts again once they settle. Logs `wake` with the cause and the outcome.
     @discardableResult
     public func restart(_ cause: EngineRestartCause) -> EngineRestartOutcome {
         if cause == .tap { stopBlocked = false }
@@ -324,7 +324,8 @@ public final class PhoneTrackingEngine {
             switch phase {
             case .idle:
                 start(launch: cause == .tap ? .user : .location)
-                outcome = .started
+                // Zones that are not settled hold the start: no stream opened, so nothing may wait for its fix.
+                outcome = isRunning ? .started : .blocked
             case .sleeping(let sleep):
                 let woke = wake(sleep, trigger: cause == .tap ? .tap : .watchdog)
                 if woke, cause == .watchdogProbe, case .streaming(let run) = phase {
