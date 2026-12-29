@@ -1,8 +1,10 @@
 import CoreGraphics
+import CryptoKit
 import Darwin
 import Foundation
 import Synchronization
 import TrackexCore
+@testable import TrackexHubClient
 
 /// What one benchmark process measures, from the environment. The whole suite is off unless
 /// TRACKEX_V11_DIR is set, so the default swift test run skips it.
@@ -26,15 +28,36 @@ struct BenchSettings {
         self.level = level
     }
 
-    /// A dump that cannot be read whole: a page missing in the middle, or the last page still names a next one.
+    /// A dump that cannot be read whole or does not chain: a page missing, stale, of another query, or a last page
+    /// that still names a next one.
     struct IncompleteDump: Error, CustomStringConvertible {
         let description: String
     }
 
-    /// The reply pages the hub benchmark dumped for this size and level, in order. A missing middle page, or a
-    /// last page that still carries a cursor (its tail is missing), is an error: a shorter history must never be
-    /// reported as the benchmark row for the full one.
+    /// The reply pages the hub benchmark dumped for this size and level, in order, after `readPages` has checked
+    /// them. A shorter or mixed history must never be reported as the benchmark row for the full one.
+    /// A caller that decodes the pages itself should use `readPages`, which reads each page once.
     func pageURLs() throws -> [URL] {
+        try readPages { try HubWire.tracksPage($0) }
+    }
+
+    /// Reads each page once, decodes it with `decode` and checks what was decoded: period `all`, this level, days
+    /// ascending and after the previous cursor, a cursor issued by the hub for this query at or after the page's
+    /// last day, and no cursor on the final page only. Returns the page files in order.
+    @discardableResult
+    func readPages(_ decode: (Data) throws -> TracksPage) throws -> [URL] {
+        let urls = try numberedPageURLs()
+        var position: LocalDay?
+        for (index, url) in urls.enumerated() {
+            try autoreleasepool {
+                let page = try decode(Data(contentsOf: url))
+                position = try check(page, index: index, isLast: index == urls.count - 1, after: position)
+            }
+        }
+        return urls
+    }
+
+    private func numberedPageURLs() throws -> [URL] {
         let dump = directory.appendingPathComponent(folder)
         func url(_ index: Int) -> URL { dump.appendingPathComponent("tracks-L\(level)-p\(index).json") }
         var urls: [URL] = []
@@ -48,10 +71,41 @@ struct BenchSettings {
         if let highest, highest >= urls.count {
             throw IncompleteDump(description: "page \(urls.count) is missing, but page \(highest) exists in \(dump.lastPathComponent)")
         }
-        if let last = urls.last, try !Data(contentsOf: last).hasNoNextCursor {
-            throw IncompleteDump(description: "the last page \(urls.count - 1) still names a next page: the tail is missing")
-        }
         return urls
+    }
+
+    /// Checks one decoded page and returns the day its cursor stands at (nil on the final page).
+    private func check(_ page: TracksPage, index: Int, isLast: Bool, after previous: LocalDay?) throws -> LocalDay? {
+        func fail(_ problem: String) -> IncompleteDump { IncompleteDump(description: "page \(index) \(problem)") }
+        guard page.period == .all, page.level == level else { throw fail("is not of period all at level \(level)") }
+        let dates = page.days.map(\.date)
+        guard zip(dates, dates.dropFirst()).allSatisfy({ $0 < $1 }) else { throw fail("has days out of order") }
+        if index > 0 {
+            guard let first = dates.first, let previous, first > previous else {
+                throw fail("does not start after the previous cursor")
+            }
+        }
+        guard let cursor = page.cursor else {
+            if isLast { return nil }
+            throw fail("is final, but later pages exist: they are stale")
+        }
+        if isLast { throw fail("still names a next page: the tail is missing") }
+        guard let position = cursorPosition(cursor) else { throw fail("has a cursor of another query or a malformed one") }
+        guard let last = dates.last, position >= last else { throw fail("has a cursor before its last day") }
+        return position
+    }
+
+    /// The day in a hub cursor, `<hex day>.<tag>`, when the tag binds it to all-time tracks at this level
+    /// (hub/src/api/history.rs, `cursor_for`).
+    private func cursorPosition(_ cursor: String) -> LocalDay? {
+        let parts = cursor.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].count.isMultiple(of: 2) else { return nil }
+        let digits = Array(parts[0])
+        let bytes = stride(from: 0, to: digits.count, by: 2).compactMap { UInt8(String(digits[$0...($0 + 1)]), radix: 16) }
+        guard bytes.count * 2 == digits.count, let text = String(bytes: bytes, encoding: .utf8) else { return nil }
+        let tag = SHA256.hash(data: Data("tracks|all||\(level)\n\(text)".utf8)).prefix(8)
+            .map { String(format: "%02x", $0) }.joined()
+        return tag == parts[1] ? LocalDay(text) : nil
     }
 
     /// Zones and deleted areas the benchmark world holds, which the map clips out.
@@ -90,22 +144,30 @@ final class PeakSampler: Sendable {
 
     private let state = Mutex(State())
     private let finished = DispatchSemaphore(value: 0)
+    private let read: @Sendable () -> UInt64
 
-    init() {
-        state.withLock { $0.peak = footprintBytes() }
+    init(read: @escaping @Sendable () -> UInt64 = { footprintBytes() }) {
+        self.read = read
+        let first = read()
+        state.withLock { $0.peak = first }
         Thread.detachNewThread { [self] in
             while !state.withLock({ $0.stopped }) {
-                let now = footprintBytes()
-                state.withLock { $0.peak = max($0.peak, now) }
+                sample()
                 Thread.sleep(forTimeInterval: 0.01)
             }
             finished.signal()
         }
     }
 
+    /// Takes one sample now, beside those of the thread.
+    func sample() {
+        let now = read()
+        state.withLock { $0.peak = max($0.peak, now) }
+    }
+
     /// The highest footprint seen since the previous call, restarting from the current one.
     func takePeak() -> UInt64 {
-        let now = footprintBytes()
+        let now = read()
         return state.withLock { state in
             let peak = max(state.peak, now)
             state.peak = now
@@ -117,6 +179,27 @@ final class PeakSampler: Sendable {
         state.withLock { $0.stopped = true }
         finished.wait()
     }
+}
+
+/// The footprint at the start, and the growth above it: held now and the sampled peak. A footprint below the
+/// start counts as no growth.
+struct FootprintMeter: Sendable {
+    let sampler: PeakSampler
+    let baseline: UInt64
+    private let read: @Sendable () -> UInt64
+
+    init(read: @escaping @Sendable () -> UInt64 = { footprintBytes() }) {
+        self.read = read
+        baseline = read()
+        sampler = PeakSampler(read: read)
+    }
+
+    func heldMiB() -> Double { above(read()) }
+
+    /// Highest sampled footprint since the start or the previous call, above the start.
+    func peakMiB() -> Double { above(sampler.takePeak()) }
+
+    private func above(_ bytes: UInt64) -> Double { mebibytes(max(bytes, baseline) - baseline) }
 }
 
 extension Duration {
@@ -215,13 +298,4 @@ struct BenchHistory: HistoryReading {
     func clipCircles() async throws -> [ZoneCircle] { circles }
 
     func invalidate(after target: DeletionTarget) async {}
-}
-
-private extension Data {
-    /// Whether the last `"cursor":` member of the reply is null, as the hub writes it on a final page.
-    var hasNoNextCursor: Bool {
-        let text = String(bytes: self, encoding: .utf8) ?? ""
-        guard let key = text.range(of: "\"cursor\":", options: .backwards) else { return true }
-        return text[key.upperBound...].hasPrefix("null")
-    }
 }

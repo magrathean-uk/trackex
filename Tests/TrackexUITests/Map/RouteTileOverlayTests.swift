@@ -131,46 +131,54 @@ import TrackexCore
     }
 
     @Test func aDenseTileStrokesWithinTheDrawBudgetTime() throws {
-        // A tile at the hub's whole segment budget, short segments over the tile, stroked as the renderer
-        // does (butt caps, bevel joins, halo and core): bounded on the Mac; the device figure is in
+        // A tile at the hub's whole segment budget, short segments inside the tile, drawn by the renderer itself
+        // (butt caps, bevel joins, halo layer and cores): bounded on the Mac; the device figure is in
         // docs/perf/v11-bench.md.
         let key = RouteTileKey(z: 13, x: 4_096, y: 2_048)!
         var seed: UInt64 = 7
-        func next() -> Int {
+        func next(below limit: Int) -> Int {
             seed = seed &* 6_364_136_223_846_793_005 &+ 1
-            return Int(seed >> 55)
+            return Int(seed >> 40) % limit
         }
         var segments: [[Int]] = []
         for _ in 0..<RouteTilePayload.segmentBudget {
-            let x = next() + next(), y = next() + next()
-            segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next() % 4])
+            // Both ends inside 0..<512.
+            let x = next(below: 509), y = next(below: 510)
+            segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next(below: 4)])
         }
         let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], segments)
         let rect = RouteTileGeometry.mapRect(key)
+        var budget = RouteTileGeometry.maxSegmentsPerDraw
+        let drawn = RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
+        let lines = drawn.values.joined().reduce(0) { $0 + elements($1).filter { $0 == .addLineToPoint }.count }
+        try #require(lines == RouteTilePayload.segmentBudget, "every segment reaches the paths")
         let side = 512
         let context = try #require(CGContext(
             data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.scaleBy(x: CGFloat(Double(side) / rect.width), y: CGFloat(Double(side) / rect.height))
-        context.setBlendMode(.plusLighter)
-        context.setLineCap(.butt)
-        context.setLineJoin(.bevel)
+        let zoomScale = Double(side) / rect.width
+        context.scaleBy(x: CGFloat(zoomScale), y: CGFloat(zoomScale))
+        context.translateBy(x: -rect.minX, y: -rect.minY)
+        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: OneTile(tile: tile))
+        defer { renderer.stopLoading() }
+        renderer.invalidationHook.withLock { $0 = { _ in } }
+        renderer.show(enabled: true, clipCircles: [], revision: 1)
         let started = Date()
-        var budget = RouteTileGeometry.maxSegmentsPerDraw
-        let width = CGFloat(rect.width / Double(side)) * 2.5
-        for (stroke, batches) in RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget) {
-            context.setStrokeColor(RouteTileGeometry.colour(band: stroke.band))
-            for path in batches {
-                for w in [width * TrackexRoute.haloWidthFactor, width] {
-                    context.setLineWidth(w)
-                    context.addPath(path)
-                    context.strokePath()
-                }
-            }
-        }
+        renderer.draw(rect, zoomScale: MKZoomScale(zoomScale), in: context)
+        _ = context.makeImage()
         let seconds = Date().timeIntervalSince(started)
         // Generous on a shared, loaded Mac: the point is the order of magnitude, not the device figure.
         #expect(seconds < 2, "\(seconds) s")
     }
+}
+
+/// Holds one tile in memory and never loads another.
+private final class OneTile: RouteTileProviding {
+    let tile: RouteTile
+    init(tile: RouteTile) { self.tile = tile }
+    func cachedTile(_ key: RouteTileKey) -> RouteTile? { key == tile.key ? tile : nil }
+    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
+    func refresh() async -> RouteTileRefresh { RouteTileRefresh(tilesAllowed: true, pending: []) }
+    func trimMemory() {}
 }
 #endif

@@ -131,7 +131,8 @@ actor SyntheticHistory: HistoryReading {
 }
 
 /// Hub route tiles built on demand from the synthetic history, as the hub builds them: endpoints snapped to
-/// tile pixels, repeats merged into one segment with a weight, at most the segment budget kept (heaviest).
+/// tile pixels, repeats in either direction merged into one segment with a weight, at most the segment budget kept (the best of
+/// each day first, then the heaviest; `BenchSegmentMerge`).
 final class SyntheticTiles: RouteTileProviding, Sendable {
     private struct Segment: Sendable {
         var x1, y1, x2, y2: Double
@@ -180,7 +181,7 @@ final class SyntheticTiles: RouteTileProviding, Sendable {
 
     func addPending(_ world: SyntheticWorld) async {
         pending.withLock { tracks in
-            let n = Double(tracks.count)
+            let n = Double(tracks.first?.lines.count ?? 0)
             let a = Coordinate(latitude: world.home.latitude + 0.002 * n, longitude: world.home.longitude + 0.003)
             let b = Coordinate(latitude: a.latitude + 0.001, longitude: a.longitude + 0.001)
             let today = MapTileMode.today() ?? world.days.last!
@@ -238,29 +239,27 @@ final class SyntheticTiles: RouteTileProviding, Sendable {
         let bucketSpan = RouteTilePayload.tilePixels * Double(Int64(1) << shift)
         let bx0 = Int64(((minX - pad) / bucketSpan).rounded(.down)) - 1, bx1 = Int64(((minX + span + pad) / bucketSpan).rounded(.down)) + 1
         let by0 = Int64(((minY - pad) / bucketSpan).rounded(.down)) - 1, by1 = Int64(((minY + span + pad) / bucketSpan).rounded(.down)) + 1
-        struct Snap: Hashable { var x1, y1, x2, y2: Int16 }
-        struct Merged { var weight: Int, day: UInt16, bin: UInt8 }
-        var merged: [Snap: Merged] = [:]
+        var merged = BenchSegmentMerge()
         for bx in bx0...bx1 {
             for by in by0...by1 {
                 for s in buckets[bx << 32 | by] ?? [] {
                     if max(s.x1, s.x2) < minX - pad || min(s.x1, s.x2) > minX + span + pad
                         || max(s.y1, s.y2) < minY - pad || min(s.y1, s.y2) > minY + span + pad { continue }
-                    let snap = Snap(
+                    let snap = BenchSegmentMerge.Ends(
                         x1: Int16(((s.x1 - minX) / scale).rounded()), y1: Int16(((s.y1 - minY) / scale).rounded()),
                         x2: Int16(((s.x2 - minX) / scale).rounded()), y2: Int16(((s.y2 - minY) / scale).rounded()))
                     if snap.x1 == snap.x2 && snap.y1 == snap.y2 { continue }
-                    let previous = merged[snap]
-                    merged[snap] = Merged(weight: (previous?.weight ?? 0) + 1, day: min(previous?.day ?? .max, s.day), bin: s.bin)
+                    merged.add(snap, day: s.day, bin: s.bin)
                 }
             }
         }
-        let kept = merged.sorted { $0.value.weight > $1.value.weight }.prefix(RouteTilePayload.segmentBudget)
+        let kept = merged.kept(budget: RouteTilePayload.segmentBudget)
         var data = Data(capacity: kept.count * 12)
-        for (snap, value) in kept {
-            for v in [snap.x1, snap.y1, snap.x2, snap.y2] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: value.day.littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [value.bin, UInt8(min(value.weight, 255))])
+        for segment in kept {
+            let ends = segment.ends
+            for v in [ends.x1, ends.y1, ends.x2, ends.y2] { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }
+            withUnsafeBytes(of: segment.day.littleEndian) { data.append(contentsOf: $0) }
+            data.append(contentsOf: [segment.bin, UInt8(min(segment.weight, 255))])
         }
         return RouteTile(key: key, segments: data, days: days, stride: 12)
     }

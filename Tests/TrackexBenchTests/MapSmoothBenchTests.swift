@@ -37,19 +37,31 @@ struct MapSmoothBenchTests {
         #expect(model.drawsFromTiles)
 
         // Phase 2: tiles held back. Before M1 the coarsest whole history was drawn locally; above the local budget
-        // only today and the pending points are now (the routes come back with the tiles).
-        sim.resetCounts()
-        tiles.allowed.withLock { $0 = false }
+        // only today and the pending points are now (the routes come back with the tiles). Fresh tiles, model and
+        // camera: nothing of phase 1 is carried over.
+        driver.stop()
+        let heldTiles = SyntheticTiles(world: world)
+        heldTiles.allowed.withLock { $0 = false }
+        let heldModel = MapModel(history: history, zones: nil, tiles: heldTiles)
+        let heldSim = MapSim(
+            driver: MapOverlayDriver(model: heldModel, renderer: GlowRenderCore()), model: heldModel, centre: world.home)
+        #expect(heldSim.startCentre.x == sim.startCentre.x && heldSim.startCentre.y == sim.startCentre.y)
         MapPerf.startRecording()
         started = Date()
-        await model.reload()
-        await sim.refreshAndSettle()
-        try await sim.script(pending: { await tiles.addPending(world); await model.refreshAfterImport() })
-        await model.reload()
-        await sim.refreshAndSettle()
-        report["local"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: sim)
-        #expect(!model.drawsFromTiles)
-        #expect(model.routesHeldForTiles)
+        await heldModel.load()
+        await heldSim.refreshAndSettle()
+        try await heldSim.script(pending: { await heldTiles.addPending(world); await heldModel.refreshAfterImport() })
+        await heldModel.reload()
+        await heldSim.refreshAndSettle()
+        report["local"] = phaseRow(MapPerf.stopRecording(), wall: Date().timeIntervalSince(started), sim: heldSim)
+        #expect(!heldModel.drawsFromTiles)
+        #expect(heldModel.routesHeldForTiles)
+        #expect(heldSim.loadedKeys() == 0)
+        for source in [tiles, heldTiles] {
+            let pending = await source.refresh().pending.flatMap(\.lines)
+            #expect(pending.count == 3)
+            #expect(Set(pending.map { $0.coordinates.map(\.latitude) }).count == pending.count)
+        }
 
         try await sweep(world: world, history: history, into: &report)
 
@@ -115,6 +127,9 @@ final class MapSim {
     let driver: MapOverlayDriver
     let model: MapModel
     private var centre: MKMapPoint
+    /// Where the camera started, and the source's key count when the counts were last reset.
+    let startCentre: MKMapPoint
+    private var loadedBefore = 0
     private var zoom = 13
     private let viewport = CGSize(width: 390, height: 844)
     private var renderedTiles = Set<TileID>()
@@ -131,15 +146,22 @@ final class MapSim {
     init(driver: MapOverlayDriver, model: MapModel, centre: Coordinate) {
         self.driver = driver
         self.model = model
-        self.centre = MKMapPoint(CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude))
+        let start = MKMapPoint(CLLocationCoordinate2D(latitude: centre.latitude, longitude: centre.longitude))
+        self.centre = start
+        startCentre = start
         let tileSink = tileInvalidations, glowSink = glowInvalidations
         driver.tileRenderer?.invalidationHook.withLock { $0 = { rect in tileSink.rects.withLock { $0.append(rect) } } }
         driver.glowRenderer.invalidationHook.withLock { $0 = { rect in glowSink.rects.withLock { $0.append(rect) } } }
+        resetCounts()
     }
 
-    func resetCounts() { blankTileDraws = 0 }
+    func resetCounts() {
+        blankTileDraws = 0
+        loadedBefore = (model.routeTiles as? SyntheticTiles)?.loadedCount ?? 0
+    }
 
-    func loadedKeys() -> Int { (model.routeTiles as? SyntheticTiles)?.loadedCount ?? 0 }
+    /// Keys loaded since the counts were last reset.
+    func loadedKeys() -> Int { ((model.routeTiles as? SyntheticTiles)?.loadedCount ?? 0) - loadedBefore }
 
     private var zoomScale: Double { pow(2, Double(zoom - 20)) }
 
@@ -176,7 +198,7 @@ final class MapSim {
                 renderedTiles.insert(id)
                 let ctx = freshContext(rect: rect, scale: scale)
                 tileRenderer.draw(rect, zoomScale: MKZoomScale(scale), in: ctx)
-                if model.drawsFromTiles, isBlank(ctx), let tiles = model.routeTiles as? SyntheticTiles {
+                if model.drawsFromTiles, BenchInk.isBlank(ctx), let tiles = model.routeTiles as? SyntheticTiles {
                     let zoom = RouteTileGeometry.dataZoom(for: MKZoomScale(scale))
                     if RouteTileGeometry.keys(in: rect, zoom: zoom).contains(where: tiles.hasInk) { blankTileDraws += 1 }
                 }
@@ -189,18 +211,6 @@ final class MapSim {
             }
         }
         return drew
-    }
-
-    /// True when the drawn tile holds no ink at all (a blank where routes may be).
-    private func isBlank(_ ctx: CGContext) -> Bool {
-        guard let data = ctx.data else { return true }
-        let bytes = data.bindMemory(to: UInt8.self, capacity: ctx.bytesPerRow * ctx.height)
-        for row in stride(from: 0, to: ctx.height, by: 8) {
-            for column in stride(from: 3, to: ctx.width * 4, by: 32) where bytes[row * ctx.bytesPerRow + column] != 0 {
-                return false
-            }
-        }
-        return true
     }
 
     private func freshContext(rect: MKMapRect, scale: Double) -> CGContext {
