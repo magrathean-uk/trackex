@@ -45,6 +45,19 @@ final class ChainRig {
         engine.onUsableFix = { [weak dog] in dog?.usableFixReceived() }
     }
 
+    /// Awake and silent at 600 s after one stored fix at 0 s; the fix at 10 s is held, and every later stream stays open
+    /// with nothing in it, however often the engine reopens. `holdTime` is the background grant.
+    static func silent(
+        holdTime: @escaping @Sendable (@Sendable () async -> Void) async -> Void = { await $0() }
+    ) async -> ChainRig {
+        let source = ScriptedLocationSource([Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 50)], holdsOpen: true)
+        let chain = ChainRig(source, clockStart: Fix.time(600), holdTime: holdTime)
+        chain.engine.start(launch: .user)
+        await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
+        await chain.dog.notificationsSettled()
+        return chain
+    }
+
     /// A region exit with a fix `north` metres up the track, `age` seconds old, or none.
     func exit(north: Double?, age: TimeInterval = 5, accuracy: Double = 10) {
         let fix = north.map { metres in
@@ -96,15 +109,19 @@ final class ChainRig {
         return chain
     }
 
-    /// Awake and silent: one stored fix long ago, the stream stays open with nothing more.
-    private func silentChain() async -> ChainRig {
-        let source = ScriptedLocationSource(
-            segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 50)], [], [], [], []], holdsOpen: true)
-        let chain = ChainRig(source, clockStart: Fix.time(600))
-        chain.engine.start(launch: .user)
-        await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
-        await chain.dog.notificationsSettled()
-        return chain
+    /// The fixture itself: the first fix is stored, the second held, and stream after stream stays open and silent.
+    @Test func theSilentChainStaysSilentHoweverOftenItReopens() async {
+        let chain = await ChainRig.silent()
+        for opening in 1...8 {
+            if opening > 1 { #expect(chain.engine.restart(.tap) == .reopening) }
+            await settle("stream \(opening)") { chain.source.updatesCount == opening }
+            await drainTasks()
+            #expect(chain.engine.isRunning, "stream \(opening) stays open")
+            #expect(chain.source.updatesCount == opening, "nothing but the test reopens it")
+            #expect(chain.receiptTimes == [Fix.time(0)], "the fix at 10 s is held and no later one comes")
+        }
+        #expect(chain.lastRecordedAt == Fix.time(0))
+        chain.engine.stop()
     }
 
     // MARK: Review faults
@@ -187,7 +204,7 @@ final class ChainRig {
     }
 
     @Test func anAwakeSilentEngineIsReopenedAndAlertsOnceAsTheControl() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         #expect(chain.watchdogEvents() == ["restart"])
         #expect(chain.decisions.last?.fields["action"] == .string("reopening"), "a running but silent stream is reopened")
@@ -201,7 +218,7 @@ final class ChainRig {
 
     /// Review fault: a silent replacement could not be retried by a later exit or by "Tap to resume".
     @Test func aSilentReplacementIsRetriedByALaterExitAndByTheTapUntilAStoredFixEndsTheEpisode() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         chain.clock.advance(61)
@@ -230,7 +247,7 @@ final class ChainRig {
     // MARK: Extra cases
 
     @Test func aStopBeforeExpiryAbandonsTheRecovery() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         chain.engine.stop()
@@ -244,7 +261,7 @@ final class ChainRig {
     }
 
     @Test func aPointRecordedWhileTheAlertIsBeingScheduledLeavesNoAlert() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.centre.holdSchedules()
         chain.exit(north: 500)
         await chain.timer(1)
@@ -260,10 +277,15 @@ final class ChainRig {
 
     /// The receipt names the fix actually inserted: a held fix released by an excluded input is older
     /// than the recovery and cannot end it; the engine sleeps on the newer inside fix instead.
+    /// The grace timer is installed only after the re-sleep, so time may move on only once it is there.
     @Test func aReceiptOfOnlyAHeldOrRimPointIsNoRecovery() async {
+        let installs = Flag()
         let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0)], [Fix.event(at: 210, north: 250)], []],
                                             holdsOpen: true)
-        let chain = ChainRig(source, zones: [Zones.a], clockStart: Fix.time(200))
+        let chain = ChainRig(source, zones: [Zones.a], clockStart: Fix.time(200), holdTime: { body in
+            await settle("installation allowed") { installs.isSet }
+            await body()
+        })
         chain.engine.start(launch: .user)
         await settle("first fix committed") { chain.rig.sink.points.count == 1 }
         #expect(chain.lastRecordedAt == nil, "the fix is held, not inserted")
@@ -272,6 +294,9 @@ final class ChainRig {
         await settle("re-slept") { chain.engine.isZoneSleeping }
         #expect(chain.lastRecordedAt == Fix.time(0), "the held fix was inserted with the rim point")
         #expect(!chain.watchdogEvents().contains("self_restarted"), "an old held fix is no recovery")
+        #expect(chain.clock.installed == 0, "the installation is late")
+        installs.set()
+        await chain.timer(1)
         chain.clock.advance(61)
         await settle("expiry") { chain.watchdogEvents().contains("re_slept") }
         await chain.dog.notificationsSettled()

@@ -19,17 +19,6 @@ import TrackexCore
         return chain
     }
 
-    /// Awake and silent at 600 s after one stored fix at 0 s; every later stream stays silent.
-    private func silentChain() async -> ChainRig {
-        let source = ScriptedLocationSource(
-            segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 50)], [], [], [], [], []], holdsOpen: true)
-        let chain = ChainRig(source, clockStart: Fix.time(600))
-        chain.engine.start(launch: .user)
-        await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
-        await chain.dog.notificationsSettled()
-        return chain
-    }
-
     // MARK: Blocker: a stand-in fix is re-checked against the candidate the drain ends with
 
     /// The drain heads for zone a (fix at 10 s) while its zone-entry commit is held; a buffered fix at 20 s
@@ -153,7 +142,7 @@ import TrackexCore
     /// it returns ends only after the alert being scheduled has been removed again. A later recording's
     /// episode is not reconciled away.
     @Test func theWatchdogsStopRetiresAnAlertBeingScheduledBeforeTheShellExits() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.centre.holdSchedules()
         chain.exit(north: 500)
         await chain.timer(1)
@@ -200,7 +189,7 @@ import TrackexCore
     /// A's stream gives up after A's alert. The next qualifying exit retries under A's episode and starts
     /// recording B from idle: B gets its own grace period and its own alert.
     @Test func aRecordingStartedByARetryGetsItsOwnAlertDeadline() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         chain.clock.advance(61)
@@ -222,7 +211,7 @@ import TrackexCore
     /// An episode left open by an earlier process is adopted by the recording that sees it: it counts once
     /// for that recording, and the next recording's exit is not suppressed by it.
     @Test func anInheritedEpisodeIsAdoptedByTheCurrentRecordingAndNotByTheNext() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.episode.setStoppedEpisodeOpen(true)
         chain.exit(north: 500)
         #expect(chain.watchdogEvents().last == "retry", "counted once for the recording that inherited it")
@@ -243,7 +232,7 @@ import TrackexCore
     /// activation starts B, which stays silent. A's expiry cannot decide for B, so B gets its own deadline
     /// instead of the recovery being abandoned.
     @Test func aRecordingStartedDuringAnotherRecordingsGraceGetsItsOwnDeadline() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         // The restart's stream may open after the timer is installed; end that stream, not the closed one.
