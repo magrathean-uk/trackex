@@ -137,7 +137,7 @@ extension PhoneStore {
     /// Stamps freshly stored points with their import run, creating the run with the commit that stores
     /// its first point. Throws for a run already undone, so nothing is stored under it afterwards.
     static func record(_ tag: ImportRunTag, points: [(id: Int64, day: LocalDay)], nowMs: Int64, _ db: Database) throws {
-        guard let first = points.map(\.day).min(), let last = points.map(\.day).max() else { return }
+        guard let first = points.lazy.map(\.day).min(), let last = points.lazy.map(\.day).max() else { return }
         if let undone = try Row.fetchOne(
             db, sql: "SELECT undone_ms FROM import_run WHERE token = ?", arguments: [tag.token]),
            (undone["undone_ms"] as Int64?) != nil {

@@ -52,6 +52,39 @@ import TrackexCore
         #expect(untagged == 8)
     }
 
+    @Test func aRunSpansTheDaysItStoredAndOnlyATaggedCommitMakesOne() async throws {
+        let store = try PhoneStore.inMemory()
+        let day: TimeInterval = 86_400
+        // Four local days, out of order, the last two of the delivery stored before.
+        let points = [2, 0, 3, 1].map { makePoint(Double($0) * day, metresNorth: Double($0) * 15, source: .gpx) }
+        _ = try await store.pointSink.commit(Array(points[2...]), origin: .gpx(routeID: "x#0"), endOfStream: true)
+        #expect(try await store.importRuns().isEmpty)
+
+        let sink = store.pointSink.importing(.gpx, title: "a.gpx")
+        #expect(try await sink.commit([], origin: .gpx(routeID: "a#0"), endOfStream: true).stored == 0)
+        let repeated = try await sink.commit(Array(points[2...]), origin: .gpx(routeID: "a#0"), endOfStream: true)
+        #expect(repeated.stored == 0 && repeated.duplicates == 2)
+        #expect(try await store.importRuns().isEmpty)
+
+        #expect(try await sink.commit(points, origin: .gpx(routeID: "a#0"), endOfStream: true).stored == 2)
+        var run = try #require(try await store.importRuns().first)
+        #expect(run.firstDay == LocalDay("2026-03-01") && run.lastDay == LocalDay("2026-03-03") && run.pointCount == 2)
+        let later = [6, 4].map { makePoint(Double($0) * day, metresNorth: Double($0) * 15, source: .gpx) }
+        #expect(try await sink.commit(later, origin: .gpx(routeID: "a#1"), endOfStream: true).stored == 2)
+        run = try #require(try await store.importRuns().first)
+        #expect(run.firstDay == LocalDay("2026-03-01") && run.lastDay == LocalDay("2026-03-07") && run.pointCount == 4)
+
+        let id = run.id
+        let (keys, stamped, pending) = try await store.writer.read { db in
+            (try Int64.fetchAll(db, sql: "SELECT t_ms FROM import_run_key WHERE import_id = ? ORDER BY t_ms", arguments: [id]),
+             try Int64.fetchAll(db, sql: "SELECT t_ms FROM point WHERE import_id = ? ORDER BY t_ms", arguments: [id]),
+             try Int64.fetchAll(db, sql: "SELECT point_id FROM pending_upload ORDER BY point_id"))
+        }
+        #expect(keys == ms([points[1], points[0], later[1], later[0]]))
+        #expect(stamped == keys)
+        #expect(pending.count == 6, "every stored point waits for upload, tagged or not")
+    }
+
     @Test func undoRemovesOnlyThatImportsPointsAndQueuesTheKeys() async throws {
         let store = try PhoneStore.inMemory()
         let s = try await scene(store)
