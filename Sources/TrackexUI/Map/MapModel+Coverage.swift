@@ -14,7 +14,7 @@ extension MapModel {
 
     /// Routes older than today are neither loaded nor drawn from tiles: the tiles are held back, or have just turned off
     /// and the whole history is still to be read. Today's answer then says nothing about the other days.
-    private func olderRoutesMissing(_ value: HistoryValue<TrackSet>) -> Bool {
+    func olderRoutesMissing(_ value: HistoryValue<TrackSet>) -> Bool {
         routesHeldForTiles || (value.value.period != .all && !drawsFromTiles)
     }
 

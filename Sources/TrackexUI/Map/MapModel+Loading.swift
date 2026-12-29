@@ -16,7 +16,8 @@ extension MapModel {
         defer { inFlight.remove(read) }
         do {
             let value = try await history.tracks(period: period, level: level)
-            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            // Before the saved copy is judged: a late one for the other period must not hold what the hub has answered.
+            guard requestedRecoveryEpoch == recoveryEpoch, !isOvertaken(slot) else { return }
             if value.origin == .cache, tileRefresh.recovery.position != nil {
                 holdRecoveredHistory(.cannotVerify)
                 return
@@ -25,8 +26,8 @@ extension MapModel {
             guard requestedRecoveryEpoch == recoveryEpoch else { return }
             await accept(value, at: level)
         } catch {
-            guard requestedRecoveryEpoch == recoveryEpoch, !isOvertaken(slot) else { return }
-            handleFetchFailure(error, period: period)
+            guard requestedRecoveryEpoch == recoveryEpoch else { return }
+            handleFetchFailure(error, slot: slot)
         }
     }
 
