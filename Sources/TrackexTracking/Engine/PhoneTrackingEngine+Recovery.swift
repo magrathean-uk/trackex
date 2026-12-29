@@ -99,11 +99,11 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// Outside every circle by more than the fix's accuracy. A drain uses it to decide against a sleep it has
-    /// not entered yet (erring towards recording); waking a sleep takes the exit margin as well.
+    /// Clear of every circle by the fix's accuracy (`ZoneSet.withholds`, so an unknown accuracy is not clear). A drain
+    /// uses it to decide against a sleep it has not entered yet (erring towards recording); waking a sleep takes the
+    /// exit margin as well.
     static func isConfidentlyOutside(_ sample: LocationSample, _ circles: [ZoneCircle]) -> Bool {
-        guard let gap = ZoneSet(circles: circles).distanceToEdge(TrackingPipeline.point(from: sample)) else { return false }
-        return gap > sample.horizontalAccuracy
+        !circles.isEmpty && !ZoneSet(circles: circles).withholds(TrackingPipeline.point(from: sample))
     }
 
     func recordUnheardExit() {

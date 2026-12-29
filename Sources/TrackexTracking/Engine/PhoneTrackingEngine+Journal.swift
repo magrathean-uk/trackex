@@ -35,6 +35,8 @@ extension PhoneTrackingEngine {
     /// would lose them to the same process exit.
     @discardableResult
     func enqueueCommit(_ points: [Point], endOfStream: Bool) -> Task<Void, Never> {
+        // A state readable only now may owe a break: it goes on these points, after the replay of its commits.
+        _ = recoverState()
         var points = points
         if breakOwed, !points.isEmpty {
             // Cleared in the same write that saves the point carrying it.
@@ -44,8 +46,8 @@ extension PhoneTrackingEngine {
         emittedCount += points.count
         journalIDs += 1
         let commit = Commit(points: points, endOfStream: endOfStream, generation: generation, id: journalIDs)
-        // `persist` drops the interior fixes before writing; one left out of the replay costs at most its rim
-        // point, as the replayed edge across the zone is still clipped.
+        // `persist` drops the withheld fixes before writing; an interior one left out of the replay costs at most its
+        // rim point, as the replayed edge across the zone is still clipped.
         journal.append(PendingCommit(id: commit.id, points: points, endOfStream: endOfStream))
         persist()
         return chain { await self.deliver(commit) }
@@ -107,7 +109,7 @@ extension PhoneTrackingEngine {
         if journal.count != count { persist() }
     }
 
-    /// Saves the stay and the journal together, in one write, with every fix inside the latest zones removed from
+    /// Saves the stay and the journal together, in one write, with every position the latest zones withhold removed from
     /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
     /// before the store's first zone list has arrived: one read from an older build may lie inside a zone, and the
     /// first write also clears the legacy copy (round 3 high 1). A write held back is owed (`journalWrites.dirty`)
@@ -122,9 +124,13 @@ extension PhoneTrackingEngine {
             return false
         }
         scrubJournal()
+        let stay = savedStay
+        // The pipeline's owed break, and the one for a stay left out, are read here and never moved into `breakOwed`,
+        // so this process gives each to one point and a later one finds one flag.
+        let owed = breakOwed || pipeline.owesBreak || (stay == nil && pipeline.stay != nil)
         let snapshot = EngineSnapshot(
-            bootTime: storedBootTime, stay: savedStay, pending: journal.isEmpty ? nil : journal,
-            breakOwed: breakOwed ? true : nil)
+            bootTime: storedBootTime, stay: stay, pending: journal.isEmpty ? nil : journal,
+            breakOwed: owed ? true : nil)
         if snapshot == journalWrites.lastWritten, !journalWrites.dirty { return true }
         do {
             try state.save(snapshot)
@@ -185,7 +191,9 @@ extension PhoneTrackingEngine {
         }
         stateRecovered = true
         if storedBootTime == nil { storedBootTime = stored?.bootTime }
-        if pipelineUntouched, stored?.breakOwed == true { breakOwed = true }
+        // Kept whatever events came first, until a point takes it. Once this process has sent a point, the place for
+        // it has passed.
+        if emittedCount == 0, stored?.breakOwed == true { breakOwed = true }
         if pipelineUntouched, pipeline.stay == nil, let stay = stored?.stay { pipeline = TrackingPipeline(stay: stay) }
         let earlier = (stored?.pending ?? []).map { entry -> PendingCommit in
             journalIDs += 1
@@ -207,15 +215,16 @@ extension PhoneTrackingEngine {
     /// with a stay or a fix happens before the first one.
     var writeZones: ZoneSet { journalZones ?? ZoneSet(circles: []) }
 
-    /// The stay as saved: none while it lies inside the latest zones (its marker is dropped there anyway).
+    /// The stay as saved: none while the latest zones withhold its position (`ZoneSet.withholds`).
     var savedStay: Stay? {
         guard let stay = pipeline.stay else { return nil }
-        return writeZones.contains(Coordinate(latitude: stay.latitude, longitude: stay.longitude)) ? nil : stay
+        return writeZones.withholds(TrackingPipeline.marker(.left, at: stay.arrivedAt, place: stay)) ? nil : stay
     }
 
-    /// Removes every fix inside the latest zones from the journal; an entry left with nothing and no end of stream
+    /// Removes every fix the latest zones withhold from the journal; an entry left with nothing and no end of stream
     /// goes. The in-memory commits keep their fixes: the sink applies the zones itself. A break on a removed fix passes
-    /// to the next one kept, and stays owed when there is none, or a replay would join the route across it.
+    /// to the next one kept, and stays owed when there is none, or a replay would join the route across it. A removed
+    /// fix that only may be inside breaks the route itself, as the replayed edge there is not clipped.
     func scrubJournal() {
         let zones = writeZones
         guard !zones.isEmpty else { return }
@@ -223,8 +232,8 @@ extension PhoneTrackingEngine {
         journal = journal.compactMap { entry in
             var entry = entry
             entry.points = entry.points.compactMap { fix in
-                guard !zones.contains(fix) else {
-                    passed = passed || fix.breakBefore
+                guard !zones.withholds(fix) else {
+                    passed = passed || fix.breakBefore || !zones.contains(fix)
                     return nil
                 }
                 var fix = fix
