@@ -83,17 +83,19 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
 
     /// Installs the completion handler and opens the session, which reconnects to the tasks of an
     /// earlier launch and delivers their outstanding events. Request bodies no task uses any more are
-    /// removed.
-    func attach(_ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async {
+    /// removed, except those of the `keeping` batches: a body that is still there shows that no completion
+    /// has arrived for it (`awaitsCompletion`). Nil, when those batches are not known, removes nothing.
+    func attach(keeping: Set<Int64>?, _ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async {
         lock.withLock { if !stopped { self.finish = finish } }
         guard let session = openSession() else { return }
         let tasks = await session.allTasks
         let live = Set(tasks.compactMap { Self.parse($0.taskDescription)?.file })
         await afterInventory?()
         lock.withLock {
-            guard !stopped else { return }
-            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-            for file in files where file.lastPathComponent.hasPrefix("batch-") && !live.contains(file.lastPathComponent) {
+            guard !stopped, let keeping else { return }
+            let kept = keeping.map { "batch-\($0)-" }
+            for file in bodyFiles() where !live.contains(file.lastPathComponent)
+                && !kept.contains(where: { file.lastPathComponent.hasPrefix($0) }) {
                 try? FileManager.default.removeItem(at: file)
             }
         }
@@ -110,7 +112,7 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         return running || isCompleting(operation)
     }
 
-    private func isCompleting(_ operation: Int64) -> Bool {
+    func isCompleting(_ operation: Int64) -> Bool {
         lock.withLock { completing[operation] != nil }
     }
 
@@ -301,6 +303,32 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
         }.max { ($0.started ?? .distantPast) < ($1.started ?? .distantPast) }
         guard let newest else { return nil }
         return try? Data(contentsOf: directory.appendingPathComponent(newest.file))
+    }
+}
+
+// Request bodies as the durable record of an upload no completion has been delivered for.
+extension BackgroundBatchUploader {
+    /// True while a completion for this batch is being settled, or a body file is left that no completion has
+    /// removed: the session may no longer list the task and still report it. Both are read under one lock, and a
+    /// completion is reserved before its body is removed, so one that arrives meanwhile is never missed.
+    func awaitsCompletion(_ operation: Int64) -> Bool {
+        lock.withLock {
+            completing[operation] != nil || bodyFiles().contains { $0.lastPathComponent.hasPrefix("batch-\(operation)-") }
+        }
+    }
+
+    /// Removes what is left of this batch's bodies, once it is settled without a completion.
+    func removeBodies(_ operation: Int64) {
+        lock.withLock {
+            for file in bodyFiles() where file.lastPathComponent.hasPrefix("batch-\(operation)-") {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+    }
+
+    private func bodyFiles() -> [URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.lastPathComponent.hasPrefix("batch-") }
     }
 }
 

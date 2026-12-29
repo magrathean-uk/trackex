@@ -11,8 +11,12 @@ extension StoreOutbox {
             await attachment.value
             return
         }
-        let task = Task { [weak self] in
-            await uploader.attach { [weak self] operation, outcome in
+        let task = Task { [weak self, store] in
+            // A refused batch still in flight keeps its body: it shows that its task has not reported.
+            let refused = try? await store.operations()
+                .filter { $0.kind == .batch && $0.state == .inFlight && $0.errorCode != nil }
+                .map(\.id)
+            await uploader.attach(keeping: refused.map(Set.init)) { [weak self] operation, outcome in
                 await self?.finishBackgroundUpload(operation, outcome)
             }
         }
@@ -207,8 +211,8 @@ extension StoreOutbox {
     /// code is kept on the batch (`PhoneStore.holdRefusal`), the task is left running and nothing
     /// behind the batch is released: the task's completion settles it (an acknowledgement stands; any
     /// other reply goes through `refused` with the kept code). A task that ends with no reply settles
-    /// nothing, since the hub may still finish its request; the first pass of a later process that finds
-    /// the task gone applies the kept code. Anything else leaves the batch with its task, as before the rescue existed: no body
+    /// nothing, since the hub may still finish its request; a later process that finds the task gone applies
+    /// the kept code (`settleKeptRefusal`). Anything else leaves the batch with its task, as before the rescue existed: no body
     /// to read means no rescue, and a failed attempt cancels nothing and releases nothing; the task's
     /// own completion decides, and one more attempt may follow no sooner than `staleUploadAge` later.
     func sendStaleUpload(_ operation: Int64, uploader: BackgroundBatchUploader) async throws {

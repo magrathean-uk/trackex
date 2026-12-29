@@ -35,7 +35,9 @@ import TrackexStore
 /// relaunch) and only then cancels the task: at once while `sendsInProcess` holds, else once the
 /// task is older than `staleUploadAge`. A refused rescue keeps the batch, and every
 /// operation behind it, waiting until that task reports with a reply, since the task may still land;
-/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A rescue that
+/// a task that ends with no reply leaves them waiting until a relaunch finds it gone. A task that is
+/// gone without any completion, its body file still there, is given `PhoneStore.landingWindow` to report
+/// before the refusal applies. A rescue that
 /// cannot run or fails for now leaves the batch with its task; one more attempt follows no sooner than
 /// `staleUploadAge` later.
 /// While the process runs, a check is scheduled for that age, so the rescue does not wait for a later
@@ -281,13 +283,8 @@ public actor StoreOutbox: Outbox {
             try await sendManagedInput(operation.id)
             return
         }
-        // A refused rescue waits for the original task's own report; once a later process finds that
-        // task gone, the refusal stands. A task that ended with no reply is not proof in this process.
-        if let uploader, operation.state == .inFlight, let code = operation.errorCode {
-            if lostAfterRefusal.contains(operation.id) { throw OutboxWaiting() }
-            if await uploader.isUploading(operation.id) { throw OutboxWaiting() }
-            // The kept code is the hub's refusal of this body; the in-memory mark does not outlive its process.
-            try await refused(operation.id, code: code, submitted: true)
+        if let uploader, operation.state == .inFlight, operation.errorCode != nil {
+            try await settleKeptRefusal(operation.id, uploader: uploader)
             return
         }
         // A running upload already holds the batch's points in its body file, even when a
