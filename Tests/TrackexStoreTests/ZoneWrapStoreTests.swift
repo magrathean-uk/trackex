@@ -18,26 +18,41 @@ private func across(_ seconds: TimeInterval, east: Double) -> Point {
 @Suite struct ZoneWrapStoreTests {
     private let zone = ZoneCircle(centre: Coordinate(latitude: 10, longitude: 179.9995), radiusMetres: 150)
 
+    /// Eleven fixes, one every 10 s and 100 m, from 500 m west of the centre to 500 m east of it.
+    private let route = (0..<11).map { across(Double($0) * 10, east: -500 + Double($0) * 100) }
+    /// Worked out from the metres above, not by asking the code under test: the fixes at -100, 0 and 100 m
+    /// (40, 50 and 60 s) are within 150 m of the centre.
+    private let outsideTimes = [0.0, 10, 20, 30, 70, 80, 90, 100].map { Date(timeIntervalSince1970: noonDay1 + $0) }
+
     @Test func interiorFixesOnTheFarSideNeverReachUpload() async throws {
         let store = try PhoneStore.inMemory()
         try await store.zoneStore.save(Zone(id: UUID(), name: "Wrap", circle: zone))
-        let points = (0..<11).map { across(Double($0) * 10, east: -500 + Double($0) * 100) }
-        _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.commit(route, origin: .phone, endOfStream: true)
 
-        let pending = try await store.pendingPoints()
-        #expect(!pending.isEmpty)
-        #expect(pending.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
+        let pending = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        let raw = pending.filter { !$0.synthetic }
+        #expect(raw.map(\.timestamp) == outsideTimes)
+        #expect(raw.allSatisfy { !$0.breakBefore })
+
+        // The rim points: the track leaves at -150 m (35 s) and returns at +150 m (65 s), across the date line.
+        let rims = pending.filter(\.synthetic)
+        try #require(rims.count == 2)
+        for (rim, seconds) in zip(rims, [35.0, 65]) {
+            #expect(abs(rim.timestamp.timeIntervalSince1970 - noonDay1 - seconds) < 0.01)
+        }
+        #expect(rims[0].longitude > 0 && !rims[0].breakBefore)
+        #expect(rims[1].longitude < 0 && rims[1].breakBefore, "no line across the zone on the far side")
     }
 
     @Test func anAreaDeleteRemovesPointsOnTheFarSide() async throws {
         let store = try PhoneStore.inMemory()
-        let points = (0..<11).map { across(Double($0) * 10, east: -500 + Double($0) * 100) }
-        _ = try await store.pointSink.commit(points, origin: .phone, endOfStream: true)
+        _ = try await store.pointSink.commit(route, origin: .phone, endOfStream: true)
 
         _ = try await store.deleteLocally(.area(zone))
-        let left = try await store.pendingPoints()
-        #expect(left.allSatisfy { !ZoneSet(circles: [zone]).contains($0) })
-        #expect(left.contains { $0.longitude < 0 })
-        #expect(left.count == points.count - points.filter { ZoneSet(circles: [zone]).contains($0) }.count)
+        let left = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        #expect(left.map(\.timestamp) == outsideTimes)
+        #expect(left.allSatisfy { !$0.synthetic })
+        #expect(left.map(\.breakBefore) == [false, false, false, false, true, false, false, false])
+        #expect(left.filter { $0.longitude < 0 }.count == 4, "the fixes at 200 to 500 m lie across the date line")
     }
 }
