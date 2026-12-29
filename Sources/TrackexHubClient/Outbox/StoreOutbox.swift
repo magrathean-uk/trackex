@@ -88,6 +88,8 @@ public actor StoreOutbox: Outbox {
     static let staleUploadAge: TimeInterval = 30
     /// The one attachment of the uploader: its session inventory and sweep of unused bodies. Every flush waits for it.
     var attachment: Task<Void, Never>?
+    /// True when that sweep did not finish: each drain tries it again until it does (`retryOwedSweep`).
+    var sweepOwed = false
     var stopped = false
     /// This process's one settling of which in-flight batches a transport still holds (`settleHandoffs`); every pass
     /// and background completion waits for it before handing anything off.
@@ -204,6 +206,7 @@ public actor StoreOutbox: Outbox {
     private func drain() async {
         repeat {
             rerun = false
+            await retryOwedSweep()
             if await !pass(), !takeRerunAfterFailure() { break }
         } while rerun
         rerunClearsBackoff = false

@@ -36,10 +36,12 @@ struct OutboxCompletionEvidenceTests {
         try #require(!submitted.isEmpty)
         for name in ["batch-2-a.json", "batch-21-a.json"] { try write(name, in: rig) }
 
-        // Batches not known: nothing changes.
+        // Batches not known: the unused bodies are emptied and keep their names.
         await rig.uploader.attach(keeping: nil) { _, _ in }
         #expect(rig.leftoverBodies.count == 3)
-        #expect(try contents("batch-2-a.json", in: rig) == orphanBody)
+        #expect(try contents("batch-2-a.json", in: rig).isEmpty)
+        #expect(try contents("batch-21-a.json", in: rig).isEmpty)
+        #expect(try contents(live, in: rig) == submitted)
 
         // Batch 1 is refused and its task is live; batch 2 is refused with no task.
         await rig.uploader.attach(keeping: [1, 2]) { _, _ in }

@@ -5,8 +5,8 @@ import TrackexCore
 extension StoreOutbox {
     func attachUploader() async {
         guard let uploader, !stopped else { return }
-        // An overlapping flush waits for the session inventory and the sweep that follows it: a body it
-        // created in between would not be in the inventory and the sweep would remove it.
+        // An overlapping flush waits for the session inventory and the sweep that follows it, so nothing is
+        // sent while bodies are being sorted.
         if let attachment {
             await attachment.value
             return
@@ -14,12 +14,25 @@ extension StoreOutbox {
         let task = Task { [weak self, store] in
             // A refused batch still in flight keeps an empty body file: its task's result has not been settled.
             let refused = try? await store.refusedBatchesInFlight()
-            await uploader.attach(keeping: refused.map(Set.init)) { [weak self] operation, outcome in
+            let swept = await uploader.attach(keeping: refused.map(Set.init)) { [weak self] operation, outcome in
                 await self?.finishBackgroundUpload(operation, outcome)
             }
+            await self?.noteSweep(swept)
         }
         attachment = task
         await task.value
+    }
+
+    private func noteSweep(_ done: Bool) {
+        sweepOwed = !done
+    }
+
+    /// Repeats a sweep that did not finish, with the refused batches read again. Only the drain calls this,
+    /// between passes: nothing is sent, and no refusal kept, while it runs.
+    func retryOwedSweep() async {
+        guard sweepOwed, let uploader, !stopped else { return }
+        let refused = try? await store.refusedBatchesInFlight()
+        noteSweep(await uploader.sweep(keeping: refused.map(Set.init)))
     }
 
     /// Settles a batch whose background upload task completed, then continues the flush. Completions

@@ -82,15 +82,22 @@ public final class BackgroundBatchUploader: NSObject, URLSessionDataDelegate, @u
     var afterInventory: (@Sendable () async -> Void)?
 
     /// Installs the completion handler and opens the session, which reconnects to the tasks of an
-    /// earlier launch and delivers their outstanding events. Then sweeps the request bodies no task uses
-    /// any more (`sweepBodies`).
-    func attach(keeping: Set<Int64>?, _ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async {
+    /// earlier launch and delivers their outstanding events. Then sweeps (`sweep`).
+    @discardableResult
+    func attach(keeping: Set<Int64>?, _ finish: @escaping @Sendable (Int64, BackgroundUploadOutcome) async -> Void) async -> Bool {
         lock.withLock { if !stopped { self.finish = finish } }
-        guard let session = openSession() else { return }
+        return await sweep(keeping: keeping)
+    }
+
+    /// Sweeps the request bodies no task uses any more (`sweepBodies`); false when that has to be done again.
+    /// The files are listed before the session is asked, so one created meanwhile is never touched.
+    func sweep(keeping: Set<Int64>?) async -> Bool {
+        guard let session = openSession() else { return false }
+        let files = lock.withLock { listedBodies() }
         let tasks = await session.allTasks
         let live = Set(tasks.compactMap { Self.parse($0.taskDescription)?.file })
         await afterInventory?()
-        sweepBodies(live: live, keeping: keeping)
+        return sweepBodies(files, live: live, keeping: keeping)
     }
 
     /// True while a task for this batch is running or waiting in the session, or its completion is

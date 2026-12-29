@@ -3,19 +3,28 @@ import Foundation
 // Request bodies as the durable record of an upload whose result has not been settled. A file that no live task
 // uses is evidence only: it is kept empty, so no position stays on the phone for it.
 extension BackgroundBatchUploader {
-    /// Removes the bodies no task in `live` uses, except those of the `keeping` batches (refused, still in
-    /// flight), which are emptied: the file shows that no completion has arrived (`awaitsCompletion`). Nil, when
-    /// those batches are not known, changes nothing.
-    func sweepBodies(live: Set<String>, keeping: Set<Int64>?) {
+    /// Removes those of `files` no task in `live` uses, except the bodies of the `keeping` batches (refused,
+    /// still in flight), which are emptied: the file shows that no completion has arrived (`awaitsCompletion`).
+    /// When those batches are not known (nil), every unused body is emptied and keeps its name, for a later
+    /// sweep to sort. Nil `files`, a listing that failed, changes nothing. True when nothing is left to do.
+    func sweepBodies(_ files: [URL]?, live: Set<String>, keeping: Set<Int64>?) -> Bool {
         lock.withLock {
-            guard !stopped, let keeping else { return }
-            for file in bodyFiles() where !live.contains(file.lastPathComponent) {
-                if keeping.contains(where: { Self.isBody(file, of: $0) }) {
-                    Self.emptyBody(file)
-                } else {
-                    try? FileManager.default.removeItem(at: file)
+            guard !stopped, let files else { return false }
+            var done = keeping != nil
+            for file in files where !live.contains(file.lastPathComponent) {
+                if let keeping, !keeping.contains(where: { Self.isBody(file, of: $0) }) {
+                    do {
+                        try FileManager.default.removeItem(at: file)
+                    } catch CocoaError.fileNoSuchFile {
+                        // Its completion removed it meanwhile.
+                    } catch {
+                        done = false
+                    }
+                } else if !Self.emptyBody(file) {
+                    done = false
                 }
             }
+            return done
         }
     }
 
@@ -46,17 +55,27 @@ extension BackgroundBatchUploader {
     }
 
     /// Truncates in place, so the file's name is there at every moment. A missing file is not created, and a
-    /// failure leaves the file as it was.
-    static func emptyBody(_ file: URL) {
-        _ = truncate(file.path, 0)
+    /// failure leaves the file as it was and returns false.
+    @discardableResult
+    static func emptyBody(_ file: URL) -> Bool {
+        truncate(file.path, 0) == 0 || errno == ENOENT
     }
 
     private static func isBody(_ file: URL, of operation: Int64) -> Bool {
         file.lastPathComponent.hasPrefix("batch-\(operation)-")
     }
 
-    private func bodyFiles() -> [URL] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.lastPathComponent.hasPrefix("batch-") }
+    /// Nil when the folder cannot be listed. No folder yet, before the first upload, means no bodies.
+    func listedBodies() -> [URL]? {
+        do {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            return files.filter { $0.lastPathComponent.hasPrefix("batch-") }
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        } catch {
+            return nil
+        }
     }
+
+    private func bodyFiles() -> [URL] { listedBodies() ?? [] }
 }
