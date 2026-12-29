@@ -339,7 +339,7 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
-            let unsent = try WatchPrivacyGapRows.pending(for: Self.batchRows(id, db), db)
+            let unsent = try WatchPrivacyGapRows.pending(inBatch: id, db)
             for gap in watchPrivacyGaps {
                 try db.execute(sql: "UPDATE watch_privacy_gap SET pending = 0 WHERE watch_install = ? AND after_ms = ?",
                                arguments: [gap.deviceID, gap.afterMilliseconds])
