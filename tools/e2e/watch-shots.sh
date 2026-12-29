@@ -83,7 +83,7 @@ cleanup() {
     wait "$child_pid" 2>/dev/null
   fi
   [ -z "$shut_udid" ] || xcrun simctl shutdown "$shut_udid" >/dev/null 2>&1
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
   if [ "$status" -eq 0 ] && [ "$ok" = 1 ]; then
     rm -rf "$work"
     echo "watch-shots: pass"

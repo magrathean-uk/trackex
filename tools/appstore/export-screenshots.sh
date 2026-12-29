@@ -56,7 +56,7 @@ cleanup() {
   local status=$? u
   set +e
   trap '' INT TERM HUP
-  trackex_restore_package_resolved
+  trackex_restore_package_resolved || [ "$status" -ne 0 ] || status=1
   for u in ${created[@]+"${created[@]}"}; do
     xcrun simctl shutdown "$u" >/dev/null 2>&1
     xcrun simctl delete "$u" >/dev/null 2>&1 && say "deleted simulator $u"
