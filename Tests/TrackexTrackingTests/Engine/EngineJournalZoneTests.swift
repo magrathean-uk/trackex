@@ -58,6 +58,32 @@ import TrackexCore
         #expect(kept.contains { $0.timestamp == Fix.time(0) }, "the outside fix stays")
         if !stopped { engine.stop() }
     }
+
+    /// #255: the store ends the observation in the middle of a recording. The one that replaces it gives its list
+    /// to the recording too, so a zone saved meanwhile is slept in, and an owed break stays owed until a point
+    /// carries it.
+    @Test func aRecordingFollowsTheReopenedObservation() async {
+        let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0)], []], holdsOpen: true)
+        let rig = OwnershipRig(source)
+        rig.engine.zoneObservationPause = .milliseconds(5)
+        rig.engine.start(launch: .user)
+        await settle("first fix") { rig.sink.points.count == 1 && rig.engine.snapshot != nil }
+        rig.engine.breakOwed = true
+        let subscriptions = rig.zones.subscriptions
+
+        rig.zones.endAll()
+        await settle("observed again") { rig.zones.subscriptions > subscriptions }
+        rig.zones.publish([Zones.a])
+        await settle("the recording has the latest list") { rig.engine.snapshot == [Zones.a] }
+        #expect(rig.engine.writeZones.contains(TrackingPipeline.point(from: Fix.sample(at: 0, north: 250))))
+        #expect(rig.engine.breakOwed)
+
+        source.push(Fix.event(at: 10, north: 250))
+        await settle("asleep in the new zone") { rig.engine.isZoneSleeping }
+        #expect(rig.sink.points.first { $0.timestamp == Fix.time(10) }?.breakBefore == true)
+        #expect(rig.zones.subscriptions == subscriptions + 1, "one observation at a time")
+        rig.engine.stop()
+    }
 }
 
 func stored(_ state: MemoryEngineState) throws -> EngineSnapshot? { state.stored }

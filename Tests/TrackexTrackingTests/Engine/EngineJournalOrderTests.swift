@@ -122,7 +122,7 @@ import TrackexCore
         await settle("observed again") { zones.subscriptions > subscriptions }
         zones.publish([home])
         await settle("scrubbed") { state.writes.last?.stay == nil }
-        #expect(engine.snapshot == nil, "a recording whose observation ended goes on without zones")
+        #expect(engine.snapshot == (recording ? [home] : nil), "a running recording follows the reopened observation")
         engine.stop()
         zones.endAll()
     }

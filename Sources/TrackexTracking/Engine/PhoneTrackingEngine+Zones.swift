@@ -77,7 +77,7 @@ extension PhoneTrackingEngine {
     }
 
     /// The store ended the observation (a failed read): after a pause another one follows the zones for the saved
-    /// journal and stay. The recording goes on without zones, as `observationDidEnd` left it.
+    /// journal, the stay and a recording still running, which goes on without zones until its first list.
     func reopenZoneObservation() {
         let number = zoneObservations, pause = zoneObservationPause
         zoneObserver = Task { [weak self] in
@@ -108,10 +108,11 @@ extension PhoneTrackingEngine {
         }
     }
 
-    /// The observation ended: its snapshot is no longer current, and a sleep it owned wakes.
+    /// The observation ended: its snapshot is no longer current, and a sleep it owned wakes. The recording keeps
+    /// following, so the reopened observation's lists reach it. Its events do not wait for one: the list is empty,
+    /// not nil.
     func observationDidEnd() {
-        snapshot = nil
-        recordingObservesZones = false
+        snapshot = []
         zones = ZoneSet(circles: [])
         resumeSnapshotWaiters()
         probing = nil

@@ -4,8 +4,9 @@ import Testing
 import TrackexCore
 @testable import TrackexTracking
 
-/// Fakes for the N22 ordering tests: a commit gate, a zone-observer fake, a zone-monitor backend and a
-/// virtual watchdog clock. Each exposes the acknowledgement the tests wait on before forcing an order.
+/// Fakes for the N22 ordering tests: a commit gate, a zone-observer fake and a zone-monitor backend. Each
+/// exposes the acknowledgement the tests wait on before forcing an order. The virtual watchdog clock and the gated
+/// notification centre have their own files.
 
 /// A `RecordingPointSink` whose commits can be held: `hold(where:)` holds the first later commit whose
 /// points match, until `release()`.
@@ -267,120 +268,6 @@ actor FakeZoneMonitorBackend: ZoneMonitorBackend {
     func send(_ identifier: String, _ state: ZoneConditionState) {
         events?.yield(ZoneConditionEvent(identifier: identifier, state: state))
     }
-}
-
-/// A virtual clock for the watchdog: `wait` suspends until `advance` passes its deadline or the waiting
-/// task is cancelled. `installed` is the timer-installation acknowledgement.
-@MainActor
-final class VirtualClock {
-    private struct Timer {
-        var id: Int
-        var deadline: Date
-        var continuation: CheckedContinuation<Void, any Error>
-    }
-
-    private(set) var now: Date
-    private var timers: [Timer] = []
-    private var cancelled: Set<Int> = []
-    private var nextID = 0
-    private(set) var installed = 0
-    var pending: Int { timers.count }
-
-    init(_ now: Date) { self.now = now }
-
-    func wait(_ duration: Duration) async throws {
-        nextID += 1
-        let id = nextID
-        let deadline = now.addingTimeInterval(TimeInterval(duration.components.seconds))
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                if cancelled.remove(id) != nil || Task.isCancelled {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                timers.append(Timer(id: id, deadline: deadline, continuation: continuation))
-                installed += 1
-            }
-        } onCancel: {
-            Task { @MainActor in self.cancel(id) }
-        }
-    }
-
-    private func cancel(_ id: Int) {
-        guard let index = timers.firstIndex(where: { $0.id == id }) else {
-            cancelled.insert(id)
-            return
-        }
-        timers.remove(at: index).continuation.resume(throwing: CancellationError())
-    }
-
-    /// Moves time on and fires every timer now due, oldest deadline first.
-    func advance(_ seconds: TimeInterval) {
-        now = now.addingTimeInterval(seconds)
-        let due = timers.filter { $0.deadline <= now }.sorted { $0.deadline < $1.deadline }
-        timers.removeAll { $0.deadline <= now }
-        for timer in due { timer.continuation.resume() }
-    }
-}
-
-/// A notification centre whose `schedule` can be held, to land a recorded point mid-scheduling.
-final class GatedWatchdogCentre: WatchdogNotificationCentre {
-    let base: FakeWatchdogCentre
-    private struct Gate {
-        var holding = false
-        var afterAdd = false
-        var waiter: CheckedContinuation<Void, Never>?
-    }
-
-    private let gate = Mutex(Gate())
-    init(clock: VirtualClock? = nil) { base = FakeWatchdogCentre(clock: clock) }
-    @MainActor var delivered: [WatchdogNotification] { base.delivered }
-    var isHeld: Bool { gate.withLock { $0.waiter != nil } }
-    var isHolding: Bool { gate.withLock { $0.holding || $0.waiter != nil } }
-    /// Holds the next scheduling before its add.
-    func holdSchedules() { gate.withLock { $0.holding = true; $0.afterAdd = false } }
-    /// Holds the next scheduling after its add has landed (the completion is late).
-    func holdAfterAdd() { gate.withLock { $0.holding = true; $0.afterAdd = true } }
-    /// Later schedulings pass; the one already held stays held until `release`.
-    func stopHolding() { gate.withLock { $0.holding = false } }
-
-    func release() {
-        let waiter = gate.withLock { state -> CheckedContinuation<Void, Never>? in
-            state.holding = false
-            defer { state.waiter = nil }
-            return state.waiter
-        }
-        waiter?.resume()
-    }
-
-    private func hold(afterAdd: Bool) async {
-        let hold = gate.withLock { $0.holding && $0.afterAdd == afterAdd }
-        if hold {
-            await withCheckedContinuation { continuation in gate.withLock { $0.waiter = continuation } }
-        }
-    }
-
-    func schedule(_ notification: WatchdogNotification) async {
-        await hold(afterAdd: false)
-        await base.schedule(notification)
-        await hold(afterAdd: true)
-    }
-
-    func scheduleReporting(_ notification: WatchdogNotification) async -> WatchdogScheduleResult {
-        await scheduleReporting(notification, stillWanted: { true })
-    }
-
-    func scheduleReporting(
-        _ notification: WatchdogNotification, stillWanted: @escaping @Sendable () async -> Bool
-    ) async -> WatchdogScheduleResult {
-        await hold(afterAdd: false)
-        guard await stillWanted() else { return .withdrawn }
-        let result = await base.scheduleReporting(notification)
-        await hold(afterAdd: true)
-        return result
-    }
-
-    func remove(identifiers: [String]) async { await base.remove(identifiers: identifiers) }
 }
 
 /// A thread-safe flag a task sets when it gets somewhere.
