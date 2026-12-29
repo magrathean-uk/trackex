@@ -126,7 +126,8 @@ private final class OrderSink: PointSink, RulesCheckedSink, Sendable {
         let ids = (0..<3).map { _ in UUID() }
         var first = handles.lease([(ids[0], SyntheticRoute()), (ids[1], SyntheticRoute())], generation: 0)
         weak var replaced: AnyObject?
-        replaced = try #require(handles.handle(ids[1]))
+        replaced = handles.handle(ids[1])
+        #expect(replaced != nil)
         let newer = SyntheticRoute()
         // The same route twice in one answer counts once for its lease.
         var second = handles.lease([(ids[1], SyntheticRoute()), (ids[1], newer), (ids[2], SyntheticRoute())], generation: 0)
