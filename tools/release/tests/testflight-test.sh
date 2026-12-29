@@ -164,9 +164,9 @@ done
 . "$here/../bundle-check.sh"
 if [ "$widget_path" = "$widget" ] && grep -qF "\"Trackex.app/$watch_app_path\"" "$src/scripts/check-appstore-readiness.sh" \
   && grep -qF "\"Trackex.app/$widget_path\"" "$src/scripts/check-appstore-readiness.sh"; then
-  pass "the candidate check names the same products"
+  passed=$((passed + 1)); echo "PASS the candidate check names the same products"
 else
-  flunk "the candidate check names the same products"
+  failed=$((failed + 1)); echo "FAIL the candidate check names other products than bundle-check.sh"
 fi
 
 # Other refusals.
