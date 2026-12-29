@@ -143,6 +143,7 @@ final class ShellLauncher {
     /// What a failed open leaves behind: its error, and an alert when it happened in the background.
     @ObservationIgnored let openWatch: StoreOpenWatch
     @ObservationIgnored private var setup = DueSetup()
+    @ObservationIgnored private let countActivation: @MainActor () -> Void
     @ObservationIgnored private var openings = 0
     /// Background time asked for while the store opens, so a background launch is not suspended mid-migration.
     @ObservationIgnored private var openTime: UIBackgroundTaskIdentifier = .invalid
@@ -174,13 +175,15 @@ final class ShellLauncher {
         marker: ResetMarker = .live, openWatch: StoreOpenWatch = StoreOpenWatch(),
         makeReset: @escaping @MainActor (AppModel?, ResetMarker, WatchErase) -> ResetTrackex = {
             ResetTrackex.live(model: $0, marker: $1, request: $2)
-        }
+        },
+        countActivation: @escaping @MainActor () -> Void = { TrackexTelemetry.sceneBecameActive() }
     ) {
         self.openStore = openStore
         self.assemble = assemble
         self.marker = marker
         self.openWatch = openWatch
         self.makeReset = makeReset
+        self.countActivation = countActivation
     }
 
     /// `didFinishLaunching`: prepares the location source, starts the build and returns at once; when the store
@@ -195,13 +198,6 @@ final class ShellLauncher {
         LaunchLocation.prepare()
         build()
         if !launched { retryLater() }
-    }
-
-    /// The model. Only for callers that run once it exists (the window shows `RootView` only then, and the
-    /// feature entries launch from it).
-    func requireModel() -> AppModel {
-        guard let model else { fatalError("trackex used its model before the store was open") }
-        return model
     }
 
     /// The model if it exists; otherwise starts a build and returns nil.
@@ -229,7 +225,9 @@ final class ShellLauncher {
         if case .failed = reset, eraser == nil { retryReset(); return }
         build()
         model?.sceneBecameActive()
-        TrackexTelemetry.sceneBecameActive()
+        // Not while a reset erases the usage counts: these would write new ones, the setup's as soon as it ended.
+        guard reset == nil else { return }
+        countActivation()
         setup.sceneBecameActive()
         recordSetupIfDue()
     }

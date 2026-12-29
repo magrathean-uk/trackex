@@ -34,6 +34,7 @@ enum TrackexTelemetry {
     private static let usage = UsageReporter(
         configuration: .init(app: app, appName: "Trackex", websiteID: websiteID))
     @MainActor private static var sending: Task<Void, Never>?
+    @MainActor private static let setup = SetupCount()
 
     /// The folder in Application Support where the counts wait to be sent; Reset Trackex removes it.
     static let usageFolder = UsageReporter.defaultDirectory().lastPathComponent
@@ -41,7 +42,9 @@ enum TrackexTelemetry {
     /// Starts crash reporting, on every launch. The usage counts wait for the scene (`sceneBecameActive`).
     @MainActor
     static func start() {
-        removeRetiredCrashStore()
+        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            RetiredCrashStore.remove(from: support, defaults: .standard)
+        }
         let answered = RemoteSwitch(app: app).cachedState() != nil
         Telemetry.start(.init(
             app: app, crashDSN: crashDSN, remoteSwitchURL: launchSwitchURL(cached: answered)))
@@ -70,10 +73,11 @@ enum TrackexTelemetry {
         }
     }
 
-    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase, and waits for the last
-    /// count to be written, so it does not bring the erased folder back.
+    /// Reset Trackex: ends a batch being sent, so nothing of it leaves the phone after the erase, drops a setup count
+    /// still waiting for its days, and waits for the last count to be written, so neither brings the erased folder back.
     @MainActor
     static func stopSending() async {
+        setup.stop()
         sending?.cancel()
         await sending?.value
         await usage.finishWriting()
@@ -92,13 +96,14 @@ enum TrackexTelemetry {
         if WCSession.isSupported(), WCSession.default.activationState == .activated {
             watchPaired = WCSession.default.isPaired
         }
-        Task { @MainActor [watchPaired] in
-            // The saved day index only: no hub request is made for this.
-            let (start, end) = DaysModel.wholeIndex
-            let days = await history.savedDays(from: start, to: end)?.value.filter { $0.pointCount > 0 }.count
-            usage.daily("setup", setupData(
-                gpxImport: gpxImport, watchPaired: watchPaired, hubPaired: hubPaired, days: days))
-        }
+        // The saved day index only: no hub request is made for this.
+        let (start, end) = DaysModel.wholeIndex
+        setup.record(
+            days: { await history.savedDays(from: start, to: end)?.value.filter { $0.pointCount > 0 }.count },
+            write: { [watchPaired] days in
+                usage.daily("setup", setupData(
+                    gpxImport: gpxImport, watchPaired: watchPaired, hubPaired: hubPaired, days: days))
+            })
     }
 
     /// The values of the `setup` event; what is not known is left out. Each text is one short token without a space
@@ -126,15 +131,5 @@ enum TrackexTelemetry {
     /// Marks that GPX import was used on this phone (no file name, date or content).
     static func noteGPXImportUsed() {
         UserDefaults.standard.set(true, forKey: gpxImportKey)
-    }
-
-    /// Before the crash backend, development builds kept MetricKit payloads in Application Support. Nothing reads
-    /// them any more, so they are deleted once.
-    private static func removeRetiredCrashStore() {
-        let flag = "magrathean.telemetry.retiredCrashStoreRemoved"
-        guard !UserDefaults.standard.bool(forKey: flag) else { return }
-        if let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            try? FileManager.default.removeItem(at: support.appendingPathComponent("CrashDiagnostics", isDirectory: true))
-        }
     }
 }
