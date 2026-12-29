@@ -1,7 +1,8 @@
 import Foundation
 
 extension ZoneFilterState {
-    /// This state with no fix inside `zones`, for a sink to persist (#89). `ZoneFilter` already keeps interior
+    /// This state with no fix inside `zones`, or possibly inside one (`ZoneClearance`), for a sink to persist (#89).
+    /// An uncertain position is removed outright, the break still owed. `ZoneFilter` already keeps such
     /// fixes out of the state it returns; this covers a state saved before that, or one a zone added since now
     /// covers. A hidden held point is dropped and an interior `previousRaw` becomes an anchor at the centre of the
     /// zone that holds it; either way `previousRawInside` is set, so the next point emitted starts a new segment.
@@ -11,7 +12,7 @@ extension ZoneFilterState {
     public func withoutInterior(zones: [ZoneCircle]) -> ZoneFilterState {
         let circles = ZoneSet(circles: zones).circles
         var state = self
-        if let held, ZoneFilter.anchor(for: held.coordinate, in: circles) != nil {
+        if let held, ZoneClearance.verdict(held, circles: circles) != .clear {
             state.held = nil
             state.previousRawInside = true
         }
@@ -21,6 +22,9 @@ extension ZoneFilterState {
                 state.previousRaw = ZoneFilter.anchored(raw, at: anchor)
             } else if previousRawInside, state.held == nil {
                 state = ZoneFilterState(previousRaw: nil, previousRawInside: true)
+            } else if ZoneClearance.verdict(raw, circles: circles) != .clear {
+                state.previousRaw = nil
+                state.previousRawInside = true
             }
         }
         return state

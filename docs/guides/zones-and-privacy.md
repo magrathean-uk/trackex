@@ -5,6 +5,8 @@ A zone is a circle on the map that Trackex never records: your home, your work, 
 ## What a zone does
 
 - Points inside a zone are dropped on the iPhone before anything is uploaded. The hub never receives them.
+- A position is also dropped when its accuracy leaves open whether it is inside: a fix 1 m outside the edge with an accuracy of 5 m could be inside, so it is not kept. The route has a break there. Expect some points just outside a zone to be missing.
+- GPX, Timeline and Overland positions that carry no accuracy are judged by where they are. A position from the iPhone, the Watch or Health whose accuracy is unknown is dropped whenever you have a zone.
 - The Apple Watch sleeps inside a zone and records nothing there ([apple-watch.md](apple-watch.md)).
 - Zones apply to imports too: points inside a zone are left out of a Health or GPX import, and the preview says how many ([import-and-export.md](import-and-export.md)).
 - The Map and Days draw your history with your zones cut out.

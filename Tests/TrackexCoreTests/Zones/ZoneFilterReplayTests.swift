@@ -89,4 +89,20 @@ private func relaunched(_ state: ZoneFilterState) throws -> ZoneFilterState {
         let times = released.map(\.timestamp.epochMilliseconds)
         #expect(times == [start + 100_000] + logged)
     }
+
+    /// The replayed fix may be inside a zone by its accuracy: it is neither kept in the state nor released, however
+    /// often it comes back after a relaunch.
+    @Test func aReplayedUncertainFixStaysOut() throws {
+        let zone = ZoneCircle(centre: Coordinate(latitude: 50, longitude: 10), radiusMetres: 100)
+        let filter = ZoneFilter()
+        var state = ZoneFilterState()
+        var released = filter.filterLater([watchPoint(0, north: 200), watchPoint(10, north: 101)], zones: [zone], state: &state)
+        state = try relaunched(state)
+        released += filter.filterLater([watchPoint(10, north: 101)], zones: [zone], state: &state)
+        #expect(state.previousRaw == nil && state.held == nil && state.previousRawInside)
+        released += filter.filterLater([watchPoint(20, north: 200)], zones: [zone], state: &state)
+        released += filter.finish(zones: [zone], state: &state)
+        #expect(released.map(\.timestamp.epochMilliseconds) == [start, start + 20_000])
+        #expect(released.map(\.breakBefore) == [false, true])
+    }
 }
