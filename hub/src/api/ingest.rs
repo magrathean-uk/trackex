@@ -308,7 +308,8 @@ fn apply_batch(
     mut delta: Option<&mut InputDelta>,
 ) -> Result<BatchCounts, StoreError> {
     let mut days = BTreeSet::new();
-    let mut changed_gap_days = BTreeSet::new();
+    // Watch points, as (day, install, time), whose derived break this batch changes.
+    let mut flipped = BTreeSet::new();
     let mut added = 0;
     let mut dropped_deleted = 0;
     for p in batch {
@@ -322,8 +323,10 @@ fn apply_batch(
                 delta.points.push(p.clone());
             }
             days.insert(day);
-            if p.source == Source::Watch {
-                watch_gap_successor_changed(conn, &p.device_id, p.ts_ms, &mut changed_gap_days)?;
+            if p.source == Source::Watch
+                && let Some((day, ts_ms)) = watch_gap_successor_flip(conn, &p.device_id, p.ts_ms)?
+            {
+                flipped.insert((day, p.device_id.clone(), ts_ms));
             }
         } else if p.break_before
             && let Some(stored) = points::set_break(conn, &p.device_id, p.ts_ms, p.source)?
@@ -350,14 +353,17 @@ fn apply_batch(
             if let Some(delta) = delta.as_deref_mut() {
                 delta.watch_privacy_gaps.push(gap.clone());
             }
-            changed_gap_days.extend(geometry::watch_gap_days(
-                conn,
-                &gap.device_id,
-                gap.after_ms,
-            )?);
+            for (day, ts_ms) in geometry::watch_gap_flips(conn, &gap.device_id, gap.after_ms)? {
+                let point = (day, gap.device_id.clone(), ts_ms);
+                // A new point of this batch took the break away and the gap gives it back.
+                if !flipped.remove(&point) {
+                    flipped.insert(point);
+                }
+            }
         }
     }
-    for day in changed_gap_days {
+    let flipped_days: BTreeSet<String> = flipped.into_iter().map(|(day, ..)| day).collect();
+    for day in flipped_days {
         geometry::bump_generation(conn, &day)?;
         days.insert(day);
     }
@@ -384,9 +390,19 @@ pub(crate) fn watch_gap_successor_changed(
     at: i64,
     days: &mut BTreeSet<String>,
 ) -> Result<(), StoreError> {
-    let day: Option<String> = conn
+    days.extend(watch_gap_successor_flip(conn, device, at)?.map(|(day, _)| day));
+    Ok(())
+}
+
+/// The day and time of that next point, when its derived break changed.
+fn watch_gap_successor_flip(
+    conn: &Connection,
+    device: &str,
+    at: i64,
+) -> Result<Option<(String, i64)>, StoreError> {
+    Ok(conn
         .prepare_cached(
-            "SELECT succ.day FROM (
+            "SELECT succ.day, succ.ts_ms FROM (
                  SELECT day, ts_ms, break_before FROM points
                  WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1
              ) AS succ
@@ -397,7 +413,7 @@ pub(crate) fn watch_gap_successor_changed(
                        SELECT ts_ms FROM points
                        WHERE device_id=?1 AND source='watch' AND ts_ms<?2
                        ORDER BY ts_ms DESC LIMIT 1
-                   ), gap.t_ms)
+                   ), -9223372036854775808)
                )
                AND NOT EXISTS (
                    SELECT 1 FROM watch_privacy_gap
@@ -410,10 +426,8 @@ pub(crate) fn watch_gap_successor_changed(
                      AND prev.device_id=?1 AND prev.source='watch'
                )",
         )?
-        .query_row(params![device, at], |row| row.get(0))
-        .optional()?;
-    days.extend(day);
-    Ok(())
+        .query_row(params![device, at], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

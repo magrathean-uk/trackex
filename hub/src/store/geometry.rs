@@ -1,6 +1,6 @@
 //! Cached simplified geometry per local day and level, and the point queries that build it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -164,42 +164,85 @@ pub fn days_spanning(
     Ok(days)
 }
 
-/// The local days whose derived Watch breaks a new privacy gap of `device` at `after_ms` can
-/// change: the day of the install's first later Watch point, and every day holding a Watch point
-/// of the install on each side of the gap. A local day spans at most 52 hours of UTC (offsets run
-/// from -14:00 to +14:00), so its later points lie within that of the gap.
+/// The local days whose derived Watch breaks the privacy gap of `device` at `after_ms` changes:
+/// those of [`watch_gap_flips`].
 pub fn watch_gap_days(
     conn: &Connection,
     device: &str,
     after_ms: i64,
 ) -> Result<BTreeSet<String>, StoreError> {
+    let flips = watch_gap_flips(conn, device, after_ms)?;
+    Ok(flips.into_iter().map(|(day, _)| day).collect())
+}
+
+/// The Watch points (day and time) that break only because of the gap of `device` at `after_ms`,
+/// whether or not it is stored yet. Each local day has at most one candidate, its first Watch point
+/// of the install after the gap: the install's first later point, or one with an earlier point of
+/// its day on the other side of the gap. A local day spans at most 52 hours of UTC (offsets run
+/// from -14:00 to +14:00), so the latter lies within that of the gap. A candidate that is already
+/// broken, by its stored flag or by another gap, does not change.
+pub(crate) fn watch_gap_flips(
+    conn: &Connection,
+    device: &str,
+    after_ms: i64,
+) -> Result<Vec<(String, i64)>, StoreError> {
     const DAY_SPAN_MS: i64 = 52 * 3_600_000;
-    let mut days = BTreeSet::new();
-    let successor: Option<String> = conn
+    let candidate = |row: &Row<'_>| -> rusqlite::Result<(String, (i64, bool))> {
+        Ok((
+            row.get::<_, String>(0)?,
+            (row.get::<_, i64>(1)?, row.get::<_, bool>(2)?),
+        ))
+    };
+    // By day: the candidate's time and stored flag.
+    let mut candidates = BTreeMap::new();
+    let successor = conn
         .prepare_cached(
-            "SELECT day FROM points WHERE device_id=?1 AND source='watch' AND ts_ms>?2
-             ORDER BY ts_ms LIMIT 1",
+            "SELECT day, ts_ms, break_before FROM points
+             WHERE device_id=?1 AND source='watch' AND ts_ms>?2 ORDER BY ts_ms LIMIT 1",
         )?
-        .query_row(params![device, after_ms], |row| row.get(0))
+        .query_row(params![device, after_ms], candidate)
         .optional()?;
-    days.extend(successor);
+    candidates.extend(successor);
+    // With `min`, SQLite takes `break_before` from the row that holds the minimum.
     let mut stmt = conn.prepare_cached(
-        "SELECT DISTINCT q.day FROM points AS q
+        "SELECT q.day, min(q.ts_ms), q.break_before FROM points AS q
          WHERE q.device_id=?1 AND q.source='watch' AND q.ts_ms>?2 AND q.ts_ms<=?3
            AND EXISTS (
                SELECT 1 FROM points AS p
                WHERE p.day=q.day AND p.ts_ms<=?2 AND p.device_id=q.device_id
                  AND p.source='watch'
-           )",
+           )
+         GROUP BY q.day",
     )?;
     let rows = stmt.query_map(
         params![device, after_ms, after_ms.saturating_add(DAY_SPAN_MS)],
-        |row| row.get::<_, String>(0),
+        candidate,
     )?;
-    for day in rows {
-        days.insert(day?);
+    for row in rows {
+        let (day, first) = row?;
+        candidates.entry(day).or_insert(first);
     }
-    Ok(days)
+    // Another gap breaks the candidate when it lies at or after the earlier point of its day, or
+    // without one the install's previous point, and before the candidate.
+    let mut other = conn.prepare_cached(
+        "SELECT 1 FROM watch_privacy_gap
+         WHERE device_id=?1 AND t_ms<>?2 AND t_ms<?3 AND t_ms>=coalesce(
+             (SELECT ts_ms FROM points
+              WHERE day=?4 AND ts_ms<?3 AND device_id=?1 AND source='watch'
+              ORDER BY ts_ms DESC LIMIT 1),
+             (SELECT ts_ms FROM points
+              WHERE device_id=?1 AND source='watch' AND ts_ms<?3
+              ORDER BY ts_ms DESC LIMIT 1),
+             -9223372036854775808
+         )",
+    )?;
+    let mut flips = Vec::new();
+    for (day, (ts_ms, stored_break)) in candidates {
+        if !stored_break && !other.exists(params![device, after_ms, ts_ms, day])? {
+            flips.push((day, ts_ms));
+        }
+    }
+    Ok(flips)
 }
 
 /// Ascending `keys` grouped so that each key lies no more than two `SEGMENT_GAP_MS` after the

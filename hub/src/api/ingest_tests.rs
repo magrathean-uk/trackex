@@ -269,3 +269,136 @@ fn a_removal_marks_the_successor_day_only_when_its_break_moves() {
         assert_eq!(Vec::from_iter(&days), expected, "{before:?} - {removed:?}");
     }
 }
+
+const DAYS: [&str; 2] = ["2026-06-14", "2026-06-15"];
+
+/// A Watch fix of `watch-a` `second` seconds after [`T0`], on the 15th.
+fn on_15th(second: i64) -> NewPoint {
+    NewPoint {
+        utc_offset_min: 840,
+        ..at(second, Source::Watch)
+    }
+}
+
+fn gap_of(install: &str, second: i64) -> WatchPrivacyGap {
+    WatchPrivacyGap {
+        device_id: install.into(),
+        after_ms: T0 + second * 1_000,
+    }
+}
+
+/// The effective break flags and the generation of `day`.
+fn day_state(conn: &Connection, day: &str) -> (Vec<(i64, bool)>, i64) {
+    let flags = geometry::day_points(conn, day)
+        .unwrap()
+        .iter()
+        .map(|p| (p.ts_ms, p.break_before))
+        .collect();
+    let generation = conn
+        .query_row(
+            "SELECT generation FROM day_index WHERE day = ?1",
+            [day],
+            |row| row.get(0),
+        )
+        .unwrap();
+    (flags, generation)
+}
+
+/// Uploads the gaps `new` onto `points` and the gaps `old`. Exactly the days in `moved` must
+/// change their flags, get a new generation and lose their lines. Every new gap is stored and
+/// recorded for recovery whether or not a flag moves, and a repeat changes nothing.
+fn assert_gaps(
+    points: &[NewPoint],
+    old: &[WatchPrivacyGap],
+    new: &[WatchPrivacyGap],
+    moved: &[&str],
+    what: &str,
+) {
+    let conn = memory();
+    store_batch_tx(&conn, points, old).unwrap();
+    let days: Vec<&str> = DAYS
+        .into_iter()
+        .filter(|day| !geometry::day_points(&conn, day).unwrap().is_empty())
+        .collect();
+    for day in &days {
+        geometry::put(&conn, day, 0, "{}", 0).unwrap();
+    }
+    let before: Vec<_> = days.iter().map(|day| day_state(&conn, day)).collect();
+    let (_, delta) = store_batch_tx(&conn, &[], new).unwrap();
+    assert_eq!(delta.watch_privacy_gaps, new, "{what}: recorded");
+    for (day, (flags, generation)) in days.iter().zip(before) {
+        let (now_flags, now_generation) = day_state(&conn, day);
+        let moves = moved.contains(day);
+        assert_eq!(now_flags != flags, moves, "{what}, {day}: flags");
+        assert_eq!(
+            now_generation != generation,
+            moves,
+            "{what}, {day}: generation"
+        );
+        assert_eq!(
+            geometry::has(&conn, day, 0).unwrap(),
+            !moves,
+            "{what}, {day}: lines"
+        );
+    }
+    let stored = dump(&conn);
+    store_batch_tx(&conn, &[], new).unwrap();
+    assert_eq!(dump(&conn), stored, "{what}: repeated");
+}
+
+#[test]
+fn a_new_gap_renews_only_the_days_whose_flags_it_changes() {
+    let a = |second| gap_of("watch-a", second);
+    let points = [at(0, Source::Watch), on_15th(50)];
+    let next = &DAYS[1..];
+    assert_gaps(&points, &[], &[a(10)], next, "first gap");
+    assert_gaps(&points, &[a(10)], &[a(30)], &[], "after another gap");
+    assert_gaps(&points, &[a(30)], &[a(10)], &[], "before another gap");
+    assert_gaps(&points, &[], &[a(10), a(30)], next, "two new gaps");
+    assert_gaps(&points, &[], &[a(0)], next, "at the earlier fix's time");
+    assert_gaps(&points, &[a(10)], &[a(0)], &[], "tied, already broken");
+    assert_gaps(&points, &[], &[a(50)], &[], "at the later fix's time");
+
+    let explicit = [
+        at(0, Source::Watch),
+        NewPoint {
+            break_before: true,
+            ..on_15th(50)
+        },
+    ];
+    assert_gaps(&explicit, &[], &[a(10)], &[], "explicit break");
+
+    // The 15th's fix is the first after the gap; the 14th's edge from 0 to 40 also crosses it.
+    let mixed = [at(0, Source::Watch), on_15th(20), at(40, Source::Watch)];
+    assert_gaps(&mixed, &[], &[a(10)], &DAYS, "both days");
+    assert_gaps(&mixed, &[a(30)], &[a(10)], next, "the 14th already broken");
+    assert_gaps(&mixed, &[a(5)], &[a(10)], &[], "both already broken");
+
+    // Another install's gap breaks nothing of this one, and its fix consumes nothing.
+    let installs = [
+        at(0, Source::Watch),
+        NewPoint {
+            device_id: "watch-b".into(),
+            ..at(20, Source::Watch)
+        },
+        on_15th(50),
+    ];
+    let b = gap_of("watch-b", 10);
+    assert_gaps(&installs, &[b], &[a(10)], next, "another install");
+}
+
+/// An earlier fix takes the break from the successor and a gap of the same batch gives it back:
+/// the successor's day keeps its flags and generation. Without that gap the break moves.
+#[test]
+fn a_break_moved_and_restored_by_one_batch_leaves_the_successor_day_alone() {
+    for (new, moves) in [(vec![gap_of("watch-a", 40)], false), (vec![], true)] {
+        let conn = memory();
+        let points = [at(0, Source::Watch), on_15th(50)];
+        store_batch_tx(&conn, &points, &[gap_of("watch-a", 10)]).unwrap();
+        let before = day_state(&conn, DAYS[1]);
+        store_batch_tx(&conn, &[at(30, Source::Watch), on_15th(50)], &new).unwrap();
+        let after = day_state(&conn, DAYS[1]);
+        assert_eq!(after.0 != before.0, moves, "flags");
+        assert_eq!(after.1 != before.1, moves, "generation");
+    }
+}
