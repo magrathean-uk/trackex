@@ -11,6 +11,8 @@ public struct DeferredTrackerInput: Equatable, Sendable {
         case stop
         /// The re-arm notification of this episode was tapped.
         case reArmNotice(episodeID: String)
+        /// The complication was tapped; its link names the state the face showed.
+        case complication(URL)
     }
 
     /// The body of a phone context. A phone context is whole, so only the newest one counts.

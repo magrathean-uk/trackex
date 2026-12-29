@@ -39,6 +39,7 @@ extension WatchTracker {
             case .press: onePress()
             case .stop: stopPressed()
             case let .reArmNotice(episodeID): reArmNoticeTapped(episodeID)
+            case let .complication(url): WatchStatusModel.shared.pressFromComplication(url)
             }
         }
     }

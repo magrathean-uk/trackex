@@ -70,10 +70,12 @@ import TrackexCore
         deferred.add(.stop)
         deferred.add(context: Data([2]), atLaunch: false)
         deferred.add(.reArmNotice(episodeID: "a"))
+        let face = URL(string: "trackex://press?shown=needs-re-arm")!
+        deferred.add(.complication(face))
 
         let waited = deferred.take()
         #expect(waited.context?.body == Data([2]) && waited.context?.atLaunch == false)
-        #expect(waited.controls == [.press, .stop, .reArmNotice(episodeID: "a")])
+        #expect(waited.controls == [.press, .stop, .reArmNotice(episodeID: "a"), .complication(face)])
         #expect(deferred == DeferredTrackerInput())
         #expect(deferred.take().context == nil)
     }
