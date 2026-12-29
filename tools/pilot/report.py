@@ -13,11 +13,13 @@ Exit status: 0 pass, 1 a rule failed, 2 unusable input. An absent value always f
 """
 
 import argparse
+import bisect
 import datetime as dt
 import hashlib
 import http.client
 import importlib.util
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -104,19 +106,39 @@ def log_files(paths):
     return files
 
 
+def is_location(key):
+    """Whether an export strips this field (the same keys as `LogStripping.isLocation`)."""
+    lower = key.lower()
+    return (lower in ("lat", "lon", "latitude", "longitude", "radius_m", "distance_m")
+            or lower.endswith(("_lat", "_lon", "_latitude", "_longitude", "radius_m")) or lower.startswith("zone_"))
+
+
+def canonical(value):
+    """A parsed JSON value as comparable text: key order and `5` against `5.0` do not matter, `true` against `1` does."""
+    def plain(item):
+        if isinstance(item, dict):
+            return {k: plain(v) for k, v in item.items()}
+        if isinstance(item, list):
+            return [plain(v) for v in item]
+        return int(item) if isinstance(item, float) and item.is_integer() else item
+
+    return json.dumps(plain(value), sort_keys=True)
+
+
 def load_events(paths):
-    """Every line of the logs, oldest first. A line already read from another file is skipped, so a watch log
-    pulled from the watch and the copy the phone received (Pilot/watch-logs) count once."""
-    events = []
-    seen = set()
+    """Every event of the logs, oldest first. An event already read from another file counts once, so a watch log
+    pulled from the watch, the copy the phone received (Pilot/watch-logs) and an export of either do not double it.
+    Lines are compared as parsed values, and a line whose location fields an export stripped matches the full line,
+    which is the one kept. Repeats within one file stay: an event counts as often as the file holding it most often."""
+    order = itertools.count()
+    slots = {}  # event without location fields -> where its occurrences sit among the events of the same time
+    groups = {}  # event without location fields -> {location fields: [(order, event)]}
     for path in log_files(paths):
-        here = set()
+        here, positions = {}, {}
         with open(path, encoding="utf-8") as handle:
             for number, line in enumerate(handle, 1):
-                key = line.strip()
-                if not key or key in seen:
+                if not line.strip():
                     continue
-                here.add(key)
                 where = f"{path.name}:{number}"
                 try:
                     obj = json.loads(line)
@@ -126,15 +148,36 @@ def load_events(paths):
                         raise ValueError(f"unknown kind {obj['kind']!r}")
                     if obj["device"] not in ("phone", "watch") or not isinstance(obj["fields"], dict):
                         raise ValueError("bad device or fields")
-                    events.append(Event(parse_time(obj["t"]), obj["device"], obj["build"], obj["commit"],
-                                        obj["kind"], obj["fields"], where))
+                    event = Event(parse_time(obj["t"]), obj["device"], obj["build"], obj["commit"],
+                                  obj["kind"], obj["fields"], where)
                 except (ValueError, TypeError, KeyError) as error:
                     raise InputError(f"{where}: not a diagnostics line ({error})") from error
-        seen |= here
-    if not events:
+                shared = {k: v for k, v in event.fields.items() if not is_location(k)}
+                key = canonical([event.t, event.device, event.build, event.commit, event.kind, shared])
+                located = frozenset((k, canonical(v)) for k, v in event.fields.items() if is_location(k))
+                position = next(order)
+                positions.setdefault(key, []).append(position)
+                here.setdefault((key, located), []).append((position, event))
+        for key, found in positions.items():
+            known = slots.setdefault(key, [])
+            known.extend(found[len(known):])
+        for (key, located), found in here.items():
+            known = groups.setdefault(key, {}).setdefault(located, [])
+            known.extend(found[len(known):])
+    merged = []
+    for key, variants in groups.items():
+        kept = []  # (location fields, position, event)
+        # Fullest first: a line with fewer location fields is the same event as a kept line that holds all of them.
+        for located in sorted(variants, key=len, reverse=True):
+            covered = sum(located <= other for other, _, _ in kept)
+            kept += [(located, position, event) for position, event in variants[located][covered:]]
+        kept.sort(key=lambda item: item[1])
+        for i, (_, position, event) in enumerate(kept):
+            merged.append((event.t, slots[key][i] if i < len(slots[key]) else position, event))
+    if not merged:
         raise InputError("the logs hold no diagnostics line")
-    events.sort(key=lambda e: e.t)
-    return events
+    merged.sort(key=lambda item: item[:2])
+    return [event for _, _, event in merged]
 
 
 # Geometry and helpers
@@ -325,6 +368,19 @@ def fresh_fixes(answer):
     return all(age is not None and 0 <= age <= NEAR_PROOF_AGE_S for age in ages)
 
 
+def split_false_starts(found, events):
+    """`outings` split into those to judge and the proven false starts as (name, verdict distance), for both the
+    outing check and the summary's 300 m bar."""
+    judged, false = [], []
+    for name, start, end in found:
+        near = false_start(start, end, events)
+        if near is False:
+            judged.append((name, start, end))
+        else:
+            false.append((name, near))
+    return judged, false
+
+
 def check_outing(name, start, end, events, delivered):
     """Returns (failures, facts) for one outing; each failure names the missed rule."""
     failures, facts = [], {}
@@ -383,11 +439,13 @@ def check_outing(name, start, end, events, delivered):
 
 class Stay:
     """One stay of the watch in a zone. `since` is the previous watch zone line (fixes at or before it belong to
-    an earlier stay), `until` is this stay's exit or, without one, the next enter line."""
-    __slots__ = ("name", "enter", "exit", "since", "until")
+    an earlier stay), `until` is this stay's exit or, without one, the next enter line. `next_enter` is the time of
+    the enter line after this stay's exit: recovery is looked for only before it."""
+    __slots__ = ("name", "enter", "exit", "since", "until", "next_enter")
 
     def __init__(self, name, enter, exit_, since, until):
         self.name, self.enter, self.exit, self.since, self.until = name, enter, exit_, since, until
+        self.next_enter = math.inf
 
 
 def zone_stays(events):
@@ -399,6 +457,8 @@ def zone_stays(events):
             if open_enter is not None:
                 stays.append(Stay(f"stay {count}", open_enter, None, previous, e.t))
                 previous = open_enter.t
+            elif stays and stays[-1].next_enter == math.inf:
+                stays[-1].next_enter = e.t
             count += 1
             open_enter = e
         elif open_enter is not None:
@@ -411,52 +471,98 @@ def zone_stays(events):
     return stays
 
 
-def check_stay(stay, events):
+def producer(e):
+    """The build that wrote a line."""
+    return e.build, e.commit
+
+
+class ZoneEvidence:
+    """The lists every stay is judged from, built once per command run."""
+
+    def __init__(self, events):
+        self.events = events
+        self.summaries = fix_summaries(events)
+        # A build that wrote any fix_summary line is judged from them, before its first one too.
+        self.summarised = {producer(e) for e in self.summaries}
+        self.points = sorted(kept_points(events), key=lambda p: p.t)
+        self.point_times = [p.t for p in self.points]
+        self.watch = sorted((e for e in events if e.device == "watch"), key=lambda e: e.t)
+        self.watch_times = [e.t for e in self.watch]
+
+    def builds_of(self, stay):
+        """The builds that produced the watch lines of a stay."""
+        first = bisect.bisect_left(self.watch_times, stay.enter.t)
+        last = bisect.bisect_left(self.watch_times, stay.until)
+        lines = self.watch[first:last] + [stay.enter] + ([stay.exit] if stay.exit is not None else [])
+        return {producer(e) for e in lines}
+
+    def first_point_after_exit(self, stay):
+        """The first kept point from the exit (one logged at the exit time included) to the next zone entry."""
+        first = bisect.bisect_left(self.point_times, stay.exit.t)
+        last = max(bisect.bisect_left(self.point_times, stay.next_enter),
+                   bisect.bisect_right(self.point_times, stay.exit.t))
+        return min(self.points[first:last], key=lambda p: number(p.f("ts")), default=None)
+
+
+def check_stay(stay, evidence):
     failures, facts = [], {}
     enter, exit_ = stay.enter, stay.exit
     centre = coords(enter.fields)
     radius = number(enter.f("radius_m"))
-    # Logs from round 3 on carry no zone geometry; without fix_summary lines the stay needs it.
-    summaries = fix_summaries(events)
-    # A stay that ended before the first summary line is from an older build: it keeps its per-fix evidence.
-    legacy = bool(summaries) and stay.until < min(e.t - (number(e.f("window_s")) or 0) for e in summaries)
-    if summaries and not legacy:
+    # What each build of the stay logged decides its evidence: fix_summary counts, or a fix line per fix from a
+    # build that writes none. A stay spanning both is judged from both.
+    builds = evidence.builds_of(stay)
+    summarising = builds & evidence.summarised
+    extra_counts, complete = [], True
+    if summarising:
         # New logs write raw lines only for kept points; `full_in_zone` already leaves out the placing fix.
-        covering = [e for e in summaries
-                    if e.t >= enter.t and e.t > stay.since and e.t - (number(e.f("window_s")) or 0) <= stay.until]
+        covering = [e for e in evidence.summaries
+                    if producer(e) in summarising and e.t >= enter.t and e.t > stay.since
+                    and e.t - (number(e.f("window_s")) or 0) <= stay.until]
         counts = [e.f("full_in_zone") for e in covering]
         if not covering:
+            complete = False
             failures.append("GPS sleep: no fix_summary line covers the stay")
         elif any(type(value) is not int or value < 0 for value in counts):
+            complete = False
             failures.append("GPS sleep: missing or invalid full_in_zone on a covering fix_summary line")
         else:
-            extra_count = sum(counts)
-            facts["extra_fixes"] = extra_count
-            if extra_count:
-                failures.append(f"GPS sleep: {extra_count} full-accuracy fix(es) inside the zone after the one that "
-                                f"placed the watch inside (from fix_summary lines)")
-    elif centre is None or radius is None:
-        facts.setdefault("unmeasured", []).append("GPS sleep")
-    else:
-        inside = [e for e in events if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
-                  and stay.since < e.t <= stay.until
-                  and coords(e.fields) is not None and distance_m(*coords(e.fields), *centre) <= radius]
-        placing = [e for e in inside if e.t <= enter.t] or [e for e in inside if e.t > enter.t][:1]
-        placing_t = placing[-1].t if placing else enter.t
-        extra = [e for e in inside if e.t > placing_t]
-        facts["extra_fixes"] = len(extra)
-        if extra:
-            failures.append(f"GPS sleep: {len(extra)} full-accuracy fix(es) inside the zone after the one that "
-                            f"placed the watch inside (first {extra[0].t - enter.t:.0f} s after entering)")
+            extra_counts.append(sum(counts))
+            if extra_counts[-1]:
+                failures.append(f"GPS sleep: {extra_counts[-1]} full-accuracy fix(es) inside the zone after the one "
+                                f"that placed the watch inside (from fix_summary lines)")
+    # Logs from round 3 on carry no zone geometry; without fix_summary lines the stay needs it.
+    if builds - evidence.summarised:
+        if centre is None or radius is None:
+            complete = False
+            facts.setdefault("unmeasured", []).append("GPS sleep")
+        else:
+            inside = [e for e in evidence.events
+                      if e.kind == "fix" and e.device == "watch" and e.f("full_accuracy") is True
+                      and producer(e) not in evidence.summarised and stay.since < e.t <= stay.until
+                      and coords(e.fields) is not None and distance_m(*coords(e.fields), *centre) <= radius]
+            if producer(enter) in evidence.summarised:
+                # The summarising build placed the watch inside, so every later fix line is an extra one.
+                placing_t = enter.t
+            else:
+                placing = [e for e in inside if e.t <= enter.t] or [e for e in inside if e.t > enter.t][:1]
+                placing_t = placing[-1].t if placing else enter.t
+            extra = [e for e in inside if e.t > placing_t]
+            extra_counts.append(len(extra))
+            if extra:
+                failures.append(f"GPS sleep: {len(extra)} full-accuracy fix(es) inside the zone after the one that "
+                                f"placed the watch inside (first {extra[0].t - enter.t:.0f} s after entering)")
+    if complete:
+        facts["extra_fixes"] = sum(extra_counts)
     if exit_ is None:
         failures.append("recovery: no zone exit line")
         return failures, facts
-    after = [p for p in kept_points(events) if p.t >= exit_.t]
-    if not after:
+    after = evidence.first_point_after_exit(stay)
+    if after is None:
         failures.append("recovery: no kept point after leaving")
         return failures, facts
-    point = coords(after[0].fields)
-    distance = logged_edge(after[0].fields)
+    point = coords(after.fields)
+    distance = logged_edge(after.fields)
     if distance is None and point is not None and centre is not None and radius is not None:
         distance = edge_distance(point, enter.fields, "")
     facts["exit_edge_m"] = distance
@@ -521,7 +627,7 @@ def hub_watch_counts(url, token, fingerprint, dates):
     counts = Counter()
     base = urllib.parse.urlsplit(url).path.rstrip("/")
     for date in sorted(dates):
-        cursor = None
+        cursor, seen = None, set()
         while True:
             path = f"{base}/v1/days/{date}" + (f"?cursor={urllib.parse.quote(cursor, safe='')}" if cursor else "")
             connection = hub_connection(url, fingerprint)
@@ -542,10 +648,18 @@ def hub_watch_counts(url, token, fingerprint, dates):
                     if point.get("source") == "watch":
                         counts[round(parse_time(point["timestamp"]) * 1000)] += 1
                 cursor = page.get("cursor")
+                if cursor is not None:
+                    # The contract: a non-empty string, or null on the last page.
+                    if not isinstance(cursor, str) or not cursor:
+                        raise ValueError("cursor is not a non-empty string or null")
+                    cursor.encode("utf-8")
             except (ValueError, TypeError, KeyError, AttributeError) as error:
                 raise InputError(f"hub: GET /v1/days/{date} returned an unreadable page ({error!r})") from error
-            if not cursor:
+            if cursor is None:
                 break
+            if cursor in seen:
+                raise InputError(f"hub: GET /v1/days/{date} repeated a page cursor")
+            seen.add(cursor)
     return counts
 
 
@@ -622,12 +736,8 @@ def cmd_outing(args):
     else:
         delivered = {"hub": False, "counts": delivered_counts(events)}
     failed = 0
-    judged = []
-    for name, start, end in found:
-        near = false_start(start, end, events)
-        if near is False:
-            judged.append((name, start, end))
-            continue
+    judged, false = split_false_starts(found, events)
+    for name, near in false:
         where = f"within {NEAR_PROOF_M:.0f} m" if near == "proven" else f"{fmt_m(near)} away"
         print(f"FALSE START outing {name}: the phone answered near {where} and the watch stayed in zone "
               "sleep; not a phone-less outing, not judged")
@@ -656,9 +766,10 @@ def cmd_zone_sleep(args):
         print("FAIL no zone stay in the logs")
         return 1
     failed = 0
+    evidence = ZoneEvidence(events)
     for stay in stays:
         name = stay.name
-        failures, facts = check_stay(stay, events)
+        failures, facts = check_stay(stay, evidence)
         if failures:
             failed += 1
             for failure in failures:
@@ -683,7 +794,7 @@ def phase_windows(events):
     return windows
 
 
-def measure(events, all_events):
+def measure(events, all_events, evidence):
     """Measured value of each question for one phase; 'no data' when nothing was logged."""
     watch = [e for e in events if e.device == "watch"]
     out = {}
@@ -696,11 +807,12 @@ def measure(events, all_events):
     auto = [e for e in starts if e.f("trigger") == "auto"]
     found = [(n, s, e) for n, s, e in outings(all_events) if s in events]
     firsts = []
-    for _, start, end in found:
-        if start.f("mechanism") == "A":
-            pts = outing_points(start, end, all_events)
-            # "missing": no kept point to measure, a failure; None: a point the log gives no position for.
-            firsts.append(first_point_distance(start, pts[0]) if pts else "missing")
+    a_outings = [o for o in found if o[1].f("mechanism") == "A"]
+    judged, false = split_false_starts(a_outings, all_events)
+    for _, start, end in judged:
+        pts = outing_points(start, end, all_events)
+        # "missing": no kept point to measure, a failure; None: a point the log gives no position for.
+        firsts.append(first_point_distance(start, pts[0]) if pts else "missing")
     pings = Counter(e.f("outcome", "unknown") for e in session(watch, "presence_end"))
     if starts or found or pings:
         text = f"{len(auto)} automatic tracking starts"
@@ -719,6 +831,8 @@ def measure(events, all_events):
             else:
                 bar = "pass"
             text += f"; A outings {len(firsts)}, worst first point {worst}, bar 300 m: {bar}"
+        if false:
+            text += f"; {len(false)} false start(s) left out of the 300 m bar"
         out[2] = text
     refresh = [e for e in watch if e.kind == "wake" and e.f("task") == "refresh"]
     if refresh:
@@ -740,10 +854,13 @@ def measure(events, all_events):
     received = [e for e in events if e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"]
     replies = presence_replies(events)
     transfers = None
-    if received:
+    counts = delivered_counts(all_events)
+    kept = [int(number(p.f("ts"))) for p in kept_points(events)]
+    # A point belongs to the phase that recorded it, also when the phone received it in a later one.
+    received_anywhere = any(e.kind == "transfer" and e.device == "phone" and e.f("direction") == "received"
+                            for e in all_events)
+    if received or (kept and received_anywhere):
         woke = sum(e.f("app_state") == "not_running" for e in received)
-        counts = delivered_counts(all_events)
-        kept = [int(number(p.f("ts"))) for p in kept_points(events)]
         once = sum(counts.get(ts, 0) == 1 for ts in kept)
         transfers = (f"{len(received)} transfers, {woke} woke a not-running app; {once} of {len(kept)} kept points "
                      f"delivered exactly once")
@@ -756,7 +873,7 @@ def measure(events, all_events):
                   f"{rearm.get('tapped', 0)} taps, {rearm.get('needs_rearm', 0)} restarts needing re-arm")
     stays = [s for s in zone_stays(all_events) if s.enter in events]
     if stays:
-        results = [check_stay(s, all_events) for s in stays]
+        results = [check_stay(s, evidence) for s in stays]
         counts = [f["extra_fixes"] for _, f in results if "extra_fixes" in f]
         extra = str(sum(counts)) if len(counts) == len(results) else "unknown number of"
         edges = [f.get("exit_edge_m") for _, f in results]
@@ -794,9 +911,10 @@ def cmd_summary(args):
     builds = sorted({(e.device, e.build, e.commit) for e in events})
     for device, build, commit in builds:
         print(f"{device}: build {build} commit {commit}")
+    evidence = ZoneEvidence(events)
     for label, _, start, end in phase_windows(events):
         window = [e for e in events if start <= e.t < end]
-        values = measure(window, events)
+        values = measure(window, events, evidence)
         print(f"\n{label}")
         for question in range(1, 10):
             print(f"  Q{question}: {values.get(question, 'no data')}")
