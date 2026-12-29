@@ -13,6 +13,9 @@ public protocol WatchSyncPersistence: Sendable {
     func removeBatch(seq: Int) throws
     /// Moves a main value that cannot be decoded out of the queue's way and keeps it. After it `load` returns nil.
     func setAsideMain() throws
+    /// Whether a main value was ever set aside here. With no main value it says that a repair was cut off before the
+    /// new one was saved; a first launch has neither.
+    func hasSetAsideMain() throws -> Bool
     /// The same for one batch: `loadBatches` no longer lists it.
     func setAsideBatch(seq: Int) throws
 }
