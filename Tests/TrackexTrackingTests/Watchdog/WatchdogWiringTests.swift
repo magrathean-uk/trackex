@@ -48,17 +48,21 @@ import TrackexCore
     }
 
     /// The stream gives up: nothing says that recording went quiet on purpose, so the alert stays, also after a restart
-    /// that stays silent, and it shows when its time comes.
+    /// that stays silent, and it shows ten minutes after the last fix, not after the restart.
     @Test func anOutageLeavesItWaiting() async {
         let chain = start([[Fix.event(at: 0, north: 0)], []])
         await settle("fix handled") { chain.rig.sink.points.count == 1 }
         chain.source.endStream()
         await settle("ended") { !chain.engine.isRunning }
         #expect(await standing(chain) == [WatchdogIdentifiers.silentAlert])
+        chain.clock.advance(120)
         chain.engine.recover(.foreground)
         #expect(chain.engine.isRunning)
         #expect(await standing(chain) == [WatchdogIdentifiers.silentAlert])
-        chain.clock.advance(PhoneWatchdog.silentSeconds)
+        #expect(silentAdds(chain) == 1, "the restart does not schedule it anew")
+        chain.clock.advance(PhoneWatchdog.silentSeconds - 121)
+        #expect(chain.centre.delivered.isEmpty)
+        chain.clock.advance(1)
         #expect(chain.centre.delivered.map(\.identifier) == [WatchdogIdentifiers.silentAlert])
         chain.engine.stop()
     }

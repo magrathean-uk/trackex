@@ -19,17 +19,6 @@ import TrackexCore
         return chain
     }
 
-    /// Awake and silent at 600 s after one stored fix at 0 s; every later stream stays silent.
-    private func silentChain() async -> ChainRig {
-        let source = ScriptedLocationSource(
-            segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 50)], [], [], [], []], holdsOpen: true)
-        let chain = ChainRig(source, clockStart: Fix.time(600))
-        chain.engine.start(launch: .user)
-        await settle("first fix stored") { chain.lastRecordedAt == Fix.time(0) }
-        await chain.dog.notificationsSettled()
-        return chain
-    }
-
     // MARK: Blocker: no gap without an exit signal while a probed sleep is restored
 
     /// The probe's replacement stays silent and the sleep is restored. A significant-change fix arrives after
@@ -201,7 +190,7 @@ import TrackexCore
     /// A's alert is queued behind another notification operation when B starts. B's qualifying exit is not
     /// a retry under A's episode: it gets its own grace period, and its own alert once A's is retired.
     @Test func anOlderRecordingsQueuedAlertNeitherBlocksNorIsInheritedByTheNextRecording() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.exit(north: 500)
         await chain.timer(1)
         let centre = chain.centre
@@ -230,7 +219,7 @@ import TrackexCore
     // MARK: Finding 9 (still open): a stop during the notification centre call
 
     @Test func aStopDuringAlertSchedulingTakesTheDeliveredAlertBack() async {
-        let chain = await silentChain()
+        let chain = await ChainRig.silent()
         chain.centre.holdSchedules()
         chain.exit(north: 500)
         await chain.timer(1)
@@ -243,6 +232,29 @@ import TrackexCore
         #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert),
                 "the stopped recording's alert is removed once the call returns")
         #expect(!chain.episode.isStoppedEpisodeOpen())
+    }
+
+    /// The add at the exit is refused, so the expiry posts the alert itself. It is delivered, and the stop comes before
+    /// that call returns: only the check after the call can take the alert back.
+    @Test func aStopAfterDeliveryButBeforeTheCallReturnsTakesTheAlertBack() async {
+        let chain = await ChainRig.silent()
+        chain.centre.base.failNextAdds(1)
+        chain.exit(north: 500)
+        await chain.timer(1)
+        #expect(chain.stoppedAdds == 0, "the add at the exit was refused")
+        chain.centre.holdAfterAdd()
+        chain.clock.advance(61)
+        await settle("delivered, completion held") { chain.centre.isHeld }
+        #expect(chain.alerts == 1)
+        #expect(chain.episode.isStoppedEpisodeOpen())
+        chain.engine.stop()
+        await drainTasks()
+        #expect(chain.alerts == 1, "the stop alone does not take it back")
+        chain.centre.release()
+        await chain.dog.notificationsSettled()
+        #expect(!chain.centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "taken back once the call returns")
+        #expect(!chain.episode.isStoppedEpisodeOpen())
+        #expect(chain.stoppedAdds == 1)
     }
 
     // MARK: Unheard events carry the stream identity they observed

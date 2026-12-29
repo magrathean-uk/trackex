@@ -38,7 +38,15 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     var standing: Set<String> { state.withLock { Set($0.delivered.map(\.identifier)) } }
     var scheduledIdentifiers: [String] { state.withLock { $0.scheduledIdentifiers } }
     var removedIdentifiers: [String] { state.withLock { $0.removedIdentifiers } }
-    func pending(_ id: String) -> WatchdogNotification? { state.withLock { $0.pending[id] } }
+
+    /// A request still waiting for its time, or a seeded leftover.
+    @MainActor func pending(_ id: String) -> WatchdogNotification? {
+        let now = clock?.now
+        return state.withLock { state in
+            if let now, let due = state.due[id], due > now { return state.delivered.first { $0.identifier == id } }
+            return state.pending[id]
+        }
+    }
 
     func schedule(_ notification: WatchdogNotification) async {
         var due: Date?
@@ -85,6 +93,8 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
                 state.removedIdentifiers.append(id)
                 state.pending[id] = nil
                 state.delivered.removeAll { $0.identifier == id }
+                state.fired.remove(id)
+                state.due[id] = nil
             }
         }
     }
@@ -92,7 +102,12 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     /// The system showed the time-triggered notification `id` (it is in Notification Centre).
     func markFired(_ id: String) { state.withLock { _ = $0.fired.insert(id) } }
 
-    func isDelivered(_ identifier: String) async -> Bool? { state.withLock { $0.fired.contains(identifier) } }
+    /// Marked as fired, or with a clock shown by now.
+    func isDelivered(_ identifier: String) async -> Bool? {
+        if state.withLock({ $0.fired.contains(identifier) }) { return true }
+        guard clock != nil else { return false }
+        return await delivered.contains { $0.identifier == identifier }
+    }
 
     func seedLegacy() {
         let note = WatchdogNotification(

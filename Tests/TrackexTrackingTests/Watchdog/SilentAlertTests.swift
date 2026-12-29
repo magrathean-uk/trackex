@@ -299,10 +299,10 @@ import TrackexCore
         #expect(!dog.episode.isLocationEpisodeOpen())
     }
 
-    /// An older add that comes back undelivered after a newer check reopened the episode (Always restored,
-    /// then Location switched off and its alert posted) leaves the newer episode open: the next denied wake
-    /// does not post again.
-    @Test func anOlderUndeliveredAddLeavesANewerEpisodeOpen() async {
+    /// An older alert withdrawn right before its add, because a newer check reopened the episode (Always
+    /// restored, then Location switched off and its alert posted), leaves the newer episode open: the next
+    /// denied wake does not post again.
+    @Test func anOlderWithdrawnAlertLeavesANewerEpisodeOpen() async {
         let centre = GatedWatchdogCentre()
         let dog = PhoneWatchdog(centre: centre)
         centre.holdSchedules()
@@ -312,9 +312,32 @@ import TrackexCore
         await dog.checkLocationAccess(.always, trigger: "authorization_change")
         await dog.checkLocationAccess(.denied, trigger: "authorization_change")
         #expect(locationAdds(centre) == 1)
-        centre.base.failNextAdds(1)
         centre.release()
         await old.value
+        #expect(dog.episode.isLocationEpisodeOpen())
+        await dog.checkLocationAccess(.denied, trigger: "unlock")
+        #expect(locationAdds(centre) == 1)
+    }
+
+    /// The same newer episode, but the older add was tried and refused, and only its answer comes late: it does
+    /// not close the newer episode either.
+    @Test func anOlderFailedAddLeavesANewerEpisodeOpen() async {
+        let centre = GatedWatchdogCentre()
+        let log = RecordingLog()
+        let dog = PhoneWatchdog(centre: centre, log: log)
+        let failures = { log.events.filter { $0.fields["result"] == .string("failed") }.count }
+        centre.base.failNextAdds(1)
+        centre.holdAfterAdd()
+        let old = Task { await dog.checkLocationAccess(.whenInUse, trigger: "unlock") }
+        await settle("refused, answer held") { centre.isHeld }
+        centre.stopHolding()
+        await dog.checkLocationAccess(.always, trigger: "authorization_change")
+        await dog.checkLocationAccess(.denied, trigger: "authorization_change")
+        #expect(locationAdds(centre) == 1, "only the newer alert was added")
+        #expect(failures() == 0)
+        centre.release()
+        await old.value
+        #expect(failures() == 1, "the older add did fail")
         #expect(dog.episode.isLocationEpisodeOpen())
         await dog.checkLocationAccess(.denied, trigger: "unlock")
         #expect(locationAdds(centre) == 1)
