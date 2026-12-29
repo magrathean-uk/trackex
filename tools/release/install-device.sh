@@ -62,6 +62,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${TRACKEX_ROOT:-$(git -C "$here" rev-parse --show-toplevel)}"
 config="$ROOT/Config/Release.env"
 . "$here/../../scripts/package-resolved-guard.sh"
+. "$here/bundle-check.sh"
 builds_file="${TRACKEX_BUILDS_FILE:-}"
 
 # conf_value <KEY>: the value of KEY in Config/Release.env, empty when absent
@@ -105,21 +106,6 @@ counter_writable() {
   d="$(dirname "$builds_file")"
   while [ ! -e "$d" ]; do d="$(dirname "$d")"; done
   [ -d "$d" ] && [ -w "$d" ] && [ -x "$d" ]
-}
-
-# plist_value <file> <key>
-plist_value() { plutil -extract "$2" raw -o - "$1" 2>/dev/null || true; }
-
-# check_bundle <app dir> <bundle id> <build> <commit>: the bundle carries this identity.
-check_bundle() {
-  local info="$1/Info.plist" got
-  [ -f "$info" ] || fail "missing $info"
-  got="$(plist_value "$info" CFBundleIdentifier)"
-  [ "$got" = "$2" ] || fail "$1: bundle ID is '$got', expected '$2'"
-  got="$(plist_value "$info" CFBundleVersion)"
-  [ "$got" = "$3" ] || fail "$1: build number is '$got', expected '$3'"
-  got="$(plist_value "$info" TrackexCommit)"
-  [ "$got" = "$4" ] || fail "$1: TrackexCommit is '$got', expected '$4'"
 }
 
 # Device fields, read from the `properties` dictionary with the deprecated
@@ -371,7 +357,7 @@ preflight() {
     cfg_ok=0
     pf_fail lead config "Config/Release.env is missing. lead: restore it from main"
   else
-    for k in TEAM_ID BUNDLE_ID WATCH_BUNDLE_ID; do
+    for k in TEAM_ID BUNDLE_ID WATCH_BUNDLE_ID WIDGET_BUNDLE_ID; do
       v="$(conf_value "$k")"
       [ -n "$v" ] || keys+=("$k")
     done
@@ -381,7 +367,7 @@ preflight() {
       team=""
     fi
     if [ ${#keys[@]} -eq 0 ]; then
-      pf ok config "Config/Release.env has TEAM_ID $team, BUNDLE_ID and WATCH_BUNDLE_ID"
+      pf ok config "Config/Release.env has TEAM_ID $team, BUNDLE_ID, WATCH_BUNDLE_ID and WIDGET_BUNDLE_ID"
     else
       cfg_ok=0
       pf_fail lead config "Config/Release.env lacks ${keys[*]}. lead: restore the values from main"
@@ -451,8 +437,8 @@ preflight() {
     elif ! release_build "$blog" "$team" "$build" "$commit" CODE_SIGNING_ALLOWED=NO; then
       tail -n 30 "$blog" >&2
       pf_fail lead "Release build" "xcodebuild failed; full log: $blog. lead: fix the build, then run --preflight again"
-    elif ! msg="$( (check_bundle "$app" "$(conf_value BUNDLE_ID)" "$build" "$commit" \
-      && check_bundle "$app/Watch/TrackexWatch.app" "$(conf_value WATCH_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
+    elif ! msg="$( (check_products "$app" "$(conf_value BUNDLE_ID)" "$(conf_value WATCH_BUNDLE_ID)" \
+      "$(conf_value WIDGET_BUNDLE_ID)" "$build" "$commit") 2>&1)"; then
       pf_fail lead "Release build" "the built app is wrong: ${msg#FAIL: }. lead: fix project.yml"
     elif after="$(git -C "$ROOT" status --porcelain --untracked-files=normal 2>&1)" && [ -n "$after" ] && [ -z "$dirty" ]; then
       pf_fail lead "Release build" "the build left the working tree dirty (first: $(printf '%s\n' "$after" | head -n 1 | cut -c4-)). lead: ignore or stop tracking the generated files"
@@ -509,10 +495,11 @@ main() {
   fi
 
   require_clean_tree
-  local commit bundle watch_bundle team highest build
+  local commit bundle watch_bundle widget_bundle team highest build
   commit="$(git -C "$ROOT" rev-parse --verify 'HEAD^{commit}')" || fail "no HEAD commit"
   bundle="$(conf BUNDLE_ID)"
   watch_bundle="$(conf WATCH_BUNDLE_ID)"
+  widget_bundle="$(conf WIDGET_BUNDLE_ID)"
   team="$(conf TEAM_ID)"
 
   highest="$(highest_build)" || fail "could not read the earlier build numbers in $builds_file"
@@ -555,8 +542,7 @@ main() {
   require_clean_tree
 
   local app="$derived/Build/Products/Release-iphoneos/Trackex.app"
-  check_bundle "$app" "$bundle" "$build" "$commit"
-  check_bundle "$app/Watch/TrackexWatch.app" "$watch_bundle" "$build" "$commit"
+  check_products "$app" "$bundle" "$watch_bundle" "$widget_bundle" "$build" "$commit"
   codesign -dvv "$app" 2>&1 | grep "^TeamIdentifier=$team\$" >/dev/null \
     || fail "the built app is not signed by team $team"
 

@@ -148,6 +148,26 @@ run_case "non-numeric build number is refused" 1 "build number must be a positiv
 run_case "exported package with another build number refuses" 1 "build number is '9', expected '13'" \
   STUB_EXPORT_BUILD=9 -- upload
 not_logged "mismatched package is not uploaded" "builds upload"
+# The widget inside the Watch app, first in the archive, then in the exported package of an archive that is right.
+widget="Watch/TrackexWatch.app/PlugIns/TrackexWatchWidget.appex"
+for fault in "none|/Info.plist" "id|: bundle ID is 'com.magrathean.trackex.watchkitapp.other', expected 'com.magrathean.trackex.watchkitapp.widget'" \
+  "build|: build number is '9', expected '13'" "commit|: TrackexCommit is '0000000', expected '$sha'"; do
+  text="${fault#*|}"
+  run_case "archive refused for its widget: ${fault%%|*}" 1 "Products/Applications/Trackex.app/$widget$text" \
+    STUB_WIDGET="${fault%%|*}" -- upload
+  not_logged "nothing is exported: ${fault%%|*}" "exportArchive"
+  run_case "package refused for its widget: ${fault%%|*}" 1 "ipa/Payload/Trackex.app/$widget$text" \
+    STUB_EXPORT_WIDGET="${fault%%|*}" -- upload
+  not_logged "that package is not uploaded: ${fault%%|*}" "builds upload"
+done
+# The candidate check in check-appstore-readiness.sh names the same products.
+. "$here/../bundle-check.sh"
+if [ "$widget_path" = "$widget" ] && grep -qF "\"Trackex.app/$watch_app_path\"" "$src/scripts/check-appstore-readiness.sh" \
+  && grep -qF "\"Trackex.app/$widget_path\"" "$src/scripts/check-appstore-readiness.sh"; then
+  pass "the candidate check names the same products"
+else
+  flunk "the candidate check names the same products"
+fi
 
 # Other refusals.
 run_case "missing app record points to setup" 1 "no App Store Connect app record for com.magrathean.trackex" \
