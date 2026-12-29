@@ -113,6 +113,8 @@ final class WatchStatusModel {
     func pressFromComplication(_ url: URL) {
         // The launch that opened the app may not have run its start yet; the stored state is the one from before.
         tracker.start()
+        // A stored state not read yet would compare the face with a fresh one and drop the tap.
+        guard !tracker.waitsForState(.complication(url)) else { return }
         adoptShiftedBoot()
         let action = ComplicationPress.action(
             shown: ComplicationPress.shownState(in: url), blockedShown: ComplicationPress.blockedShown(in: url),

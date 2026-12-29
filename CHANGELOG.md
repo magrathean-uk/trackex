@@ -79,6 +79,7 @@ iPhone and Apple Watch apps
 - When the iPhone's clock was ahead of the Watch's, an old message from the iPhone, delivered again as the Watch app started, could end a Watch recording. It no longer does.
 - A Watch recording that starts after an earlier one was ended by the iPhone stops after 10 minutes without movement, also when the app had restarted during the earlier one and no position arrives.
 - After the Watch's clock was set back, points that still had to reach the iPhone could wait until the clock caught up. They are now due within a minute of the next check.
+- Watch: when the app is ended right after you stop tracking, the next route starts apart from the last one. When the Watch cannot read its state yet after a restart, zones, **Stop** and turning tracking on are kept and applied as soon as it can; they were lost.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - A zone added on the iPhone reaches the Watch also after the app failed to read its zones once. Until the next launch, the Watch went on getting the old list.

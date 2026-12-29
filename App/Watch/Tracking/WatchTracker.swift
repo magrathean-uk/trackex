@@ -53,6 +53,8 @@ final class WatchTracker {
     @ObservationIgnored var recordingCheckUpdate: Task<Void, Never>?
     /// The state file exists but could not be read at launch: saving waits until it has been read.
     @ObservationIgnored var stateLoadPending = false
+    /// What arrived meanwhile, applied once the stored state is in place.
+    @ObservationIgnored var deferred = DeferredTrackerInput()
     /// Every fix arrives here; only the screens' own fields are observed. Cleared when the location session
     /// stops, so it is where the watch is while a session runs (a still watch gets no new fixes).
     @ObservationIgnored var lastFix: WatchFix?
@@ -124,7 +126,7 @@ final class WatchTracker {
 
     /// The launch steps that depend on the stored state: at launch, and again once a state file that could not
     /// be read at launch has been read.
-    private func resume(reason: String) {
+    func resume(reason: String) {
         if policy.state != .idle && policy.state != .stopped && policy.state != .needsReArm { motion.start() }
         let boot = BootRecord.resolve(stored: snapshot.boot, bootTime: BootRecord.currentBootTime())
         snapshot.boot = boot.record
@@ -136,6 +138,8 @@ final class WatchTracker {
         ])
         // A restart ends in the re-arm episode, which has its own notification.
         recordingCheck.launched(recording: policy.needsRecordingCheck && !boot.restarted)
+        // Before the launch event: a restart ends a stretch still running, and `settle` finishes that one.
+        finishInterruptedStretch()
         dispatch(.launched(bootID: boot.record.id), reason: "watch_restart")
         // A wait saved by an earlier process: its ping goes out again at activation (an undelivered copy is
         // cancelled first; a delivered one is answered twice, and the second answer is ignored) and the wait
@@ -158,24 +162,6 @@ final class WatchTracker {
         zonesChanged()
     }
 
-    /// Reads a state file that could not be read at launch (before the first unlock); once read, it replaces
-    /// the fresh state and the launch steps run again.
-    func retryStateLoad() {
-        guard stateLoadPending else { return }
-        switch stateFile.load() {
-        case .unreadable:
-            return
-        case let .loaded(stored):
-            stateLoadPending = false
-            snapshot = stored
-            record(.session, ["event": .string("state_loaded_after_retry")])
-            resume(reason: "state_loaded")
-        case .missing, .setAside:
-            stateLoadPending = false
-            save()
-        }
-    }
-
     func becameActive() {
         if started, let request = eraseCheckpoint?.pending {
             Task { _ = await link.erase(request) }
@@ -183,6 +169,7 @@ final class WatchTracker {
         }
         start()
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
+        retryStateLoad()
         locationAccessChanged()
         refreshNotificationAccess()
         startForegroundSession()
@@ -212,10 +199,7 @@ final class WatchTracker {
 
     private func wireCallbacks() {
         notifications.install()
-        notifications.onReArmTapped = { [weak self] episodeID in
-            guard let self, self.snapshot.reArm.notificationID == episodeID, self.policy.state == .needsReArm else { return }
-            self.reArmTapped()
-        }
+        notifications.onReArmTapped = { [weak self] episodeID in self?.reArmNoticeTapped(episodeID) }
         motion.onMoving = { [weak self] in self?.moving(signal: "activity") }
         motion.onStill = { [weak self] in self?.dispatch(.stoppedMoving, reason: "still") }
         location.onFix = { [weak self] fix in self?.received(fix) }

@@ -94,6 +94,7 @@ extension WatchTracker {
     private func clearMemoryAfterErase() {
         snapshot = TrackerSnapshot()
         stateLoadPending = false
+        deferred = DeferredTrackerInput()
         queueOpenFailing = false
         recorder.reset()
         spacing.reset()

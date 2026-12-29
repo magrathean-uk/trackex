@@ -91,6 +91,7 @@ extension WatchTracker {
     /// position.
     func receivedAnswer(_ answer: PresenceAnswer) {
         start()
+        retryStateLoad()
         let now = Date()
         let watch = currentFix(at: now)?.presenceFix
         let event = answer.policyEvent(watch: watch, at: now)
