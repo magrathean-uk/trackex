@@ -304,9 +304,7 @@ extension PhoneStore {
             try db.execute(
                 sql: "INSERT INTO outbox_operation (kind, state, created_ms) VALUES ('batch', 'queued', ?)", arguments: [nowMs])
             let batch = db.lastInsertedRowID
-            for id in ids {
-                try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [batch, id])
-            }
+            try Self.assign(ids, toBatch: batch, db)
             return OutboxOperation(id: batch, kind: .batch, state: .queued, pointCount: ids.count, localDeleted: nil)
         }
     }
