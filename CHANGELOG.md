@@ -76,6 +76,7 @@ iPhone and Apple Watch apps
 - The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
 - An inaccurate fix no longer makes the Watch leave a zone too early.
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
+- Zones: **Delete Points** deletes only inside the circle its question showed. The result of a deletion is followed when you leave the screen at once, and a reset leaves no question or result of an erased zone behind.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - Settings shows where the history stands without waiting for the Map to open.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.

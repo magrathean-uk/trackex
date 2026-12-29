@@ -90,7 +90,7 @@ extension ZoneEditorView {
                 .foregroundStyle(MagraColor.text)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: MagraSpace.s)
-            Button("Done") { model.declinePurge() }
+            Button("Done") { model.declinePurge(offer) }
                 .buttonStyle(.borderless)
                 .controlSize(.large)
         }

@@ -21,6 +21,8 @@ final class ZoneEditorModel {
     private(set) var isNewDraft = false
     /// The purge offer to show, held by the keeper so it survives leaving the screen.
     var offer: PurgeOffer? { keeper.offer }
+    /// The offer that still waits for an answer, which the screen asks about.
+    var openQuestion: PurgeOffer? { offer?.outcome == .offered ? offer : nil }
     var errorMessage: String?
     /// Why a request to place a zone did nothing (a saved zone is open, or a first save is pending).
     var notice: String?
@@ -54,7 +56,9 @@ final class ZoneEditorModel {
     func start() {
         // Back on the screen with a purge the hub has not settled: follow it again.
         for offer in keeper.offers where !keeper.isWatched(offer.id) {
-            if let ticket = offer.ticket, case .pending = offer.outcome { follow(ticket, for: offer.id) }
+            if let ticket = offer.ticket, case .pending = offer.outcome {
+                keeper.follow(ticket, for: offer.id, through: deletions)
+            }
         }
         guard watcher == nil else { return }
         let store = store
@@ -235,17 +239,20 @@ final class ZoneEditorModel {
         }
     }
 
-    /// Accepting the offer: delete the area on the phone at once, then follow the hub.
-    func acceptPurge() {
-        guard var accepted = offer, accepted.outcome == .offered else { return }
-        accepted.outcome = .removing
-        keeper[accepted.id] = accepted
-        let asked = accepted
+    /// Accepting `shown`, the offer the question on screen was about: delete its area on the phone at once, then follow
+    /// the hub. When that offer was answered, replaced or erased meanwhile, nothing is deleted: a larger circle than
+    /// the owner saw needs an answer of its own.
+    func acceptPurge(_ shown: PurgeOffer) {
+        guard shown.outcome == .offered, keeper[shown.id] == shown else { return }
+        var asked = shown
+        asked.outcome = .removing
+        keeper[asked.id] = asked
         let deletions = deletions
         let keeper = keeper
-        // Bound to the keeper, not this editor: the answer lands even if the screen was left meanwhile. It lands only
-        // on the offer it was given for: the same zone may have been enlarged and asked about again.
-        Task { [weak self] in
+        // Bound to the keeper, not this editor: the answer lands and is followed even if the screen was left meanwhile.
+        // It lands only on the offer it was given for: the same zone may have been enlarged and asked about again.
+        Task { [asked] in
+            guard keeper[asked.id] == asked else { return }
             do {
                 let ticket = try await deletions.delete(.area(asked.circle))
                 guard keeper[asked.id] == asked else { return }
@@ -253,7 +260,7 @@ final class ZoneEditorModel {
                 keeper.clearUnanswered(asked.id)
                 keeper[asked.id]?.ticket = ticket.id
                 keeper[asked.id]?.outcome = .pending(phone: ticket.localDeleted)
-                self?.follow(ticket.id, for: asked.id)
+                keeper.follow(ticket.id, for: asked.id, through: deletions)
             } catch {
                 guard keeper[asked.id] == asked else { return }
                 keeper[asked.id]?.outcome = .failed
@@ -261,25 +268,9 @@ final class ZoneEditorModel {
         }
     }
 
-    /// Declining keeps the points; the map still hides them (M05). Also puts a result that was read away.
-    func declinePurge() {
-        if let offer { keeper.forget(offer.id) }
-    }
-
-    private func follow(_ ticket: DeletionID, for zone: UUID) {
-        let deletions = deletions
-        let keeper = keeper
-        keeper.watch(zone, Task {
-            for await state in deletions.updates(for: ticket) {
-                // Only the offer this deletion belongs to is its to change.
-                guard !Task.isCancelled, keeper[zone]?.ticket == ticket else { return }
-                switch state {
-                case let .pending(phone): keeper[zone]?.outcome = .pending(phone: phone)
-                case let .confirmed(phone, hub): keeper[zone]?.outcome = .confirmed(phone: phone, hub: hub)
-                case let .quarantined(phone, code): keeper[zone]?.outcome = .quarantined(phone: phone, code: code)
-                }
-            }
-            if !Task.isCancelled { keeper.watcherEnded(zone) }
-        })
+    /// Declining `shown` keeps the points; the map still hides them (M05). Also puts a result that was read away. An
+    /// offer that has changed since stays.
+    func declinePurge(_ shown: PurgeOffer) {
+        if keeper[shown.id] == shown { keeper.forget(shown.id) }
     }
 }

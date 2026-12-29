@@ -12,7 +12,7 @@ import TrackexCore
         model.beginNew(at: Coordinate(latitude: 10, longitude: 20))
         await model.saveDraft()
         let first = try #require(model.offer)
-        model.acceptPurge()
+        model.acceptPurge(first)
         await until { model.offer?.outcome == .pending(phone: 3) }
         #expect(model.offer?.id == first.id)
 

@@ -12,6 +12,8 @@ import TrackexUI
 struct ZoneEditorView: View {
     @State var model: ZoneEditorModel
     @State var position: MapCameraPosition
+    /// The question on screen: the model's open one, put up again after an answer that did not settle it.
+    @State private var shownOffer: PurgeOffer?
     /// The point under the cross, as last converted after the camera stopped.
     @State private var mapCentre: Coordinate?
     /// The fallback start (last recorded point or region) has answered and moved the camera, so the map no
@@ -115,14 +117,16 @@ struct ZoneEditorView: View {
             await moveToFallbackStart()
         }
         .onDisappear { model.stop() }
+        .onChange(of: model.openQuestion, initial: true) { shownOffer = model.openQuestion }
         .onChange(of: panelHeight) {
             // The panel grew or shrank under an open zone: keep its ring centred in the visible map.
             if let draft = model.draft { centre(on: draft.circle.centre, metres: visibleMetres) }
         }
         // Hiding and deleting are told apart in the words: Keep hides the points, Delete Points removes them.
-        .alert("Delete or keep the points inside this zone?", isPresented: offerBinding, presenting: model.offer) { _ in
-            Button("Delete Points", role: .destructive) { model.acceptPurge() }
-            Button("Keep Points", role: .cancel) { model.declinePurge() }
+        // A button answers the offer it was shown with, never one that took its place meanwhile.
+        .alert("Delete or keep the points inside this zone?", isPresented: offerBinding, presenting: shownOffer) { offer in
+            Button("Delete Points", role: .destructive) { model.acceptPurge(offer) }
+            Button("Keep Points", role: .cancel) { model.declinePurge(offer) }
         } message: { offer in
             Text(offer.summary)
         }
@@ -271,8 +275,13 @@ struct ZoneEditorView: View {
 
     private var offerBinding: Binding<Bool> {
         Binding(
-            get: { model.offer?.outcome == .offered },
-            set: { _ in }
+            get: { shownOffer != nil },
+            set: { shown in
+                guard !shown else { return }
+                shownOffer = nil
+                // Asked again while a question is still open: this one was replaced, or another zone's waits.
+                Task { shownOffer = model.openQuestion }
+            }
         )
     }
 
