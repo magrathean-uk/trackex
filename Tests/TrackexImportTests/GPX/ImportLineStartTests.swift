@@ -31,8 +31,34 @@ import TrackexCore
         GPXImporter(sink: sink, utcOffsetMinutes: { _ in 0 })
     }
 
-    /// The point at 700 s is stored, or comes from a file before in the same preview. The file with 650 s marks it as
-    /// a line start, so the file with 675 s is no overlap. Without that in the preview, it reads as one.
+    /// Previews the files together, then commits them in order, which must do what each preview said. Returns the
+    /// previews and the points the store then holds, oldest first.
+    private static func previewedThenImported(
+        _ files: [Data], into store: PhoneStore
+    ) async throws -> (previews: [ImportPreview], points: [Point]) {
+        var seen = PreviewedPoints()
+        var plans: [GPXImportPlan] = []
+        for (index, data) in files.enumerated() {
+            plans.append(try await importer(store.pointSink)
+                .prepare(data, fileID: "\(index).gpx", previewer: store.pointSink, seen: &seen))
+        }
+        for plan in plans {
+            let summary = try await importer(store.pointSink).importPlan(plan, checkingWith: store.pointSink)
+            #expect(summary.receipt == plan.preview.receipt)
+            #expect(summary.overlappingPoints == plan.preview.overlapping)
+        }
+        let points = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
+        return (plans.map(\.preview), points)
+    }
+
+    /// One file for each time, the one at 650 s on a side of its own.
+    private static func singlePointFiles(_ times: [Double]) -> [Data] {
+        times.map { file([$0], side: $0 == 650 ? 1 : 2) }
+    }
+
+    /// The point at 700 s is stored, or comes from a file before in the same preview, after one at 99 s: more than the
+    /// segment gap earlier. The file with 650 s marks it as a line start, so the file with 675 s is no overlap.
+    /// Without that in the preview, it reads as one.
     @Test(arguments: [[650.0, 675, 650, 675], [675, 650, 675, 650]], [true, false])
     func aPreviewKeepsTheLineStartsOfTheFilesBefore(order: [Double], stored: Bool) async throws {
         let store = try PhoneStore.inMemory()
@@ -40,31 +66,35 @@ import TrackexCore
         if stored {
             _ = try await store.pointSink.commit([Self.point(700, side: 0)], origin: .gpx(routeID: "held"), endOfStream: true)
         } else {
-            // One segment with a long gap: nothing joins 700 s to 400 s, and it has no break of its own.
-            files.append(Self.file([400, 700], side: 0))
+            // One track segment, but no line leads from 99 s to 700 s, though 700 s has no break of its own.
+            files.append(Self.file([99, 700], side: 0))
         }
-        files += order.map { Self.file([$0], side: $0 == 650 ? 1 : 2) }
+        files += Self.singlePointFiles(order)
 
-        var seen = PreviewedPoints()
-        var plans: [GPXImportPlan] = []
-        for (index, data) in files.enumerated() {
-            plans.append(try await Self.importer(store.pointSink)
-                .prepare(data, fileID: "\(index).gpx", previewer: store.pointSink, seen: &seen))
-        }
-        let previews = plans.suffix(4).map(\.preview)
+        let result = try await Self.previewedThenImported(files, into: store)
+        let previews = result.previews.suffix(4)
         #expect(previews.map(\.overlapping) == [0, 0, 0, 0])
         #expect(previews.map(\.receipt.stored) == [1, 1, 0, 0])
         #expect(previews.map(\.receipt.duplicates) == [0, 0, 1, 1])
+        let times = (stored ? [] : [99.0]) + [650, 675, 700]
+        #expect(result.points.map { $0.timestamp.timeIntervalSince1970 - march1 } == times)
+        #expect(RouteSegments.split(result.points).map(\.count) == times.map { _ in 1 })
+    }
 
-        for plan in plans {
-            let summary = try await Self.importer(store.pointSink).importPlan(plan, checkingWith: store.pointSink)
-            #expect(summary.receipt == plan.preview.receipt)
-            #expect(summary.overlappingPoints == plan.preview.overlapping)
-        }
-        let points = try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp }
-        let times = (stored ? [] : [400.0]) + [650, 675, 700]
-        #expect(points.map { $0.timestamp.timeIntervalSince1970 - march1 } == times)
-        #expect(RouteSegments.split(points).map(\.count) == times.map { _ in 1 })
+    /// No more than the segment gap before 700 s, the first file draws a line over 650 s and 675 s: the files after
+    /// are overlaps, in the preview and in the commit.
+    @Test(arguments: [[650.0, 675, 650, 675], [675, 650, 675, 650]], [100.0, 400])
+    func aLineAcrossTheFilesAfterLeavesThemOut(order: [Double], start: Double) async throws {
+        let store = try PhoneStore.inMemory()
+        let files = [Self.file([start, 700], side: 0)] + Self.singlePointFiles(order)
+
+        let result = try await Self.previewedThenImported(files, into: store)
+        let previews = result.previews.suffix(4)
+        #expect(previews.map(\.overlapping) == [1, 1, 1, 1])
+        #expect(previews.map(\.receipt.stored) == [0, 0, 0, 0])
+        #expect(previews.map(\.receipt.duplicates) == [0, 0, 0, 0])
+        #expect(result.points.map { $0.timestamp.timeIntervalSince1970 - march1 } == [start, 700])
+        #expect(RouteSegments.split(result.points).map(\.count) == [2])
     }
 
     /// A store with one acknowledged point at 700 s that has no break.
