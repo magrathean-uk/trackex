@@ -138,13 +138,13 @@ public final class GPXExportJob {
                 // From here to the end of the task nothing awaits: a rule written after this check reaches the
                 // screen as a notification and closes the share. An empty result needs the check too: the rules
                 // in force now may leave something to write.
+                guard allowed() else { break }
                 guard revisionNow() == read.revision else { continue }
                 guard let bytes else {
                     // The maker gives nil only when the rules leave nothing to write.
                     why = .noEligibleGeometry
                     break
                 }
-                guard allowed() else { break }
                 published = writer(bytes, day).map { ($0, read.revision) }
                 break
             }
