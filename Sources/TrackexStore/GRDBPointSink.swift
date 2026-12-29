@@ -97,7 +97,9 @@ public struct GRDBPointSink: PointSink {
         // Only a batch this phone has a record of committing is a repeat (DEC-056 fix): one at or below a floor that
         // this phone never committed goes through the normal filtered path below.
         if try key.seq <= committed || Self.isRecorded(key, db) || HeldBatchRows.contains(key, db) {
-            let queued = try Self.takeBreaks(of: points, key: key, db)
+            // A held batch's copy is filtered by `HeldBatchRows.takeBreaks`, which also keeps a trailing break.
+            let copy = try HeldBatchRows.contains(key, db) ? points : Self.passingDeletedBreaks(points, db)
+            let queued = try Self.takeBreaks(of: copy, key: key, db)
             return PointSinkReceipt(ackedSeq: current, repeatedBatch: true, queuedGapCarrier: queued)
         }
         try store.step(.batchChecked)
@@ -187,18 +189,19 @@ public struct GRDBPointSink: PointSink {
             in: live.kept, acceptance: inputAcceptance,
             previousRaw: oldState.previousRaw, previousRawPosition: oldAdmissions.previousRaw,
             held: oldState.held, heldPosition: oldAdmissions.held)
-        let (filtered, zoneState, lateBreakOwed) = try zoneFiltered(
+        let zoned = try zoneFiltered(
             filteredInput, from: checkpoint, endOfStream: endOfStream, acrossDeliveries: watchInstall != nil, db)
-        var state = zoneState
-        receipt.droppedInZone += filtered.droppedInZone
-        let dated = Self.withoutImpossibleDates(filtered.points, state: &state, late: late)
-        receipt.droppedWithoutDate += filtered.points.count - dated.count
+        var state = zoned.state
+        receipt.droppedInZone += zoned.droppedInZone
+        let dated = Self.withoutImpossibleDates(zoned.points, state: &state, late: late)
+        receipt.droppedWithoutDate += zoned.points.count - dated.count
         try store.step(.zonesApplied)
 
         let tombstones = try Tombstone.fetchAll(db)
         let staged = Self.includingPurgedTail(
             dated, watch: watchInstall != nil, state: &state, tombstones: tombstones)
-        let (kept, areaGaps) = try Self.tombstoneFiltered(staged, tombstones: tombstones, db)
+        let undeleted = try Self.tombstoneFiltered(staged, tombstones: tombstones, db)
+        let kept = undeleted.kept
         receipt.droppedByTombstone += staged.count - kept.count
         try store.step(.tombstonesApplied)
 
@@ -245,13 +248,14 @@ public struct GRDBPointSink: PointSink {
         try store.step(.pendingRowsWritten)
         try Self.repairBreaks(duplicates: duplicateBreaks, lateEdgesOf: late ? kept : [], watchInstall: watchInstall, db)
 
-        try Self.applyAreaGaps(live.areaGaps + areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
+        try Self.applyAreaGaps(live.areaGaps + undeleted.areaGaps, watchInstall: watchInstall, state: &state, receipt: &receipt, db)
         let latestRawMs = state.previousRaw?.timestamp.storeMilliseconds
         if let watchInstall {
             try Self.guardAfterPurge(ids.isEmpty ? [] : kept, install: watchInstall, tombstones: tombstones, state: &state, db)
         }
+        let deletedBreak = Self.owedPastHeld(undeleted.breakAfter, late: late, state: &state)
         // A break owed after the last fix: one the zones or a delete removed from the end of the batch.
-        if live.breakAfter || breakAfterLast || lateBreakOwed {
+        if live.breakAfter || deletedBreak || breakAfterLast || zoned.lateBreakOwed {
             if late, let watchInstall, let last = points.last {
                 try Self.breakFollower(of: last.timestamp, watchInstall: watchInstall, state: &state, db)
             } else {
@@ -295,7 +299,6 @@ public struct GRDBPointSink: PointSink {
             db, sql: "SELECT id FROM point WHERE t_ms = ? AND source = ? AND (source != 'watch' OR watch_install IS ?)",
             arguments: [p.timestamp.storeMilliseconds, p.source.rawValue, watchInstall])
     }
-
 }
 
 extension GRDBPointSink {

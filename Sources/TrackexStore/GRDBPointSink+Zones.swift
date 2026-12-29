@@ -2,16 +2,26 @@ import Foundation
 import GRDB
 import TrackexCore
 
+/// One delivery after the zones: what is left of it and what the stream carries on with.
+struct ZoneFiltered {
+    var points: [Point]
+    /// The raw points the zones withheld.
+    var droppedInZone: Int
+    var state: ZoneFilterState
+    /// A late batch ended in a break, which the newer stream does not carry.
+    var lateBreakOwed: Bool
+}
+
 extension GRDBPointSink {
     /// The stream's points through the stored zones with its persisted filter state (`checkpoint`): what is left,
     /// how many raw points the zones withheld, the stream's new filter state and whether a late batch ended in a
-    /// break. Reads only. A watch transfer ends
+    /// break (`ZoneFiltered`). Reads only. A watch transfer ends
     /// a delivery, not the route (`acrossDeliveries`): its held point is released but the last raw point is kept,
     /// so a crossing of a phone-side zone between two transfers still gets its break (#212).
     func zoneFiltered(
         _ points: [Point], from checkpoint: FilterStateRows.Checkpoint, endOfStream: Bool,
         acrossDeliveries: Bool = false, _ db: Database
-    ) throws -> (filtered: (points: [Point], droppedInZone: Int), state: ZoneFilterState, lateBreakOwed: Bool) {
+    ) throws -> ZoneFiltered {
         let zones = try GRDBZoneStore.circles(db)
         let zoneSet = ZoneSet(circles: zones)
         let inside = points.count { zoneSet.withholds($0) }
@@ -29,7 +39,7 @@ extension GRDBPointSink {
         }
         let lateBreakOwed = late && state.previousRawInside
         if late { state = stored }
-        return ((filtered, inside), state, lateBreakOwed)
+        return ZoneFiltered(points: filtered, droppedInZone: inside, state: state, lateBreakOwed: lateBreakOwed)
     }
 
     /// `points` without those whose local date lies outside years 1 to 9999: the `day` column cannot hold it, and

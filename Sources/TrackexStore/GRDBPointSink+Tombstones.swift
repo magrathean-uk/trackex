@@ -2,40 +2,60 @@ import Foundation
 import GRDB
 import TrackexCore
 
+/// What is left of a delivery once deleted fixes are taken out.
+struct LiveFixes {
+    var kept: [Point]
+    /// The last fix of each run of one source that an area delete removed.
+    var areaGaps: [Point]
+    /// A removed fix carried a break and no fix left after it could take it.
+    var breakAfter: Bool
+}
+
+/// An import run whose undo has still to remove its keys from `next` on.
+private struct UnfinishedUndo {
+    let id: Int64
+    let source: String
+    let next: Int64
+}
+
 extension GRDBPointSink {
-    /// The points no tombstone covers and whose key no import undo removed or has still to remove, and the last point
-    /// of each run of points of one source that an area tombstone dropped (`breakAfter`). Reads only.
-    static func tombstoneFiltered(
-        _ points: [Point], tombstones: [Tombstone], _ db: Database
-    ) throws -> (kept: [Point], areaGaps: [Point]) {
+    /// The points no tombstone covers and whose key no import undo removed or has still to remove. A break a removed
+    /// point carried passes to the next one kept, as it does from a held batch (`HeldBatch.without`). The last point
+    /// of each run of points of one source that an area tombstone dropped is in `areaGaps`. Reads only.
+    static func tombstoneFiltered(_ points: [Point], tombstones: [Tombstone], _ db: Database) throws -> LiveFixes {
         let undone = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM undone_key WHERE t_ms = ? AND source = ?)")
         let awaiting = try KeysAwaitingUndo(db)
         var kept: [Point] = []
         var open: [PointSource: Point] = [:]
         var gaps: [Point] = []
+        var owed = false
         // Each area's geometry is built once here, not once per point and tombstone.
         let coverage = tombstones.map(\.coverage)
-        for p in points {
+        for var p in points {
             let covering = coverage.filter { $0.covers(p) }
             if !covering.isEmpty {
                 if covering.contains(where: \.isArea) { open[p.source] = p }
+                owed = owed || p.breakBefore
                 continue
             }
             let key = StoredPointKey(p)
-            if try Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false { continue }
-            if try awaiting.contains(key) { continue }
+            if try Bool.fetchOne(undone, arguments: [key.milliseconds, key.source.rawValue]) ?? false
+                || awaiting.contains(key) {
+                owed = owed || p.breakBefore
+                continue
+            }
             if let gap = open.removeValue(forKey: p.source) { gaps.append(gap) }
+            if owed { p.breakBefore = true }
+            owed = false
             kept.append(p)
         }
-        return (kept, gaps + open.values)
+        return LiveFixes(kept: kept, areaGaps: gaps + open.values, breakAfter: owed)
     }
 
     /// `points` without the fixes a delete removed and its tombstone cannot cover (`deleted_fix`), before anything
     /// filters, holds or counts them. A break one carried passes to the next fix, or is `breakAfter` at the end; an
     /// area's leave the same gaps as `tombstoneFiltered`. Reads only.
-    static func withoutDeletedFixes(
-        _ points: [Point], _ db: Database
-    ) throws -> (kept: [Point], areaGaps: [Point], breakAfter: Bool) {
+    static func withoutDeletedFixes(_ points: [Point], _ db: Database) throws -> LiveFixes {
         let query = try db.cachedStatement(sql: "SELECT area FROM deleted_fix WHERE t_ms = ? AND source = ? AND day = ?")
         var kept: [Point] = []
         var open: [PointSource: Point] = [:]
@@ -53,19 +73,34 @@ extension GRDBPointSink {
             owed = false
             kept.append(p)
         }
-        return (kept, gaps + open.values, owed)
+        return LiveFixes(kept: kept, areaGaps: gaps + open.values, breakAfter: owed)
+    }
+
+    /// Gives a removed fix's trailing break to the point the stream still holds, which follows every one filtered
+    /// here; returns whether the break is still owed. A late batch leaves the newer stream's held point alone.
+    static func owedPastHeld(_ owed: Bool, late: Bool, state: inout ZoneFilterState) -> Bool {
+        guard owed, !late, state.held != nil else { return owed }
+        state.held?.breakBefore = true
+        return false
+    }
+
+    /// A repeated copy without its deleted fixes, so a break one of them carries reaches the next stored fix.
+    static func passingDeletedBreaks(_ points: [Point], _ db: Database) throws -> [Point] {
+        guard points.contains(where: \.breakBefore) else { return points }
+        let live = try withoutDeletedFixes(points, db).kept
+        return try tombstoneFiltered(live, tombstones: Tombstone.fetchAll(db), db).kept
     }
 
     /// The keys of undos that are decided and not yet in `undone_key`: those of an unfinished run from
     /// `undo_next_ms` on. A day or area deletion may have removed such a point already, and a later import could
     /// otherwise store its key again, under another day or place.
     private struct KeysAwaitingUndo {
-        private let runs: [(id: Int64, source: String, next: Int64)]
+        private let runs: [UnfinishedUndo]
         private let statement: Statement
 
         init(_ db: Database) throws {
             runs = try Row.fetchAll(db, sql: "SELECT id, source, undo_next_ms FROM import_run WHERE undo_next_ms IS NOT NULL")
-                .map { row -> (id: Int64, source: String, next: Int64) in (row["id"], row["source"], row["undo_next_ms"]) }
+                .map { UnfinishedUndo(id: $0["id"], source: $0["source"], next: $0["undo_next_ms"]) }
             statement = try db.cachedStatement(sql: "SELECT EXISTS (SELECT 1 FROM import_run_key WHERE import_id = ? AND t_ms = ?)")
         }
 
@@ -88,7 +123,11 @@ extension GRDBPointSink {
         // A day leaves no gap record, so the break the fix carried stays owed.
         if !covering.contains(where: \.isArea) { state.previousRawInside = state.previousRawInside || held.breakBefore }
         state.held = nil
-        return points + [held]
+        // The held point's break is dealt with above, or by its area's gap: it must not be passed on a second time,
+        // and in a late batch it belongs to the newer stream.
+        var tail = held
+        tail.breakBefore = false
+        return points + [tail]
     }
 
     /// Retain the timestamp watermark separately from an erased raw coordinate.

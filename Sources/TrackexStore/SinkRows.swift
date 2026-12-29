@@ -105,6 +105,7 @@ enum HeldBatchRows {
         ).withoutInterior(zones)
         let filtered = try GRDBPointSink.tombstoneFiltered(batch.points, tombstones: Tombstone.fetchAll(db), db)
         batch.points = filtered.kept
+        batch.breakAfter = batch.breakAfter || filtered.breakAfter
         var queuedCarrier = false
         for gap in live.areaGaps + filtered.areaGaps {
             let queued = try WatchPrivacyGapRows.record(
@@ -143,7 +144,7 @@ enum HeldBatchRows {
         else { return }
         let stored = try HeldBatch.decoded(data)
         let live = try GRDBPointSink.withoutDeletedFixes(received.points, db)
-        let copy = HeldBatch(points: live.kept, breakAfter: received.breakAfter)
+        let copy = HeldBatch(points: live.kept, breakAfter: received.breakAfter || live.breakAfter)
             .withoutInterior(ZoneSet(circles: try GRDBZoneStore.circles(db)))
             .without(coveredBy: try Tombstone.fetchAll(db))
         let batch = stored.withBreaks(of: copy)

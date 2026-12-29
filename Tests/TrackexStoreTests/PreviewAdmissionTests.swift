@@ -48,6 +48,22 @@ import TrackexCore
         #expect(preview.receipt.droppedByTombstone == 1 && commit.droppedByTombstone == 1)
     }
 
+    /// Another install sends a stored fix and one an area delete removed: the preview counts what the commit does.
+    @Test func aPreviewMatchesTheCommitForATwinBesideARemovedFix() async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        let twin = makePoint(-60, source: .watch), removed = makePoint(-30, metresNorth: 500, source: .watch)
+        _ = try await store.pointSink.commit([twin, removed], origin: watchOrigin(1), endOfStream: true)
+        _ = try await store.deleteLocally(.area(ZoneCircle(centre: removed.coordinate, radiusMetres: 50)))
+        let fresh = makePoint(60, metresNorth: 900, source: .watch)
+        let origin = watchOrigin(1, install: UUID())
+        let preview = try await store.pointSink.preview([twin, removed, fresh], origin: origin)
+        let commit = try await store.pointSink.commit([twin, removed, fresh], origin: origin, endOfStream: true)
+        #expect(preview.receipt.stored == 1 && commit.stored == 1)
+        #expect(preview.receipt.duplicates == 1 && commit.duplicates == 1)
+        #expect(preview.receipt.droppedByTombstone == 1 && commit.droppedByTombstone == 1)
+        #expect(preview.keys.map(\.milliseconds) == [fresh.timestamp.storeMilliseconds])
+    }
+
     /// The rows of the point table and the upload queue.
     private func contents(_ store: PhoneStore) async throws -> [String] {
         try await store.writer.read { db in

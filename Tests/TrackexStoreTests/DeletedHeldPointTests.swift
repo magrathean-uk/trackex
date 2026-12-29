@@ -122,3 +122,102 @@ import TrackexCore
         #expect(cutoff.storeMilliseconds == asked.storeMilliseconds)
     }
 }
+
+/// A fix refused on arrival because a delete covers it passes on the break it carried.
+@Suite struct DeletedIncomingBreakTests {
+    enum Delivery: CaseIterable, Sendable { case direct, held, reopened }
+
+    private let area = ZoneCircle(centre: Coordinate(latitude: north(0), longitude: baseLon), radiusMetres: 50)
+
+    /// Covered by either delete at noon: before it, and inside `area`.
+    private var removed: Point {
+        var point = makePoint(-60, source: .watch)
+        point.breakBefore = true
+        return point
+    }
+
+    private func keptTimes(_ store: PhoneStore) async throws -> [Date] {
+        try await store.writer.read { db in
+            try (HeldBatchRows.points(db) + FilterStateRows.points(db)).map(\.timestamp)
+        }
+    }
+
+    /// Failing condition before, for a day delete: the tombstone filter dropped the fix with its break, so no point
+    /// carried it, directly or through a held batch. An area delete also leaves a gap record; both mark one point.
+    @Test(arguments: [false, true], Delivery.allCases)
+    func theNextPointTakesTheBreakOfARemovedOne(byArea: Bool, delivery: Delivery) async throws {
+        let database = try TempDatabase()
+        var store = try database.open()
+        _ = try await store.deleteLocally(byArea ? .area(area) : .day(day1))
+        let next = makePoint(60, metresNorth: 200, source: .watch)
+        let last = makePoint(70, metresNorth: 215, source: .watch)
+        let batch = [removed, next, last]
+        let seq = delivery == .direct ? 1 : 2
+        let first = try await store.pointSink.commit(batch, origin: watchOrigin(seq), endOfStream: true)
+        #expect(first.ackedSeq == (delivery == .direct ? 1 : 0))
+        #expect(try await !keptTimes(store).contains(removed.timestamp))
+        if delivery == .reopened {
+            try store.close()
+            store = try database.open()
+        }
+        if delivery == .direct {
+            #expect(first.stored == 2 && first.droppedByTombstone == 1)
+        } else {
+            let closing = try await store.pointSink.commit([], origin: watchOrigin(1), endOfStream: true)
+            #expect(closing.ackedSeq == 2 && closing.stored == 2)
+        }
+        let pending = try await store.pendingPoints()
+        #expect(pending.map(\.timestamp) == [next.timestamp, last.timestamp])
+        #expect(pending.map(\.breakBefore) == [true, false])
+        #expect(try await !keptTimes(store).contains(removed.timestamp))
+
+        let retry = try await store.pointSink.commit(batch, origin: watchOrigin(seq), endOfStream: true)
+        #expect(retry == PointSinkReceipt(ackedSeq: seq, repeatedBatch: true))
+        #expect(try await store.pendingPoints() == pending)
+    }
+
+    /// Failing condition before: a removed fix at the end of a delivery left the stream owing nothing.
+    @Test(arguments: [1, 2])
+    func aRemovedFixAloneLeavesTheBreakForTheNextBatch(firstSeq: Int) async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        _ = try await store.deleteLocally(.day(day1))
+        let next = makePoint(60, metresNorth: 200, source: .watch)
+        let last = makePoint(70, metresNorth: 215, source: .watch)
+        if firstSeq == 2 { _ = try await store.pointSink.commit([next, last], origin: watchOrigin(2), endOfStream: true) }
+        let only = try await store.pointSink.commit([removed], origin: watchOrigin(1), endOfStream: true)
+        #expect(only.droppedByTombstone == 1 && only.ackedSeq == firstSeq)
+        #expect(try await !keptTimes(store).contains(removed.timestamp))
+        if firstSeq == 1 { _ = try await store.pointSink.commit([next, last], origin: watchOrigin(2), endOfStream: true) }
+        #expect(try await store.pendingPoints().map(\.breakBefore) == [true, false])
+    }
+
+    /// Failing condition before: the break was lost although the next fix was still held by the zone filter.
+    @Test func theBreakGoesToThePointStillHeldByTheFilter() async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        _ = try await store.deleteLocally(.day(day1))
+        let next = makePoint(60, metresNorth: 200, source: .watch)
+        let last = makePoint(70, metresNorth: 215, source: .watch)
+        _ = try await store.pointSink.commit([removed, next], origin: watchOrigin(1), endOfStream: false)
+        #expect(try await !keptTimes(store).contains(removed.timestamp))
+        _ = try await store.pointSink.commit([last], origin: watchOrigin(2), endOfStream: true)
+        let pending = try await store.pendingPoints()
+        #expect(pending.map(\.timestamp) == [next.timestamp, last.timestamp])
+        #expect(pending.map(\.breakBefore) == [true, false])
+    }
+
+    /// Failing condition before: a break first carried by a repeated copy, on a fix since deleted, reached no point.
+    @Test func aRepeatedCopyPassesOnTheBreakOfARemovedFix() async throws {
+        let store = try PhoneStore.inMemory(clock: TestClock().function)
+        _ = try await store.deleteLocally(.day(day1))
+        var plain = removed
+        plain.breakBefore = false
+        let next = makePoint(60, metresNorth: 200, source: .watch)
+        _ = try await store.pointSink.commit([plain, next], origin: watchOrigin(1), endOfStream: true)
+        #expect(try await store.pendingPoints().map(\.breakBefore) == [false])
+        for _ in 0..<2 {
+            let repeated = try await store.pointSink.commit([removed, next], origin: watchOrigin(1), endOfStream: true)
+            #expect(repeated.repeatedBatch && repeated.ackedSeq == 1 && repeated.stored == 0)
+            #expect(try await store.pendingPoints().map(\.breakBefore) == [true])
+        }
+    }
+}

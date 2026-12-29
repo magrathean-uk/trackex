@@ -104,16 +104,16 @@ extension GRDBPointSink {
     ) throws -> (result: CommitPreview, kept: [Point]) {
         let checkpoint = try FilterStateRows.checkpoint(stream, db)
         let live = try Self.withoutDeletedFixes(points, db).kept
-        let (filtered, filteredState, _) = try zoneFiltered(
+        let zoned = try zoneFiltered(
             live, from: checkpoint, endOfStream: endOfStream, acrossDeliveries: isWatch, db)
-        var state = filteredState
-        let dated = Self.withoutImpossibleDates(filtered.points, state: &state, late: false)
+        var state = zoned.state
+        let dated = Self.withoutImpossibleDates(zoned.points, state: &state, late: false)
         let tombstones = try Tombstone.fetchAll(db)
         let staged = Self.includingPurgedTail(dated, watch: isWatch, state: &state, tombstones: tombstones)
         let kept = try Self.tombstoneFiltered(staged, tombstones: tombstones, db).kept
         var result = CommitPreview()
-        result.receipt.droppedInZone = filtered.droppedInZone
-        result.receipt.droppedWithoutDate = filtered.points.count - dated.count
+        result.receipt.droppedInZone = zoned.droppedInZone
+        result.receipt.droppedWithoutDate = zoned.points.count - dated.count
         result.receipt.droppedByTombstone = points.count - live.count + staged.count - kept.count
         return (result, kept)
     }
