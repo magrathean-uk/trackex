@@ -1,5 +1,7 @@
 import SwiftUI
 import TrackexCore
+import TrackexStore
+import TrackexTracking
 import TrackexUI
 
 /// The tracking state at the top of Settings (`settings.header`), the list's first row: the phone's own tracking
@@ -292,6 +294,16 @@ extension StatusHeadline.Tone {
     }
 }
 
+/// The Zones row's warning that the backup's zones were not restored.
+enum ZonesRowWarning {
+    /// Nil when there is nothing to warn about, and before the zones are settled: the restore card under the row
+    /// says it then, with the start choices.
+    static func text(_ refusal: ZoneBackup.Refusal?, settled: Bool) -> String? {
+        guard settled, let refusal else { return nil }
+        return ZoneRestoreText.refusalDetail(refusal, settled: true)
+    }
+}
+
 enum StopAlertsText {
     /// The Stop alerts row shows only while alerts are off or were never asked; allowed or unknown hides it.
     static func showsRow(_ answer: PermissionAnswer?) -> Bool {
@@ -304,6 +316,42 @@ enum StopAlertsText {
         case .refused?: "Off"
         case .notAsked?: "Not requested"
         case nil: "Unavailable"
+        }
+    }
+}
+
+extension SettingsRoot {
+    // MARK: Tracking card
+
+    var trackingState: TrackingCard.State {
+        if model.services.demo.isOn { return .sample }
+        let live = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning)
+        let lastSaved = model.trackingEvidence.lastSavedAt
+        if let stopCause {
+            // A restart in progress, or one that got no location, shows its own state for a runtime stop. A
+            // Location setting that blocks tracking stays Stopped: a restart cannot fix it.
+            if stopCause == .paused, live == .starting || live == .restartStalled { return .live(live, lastSaved: lastSaved) }
+            return .stopped(stopCause)
+        }
+        if !model.zonesSettled { return .restoring }
+        if location == nil { return .checking }
+        if model.zoneSleeping { return .sleeping }
+        return .live(live, lastSaved: lastSaved)
+    }
+
+    /// A confirmed runtime stop re-arms tracking; Location never asked is requested; any other permission cause
+    /// opens the system settings.
+    var fix: () -> Void {
+        // A stalled restart re-arms again; nothing else leaves a Fix on a card that is not stopped.
+        let model = model
+        let stalled = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning) == .restartStalled
+        let action = stopCause?.fixAction ?? (stalled ? MapStopCause.FixAction.rearm : nil)
+        return {
+            switch action {
+            case .rearm?: Task { await model.rearmTracking() }
+            case .requestLocation?: Task { await model.requestLocationAndStart() }
+            case .openSystemSettings?, nil: PermissionRequester.openSystemSettings()
+            }
         }
     }
 }

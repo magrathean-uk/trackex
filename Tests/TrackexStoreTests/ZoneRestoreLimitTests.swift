@@ -103,6 +103,33 @@ import TrackexCore
         #expect(vault.kept?.record(theirs.id)?.deleted == true)
     }
 
+    /// The warning stays until a merge has been applied: a failed read does not end it.
+    @Test func aRefusalOutlastsAFailedReadAndEveryChangeIsPosted() async throws {
+        let vault = MemoryVault(item(shared + [theirs]))
+        let (_, backup) = try phone(vault, store: try await storeHolding(shared + [mine], upgraded: true))
+        let posts = PostCount(backup)
+        let refusal = ZoneBackup.Refusal(excess: 1, fixableHere: true)
+        #expect(backup.status.refusal == refusal)
+
+        vault.damage(Data([0]))
+        backup.sync()
+        #expect(backup.status.backup == .unreadable)
+        #expect(backup.status.refusal == refusal)
+        #expect(posts.value == 0)
+
+        vault.put(item(shared + [mine]))
+        backup.sync()
+        #expect(backup.status.backup == .saved && backup.status.refusal == nil)
+        #expect(posts.value == 1)
+
+        vault.put(item(shared + [theirs, limitZones(1, from: 102)[0]]))
+        backup.sync()
+        #expect(backup.status.refusal != nil)
+        #expect(posts.value == 2)
+        backup.sync()
+        #expect(posts.value == 2)
+    }
+
     /// Zones kept but applied nowhere do not count towards the limit.
     @Test func anInactiveZoneDoesNotCountTowardsTheLimit() async throws {
         let polar = Zone(id: UUID(), name: "Pole", circle: ZoneCircle(
@@ -112,4 +139,24 @@ import TrackexCore
         #expect(try await store.zoneStore.zones().count == ZoneLimitReached.maximum)
         #expect(backup.status.zoneCount == ZoneLimitReached.maximum + 1)
     }
+}
+
+/// Counts the refusal changes one backup posts.
+private final class PostCount: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var observer: (any NSObjectProtocol)?
+
+    var value: Int { lock.withLock { count } }
+
+    init(_ backup: ZoneBackup) {
+        observer = NotificationCenter.default.addObserver(
+            forName: ZoneBackup.refusalDidChange, object: backup, queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            lock.withLock { count += 1 }
+        }
+    }
+
+    deinit { if let observer { NotificationCenter.default.removeObserver(observer) } }
 }

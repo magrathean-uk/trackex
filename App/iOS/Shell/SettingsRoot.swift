@@ -1,5 +1,7 @@
+import Combine
 import SwiftUI
 import TrackexCore
+import TrackexStore
 import TrackexTracking
 import TrackexUI
 import TrackexWatchSync
@@ -42,10 +44,11 @@ struct SettingsRoot: View {
     @State private var watchSummary = StatusWatchSummary.load()
     @State private var counts = SettingsCounts()
     @State private var backgroundRefresh = BackgroundRefresh.current
+    @State private var zoneRefusal = ZoneRestore.backup?.status.refusal
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
-    private var stopCause: MapStopCause? {
+    var stopCause: MapStopCause? {
         MapStopCause.current(location: location, runtimeStopped: model.runtimeStopped)
     }
 
@@ -112,8 +115,17 @@ struct SettingsRoot: View {
             watchSummary = StatusWatchSummary.load()
             count(.watchAcknowledged)
         }
+        // Posted on the backup's queue. A merge that ends a refusal may also have added zones.
+        .onReceive(NotificationCenter.default.publisher(for: ZoneBackup.refusalDidChange).receive(on: DispatchQueue.main)) { _ in
+            zoneRefusal = ZoneRestore.backup?.status.refusal
+            count(.zonesClosed)
+        }
         .onChange(of: model.outboxStatus) { count(.outboxChanged) }
-        .onAppear { count(.appeared) }
+        // A change made while this page was not shown posted to nobody.
+        .onAppear {
+            zoneRefusal = ZoneRestore.backup?.status.refusal
+            count(.appeared)
+        }
         .onChange(of: model.zonesSettled) { count(.zonesSettled) }
     }
 
@@ -151,8 +163,7 @@ struct SettingsRoot: View {
         SettingsSection("Tracking") {
             WatchSummaryRow(status: watchSummary)
                 .accessibilityIdentifier("settings.watch")
-            SettingsRow(symbol: "circle.dashed", title: "Zones", value: zonesValue, page: .zones)
-                .accessibilityIdentifier("settings.zones")
+            zonesRows
             if !model.zonesSettled {
                 ZoneRestoreCard(
                     zones: model.environment.zones, addZones: { path.append(.zones) },
@@ -180,13 +191,6 @@ struct SettingsRoot: View {
             _ = await model.permissions.requestNotifications()
             await model.refreshNotificationAnswer()
         }
-    }
-
-    private var zonesValue: String {
-        // "Restoring", not the restore card's own title right under this row.
-        if !model.zonesSettled { return "Restoring" }
-        guard let zoneCount = counts.zones else { return "Unavailable" }
-        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 
     private var data: some View {
@@ -355,37 +359,25 @@ extension SettingsRoot {
         path = [.hub]
     }
 
-    // MARK: Tracking card
+    // MARK: Zones
 
-    var trackingState: TrackingCard.State {
-        if model.services.demo.isOn { return .sample }
-        let live = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning)
-        let lastSaved = model.trackingEvidence.lastSavedAt
-        if let stopCause {
-            // A restart in progress, or one that got no location, shows its own state for a runtime stop. A
-            // Location setting that blocks tracking stays Stopped: a restart cannot fix it.
-            if stopCause == .paused, live == .starting || live == .restartStalled { return .live(live, lastSaved: lastSaved) }
-            return .stopped(stopCause)
+    @ViewBuilder private var zonesRows: some View {
+        let warning = ZonesRowWarning.text(zoneRefusal, settled: model.zonesSettled)
+        SettingsRow(
+            symbol: "circle.dashed", title: "Zones", value: zonesValue,
+            symbolTint: warning == nil ? nil : MagraColor.warning,
+            valueSymbol: warning == nil ? nil : "exclamationmark.triangle.fill",
+            spoken: warning == nil ? nil : "\(zonesValue), \(ZoneRestoreText.refusedTitle)", page: .zones)
+        .accessibilityIdentifier("settings.zones")
+        if let warning {
+            SettingsRowNote(text: warning, identifier: "settings.zonesRefused")
         }
-        if !model.zonesSettled { return .restoring }
-        if location == nil { return .checking }
-        if model.zoneSleeping { return .sleeping }
-        return .live(live, lastSaved: lastSaved)
     }
 
-    /// A confirmed runtime stop re-arms tracking; Location never asked is requested; any other permission cause
-    /// opens the system settings.
-    var fix: () -> Void {
-        // A stalled restart re-arms again; nothing else leaves a Fix on a card that is not stopped.
-        let model = model
-        let stalled = model.trackingEvidence.live(engineRunning: model.services.engine.isRunning) == .restartStalled
-        let action = stopCause?.fixAction ?? (stalled ? MapStopCause.FixAction.rearm : nil)
-        return {
-            switch action {
-            case .rearm?: Task { await model.rearmTracking() }
-            case .requestLocation?: Task { await model.requestLocationAndStart() }
-            case .openSystemSettings?, nil: PermissionRequester.openSystemSettings()
-            }
-        }
+    private var zonesValue: String {
+        // "Restoring", not the restore card's own title right under this row.
+        if !model.zonesSettled { return "Restoring" }
+        guard let zoneCount = counts.zones else { return "Unavailable" }
+        return zoneCount == 1 ? "1 zone" : "\(zoneCount) zones"
     }
 }
