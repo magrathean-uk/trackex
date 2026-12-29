@@ -122,8 +122,6 @@ import TrackexCore
         try await store.markInFlight(batch.id)
         try store.withCurrentBatch(batch.id) { _ in }
         let waiting = seconds(try await store.pendingPoints())
-        withKnownIssue("PurgedEdges queues a managed point already sent") {
-            #expect(waiting == [0, 20])
-        }
+        #expect(waiting == [0, 20])
     }
 }

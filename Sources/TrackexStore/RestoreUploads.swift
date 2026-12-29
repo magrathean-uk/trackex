@@ -26,7 +26,7 @@ extension PhoneStore {
         return repaired || queued > 0
     }
 
-    /// Queues every stored point for upload again, except those a zone withdrew or covers now and those a hub with
+    /// Queues every stored point for upload again, except those a zone withdrew or withholds now and those a hub with
     /// managed history took, which only that history can take again. Points already waiting stay where they are.
     /// Returns how many were added.
     @discardableResult
@@ -39,7 +39,7 @@ extension PhoneStore {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
         let covered = try uploadedPoints(inside: zones, db)
         for source in Set(covered.values) {
-            try markRestoreZoneBreaks(source: source, zones: zones, db)
+            try ZoneCoverage.markWithdrawnBreaks(source: source, start: .min, active: zones, byAccuracy: true, db)
         }
         try breakAtDeletedAreas(zones: zones, db)
         try db.execute(sql: """
@@ -61,20 +61,18 @@ extension PhoneStore {
         try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_upload") ?? 0
     }
 
-    /// The points inside a zone that have no pending upload, with their source: uploaded before the zone was saved.
+    /// The points a zone withholds that have no pending upload, with their source: uploaded before the zone was saved.
     private static func uploadedPoints(inside zones: ZoneSet, _ db: Database) throws -> [Int64: String] {
         var found: [Int64: String] = [:]
-        for circle in zones.circles {
-            let rows = try Row.fetchCursor(db, sql: """
-                SELECT p.id, p.lat, p.lon, p.source FROM point p
-                WHERE p.lat BETWEEN ? AND ? AND (? OR p.lon BETWEEN ? AND ?) AND p.upload_withdrawn = 0
-                  AND NOT EXISTS (SELECT 1 FROM pending_upload u WHERE u.point_id = p.id)
-                """, arguments: boundingBox(of: circle))
-            while let row = try rows.next() {
-                let id: Int64 = row["id"]
-                let source: String = row["source"]
-                if zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) { found[id] = source }
-            }
+        guard !zones.isEmpty else { return found }
+        // The whole history: a fix's accuracy can reach into a zone from any distance.
+        let rows = try Row.fetchCursor(db, sql: """
+            SELECT \(PointRows.columns) FROM point WHERE point.upload_withdrawn = 0
+              AND NOT EXISTS (SELECT 1 FROM pending_upload u WHERE u.point_id = point.id)
+            """)
+        while let row = try rows.next() {
+            let point = PointRows.point(row)
+            if zones.withholds(point) { found[row["id"]] = point.source.rawValue }
         }
         return found
     }

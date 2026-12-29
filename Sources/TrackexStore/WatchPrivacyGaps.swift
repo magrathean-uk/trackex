@@ -14,24 +14,30 @@ enum WatchPrivacyGapRows {
         return try queueCarrier(install: install, after: after, db)
     }
 
+    /// Queues the next fix of the install that can take the gap to the hub. A fix already taken as managed input is
+    /// passed over. With none, the gap stays pending for a later one.
     static func queueCarrier(install: String, after: Int64, _ db: Database) throws -> Bool {
         let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
-        guard let id = try successor(install: install, after: after, zones: zones, db) else { return false }
+        guard let id = try successor(install: install, after: after, zones: zones, queueable: true, db)
+        else { return false }
         try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL) ON CONFLICT DO NOTHING",
                        arguments: [id])
         return db.changesCount == 1
     }
 
-    private static func successor(install: String, after: Int64, zones: ZoneSet, _ db: Database) throws -> Int64? {
+    /// The first fix after the gap that no zone withholds; with `queueable`, one an ordinary upload can also take.
+    private static func successor(
+        install: String, after: Int64, zones: ZoneSet, queueable: Bool, _ db: Database
+    ) throws -> Int64? {
         let rows = try Row.fetchCursor(db, sql: """
-            SELECT id, lat, lon FROM point
+            SELECT \(PointRows.columns) FROM point
             WHERE source = 'watch' AND watch_install = ? AND t_ms > ? AND upload_withdrawn = 0
             ORDER BY t_ms
             """, arguments: [install, after])
         while let row = try rows.next() {
-            if !zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) {
-                return row["id"]
-            }
+            if zones.withholds(PointRows.point(row)) { continue }
+            let id: Int64 = row["id"]
+            if try !queueable || PhoneStore.canCarryBreak(id, db) { return id }
         }
         return nil
     }
@@ -50,7 +56,8 @@ enum WatchPrivacyGapRows {
             for gap in gaps {
                 let current = try zones ?? ZoneSet(circles: GRDBZoneStore.circles(db))
                 zones = current
-                if let id = try successor(install: install, after: gap, zones: current, db) { successors.insert(id) }
+                let next = try successor(install: install, after: gap, zones: current, queueable: false, db)
+                if let next { successors.insert(next) }
             }
         }
         return read.map { id, point in

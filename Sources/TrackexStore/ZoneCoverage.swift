@@ -26,6 +26,9 @@ enum ZoneCoverage {
     /// off, after clearing that batch's mark (`PhoneStore.withCurrentBatch`), through the `pending_upload_batch`
     /// index, so draining a large backlog never scans the whole of it once per batch. The search of every upload not
     /// yet handed off runs on zone writes only (round 4 medium 2), by position, so it reads what lies near `circles`.
+    ///
+    /// A handoff also withdraws a fix whose accuracy reaches into a zone (`ZoneSet.withholds`). A zone write judges the
+    /// position only, so that its search stays near `circles`; the handoff of such a fix catches it.
     static func withdrawUploads(inside circles: [ZoneCircle], batch: Int64? = nil, _ db: Database) throws {
         let zones = ZoneSet(circles: circles)
         guard !zones.isEmpty else { return }
@@ -33,7 +36,8 @@ enum ZoneCoverage {
         var covered: [Row] = []
         func collect(_ rows: RowCursor) throws {
             while let row = try rows.next() {
-                if zones.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) { covered.append(row.copy()) }
+                let point = PointRows.point(row)
+                if batch == nil ? zones.contains(point) : zones.withholds(point) { covered.append(row.copy()) }
             }
         }
         if let batch {
@@ -53,7 +57,7 @@ enum ZoneCoverage {
         // queued again by `markBreak`. A run with nothing after it leaves the break owed by the stream.
         for source in Set(covered.map { $0["source"] as String }) {
             let start = covered.filter { $0["source"] as String == source }.map { $0["t_ms"] as Int64 }.min() ?? 0
-            try markWithdrawnBreaks(source: source, start: start, active: active, db)
+            try markWithdrawnBreaks(source: source, start: start, active: active, byAccuracy: batch != nil, db)
         }
         // A queued or refused batch left with nothing to send is removed.
         try PhoneStore.retireEmptiedLandings(db)
@@ -65,24 +69,30 @@ enum ZoneCoverage {
             """)
     }
 
-    /// Resolve tied rows as one group: both orders are possible in the hub's source sequence.
-    static func markWithdrawnBreaks(source: String, start: Int64, active: ZoneSet, _ db: Database) throws {
+    /// Resolve tied rows as one group: both orders are possible in the hub's source sequence. Only a point an ordinary
+    /// upload can take carries a break (`PhoneStore.canCarryBreak`); until one does, the break stays owed. A restore
+    /// walks the whole history of a source. `byAccuracy` also treats a fix whose accuracy reaches a zone as covered.
+    static func markWithdrawnBreaks(
+        source: String, start: Int64, active: ZoneSet, byAccuracy: Bool, _ db: Database
+    ) throws {
         var owed = false
         var owedInstalls: Set<String> = []
         var breaks: [Int64] = []
-        func finish(_ group: CoverageGroup) {
+        func finish(_ group: CoverageGroup) throws {
             owedInstalls.formUnion(group.installs)
-            if owed || group.covered { breaks.append(contentsOf: group.outside) }
+            var carriers: [Int64] = []
+            if owed || group.covered { carriers = try group.outside.filter { try PhoneStore.canCarryBreak($0, db) } }
+            breaks.append(contentsOf: carriers)
             if group.covered {
                 owed = true
-            } else if !group.outside.isEmpty {
+            } else if !carriers.isEmpty {
                 owed = false
                 owedInstalls.removeAll()
             }
         }
         do {
             let walk = try Row.fetchCursor(db, sql: """
-                SELECT id, t_ms, lat, lon, watch_install, upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
+                SELECT \(PointRows.columns), point.upload_withdrawn FROM point WHERE source = ? AND t_ms >= ?
                 ORDER BY t_ms
                 """, arguments: [source, start])
             var time: Int64?
@@ -90,13 +100,13 @@ enum ZoneCoverage {
             while let row = try walk.next() {
                 let rowTime: Int64 = row["t_ms"]
                 if let time, time != rowTime {
-                    finish(group)
+                    try finish(group)
                     group = CoverageGroup()
                 }
-                group.add(row, active: active)
+                group.add(row, active: active, byAccuracy: byAccuracy)
                 time = rowTime
             }
-            if time != nil { finish(group) }
+            if time != nil { try finish(group) }
         }
         for id in breaks { try PhoneStore.markBreak(id, db) }
         guard owed else { return }
@@ -112,8 +122,9 @@ enum ZoneCoverage {
         var outside: [Int64] = []
         var installs: Set<String> = []
 
-        mutating func add(_ row: Row, active: ZoneSet) {
-            if row["upload_withdrawn"] as Bool || active.contains(Coordinate(latitude: row["lat"], longitude: row["lon"])) {
+        mutating func add(_ row: Row, active: ZoneSet, byAccuracy: Bool) {
+            let point = PointRows.point(row)
+            if row["upload_withdrawn"] as Bool || (byAccuracy ? active.withholds(point) : active.contains(point)) {
                 covered = true
                 if let install: String = row["watch_install"] { installs.insert(install) }
             } else {
@@ -124,18 +135,18 @@ enum ZoneCoverage {
 
     /// The fixes of one batch, for the recheck at its handoff.
     static let batchCandidates = """
-        SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM pending_upload u
-        JOIN point p ON p.id = u.point_id
+        SELECT \(PointRows.columns) FROM pending_upload u
+        JOIN point ON point.id = u.point_id
         WHERE u.batch_id = ?
         """
 
     /// The fixes in a bounding box not yet handed to the hub. CROSS JOIN keeps `point` outermost, so SQLite searches
     /// `point_lat_lon` instead of reading every pending row.
     private static let unsentCandidates = """
-        SELECT p.id, p.lat, p.lon, p.t_ms, p.source FROM point p
-        CROSS JOIN pending_upload u ON u.point_id = p.id
+        SELECT \(PointRows.columns) FROM point
+        CROSS JOIN pending_upload u ON u.point_id = point.id
         LEFT JOIN outbox_operation o ON o.id = u.batch_id
-        WHERE p.lat BETWEEN ? AND ? AND (? OR p.lon BETWEEN ? AND ?)
+        WHERE point.lat BETWEEN ? AND ? AND (? OR point.lon BETWEEN ? AND ?)
           AND (u.batch_id IS NULL OR o.state IN ('queued', 'quarantined') OR (o.state = 'in_flight' AND o.handed_off = 0))
         """
 
