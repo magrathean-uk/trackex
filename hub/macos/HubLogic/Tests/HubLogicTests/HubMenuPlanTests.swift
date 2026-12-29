@@ -17,6 +17,19 @@ private struct MenuCase {
     }
 }
 
+/// One state and the note Quit is checked to show for it.
+private struct QuitCase {
+    let state: HubSnapshot
+    let readiness: HubSnapshot.Readiness
+    let note: String
+
+    init(_ state: HubSnapshot, _ readiness: HubSnapshot.Readiness, _ note: String) {
+        self.state = state
+        self.readiness = readiness
+        self.note = note
+    }
+}
+
 /// #313: the menu says what is known about the hub and no more. Synthetic snapshots only.
 @Suite struct HubMenuPlanTests {
     private let now = Date(timeIntervalSince1970: 1_781_604_000)
@@ -117,18 +130,19 @@ private struct MenuCase {
         let running = "Quit closes this menu only. The hub keeps running."
         var failed = snapshot(read: .answered(status(running: false, state: "no_answer")))
         failed.failing = true
-        let cases: [(HubSnapshot, HubSnapshot.Readiness, String)] = [
-            (failed, .failing, neutral),
-            (snapshot(read: .failed), .unavailable, neutral),
-            (snapshot(read: .answered(status(running: false))), .starting, neutral),
-            (snapshot(read: .checking), .checking, neutral),
-            (snapshot(read: .answered(status(running: false, state: "port_taken"))), .portTaken, neutral),
-            (snapshot(loaded: false, read: .notAsked), .stopped, "Quit closes this menu only. The hub is not running."),
-            (snapshot(read: .answered(status())), .answering, running),
-            (snapshot(read: .answered(status(running: false, state: "not_ready"))), .notReady, running),
-            (snapshot(read: .answered(status(running: false, state: "migrating"))), .migrating, running)
+        let cases = [
+            QuitCase(failed, .failing, neutral),
+            QuitCase(snapshot(read: .failed), .unavailable, neutral),
+            QuitCase(snapshot(read: .answered(status(running: false))), .starting, neutral),
+            QuitCase(snapshot(read: .checking), .checking, neutral),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "port_taken"))), .portTaken, neutral),
+            QuitCase(snapshot(loaded: false, read: .notAsked), .stopped, "Quit closes this menu only. The hub is not running."),
+            QuitCase(snapshot(read: .answered(status())), .answering, running),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "not_ready"))), .notReady, running),
+            QuitCase(snapshot(read: .answered(status(running: false, state: "migrating"))), .migrating, running)
         ]
-        for (state, readiness, note) in cases {
+        for item in cases {
+            let (state, readiness, note) = (item.state, item.readiness, item.note)
             #expect(state.readiness == readiness)
             #expect(entry(HubMenuPlan.make(state, now: now), .quitNote)?.title == note, "\(readiness)")
         }

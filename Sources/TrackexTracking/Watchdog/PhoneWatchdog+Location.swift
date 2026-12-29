@@ -67,15 +67,21 @@ extension PhoneWatchdog {
         cancelSilentAlert(reason: "location_alert")
         record("alert", ["reason": .string(reason.rawValue)])
         await locationRemoval?.value
-        let result = await centre.scheduleReporting(WatchdogNotification(
+        let result = await centre.scheduleReporting(
+            Self.locationAlert(reason),
+            stillWanted: { @MainActor [weak self] in self?.locationAlertWanted(generation) ?? false })
+        recordNotification(result, reason: reason)
+        await settleLocationAlert(result, generation: generation, trigger: trigger)
+    }
+
+    /// The alert that says why the Location access is not enough.
+    private static func locationAlert(_ reason: WatchdogReason) -> WatchdogNotification {
+        WatchdogNotification(
             identifier: WatchdogIdentifiers.locationAlert, reason: reason,
             title: "Tracking is off", body: reason == .locationOff
                 ? "Location is switched off for trackex. Tap to restore it."
                 : "Location is limited for trackex. Tap to restore Always and precise location.",
-            trigger: .immediate),
-            stillWanted: { @MainActor [weak self] in self?.locationAlertWanted(generation) ?? false })
-        recordNotification(result, reason: reason)
-        await settleLocationAlert(result, generation: generation, trigger: trigger)
+            trigger: .immediate)
     }
 
     /// Takes the Location alert back, after any earlier removal. A new alert waits for it before its add, so a

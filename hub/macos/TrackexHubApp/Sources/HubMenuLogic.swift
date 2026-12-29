@@ -212,6 +212,24 @@ struct HubMenuPlan: Equatable {
         }
     }
 
+    /// The entries below the service ones: the log and data, removal, About and Quit.
+    private static func closingEntries(_ snapshot: HubSnapshot, mayChangeService: Bool) -> [Entry] {
+        var entries: [Entry] = [.separator]
+        entries.append(Entry(id: .openLog, title: "Open Hub Log"))
+        entries.append(Entry(id: .showData, title: "Show Hub Data in Finder"))
+        entries.append(Entry(
+            id: .removeService, title: "Remove Hub Service…",
+            enabled: snapshot.installed && snapshot.foreignOwner == nil && mayChangeService))
+        entries.append(Entry(
+            id: .deleteData, title: "Delete Hub and Data…",
+            enabled: snapshot.foreignOwner == nil && mayChangeService))
+        entries.append(.separator)
+        entries.append(Entry(id: .about, title: "About Trackex Hub"))
+        entries.append(Entry(id: .quitNote, title: quitNote(snapshot), enabled: false))
+        entries.append(Entry(id: .quit, title: "Quit Trackex Hub", keyEquivalent: "q"))
+        return entries
+    }
+
     static func make(_ snapshot: HubSnapshot, refreshing: Bool = false, now: Date = Date()) -> HubMenuPlan {
         var entries = [Entry(id: .note, title: headline(snapshot), enabled: false)]
         if snapshot.failing, snapshot.readiness != .answering, let line = snapshot.lastLogLine {
@@ -251,19 +269,7 @@ struct HubMenuPlan: Equatable {
                 id: .keepAwake, title: "Keep Mac Awake While Hub Runs",
                 enabled: snapshot.installed && mayChangeService, checked: snapshot.keepAwake))
         }
-        entries.append(.separator)
-        entries.append(Entry(id: .openLog, title: "Open Hub Log"))
-        entries.append(Entry(id: .showData, title: "Show Hub Data in Finder"))
-        entries.append(Entry(
-            id: .removeService, title: "Remove Hub Service…",
-            enabled: snapshot.installed && snapshot.foreignOwner == nil && mayChangeService))
-        entries.append(Entry(
-            id: .deleteData, title: "Delete Hub and Data…",
-            enabled: snapshot.foreignOwner == nil && mayChangeService))
-        entries.append(.separator)
-        entries.append(Entry(id: .about, title: "About Trackex Hub"))
-        entries.append(Entry(id: .quitNote, title: quitNote(snapshot), enabled: false))
-        entries.append(Entry(id: .quit, title: "Quit Trackex Hub", keyEquivalent: "q"))
+        entries += closingEntries(snapshot, mayChangeService: mayChangeService)
         return HubMenuPlan(entries: entries)
     }
 }

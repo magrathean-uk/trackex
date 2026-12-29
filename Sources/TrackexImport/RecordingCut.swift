@@ -81,8 +81,13 @@ struct RecordingCut: Sendable {
         }
         if let following { starts.append((following, leading)) }
         self.points = kept.compactMap { $0 }
-        guard !starts.isEmpty else { return }
-        // Where each point of the input stands in `points`.
+        lines = Self.lineStarts(starts, over: kept)
+    }
+
+    /// The line starts, each placed where the first point that leads to it stands among those `kept`.
+    private static func lineStarts(_ starts: [(milliseconds: Int64, index: Int)], over kept: [Point?]) -> [LineStart] {
+        guard !starts.isEmpty else { return [] }
+        // Where each point of the input stands among the kept ones.
         var places: [Int] = []
         places.reserveCapacity(kept.count)
         var place = 0
@@ -90,7 +95,7 @@ struct RecordingCut: Sendable {
             places.append(place)
             if point != nil { place += 1 }
         }
-        lines = starts.map { LineStart(milliseconds: $0.milliseconds, writtenWith: places[$0.index]) }
+        return starts.map { LineStart(milliseconds: $0.milliseconds, writtenWith: places[$0.index]) }
     }
 
     private enum Place { case free, repeated, overlapping }

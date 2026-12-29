@@ -31,15 +31,15 @@ import TrackexWatchSync
 
     /// Every blocked cause the watch can mirror. The switch is exhaustive, so a new cause cannot compile
     /// without being placed in this walk.
-    private static let causes = Array(sequence(first: WatchStatus.Blocked.locationOff) {
-        (cause: WatchStatus.Blocked) -> WatchStatus.Blocked? in
-        switch cause {
-        case .locationOff: .undecided
-        case .undecided: .whileUsing
-        case .whileUsing: .preciseOff
-        case .preciseOff: nil
-        }
-    })
+    private static let causes = Array(
+        sequence(first: WatchStatus.Blocked.locationOff) { (cause: WatchStatus.Blocked) -> WatchStatus.Blocked? in
+            switch cause {
+            case .locationOff: .undecided
+            case .undecided: .whileUsing
+            case .whileUsing: .preciseOff
+            case .preciseOff: nil
+            }
+        })
 
     private static func faceWords(_ cause: WatchStatus.Blocked) -> (corner: String, hint: String) {
         switch cause {

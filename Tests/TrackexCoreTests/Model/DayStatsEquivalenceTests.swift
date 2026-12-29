@@ -13,8 +13,15 @@ private func point(
     return point
 }
 
+private struct Figures {
+    let distance: Double
+    let duration: Double
+    let maxSpeed: Double?
+    let edges: Int
+}
+
 /// The figures from their definition, sharing no traversal with `RouteSegments` or `DayStats`.
-private func control(_ points: [Point]) -> (distance: Double, duration: Double, maxSpeed: Double?, edges: Int) {
+private func control(_ points: [Point]) -> Figures {
     let ordered = points.sorted { $0.timestamp < $1.timestamp }
     var distance = 0.0, duration = 0.0, edges = 0
     for (a, b) in zip(ordered, ordered.dropFirst()) {
@@ -27,7 +34,7 @@ private func control(_ points: [Point]) -> (distance: Double, duration: Double, 
         edges += 1
     }
     let speeds = ordered.filter { $0.event == nil }.map(\.speed).filter { $0 >= 0 && $0 <= 340 }
-    return (distance, duration, speeds.max(), edges)
+    return Figures(distance: distance, duration: duration, maxSpeed: speeds.max(), edges: edges)
 }
 
 private let joined = (0..<1000).map { point($0 * 10, east: Double($0) * 10, speed: Double($0 % 7)) }
