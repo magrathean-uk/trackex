@@ -85,13 +85,20 @@ extension ThumbnailFragment {
         for track in purged {
             // A deleted area that cut the track counts as clipping, though the cut happened before the circles.
             result[track.date] = content(
-                of: track, clipCircles: clipCircles, alreadyClipped: tracks[track.date].map { $0.lines != track.lines } ?? false)
+                of: track, clipCircles: clipCircles,
+                alreadyClipped: tracks[track.date].map { drawableRuns($0) != drawableRuns(track) } ?? false)
         }
-        // A track the areas took away whole is no longer among them: its day is hidden, not without an entry.
+        // A track the areas took away whole is no longer among them: its day is hidden if it had a line to draw.
         for (date, track) in tracks where result[date] == nil {
-            result[date] = DayThumbnailContent(fragments: [], clipped: !track.lines.isEmpty)
+            result[date] = DayThumbnailContent(fragments: [], clipped: !drawableRuns(track).isEmpty)
         }
         return result
+    }
+
+    /// What a tile can draw of `track`, in order: its lines of two points or more. The circles a line carries for the
+    /// map's renderer (`cutAt`) are left out, as an area that only comes near a line takes nothing of it away.
+    private static func drawableRuns(_ track: DayTrack) -> [[Coordinate]] {
+        track.lines.map(\.coordinates).filter { $0.count >= 2 }
     }
 
     private static func content(of track: DayTrack, clipCircles: [ZoneCircle], alreadyClipped: Bool) -> DayThumbnailContent {
