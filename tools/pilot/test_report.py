@@ -728,6 +728,39 @@ class HubDbOutingTests(LogDirTest):
         self.assertFalse(os.path.exists(marker))
 
 
+class DaysAroundTests(unittest.TestCase):
+    def points(self, *times):
+        return [report.Event(t, "watch", "7", "abc1234", "fix", {"ts": round(t * 1000)}, "test") for t in times]
+
+    def at(self, text):
+        return report.parse_time(text)
+
+    def test_dates_on_either_side_of_every_point(self):
+        cases = {
+            "empty": ([], set()),
+            "one day, repeated points": (["2026-06-14T07:00:00Z", "2026-06-14T07:00:00Z", "2026-06-14T07:00:01Z"],
+                                         {"2026-06-13", "2026-06-14", "2026-06-15"}),
+            "midnight": (["2026-06-14T23:59:59.999Z", "2026-06-15T00:00:00Z"],
+                         {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-16"}),
+            "epoch": (["1969-12-31T23:59:59.999Z", "1970-01-01T00:00:00Z"],
+                      {"1969-12-30", "1969-12-31", "1970-01-01", "1970-01-02"}),
+            "leap day": (["2028-02-29T12:00:00Z"], {"2028-02-28", "2028-02-29", "2028-03-01"}),
+            "no leap day": (["2026-02-28T12:00:00Z"], {"2026-02-27", "2026-02-28", "2026-03-01"}),
+            "unsorted outings": (["2026-06-20T08:00:00Z", "2026-06-14T08:00:00Z", "2026-06-20T09:00:00Z"],
+                                 {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-19", "2026-06-20", "2026-06-21"}),
+        }
+        for name, (times, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(report.days_around(self.points(*map(self.at, times))), expected)
+
+    def test_consecutive_fixes_on_one_day_expand_its_dates_once(self):
+        points = self.points(*(T0 + i for i in range(1000)), *(T0 + 86400 + i for i in range(1000)))
+        with mock.patch.object(report.dt, "timedelta", wraps=dt.timedelta) as built:
+            dates = report.days_around(points)
+        self.assertEqual(dates, {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-16"})
+        self.assertLessEqual(built.call_count, 6)
+
+
 class ZoneSleepTests(LogDirTest):
     def stay(self, log, start, *, second_fix=False, exit_m=100.0, leave=True, after=True, placing_after=False):
         inside = north(PHONE, 50)
