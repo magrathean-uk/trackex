@@ -1,0 +1,202 @@
+import Foundation
+import SQLite3
+import Testing
+import TrackexCore
+@testable import TrackexHubClient
+import TrackexStore
+
+/// A second connection to the store's file: makes one kind of access fail, as a full or briefly locked disk does, and
+/// reads the handoff marks.
+private final class StoreFile {
+    private var database: OpaquePointer?
+
+    init(_ path: String) throws {
+        try #require(sqlite3_open(path, &database) == SQLITE_OK)
+        sqlite3_busy_timeout(database, 5000)
+    }
+
+    deinit { sqlite3_close(database) }
+
+    /// Runs one statement and returns the first column of its rows.
+    @discardableResult
+    func run(_ sql: String) throws -> [Int64] {
+        var statement: OpaquePointer?
+        try #require(sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, "\(sql)")
+        defer { sqlite3_finalize(statement) }
+        var rows: [Int64] = []
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: rows.append(sqlite3_column_int64(statement, 0))
+            case SQLITE_DONE: return rows
+            default:
+                Issue.record("\(sql): \(String(cString: sqlite3_errmsg(database)))")
+                return rows
+            }
+        }
+    }
+
+    /// The batches the store takes for handed to a transport.
+    func handedOff() throws -> [Int64] { try run("SELECT id FROM outbox_operation WHERE handed_off = 1 AND state = 'in_flight'") }
+
+    /// The queue cannot be read, but the marks could still be written.
+    func hideQueue() throws { try run("ALTER TABLE pending_upload RENAME TO pending_upload_away") }
+    func showQueue() throws { try run("ALTER TABLE pending_upload_away RENAME TO pending_upload") }
+
+    /// The marks cannot be written, but the queue can still be read.
+    func refuseMarks() throws {
+        try run("""
+            CREATE TRIGGER refuse_marks BEFORE UPDATE OF handed_off ON outbox_operation
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+            """)
+    }
+    func allowMarks() throws { try run("DROP TRIGGER refuse_marks") }
+}
+
+/// At the start of a process the outbox settles which batches in flight a transport still holds. When the store cannot
+/// be read or written then, nothing is known: the settling is tried again before anything is handed off.
+@Suite("Outbox: settling the handoffs of an earlier process", .serialized)
+struct OutboxHandoffSettlingTests {
+    /// The new process's outbox over a store file whose one batch an earlier process had handed to a transport.
+    private struct Relaunch {
+        let database: OutboxDatabase
+        let file: StoreFile
+        let batch: Int64
+        let rig: OutboxRig
+
+        init() async throws {
+            database = try OutboxDatabase()
+            let store = try database.open()
+            _ = try await store.pointSink.commit(outboxTrack(from: 0, count: 1), origin: .phone, endOfStream: true)
+            batch = try #require(try await store.formBatch()).id
+            try await store.markInFlight(batch)
+            _ = try store.withCurrentBatch(batch) { $0 }
+            file = try StoreFile(database.path)
+            #expect(try file.handedOff() == [batch])
+            rig = try OutboxRig(store: store)
+        }
+
+        /// An outbox with a background session in place of the rig's.
+        func outbox(_ uploader: BackgroundBatchUploader, retries: RetryRecorder) -> StoreOutbox {
+            StoreOutbox(
+                store: rig.store, hub: rig.hub, deviceID: outboxDeviceID, backoff: OutboxBackoff(initial: 5, maximum: 600),
+                now: rig.clock.function, sleep: retries.sleep, fault: nil, uploader: uploader, sendsInProcess: { true })
+        }
+
+        func uploader(_ secureStore: InMemorySecureItemStore) -> BackgroundBatchUploader {
+            BackgroundBatchUploader(
+                identifier: "trackex-handoff-settling", configuration: .ephemeral, secureStore: secureStore,
+                directory: database.directory.appendingPathComponent("uploads", isDirectory: true))
+        }
+    }
+
+    @Test func aQueueThatCannotBeReadIsNotTakenForAnEmptyOne() async throws {
+        let start = try await Relaunch()
+        let retries = RetryRecorder()
+        let outbox = start.outbox(start.uploader(InMemorySecureItemStore()), retries: retries)
+        try start.file.hideQueue()
+        await outbox.flush()
+        #expect(try start.file.handedOff() == [start.batch], "nothing was learned about the earlier transport")
+        #expect(retries.requested == [5])
+
+        try start.file.showQueue()
+        await outbox.flush(trigger: .relaunch)
+        #expect(await start.rig.hub.calls == [.ingest(1)])
+        #expect(try await start.rig.store.pendingPoints().isEmpty)
+    }
+
+    /// The same with a background task that still holds the batch: its mark survives the failed read, and the retry
+    /// neither clears it nor sends the batch a second time.
+    @Test func aLiveTaskKeepsItsBatchThroughAFailedRead() async throws {
+        let certificate = try StubCertificate.hub.get()
+        let reply = DispatchSemaphore(value: 0)
+        defer { reply.signal() }
+        let stub = try await TLSStub(certificate: certificate) { _ in
+            reply.wait()
+            return .json(200, okReply)
+        }
+        let start = try await Relaunch()
+        let secureStore = InMemorySecureItemStore()
+        try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
+            hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(), bearer: stubBearer,
+            expiresAt: Date().addingTimeInterval(86_400)))
+        let uploader = start.uploader(secureStore)
+        try uploader.start(
+            try await uploader.prepare(start.batch), operation: start.batch, points: outboxTrack(from: 0, count: 1),
+            identity: UploadIdentity(install: outboxDeviceID))
+        #expect(await uploader.isUploading(start.batch))
+
+        let outbox = start.outbox(uploader, retries: RetryRecorder())
+        try start.file.hideQueue()
+        await #expect(throws: (any Error).self) { try await outbox.settledHandoffs() }
+        #expect(try start.file.handedOff() == [start.batch])
+        try start.file.showQueue()
+        try await outbox.settledHandoffs()
+        #expect(try start.file.handedOff() == [start.batch])
+        #expect(await start.rig.hub.calls.isEmpty)
+        await outbox.stop()
+    }
+
+    @Test func marksThatCannotBeWrittenAreSettledByTheNextFlush() async throws {
+        let start = try await Relaunch()
+        try start.file.refuseMarks()
+        await start.rig.outbox.flush()
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(start.rig.retries.requested == [5])
+        #expect(try await start.rig.store.pendingPoints().count == 1)
+        await #expect(throws: (any Error).self) { try await start.rig.outbox.settledHandoffs() }
+
+        try start.file.allowMarks()
+        try await start.rig.outbox.settledHandoffs()
+        #expect(try start.file.handedOff().isEmpty)
+        await start.rig.outbox.flush(trigger: .relaunch)
+        #expect(await start.rig.hub.calls == [.ingest(1)])
+    }
+
+    @Test func callersThatComeTogetherShareOneSettling() async throws {
+        let start = try await Relaunch()
+        try start.file.run("CREATE TABLE settled (id INTEGER)")
+        try start.file.run("""
+            CREATE TRIGGER count_settled AFTER UPDATE OF handed_off ON outbox_operation WHEN NEW.handed_off = 0
+            BEGIN INSERT INTO settled VALUES (NEW.id); END
+            """)
+        let outbox = start.rig.outbox
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 { group.addTask { try await outbox.settledHandoffs() } }
+            try await group.waitForAll()
+        }
+        try await outbox.settledHandoffs()
+        #expect(try start.file.run("SELECT id FROM settled") == [start.batch])
+    }
+
+    /// The hub confirmed the batch, so it is not sent again only because the marks could not be written first.
+    @Test func aConfirmedUploadIsRecordedAlthoughTheMarksCannotBeSettled() async throws {
+        let start = try await Relaunch()
+        try start.file.refuseMarks()
+        await start.rig.outbox.finishBackgroundUpload(start.batch, .acknowledged)
+        #expect(try await start.rig.store.pendingPoints().isEmpty)
+        #expect(await start.rig.hub.calls.isEmpty)
+    }
+
+    @Test func anUploadThatWasLostMeanwhileIsSentOnceAfterTheMarksAreSettled() async throws {
+        let start = try await Relaunch()
+        try start.file.refuseMarks()
+        await start.rig.outbox.finishBackgroundUpload(start.batch, .lost)
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(start.rig.retries.requested == [5])
+        try start.file.allowMarks()
+        await start.rig.outbox.flush(trigger: .relaunch)
+        #expect(await start.rig.hub.calls == [.ingest(1)])
+        #expect(try await start.rig.store.pendingPoints().isEmpty)
+    }
+
+    @Test func aStoppedOutboxSettlesNothing() async throws {
+        let start = try await Relaunch()
+        await start.rig.outbox.stop()
+        await #expect(throws: CancellationError.self) { try await start.rig.outbox.settledHandoffs() }
+        await start.rig.outbox.flush(trigger: .relaunch)
+        await start.rig.outbox.finishBackgroundUpload(start.batch, .lost)
+        #expect(try start.file.handedOff() == [start.batch])
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(start.rig.retries.requested.isEmpty)
+    }
+}
