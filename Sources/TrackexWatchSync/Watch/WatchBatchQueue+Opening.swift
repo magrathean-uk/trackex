@@ -42,7 +42,7 @@ extension WatchBatchQueue {
                 if rolledBack {
                     snapshot.lastSeq = max(snapshot.lastSeq, used)
                     // What it did not yet hold may be lost, so no line is drawn to the next point.
-                    snapshot.owedBreak = true
+                    endRestoredStream(&snapshot)
                 }
                 let opened = try joined(snapshot, batches, persistence, repairs)
                 if renews || rolledBack { try persistence.save(try encodeMain(opened.snapshot)) }
@@ -63,6 +63,24 @@ extension WatchBatchQueue {
         if fresh.lastSeq > 0 || !repairs.isEmpty { fresh.owedBreak = true }
         try persistence.save(try encodeMain(fresh))
         return try marked(try joined(fresh, batches, persistence, repairs), highWater: highWater, persistence)
+    }
+
+    /// Ends the filter stream of an older copy and owes a break. Its held point may have been released and sent since,
+    /// so it must not take that break: it joins the pending points first, with any break already owed. The reset
+    /// checkpoint keeps the time taken in, so a tracker state no later than the copy never replaces it; a later one
+    /// does, and its held point, not yet in this queue, takes the break. The caller's one main save writes it all.
+    private static func endRestoredStream(_ snapshot: inout Snapshot) {
+        if let filter = snapshot.filter {
+            var through = filter.through
+            if var held = filter.held {
+                if snapshot.owedBreak ?? false { held.breakBefore = true }
+                snapshot.pending.append(held)
+                through = max(through ?? held.timestamp.epochMilliseconds, held.timestamp.epochMilliseconds)
+            }
+            snapshot.filter = FilterCheckpoint(
+                ZoneFilterState(previousRaw: nil, previousRawInside: true), consumedThrough: through)
+        }
+        snapshot.owedBreak = true
     }
 
     /// The stored batches joined to the main value: batches the main value still lists inline (an older layout)
