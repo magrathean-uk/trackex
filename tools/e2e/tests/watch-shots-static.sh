@@ -63,7 +63,7 @@ case "$2 $3" in
     fi ;;
   "list runtimes")
     # The watchOS runtime lists the device types it supports, as simctl does; the script picks from that list.
-    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}]}' ;;
+    echo '{"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-10","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]},{"identifier":"com.apple.CoreSimulator.SimRuntime.watchOS-27-2","supportedDeviceTypes":[{"identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-2-49mm"}]}]}' ;;
   "list devicetypes")
     echo '{"devicetypes":[{"name":"iPhone 17","identifier":"com.apple.CoreSimulator.SimDeviceType.iPhone-17"},{"name":"Apple Watch Series 11 (46mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Series-11-46mm"},{"name":"Apple Watch Ultra 3 (49mm)","identifier":"com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm"}]}' ;;
   create*) touch "$STUB/has-device"; echo "$STUB_UDID" ;;
@@ -215,7 +215,7 @@ expect "the device is shut down after a pass and no scratch is left" \
 setup 1.00 0
 run
 expect "a missing device is created for watchOS and booted once" \
-  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm com.apple.CoreSimulator.SimRuntime.watchOS-27-2" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
+  'has "simctl create trackex-watch-shots com.apple.CoreSimulator.SimDeviceType.Apple-Watch-Ultra-3-49mm com.apple.CoreSimulator.SimRuntime.watchOS-27-10" && [ "$(boots)" -eq 1 ] && [ "$status" -eq 0 ] && ! has "simctl erase"'
 setup 1.00 1 "$UDID"
 run
 expect "its own booted device does not block the gate and is not booted again" \

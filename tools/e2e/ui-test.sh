@@ -239,9 +239,7 @@ fi
 # 2. Simulator: the prepared device, created (not booted) only when it is missing.
 created=0
 if [ -z "$udid" ]; then
-  runtime="$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys
-r=[x["identifier"] for x in json.load(sys.stdin)["runtimes"] if x["identifier"].split(".")[-1].startswith("iOS-") and "iPhone19" not in x["identifier"]]
-print(sorted(r)[-1] if r else "")')"
+  runtime="$(xcrun simctl list runtimes available -j | python3 -I -B "$ROOT/tools/e2e/newest_runtime.py" iOS)"
   [ -n "$runtime" ] || fail "no iOS simulator runtime is installed"
   udid="$(xcrun simctl create "$SIM_NAME" "iPhone 17" "$runtime")" || fail "could not create simulator $SIM_NAME"
   created=1
