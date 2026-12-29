@@ -12,6 +12,18 @@ extension PhoneStore {
         }
     }
 
+    /// The head of the FIFO: the first of `operations()` that is queued or in flight, read on its own so that a
+    /// drain step costs one row whatever waits behind it or is held in quarantine. Nil when nothing can be sent.
+    /// `markInFlight` still checks the claim, since "Send again" can put an earlier batch back after this read.
+    public func nextSendableOperation() async throws -> OutboxOperation? {
+        try await writer.read { db in
+            try Self.fetchOperations(db, where: """
+                WHERE o.id = (SELECT id FROM outbox_operation WHERE state IN ('queued', 'in_flight')
+                    ORDER BY COALESCE(order_key, id), id LIMIT 1)
+                """, arguments: []).first
+        }
+    }
+
     /// Delete operations not yet acknowledged or quarantined, oldest first.
     public func pendingDeletes() async throws -> [OutboxOperation] {
         try await writer.read { db in

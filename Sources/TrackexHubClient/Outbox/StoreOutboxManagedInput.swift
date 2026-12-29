@@ -74,11 +74,12 @@ extension StoreOutbox {
             diagnostics.record("acknowledged", operation: operation)
         case .unproved:
             try await quarantineUnprovedInput(operation)
-        case .ready(let points, let saved):
+        case .ready(let points, let saved, let prepared):
             let binding = HubRecoveryMutation(position: saved.position, operationID: saved.operationID)
             let upload = Task {
                 try await HubRecoveryMutation.$current.withValue(binding) {
-                    try await self.foregroundUpload(operation, points: points, identity: identity, watchPrivacyGaps: saved.watchPrivacyGaps)
+                    try await self.foregroundUpload(operation, points: points, identity: identity,
+                                                    watchPrivacyGaps: saved.watchPrivacyGaps, prepared: prepared)
                 }
             }
             expiry?.onExpiry { upload.cancel() }
@@ -90,7 +91,8 @@ extension StoreOutbox {
     private enum ManagedInputPreparation {
         case empty
         case unproved
-        case ready([Point], ManagedInputAttempt)
+        /// The points, the reserved attempt and the body its digest was taken from.
+        case ready([Point], ManagedInputAttempt, PreparedUpload)
     }
 
     private func prepareManagedInput(
@@ -101,23 +103,25 @@ extension StoreOutbox {
             guard previous == checkedAttempt else { throw StoreError.inputAttemptChanged(operation) }
             guard !points.isEmpty else { return .empty }
             guard let accepted, Self.admits(accepted, at: current) else { return .unproved }
+            var encoded: PreparedUpload?
             if let previous {
                 guard Self.admits(previous.position, at: current), previous.position == accepted else { return .unproved }
                 if previous.received == points.count,
-                   let body = try? OverlandCodec.encodeUpload(points, identity: identity,
-                                                              watchPrivacyGaps: previous.watchPrivacyGaps),
-                   Data(SHA256.hash(data: body)) == previous.bodyDigest {
-                    return .ready(points, previous)
+                   let upload = try? PreparedUpload(points, identity: identity, watchPrivacyGaps: previous.watchPrivacyGaps) {
+                    if Data(SHA256.hash(data: upload.body)) == previous.bodyDigest { return .ready(points, previous, upload) }
+                    // With the same gaps this is already the body of the replacement.
+                    if previous.watchPrivacyGaps == pendingGaps { encoded = upload }
                 }
             }
-            guard let body = try? OverlandCodec.encodeUpload(points, identity: identity, watchPrivacyGaps: pendingGaps) else {
+            guard let upload = encoded
+                    ?? (try? PreparedUpload(points, identity: identity, watchPrivacyGaps: pendingGaps)) else {
                 return .unproved
             }
-            let digest = Data(SHA256.hash(data: body))
+            let digest = Data(SHA256.hash(data: upload.body))
             let attempt = ManagedInputAttempt(operationID: UUID().uuidString, position: accepted, bodyDigest: digest,
                                               watchPrivacyGaps: pendingGaps, received: points.count)
             try reserve(attempt)
-            return .ready(points, attempt)
+            return .ready(points, attempt, upload)
         }
     }
 

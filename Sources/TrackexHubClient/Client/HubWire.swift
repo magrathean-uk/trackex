@@ -8,6 +8,24 @@ public struct HubWireError: Error, Equatable, Sendable, CustomStringConvertible 
     init(_ description: String) { self.description = description }
 }
 
+/// One upload's body, encoded once. It cannot change after that, and what it says about itself comes from what it was
+/// encoded from.
+struct PreparedUpload: Sendable {
+    /// Told each body as it is encoded; only tests set it, to count encodes and compare them with what was sent.
+    @TaskLocal static var onEncode: (@Sendable (Data) -> Void)?
+
+    let body: Data
+    let featureCount: Int
+    let carriesWatchPrivacyGaps: Bool
+
+    init(_ points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap]) throws {
+        body = try OverlandCodec.encodeUpload(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+        featureCount = points.count
+        carriesWatchPrivacyGaps = !watchPrivacyGaps.isEmpty
+        Self.onEncode?(body)
+    }
+}
+
 /// One JSON object checked like a schema with `additionalProperties: false`: every required member present,
 /// no unknown member, and typed accessors that refuse the wrong JSON type (a boolean is never a number).
 struct WireObject {

@@ -50,9 +50,11 @@ extension PhoneStore {
     /// bounded so an offline import of millions of points is never read for a draw.
     public func recentPendingPoints(limit: Int) async throws -> [Point] {
         try await writer.read { db in
+            // The queue drives the read (CROSS JOIN fixes the order): its key is the point's, and the history can
+            // be far larger than what waits.
             let rows = try Row.fetchAll(db, sql: """
-                SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
-                ORDER BY point.id DESC LIMIT ?
+                SELECT \(PointRows.columns) FROM pending_upload CROSS JOIN point ON point.id = pending_upload.point_id
+                ORDER BY pending_upload.point_id DESC LIMIT ?
                 """, arguments: [max(0, limit)])
             return try WatchPrivacyGapRows.points(rows.reversed(), db)
         }
@@ -102,8 +104,7 @@ extension PhoneStore {
                 try Self.openLandingWindow(id, nowMs: nowMs, db)
                 try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
                 try Self.withdrawCovered(batch: id, db)
-                try Self.breakStoredSuccessors(of: id, db)
-                points = try Self.batchUpload(id, db)
+                points = try Self.repairedBatchUpload(id, db)
                 let gaps = try WatchPrivacyGapRows.pending(for: points, db)
                 submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
                 try Self.markHandedOff(id, db)
@@ -139,8 +140,7 @@ extension PhoneStore {
             try Self.openLandingWindow(id, nowMs: nowMs, db)
             try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
             try Self.withdrawCovered(batch: id, db)
-            try Self.breakStoredSuccessors(of: id, db)
-            let points = try Self.batchUpload(id, db)
+            let points = try Self.repairedBatchUpload(id, db)
             let pending = try WatchPrivacyGapRows.pending(for: points, db)
             let gaps = Array(pending.prefix(Contract.maxOverlandFeatures))
             let position = try ManagedInputRows.position(for: id, db)
@@ -211,6 +211,15 @@ extension PhoneStore {
         let points = try batchRows(id, db)
         guard !points.isEmpty, let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return points }
         return try edges.preparing(points, batch: id, db)
+    }
+
+    /// For a handoff, inside its transaction: repairs the breaks of stored successors, then prepares the batch, with
+    /// the deleted areas read once for both. The points are read again after the repair, which can change them.
+    private static func repairedBatchUpload(_ id: Int64, _ db: Database) throws -> [Point] {
+        guard let edges = try PurgedEdges(Tombstone.fetchAll(db)) else { return try batchRows(id, db) }
+        try edges.repairSuccessors(batchRows(id, db), install: nil, batch: id, db)
+        let points = try batchRows(id, db)
+        return points.isEmpty ? points : try edges.preparing(points, batch: id, db)
     }
 
     /// The points of one batch as stored.

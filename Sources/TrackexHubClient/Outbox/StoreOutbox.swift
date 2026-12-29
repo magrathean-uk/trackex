@@ -214,7 +214,7 @@ public actor StoreOutbox: Outbox {
             try await settledHandoffs()
             while true {
                 try Task.checkCancellation()
-                if let head = try await store.operations().first(where: { $0.state != .quarantined }) {
+                if let head = try await store.nextSendableOperation() {
                     try await send(head)
                 } else if let formed = try await store.formBatch() {
                     signals.send()

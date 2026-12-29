@@ -258,8 +258,11 @@ extension StoreOutbox {
         try await store.cancelledHandoff(operation)
     }
 
+    /// `prepared`, when given, is the body already encoded from the other arguments; the concrete client sends it as
+    /// it is, and any other `HubAPI` takes the points.
     func foregroundUpload(
-        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = []
+        _ operation: Int64, points: [Point], identity: UploadIdentity, watchPrivacyGaps: [WatchPrivacyGap] = [],
+        prepared: PreparedUpload? = nil
     ) async throws {
         let start = ContinuousClock.now
         diagnostics.record("upload_task_created", operation: operation, fields: ["session": .string("foreground")])
@@ -267,7 +270,11 @@ extension StoreOutbox {
         let cause = HubFailureCause()
         do {
             try await HubFailureCause.$current.withValue(cause) {
-                try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+                if let prepared, let client = hub as? HubClient {
+                    try await client.ingest(prepared)
+                } else {
+                    try await hub.ingest(points, identity: identity, watchPrivacyGaps: watchPrivacyGaps)
+                }
             }
             diagnostics.record("task_completed", operation: operation, fields: [
                 "http_status": .int(200), "duration": .double(start.duration(to: .now).timeInterval)

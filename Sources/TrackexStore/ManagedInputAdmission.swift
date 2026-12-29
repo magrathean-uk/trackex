@@ -84,8 +84,22 @@ enum ManagedInputRows {
     private static func candidateIDs(
         matching cohort: Cohort, limit: Int, liveScanWindow: Int, _ db: Database
     ) throws -> [Int64] {
-        let positionFilter = filter(for: cohort, alias: "admission")
-        var live = try Int64.fetchAll(db, sql: """
+        var live = cohort.position == nil
+            ? try Self.liveUnpositioned(limit: limit, liveScanWindow: liveScanWindow, db)
+            : try Self.oldestPositioned(matching: cohort, limit: limit, liveOnlyWithin: liveScanWindow, db)
+        if live.count < limit {
+            let chosen = Set(live)
+            let rest = cohort.position == nil
+                ? try Self.oldestUnpositioned(limit: limit, scanWindow: max(limit, liveScanWindow), db)
+                : try Self.oldestPositioned(matching: cohort, limit: limit, liveOnlyWithin: nil, db)
+            live += rest.filter { !chosen.contains($0) }.prefix(limit - live.count)
+        }
+        return live
+    }
+
+    /// The live rows with no recorded position among the newest `liveScanWindow` unbatched rows.
+    private static func liveUnpositioned(limit: Int, liveScanWindow: Int, _ db: Database) throws -> [Int64] {
+        try Int64.fetchAll(db, sql: """
             SELECT window.point_id
             FROM (
                 SELECT pending_upload.point_id FROM pending_upload
@@ -94,22 +108,39 @@ enum ManagedInputRows {
             ) AS window
             JOIN point ON point.id = window.point_id
             LEFT JOIN point_input_position AS admission ON admission.point_id = window.point_id
-            WHERE point.source IN ('phone', 'watch') AND \(positionFilter.sql)
+            WHERE point.source IN ('phone', 'watch') AND admission.point_id IS NULL
             ORDER BY window.point_id LIMIT ?
-            """, arguments: [liveScanWindow] + positionFilter.arguments + [limit])
-        if live.count < limit {
-            let chosen = Set(live)
-            let rest = cohort.position == nil
-                ? try Self.oldestUnpositioned(limit: limit, scanWindow: max(limit, liveScanWindow), db)
-                : try Int64.fetchAll(db, sql: """
-                    SELECT pending_upload.point_id FROM pending_upload
-                    LEFT JOIN point_input_position AS admission ON admission.point_id = pending_upload.point_id
-                    WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) AND \(positionFilter.sql)
-                    ORDER BY pending_upload.point_id LIMIT ?
-                    """, arguments: positionFilter.arguments + [limit])
-            live += rest.filter { !chosen.contains($0) }.prefix(limit - live.count)
+            """, arguments: [liveScanWindow, limit])
+    }
+
+    /// The oldest unbatched rows of a positioned cohort, read in the order of the cohort's index so that reading stops
+    /// at `limit`. With `liveOnlyWithin`, only phone and watch rows among that many newest unbatched rows. A position
+    /// outlives its upload, so the walk is kept between the oldest and the newest row that can be taken.
+    private static func oldestPositioned(
+        matching cohort: Cohort, limit: Int, liveOnlyWithin window: Int?, _ db: Database
+    ) throws -> [Int64] {
+        guard let identity = cohort.identity, let generation = cohort.generation, let revision = cohort.revision else {
+            return []
         }
-        return live
+        let waiting = "FROM pending_upload WHERE pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld)"
+        // The oldest row of the window; nil when fewer rows wait than it holds.
+        let floor = try window.flatMap { window in
+            try Int64.fetchOne(db, sql: """
+                SELECT pending_upload.point_id \(waiting) ORDER BY pending_upload.point_id DESC LIMIT 1 OFFSET ?
+                """, arguments: [max(0, window - 1)])
+        }
+        let liveJoin = window == nil ? "" : "CROSS JOIN point ON point.id = admission.point_id"
+        let liveFilter = window == nil ? "" : "AND point.source IN ('phone', 'watch')"
+        return try Int64.fetchAll(db, sql: """
+            SELECT admission.point_id FROM point_input_position AS admission
+            CROSS JOIN pending_upload ON pending_upload.point_id = admission.point_id
+            \(liveJoin)
+            WHERE admission.recovery_identity = ? AND admission.generation = ? AND admission.revision = ?
+              AND admission.point_id >= COALESCE(?, (SELECT MIN(pending_upload.point_id) \(waiting)))
+              AND admission.point_id <= (SELECT MAX(pending_upload.point_id) \(waiting))
+              AND pending_upload.batch_id IS NULL AND \(PhoneStore.notHeld) \(liveFilter)
+            ORDER BY admission.point_id LIMIT ?
+            """, arguments: [identity, generation, revision, floor, limit])
     }
 
     /// The oldest rows with no recorded position, looked for among the oldest `scanWindow` unbatched rows only. A missing
@@ -241,14 +272,6 @@ enum ManagedInputRows {
             guard cohort.position != nil else { throw StoreError.invalidInputAttempt }
             return cohort
         })
-    }
-
-    private static func filter(for cohort: Cohort, alias: String) -> (sql: String, arguments: StatementArguments) {
-        guard let identity = cohort.identity, let generation = cohort.generation, let revision = cohort.revision else {
-            return ("\(alias).point_id IS NULL", [])
-        }
-        return ("\(alias).recovery_identity = ? AND \(alias).generation = ? AND \(alias).revision = ?",
-                [identity, generation, revision])
     }
 
     private static func gapOrder(_ left: WatchPrivacyGap, _ right: WatchPrivacyGap) -> Bool {
