@@ -71,7 +71,8 @@ Hub (`trackex-hub`)
 iPhone and Apple Watch apps
 - Deleted points stay deleted after a refused batch, a lost reply, a late Watch batch or a restored hub, and they are overwritten in the phone's database.
 - Points from a Watch that was set up again are no longer held back for good. The Watch no longer sends batches again that are already on their way, and it keeps each batch within the size the connection takes. Batches stored earlier that are too large are split, and one unreadable batch no longer holds up the others.
-- A Watch restored from a backup no longer reuses batch numbers, which made the iPhone drop new points.
+- A Watch restored from a backup no longer reuses batch numbers, which made the iPhone drop new points. The Watch now saves the last number apart from its waiting points as well. After this update it takes a new identifier once and keeps the points that are waiting.
+- A point whose accuracy leaves open whether it is inside a zone is no longer recorded on the iPhone or the Watch, and one still waiting to be sent is not sent.
 - When the Watch app ends in the middle of a save, or one of its files is damaged, no line is drawn across the points that were removed or lost, no point is recorded twice, and the other batches still arrive.
 - **Reset Trackex** also reaches a second Watch when you next use it, before the iPhone takes any points from it.
 - The iPhone app could freeze, and iOS then ended it, when the screen asked whether crash reports and usage counts are allowed at the moment a new answer was being saved.
