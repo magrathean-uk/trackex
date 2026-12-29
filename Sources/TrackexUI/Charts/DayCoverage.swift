@@ -69,7 +69,10 @@ extension DayModel {
         case .loading:
             parts.append("Reading this day.")
         case .ready:
-            if cacheCause == .recoveryHeld {
+            if deletion == .running {
+                // The figures and the speeds are withdrawn meanwhile, so the line says why.
+                parts.append("Deleting this day.")
+            } else if cacheCause == .recoveryHeld {
                 parts.append(HistoryCacheCause.recoveryHeld.dayCaption + ".")
             } else if fromCache {
                 let cause = cacheCause ?? .unreachable

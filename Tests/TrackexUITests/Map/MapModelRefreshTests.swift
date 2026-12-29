@@ -71,7 +71,8 @@ struct MapModelRefreshTests {
         func status(_ change: (inout OutboxStatus) -> Void) async {
             let previous = shown
             change(&shown)
-            if MapUploadChange(shown) != MapUploadChange(previous) { await model.refreshAfterUpload() }
+            let (before, after) = (MapUploadChange(previous), MapUploadChange(shown))
+            if after != before { await model.refresh(after: before, to: after) }
         }
 
         // The hub took the batch: the waiting points and the upload time move in one status.
@@ -86,6 +87,14 @@ struct MapModelRefreshTests {
         #expect(await history.trackCalls.count == 2, "still waiting for the hub")
         await status { ($0.pendingDeletions, $0.lastDeletionAcknowledgedAt) = (0, clock.now) }
         #expect(await history.trackCalls.count == 3, "a deletion alone brings the history back")
+
+        // An upload just before the confirmation has used the minute: the hidden routes do not wait for its end.
+        clock.advance(61)
+        await status { ($0.pendingDeletions, $0.lastUploadAt) = (1, clock.now) }
+        #expect(await history.trackCalls.count == 4)
+        clock.advance(2)
+        await status { ($0.pendingDeletions, $0.lastDeletionAcknowledgedAt) = (0, clock.now) }
+        #expect(await history.trackCalls.count == 5)
         #expect(await gate.requested.isEmpty)
     }
 

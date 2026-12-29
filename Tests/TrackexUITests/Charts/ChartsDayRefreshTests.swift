@@ -93,8 +93,10 @@ struct ChartsDayRefreshTests {
         await deletions.setFailDelete(true)
         let failing = model.confirmDelete()
         #expect(model.readings == .withdrawn)
+        #expect(model.coverage.coverage == "Deleting this day.", "the emptied sheet says why")
         await failing?.value
         #expect(model.readings == .shown, "nothing was deleted")
+        #expect(model.coverage.coverage != "Deleting this day.")
         await deletions.setFailDelete(false)
         await model.confirmDelete()?.value
         #expect(model.dayIsGone && model.readings == .withdrawn)
