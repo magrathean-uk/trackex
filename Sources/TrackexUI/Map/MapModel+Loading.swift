@@ -19,7 +19,7 @@ extension MapModel {
             // Before the saved copy is judged: a late one for the other period must not hold what the hub has answered.
             guard requestedRecoveryEpoch == recoveryEpoch, !isOvertaken(slot) else { return }
             if value.origin == .cache, tileRefresh.recovery.position != nil {
-                holdRecoveredHistory(.cannotVerify)
+                if force || !isSetAside(slot) { holdRecoveredHistory(.cannotVerify) }
                 return
             }
             await noteHubDaysIfNeeded(value, period: period)
@@ -27,7 +27,7 @@ extension MapModel {
             await accept(value, at: level)
         } catch {
             guard requestedRecoveryEpoch == recoveryEpoch else { return }
-            handleFetchFailure(error, slot: slot)
+            handleFetchFailure(error, slot: slot, refresh: force)
         }
     }
 

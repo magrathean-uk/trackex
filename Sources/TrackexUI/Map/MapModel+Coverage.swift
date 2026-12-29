@@ -50,6 +50,10 @@ extension MapModel {
         return recordedDayCount + pending.subtracting(tileRefresh.summary?.days ?? []).count
     }
 
+    /// `visibleDayCount` as it may be said aloud: nil while older routes are held back, when the loaded days are
+    /// today's alone and counting them would pass for the whole history.
+    public var spokenDayCount: Int? { routesHeldForTiles ? nil : visibleDayCount }
+
     /// True only when the hub has confirmed there is nothing to draw: no recorded day, no visible pending route,
     /// and a complete answer. Anything less is held or still loading, never "empty".
     public var isConfirmedEmpty: Bool {

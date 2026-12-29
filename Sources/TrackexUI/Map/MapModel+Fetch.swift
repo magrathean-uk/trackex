@@ -40,6 +40,10 @@ extension MapModel {
         let superseded = rulesAreSuperseded()
         if superseded { supersedeRules() }
         MapPerf.measure(.mainPrep) {
+            // Only a reply for what is on screen or wanted there speaks for it: not a zoom read that ends after the
+            // map moved back to another level, and not today alone while the whole history is wanted.
+            let speaksForScreen = (level == wantedLevel || displayedLevel == nil || displayedLevel == level)
+                && (value.value.period == .all || value.value.period == wantedPeriod)
             loaded[level] = value
             let unchanged: Bool
             if areas == purgedAreas {
@@ -54,7 +58,7 @@ extension MapModel {
             // A whole-history read that changed (a day deleted elsewhere drops the tile cache with it) repaints
             // everything; today's read in tile mode repaints only what it touched.
             if !unchanged, value.value.period == .all { drawGeneration += 1 }
-            if value.origin == .hub {
+            if value.origin == .hub, speaksForScreen {
                 lastFetchedAt = now()
                 refreshFailedOverContent = false
                 if !value.incomplete, !olderRoutesMissing(value) { lastConfirmedAt = value.fetchedAt }
@@ -79,7 +83,12 @@ extension MapModel {
         return (staleCause?.mapCaption ?? "Showing saved history", false)
     }
 
-    func handleFetchFailure(_ error: Error, slot: Slot) {
+    /// True for a slot the map no longer wants while the wanted one is already there: a zoom read of it that fails,
+    /// or is answered from the saved copy, says nothing about the routes on screen.
+    func isSetAside(_ slot: Slot) -> Bool { slot != wantedSlot && holds(wantedSlot) }
+
+    /// `refresh`: the read was a reload of what is on screen, so its failure counts although another level shows now.
+    func handleFetchFailure(_ error: Error, slot: Slot, refresh: Bool = false) {
         if error is HistoryHeld { return holdRecoveredHistory(.cannotVerify) }
         if let hubError = error as? HubError, hubError.holdsRecoveredHistory {
             holdRecoveredHistory(RouteTileRecoveryHold(hubError))
@@ -87,7 +96,7 @@ extension MapModel {
         }
         // A hold concerns the whole history, so it counts whatever was read. Any other failure of a read that is no
         // longer wanted says nothing once the wanted one is there or on its way.
-        guard !isOvertaken(slot), !isBeingReplaced(slot) else { return }
+        guard !isOvertaken(slot), !isBeingReplaced(slot), refresh || !isSetAside(slot) else { return }
         guard displayedLevel == nil else {
             // The lines already on screen stay (a failed read never blanks the map); they are marked as from an
             // earlier read, with one notice and Try Again.

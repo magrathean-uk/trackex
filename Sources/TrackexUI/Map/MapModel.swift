@@ -261,7 +261,8 @@ public final class MapModel {
     }
 
     /// Reads everything again when the last successful read is older than `maxAge` seconds, or while the
-    /// map shows the saved copy (so the offline note clears as soon as the hub answers). It does nothing
+    /// map shows the saved copy (so the offline note clears as soon as the hub answers) or holds routes back (the
+    /// hub may have confirmed the deletion while the app was away). It does nothing
     /// while a day is open (closing the day reloads), and while the first load or another read is in
     /// flight, except that `maxAge: 0` (for example after an upload) queues one more reload for when
     /// that read ends, so the points it was meant to show are not missed.
@@ -271,7 +272,7 @@ public final class MapModel {
             if maxAge == 0 { await queueReload() }
             return
         }
-        if rulesConfirmed, !isStale, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
+        if rulesConfirmed, !isStale, !routesHeldForTiles, let last = lastFetchedAt, now().timeIntervalSince(last) < maxAge { return }
         await reload()
     }
 

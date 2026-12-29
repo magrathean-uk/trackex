@@ -196,7 +196,7 @@ struct MapRoot: View {
         case .ready:
             if model.rules == .unavailable { return "Routes hidden, privacy rules unavailable" }
             if model.loadFailed { return String(model.staleNotice.caption.dropLast()) }
-            let count = model.visibleDayCount
+            guard let count = model.spokenDayCount else { return "Routes waiting for the hub to confirm the latest change" }
             if count == 0 { return model.isConfirmedEmpty ? "No recorded days" : "History not confirmed" }
             let days = count == 1 ? "1 recorded day" : "\(count) recorded days"
             if model.isStale { return "\(days), saved history" }
