@@ -9,22 +9,10 @@ import TrackexCore
 /// #299: today's local copy over its hub copy is one ink, and a stand-in ancestor's budget share is what it draws.
 @MainActor
 @Suite struct TileInkTests {
-    /// A payload v2 tile: each segment `[x1, y1, x2, y2, day index, band]`, with its visits at the end when more
-    /// than one.
-    private func detail(_ key: RouteTileKey, days: [String], _ segments: [[Int]]) -> RouteTile {
-        var data = Data()
-        for s in segments {
-            for v in s[0..<4] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(s[4]).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [UInt8(s[5]), s.count > 6 ? UInt8(s[6]) : 1])
-        }
-        return RouteTile(key: key, segments: data, days: days.compactMap(LocalDay.init), stride: 12)
-    }
-
     private let key = RouteTileKey(z: 12, x: 2_000, y: 1_300)!
 
     @Test func aHiddenDaysSegmentsAreLeftOutOfTheTilesStrokes() {
-        let tile = detail(key, days: ["2026-06-13", "2026-06-14"], [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-13", "2026-06-14"], [
             [10, 10, 200, 10, 0, 255], [10, 40, 200, 40, 1, 255], [10, 70, 200, 70, 1, 255]
         ])
         let whole = RouteTileGeometry.mapRect(key)
@@ -43,7 +31,7 @@ import TrackexCore
     /// The hub lists a road once for all its days, under the newest: today's trip must not take the earlier visits away.
     @Test func earlierVisitsToARoadTravelledTodayStayDrawn() throws {
         let today = LocalDay("2026-06-14")!
-        let tile = detail(key, days: ["2026-06-14", "2026-06-13"], [
+        let tile = RouteTileFixture.detail(key, days: ["2026-06-14", "2026-06-13"], [
             [10, 10, 200, 10, 0, 255, 11], [10, 40, 200, 40, 0, 255, 1], [10, 70, 200, 70, 0, 255, 4], [10, 90, 200, 90, 1, 255, 4]
         ])
         let whole = RouteTileGeometry.mapRect(key)
@@ -83,7 +71,7 @@ import TrackexCore
     @Test func aStandInAncestorsShareCountsOnlyTheSegmentsInItsFootprint() {
         // One z12 tile with a segment in each quarter, drawn at z13 under two of its children.
         let parent = key
-        let tile = detail(parent, days: ["2026-06-14"], [
+        let tile = RouteTileFixture.detail(parent, days: ["2026-06-14"], [
             [50, 50, 100, 60, 0, 255], [400, 50, 450, 60, 0, 255], [50, 400, 100, 450, 0, 255], [400, 400, 450, 450, 0, 255]
         ])
         let child = parent.children[0]

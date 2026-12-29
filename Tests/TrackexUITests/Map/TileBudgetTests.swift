@@ -36,14 +36,8 @@ import TrackexCore
     }
 
     private func tile(_ key: RouteTileKey, saturated: Bool) -> RouteTile {
-        var data = Data()
         let count = saturated ? RouteTilePayload.segmentBudget : 1
-        for _ in 0..<count {
-            for v in [10, 10, 40, 40] { withUnsafeBytes(of: Int16(v).littleEndian) { data.append(contentsOf: $0) } }
-            withUnsafeBytes(of: UInt16(0).littleEndian) { data.append(contentsOf: $0) }
-            data.append(contentsOf: [1, 0])
-        }
-        return RouteTile(key: key, segments: data, days: [LocalDay("2026-06-14")!], stride: 12)
+        return RouteTileFixture.detail(key, days: ["2026-06-14"], Array(repeating: [10, 10, 40, 40, 0, 1], count: count))
     }
 
     @Test func aSaturatedTilesAncestorIsClippedToThatTilesFootprint() {
