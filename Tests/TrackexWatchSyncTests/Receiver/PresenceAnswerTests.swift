@@ -14,6 +14,21 @@ private func fix(north metres: Double, accuracy: Double = 10, at seconds: TimeIn
         timestamp: t0.addingTimeInterval(seconds))
 }
 
+/// One pair of fixes, with the verdict and the proof they must give at `arrival`.
+private struct EdgeCase {
+    let phone: PresenceAnswer.Fix?
+    let watch: PresenceAnswer.Fix?
+    let verdict: PresenceAnswer.Verdict
+    let proven: Bool
+
+    init(_ phone: PresenceAnswer.Fix?, _ watch: PresenceAnswer.Fix?, _ verdict: PresenceAnswer.Verdict, proven: Bool) {
+        self.phone = phone
+        self.watch = watch
+        self.verdict = verdict
+        self.proven = proven
+    }
+}
+
 /// The answer arrives 5 s after t0, both fixes taken at t0 unless a test says otherwise.
 private let arrival = t0.addingTimeInterval(5)
 
@@ -69,6 +84,39 @@ private let arrival = t0.addingTimeInterval(5)
         let old = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60))
         #expect(!old.provesNear(watch: fix(north: 0), at: arrival))
         #expect(!phone.provesNear(watch: fix(north: 0, at: -60), at: arrival))
+    }
+
+    /// The verdict and its proof come from one judgement, so each edge is checked for both, and the event carries the
+    /// same two: 150 m bounds the proof, the accuracies widen only the verdict, and 30 s bounds the age of each fix.
+    @Test func theEventCarriesTheVerdictAndItsProofAtEveryEdge() {
+        let origin = fix(north: 0)
+        let cases: [EdgeCase] = [
+            EdgeCase(origin, fix(north: 149.9), .near, proven: true),
+            EdgeCase(origin, fix(north: 150.1), .near, proven: false),
+            EdgeCase(origin, fix(north: 169.9), .near, proven: false),
+            EdgeCase(origin, fix(north: 170.1), .far, proven: false),
+            EdgeCase(origin, fix(north: 169.9, accuracy: 0), .far, proven: false),
+            EdgeCase(origin, fix(north: 149.9, accuracy: 5000), .near, proven: true),
+            EdgeCase(fix(north: 0, at: -25), fix(north: 0, at: -25), .near, proven: true),
+            EdgeCase(fix(north: 0, at: -26), origin, .near, proven: false),
+            EdgeCase(origin, fix(north: 0, at: -26), .near, proven: false),
+            EdgeCase(fix(north: 0, at: 35), origin, .near, proven: true),
+            EdgeCase(fix(north: 0, at: 36), origin, .near, proven: false),
+            EdgeCase(fix(north: 0, at: -26), fix(north: 5000), .near, proven: false),
+            EdgeCase(origin, fix(north: 5000, at: -26), .near, proven: false),
+            EdgeCase(nil, origin, .near, proven: false),
+            EdgeCase(origin, nil, .near, proven: false),
+            EdgeCase(nil, nil, .near, proven: false),
+            EdgeCase(fix(north: 0, accuracy: -1), origin, .near, proven: false),
+            EdgeCase(origin, fix(north: 0, accuracy: -1), .near, proven: false)
+        ]
+        for (index, one) in cases.enumerated() {
+            let answer = PresenceAnswer(pingID: UUID(), fix: one.phone)
+            #expect(answer.verdict(watch: one.watch, at: arrival) == one.verdict, "case \(index)")
+            #expect(answer.provesNear(watch: one.watch, at: arrival) == one.proven, "case \(index)")
+            #expect(answer.policyEvent(watch: one.watch, at: arrival)
+                == .presenceAnswer(pingID: answer.pingID, verdict: one.verdict, proven: one.proven), "case \(index)")
+        }
     }
 
     /// A phone fix the phone does not vouch for as current reads near, however far it lies.

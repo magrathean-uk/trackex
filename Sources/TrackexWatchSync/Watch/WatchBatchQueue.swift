@@ -191,10 +191,17 @@ public actor WatchBatchQueue {
     }
 
     private static func strip(_ points: [Point], zones: ZoneSet, owed: Bool) -> (kept: [Point], owed: Bool) {
+        // Without zones every point stays, so only a break owed from before can change one.
+        if zones.isEmpty {
+            guard owed, !points.isEmpty else { return (points, owed) }
+            var kept = points
+            kept[0].breakBefore = true
+            return (kept, false)
+        }
         var owed = owed
         var kept: [Point] = []
         for var p in points {
-            if !zones.isEmpty, zones.contains(p) {
+            if zones.contains(p) {
                 owed = true
                 continue
             }

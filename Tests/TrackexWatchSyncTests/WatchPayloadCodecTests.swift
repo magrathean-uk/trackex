@@ -187,6 +187,22 @@ private enum Kind: String, CaseIterable {
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.decodePoint(Data(nested.utf8)) }
     }
 
+    /// The refusal names every unknown and missing member, sorted, for both context schemas.
+    @Test func aRefusalNamesTheUnknownAndMissingMembers() {
+        let id = "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"
+        let refusals = [
+            (#"{"schema":1,"install_id":"\#(id)","watch_state":"full","last_seq":3,"acked_seq":3}"#,
+             #"members: unknown ["acked_seq"], missing [] at []"#),
+            (#"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3}"#,
+             #"members: unknown [], missing ["acked_seq"] at []"#),
+            (#"{"schema":2,"zeta":1,"alpha":1,"watch_state":"full","acked_seq":3}"#,
+             #"members: unknown ["alpha", "zeta"], missing ["install_id", "last_seq"] at []"#)
+        ]
+        for (body, message) in refusals {
+            #expect(throws: WatchPayloadError(message)) { try WatchPayloadCodec.decodeWatchContext(Data(body.utf8)) }
+        }
+    }
+
     @Test func envelopeCarriesOneDataMember() throws {
         let body = try watchFixture("watch-context--full")
         let dictionary = WatchPayloadCodec.envelope(body)
