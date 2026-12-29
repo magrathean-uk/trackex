@@ -321,12 +321,33 @@ fn put_levels(conn: &Connection, built: &DayBuilt) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Whether the stored rows of the day already are exactly `built`, at every level. A row that is
+/// missing, differs or cannot be read says no.
+fn holds(conn: &Connection, built: &DayBuilt) -> bool {
+    (0..4u8).all(|level| {
+        let row = geometry::get(conn, &built.day, level);
+        let boxes = geometry::get_boxes(conn, &built.day, level);
+        match built.levels.get(usize::from(level)) {
+            Some((text, bounds, count)) => {
+                matches!(row, Ok(Some((t, c))) if t == *text && c == *count)
+                    && matches!(boxes, Ok(Some(b)) if b == *bounds)
+            }
+            // A day without points holds no rows.
+            None => matches!(row, Ok(None)) && matches!(boxes, Ok(None)),
+        }
+    })
+}
+
 /// Writes a build back, all or nothing, when the day's generation is still the one it was read
 /// at; false (nothing written) when an ingest, deletion or tombstone changed the day meanwhile,
-/// whose own warmer nudge brings it back.
+/// whose own warmer nudge brings it back. A day that already holds this very build (the warmer
+/// and a tracks read built it at once) is left as it is, so its stored tiles stay.
 pub fn write_built(conn: &Connection, built: &DayBuilt) -> Result<bool, StoreError> {
     if day_generation(conn, &built.day)? != built.generation {
         return Ok(false);
+    }
+    if holds(conn, built) {
+        return Ok(true);
     }
     conn.execute_batch("SAVEPOINT write_built")?;
     match put_levels(conn, built) {
@@ -342,16 +363,20 @@ pub fn write_built(conn: &Connection, built: &DayBuilt) -> Result<bool, StoreErr
 }
 
 /// The next day the background warmer builds, read under the store lock: `hint` when it is still
-/// cold, otherwise the newest cold day below `before`; `None` when there is none.
+/// cold, otherwise the newest cold day below `before`; `None` when there is none. A hinted day is
+/// cold while any level lacks readable geometry or its line box row, which a tile read past its
+/// work budget needs.
 pub fn next_cold(
     conn: &Connection,
     hint: Option<&str>,
     before: Option<&str>,
 ) -> Result<Option<NextCold>, StoreError> {
+    let repaired = |day: &str, level: u8| {
+        matches!(geometry::is_warm(conn, day, level), Ok(true))
+            && matches!(warm_lines(conn, day, level), Ok(Some(_)))
+    };
     let (day, hinted) = match hint {
-        Some(day) if !(0..4u8).all(|level| matches!(warm_lines(conn, day, level), Ok(Some(_)))) => {
-            (day.to_owned(), true)
-        }
+        Some(day) if !(0..4u8).all(|level| repaired(day, level)) => (day.to_owned(), true),
         _ => match geometry::cold_days(conn, before, 1)?.pop() {
             Some(day) => (day, false),
             None => return Ok(None),
@@ -494,14 +519,9 @@ fn filter_in_tile(
     )
 }
 
-/// The vertex count of `day` at `level`, rebuilding the day first when its rows were cleared.
-pub fn vertex_count(conn: &Connection, day: &str, level: u8) -> Result<u32, StoreError> {
-    if let Some(count) = geometry::vertex_count(conn, day, level)? {
-        return Ok(count);
-    }
-    rebuild_day(conn, day)?;
-    Ok(geometry::vertex_count(conn, day, level)?.unwrap_or(0))
-}
+#[cfg(test)]
+#[path = "day_tests.rs"]
+mod repair_tests;
 
 #[cfg(test)]
 mod tests {
@@ -746,7 +766,10 @@ mod tests {
         rebuild_day(&tx, "2026-06-14").unwrap();
         tx.commit().unwrap();
         assert_eq!(geometry::get(store.conn(), "2026-06-14", 0).unwrap(), None);
-        assert_eq!(vertex_count(store.conn(), "2026-06-14", 3).unwrap(), 0);
+        assert_eq!(
+            cached_lines(store.conn(), "2026-06-14", 3).unwrap(),
+            (Vec::new(), 0)
+        );
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
