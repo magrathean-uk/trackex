@@ -86,6 +86,7 @@ iPhone and Apple Watch apps
 - Map: a hub recovery during a zoom no longer leaves the map loading for good, and a large history whose routes wait for the hub to confirm a deletion is no longer reported as empty or complete.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
+- Map: a tap and **Show My Routes** go by the lines you can see, and the first view of your routes no longer includes one that was hidden or deleted while the map opened.
 - Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
 - Undoing or importing a large file no longer blocks recording while it runs. **Recent imports** marks an import that was cut off, and **Show All** lists every older one, so it can still be undone.

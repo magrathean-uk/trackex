@@ -41,7 +41,8 @@ public enum MapHitTest {
 
     /// Each day with a line drawn within `toleranceMetres` of `coordinate`, with its nearest distance. Only the
     /// parts of a line outside every clip circle count (#296): a tap just outside a mask cannot pick a stretch
-    /// that is hidden, and a hidden stretch never makes a day nearer. Nothing inside a clip circle.
+    /// that is hidden, and a hidden stretch never makes a day nearer. Nothing inside a clip circle, and never an edge
+    /// across the antimeridian, which is not drawn (`GlowRenderCore.seamPieces`).
     static func hits(
         at coordinate: Coordinate, toleranceMetres: Double, in days: [DayTrack], clipCircles: [ZoneCircle]
     ) -> [Hit] {
@@ -79,17 +80,18 @@ public enum MapHitTest {
     }
 
     private static func distance(plane: LocalPlane, to line: [Coordinate], masks: [SegmentMask]) -> Double {
-        guard let first = line.first else { return .infinity }
-        var previous = plane.xy(first)
+        guard var previous = line.first else { return .infinity }
         if line.count == 1 {
-            let inside = masks.contains { hypot(previous.x - $0.x, previous.y - $0.y) < $0.radius }
-            return inside ? .infinity : hypot(previous.x, previous.y)
+            let only = plane.xy(previous)
+            let inside = masks.contains { hypot(only.x - $0.x, only.y - $0.y) < $0.radius }
+            return inside ? .infinity : hypot(only.x, only.y)
         }
         var nearest = Double.infinity
-        for coordinate in line.dropFirst() {
-            let next = plane.xy(coordinate)
-            nearest = min(nearest, SegmentMask.distance(from: (0, 0), toSegment: previous, next, masks: masks))
-            previous = next
+        for next in line.dropFirst() {
+            defer { previous = next }
+            guard !GlowRenderCore.crossesSeam(previous, next) else { continue }
+            let (a, b) = plane.edge(previous, next)
+            nearest = min(nearest, SegmentMask.distance(from: (0, 0), toSegment: a, b, masks: masks))
         }
         return nearest
     }
@@ -104,10 +106,22 @@ public enum MapHitTest {
         let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
 
         func xy(_ c: Coordinate) -> (x: Double, y: Double) {
-            var dLon = c.longitude - origin.longitude
-            if dLon > 180 { dLon -= 360 } else if dLon < -180 { dLon += 360 }
-            return (
-                dLon * metresPerDegree * cos(origin.latitude * .pi / 180),
+            xy(c, turn: fullTurn(c.longitude - origin.longitude))
+        }
+
+        /// The ends of a drawn edge, both in the copy of the world where the edge's middle is nearest the origin. Wrapped
+        /// one by one, the ends of an edge on the far side of the world would land on either side of the origin.
+        func edge(_ a: Coordinate, _ b: Coordinate) -> ((x: Double, y: Double), (x: Double, y: Double)) {
+            let turn = fullTurn((a.longitude + b.longitude) / 2 - origin.longitude)
+            return (xy(a, turn: turn), xy(b, turn: turn))
+        }
+
+        /// The turn, in degrees, that brings a difference in longitude to within half of one.
+        private func fullTurn(_ dLon: Double) -> Double { dLon > 180 ? -360 : dLon < -180 ? 360 : 0 }
+
+        private func xy(_ c: Coordinate, turn: Double) -> (x: Double, y: Double) {
+            (
+                (c.longitude - origin.longitude + turn) * metresPerDegree * cos(origin.latitude * .pi / 180),
                 (c.latitude - origin.latitude) * metresPerDegree)
         }
     }

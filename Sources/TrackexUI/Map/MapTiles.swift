@@ -176,11 +176,12 @@ extension MapModel {
         // One choice across the layers (#296): the nearest visible line within the tolerance wins whichever layer
         // draws it, in metres on the same plane, and near ties keep the newest day. Per layer only each day's
         // nearest distance is kept, so the work follows the lines and tiles under the tap, not the history.
+        let today = MapTileMode.today()
         let drawn = MapHitTest.hits(
-            at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: MapTileMode.today()),
-            clipCircles: clipCircles)
+            at: coordinate, toleranceMetres: toleranceMetres, in: locallyDrawnDays(today: today), clipCircles: clipCircles)
             + RouteTileHitTest.hits(
-                at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles)
+                at: coordinate, toleranceMetres: toleranceMetres, tiles: routeTiles.cachedTile, clipCircles: clipCircles,
+                hiding: hubCopiesHidden(today: today))
         if let day = MapHitTest.choose(drawn, toleranceMetres: toleranceMetres) { return day }
         return MapHitTest.day(at: coordinate, toleranceMetres: toleranceMetres, in: loadedNearTap, clipCircles: clipCircles)
     }

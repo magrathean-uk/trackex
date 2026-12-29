@@ -93,7 +93,6 @@ public struct GlowMapView: UIViewRepresentable {
         /// The glow and tile overlays and what they show (`MapOverlayDriver`).
         private let driver: MapOverlayDriver
         private var didFitRoutes = false
-        private var routeBounds = MKMapRect.null
         /// The `framingRequest` last framed for.
         private var framedRequest = 0
         /// What VoiceOver reads; a UI-test launch adds the camera scale after it (`updateAccessibilityValue`).
@@ -159,7 +158,6 @@ public struct GlowMapView: UIViewRepresentable {
             // A content swap prepared off the main actor lands later: the first fit may wait for it.
             driver.onApplied = { [weak self, weak mapView] in
                 guard let self, let mapView else { return }
-                self.takeFitBounds()
                 self.fitRoutesOnce(on: mapView)
                 self.updateRoutesInView(mapView)
             }
@@ -192,7 +190,6 @@ public struct GlowMapView: UIViewRepresentable {
         /// Swaps the drawn content when the model's revision changed, then fits the routes once.
         func refresh(_ mapView: MKMapView) {
             driver.refresh(model, wantsBounds: !didFitRoutes)
-            takeFitBounds()
             fitRoutesOnce(on: mapView)
             updateRoutesInView(mapView)
         }
@@ -220,17 +217,14 @@ public struct GlowMapView: UIViewRepresentable {
             Task { @MainActor in model.routesOutOfView = shows }
         }
 
-        private func takeFitBounds() {
-            if !didFitRoutes, let bounds = driver.fitBounds { routeBounds = bounds }
-        }
-
-        /// The first time there are routes and the view has a size, shows all of them.
+        /// The first time there are routes and the view has a size, shows all of them. The bounds are asked for at
+        /// that moment (`firstFitBounds`), never kept here: a route withdrawn while the fit waits is not framed.
         private func fitRoutesOnce(on mapView: MKMapView) {
-            guard MapFitLayout.initialFitReady(
-                alreadyFitted: didFitRoutes, hasBounds: !routeBounds.isNull, width: Double(mapView.bounds.width),
+            guard let bounds = driver.firstFitBounds(model), MapFitLayout.initialFitReady(
+                alreadyFitted: didFitRoutes, hasBounds: true, width: Double(mapView.bounds.width),
                 awaitsInsets: awaitsInsets, hasInsets: occupiedInsets != nil) else { return }
             didFitRoutes = true
-            fit(routeBounds, on: mapView, animated: false)
+            fit(bounds, on: mapView, animated: false)
         }
 
         private func fit(_ rect: MKMapRect, on mapView: MKMapView, animated: Bool) {

@@ -39,7 +39,8 @@ extension MapOverlayDriver {
     /// The box around the visible parts of the tile segments in memory under `box`, or nil when they are not all
     /// there: a summary box that a zone only partly covers would frame the hidden part too, and the drawn segments
     /// are what the camera should frame (#296). Only segments outside every clip circle count, cut where they enter
-    /// one; a stand-in ancestor counts inside its footprint only. Bounded by `segmentLimit` looked at.
+    /// one; a stand-in ancestor counts inside its footprint only. Nil also when the tiles hold more than `segmentLimit`
+    /// segments: a box from some of them would leave drawn routes out of the frame, so the caller takes the summary's.
     static func visibleTileBounds(
         in box: MKMapRect, clipCircles: [ZoneCircle], tiles cache: (RouteTileKey) -> RouteTile?,
         segmentLimit: Int = 400_000
@@ -47,17 +48,16 @@ extension MapOverlayDriver {
         let wanted = RouteTileGeometry.coveringKeys(in: box, zoom: 10)
         guard !wanted.isEmpty, wanted.allSatisfy({ cache($0) != nil }) else { return nil }
         let masks = DayRouteFraming.masks(for: clipCircles)
+        let plan = RouteTileHitTest.plan(wanted, from: cache)
+        guard plan.reduce(0, { $0 + $1.tile.segmentCount }) <= segmentLimit else { return nil }
         var bounds = MKMapRect.null
-        var looked = 0
-        for item in RouteTileHitTest.plan(wanted, from: cache) where item.tile.segmentCount > 0 {
+        for item in plan where item.tile.segmentCount > 0 {
             let tile = item.tile
             let span = RouteTileGeometry.tileSpan(zoom: tile.key.z)
             let perPixel = span / RouteTileGeometry.tilePixels
             let tileX = Double(tile.key.x) * span, tileY = Double(tile.key.y) * span
             let areas = item.clips?.map(RouteTileGeometry.mapRect)
             for index in 0..<tile.segmentCount {
-                looked += 1
-                if looked > segmentLimit { return bounds.isNull ? nil : bounds }
                 let s = tile.segment(index)
                 let a = (x: tileX + Double(s.x1) * perPixel, y: tileY + Double(s.y1) * perPixel)
                 let b = (x: tileX + Double(s.x2) * perPixel, y: tileY + Double(s.y2) * perPixel)
