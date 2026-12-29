@@ -279,9 +279,9 @@ import Testing
         #expect(state.showsAlreadyPaired, "after the new pairing, Back shows it as paired")
     }
 
-    /// B6 review blocker 3: While Using alone is the first of Apple's two steps, so a relaunch shows page 2
+    /// B6 review blocker 3: While Using alone is the first of Apple's two steps, so a relaunch shows page 3
     /// again; Always (either accuracy) or a refusal counts as answered.
-    @Test func aRelaunchAfterWhileUsingAloneShowsPage2Again() {
+    @Test func aRelaunchAfterWhileUsingAloneShowsPage3Again() {
         let whileUsing = LocationSetting(authorisation: .authorizedWhenInUse, accuracy: .fullAccuracy)
         let facts = OnboardingFacts(locationAnswered: whileUsing.isAnsweredDefinitely)
         #expect(flow(at: .tracking, facts: facts).page == .tracking)

@@ -19,7 +19,7 @@ struct LocationSetting: Sendable, Equatable {
     var accuracy: CLAccuracyAuthorization
 
     /// Both steps of the Location question are behind it: Always (either accuracy) or refused. While Using is
-    /// only the first step, so a relaunch after it shows page 2 again rather than taking it as done.
+    /// only the first step, so a relaunch after it shows page 3 again rather than taking it as done.
     var isAnsweredDefinitely: Bool {
         switch authorisation {
         case .authorizedAlways, .denied, .restricted: true
@@ -124,8 +124,12 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private let notifications: NotificationPermission
     /// The answer a request has just read, for the next `notificationAnswer()` only, so the caller that
-    /// publishes it does not ask iOS a second time.
+    /// publishes it does not ask iOS a second time. Never "not asked": an interrupted prompt has no answer to keep.
     private var justAnswered: PermissionAnswer?
+    /// The read in flight, shared by callers that arrive together (a cold entry has several).
+    private var reading: Task<PermissionAnswer, Never>?
+    /// How many requests have ended and the latest one's answer, so an older read cannot overwrite it.
+    private var requested: (count: Int, answer: PermissionAnswer?) = (0, nil)
 
     override convenience init() { self.init(notifications: .system) }
 
@@ -156,7 +160,15 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
             justAnswered = nil
             return answered
         }
-        return await notifications.read()
+        let requests = requested.count
+        let notifications = notifications
+        let read = reading ?? Task { await notifications.read() }
+        reading = read
+        let answer = await read.value
+        if reading == read { reading = nil }
+        // A request ended while this read was out, so the read may be from before the answer.
+        if requests != requested.count, let newer = requested.answer { return newer }
+        return answer
     }
 
     /// Shows the Location prompts in Apple's order (`LocationTwoStep`) and returns once both were answered.
@@ -194,7 +206,9 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     func requestNotifications() async -> PermissionAnswer {
         await notifications.ask()
         let answer = await notifications.read()
-        justAnswered = answer
+        requested = (requested.count + 1, answer)
+        reading = nil
+        justAnswered = answer == .notAsked ? nil : answer
         return answer
     }
 

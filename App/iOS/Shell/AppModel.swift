@@ -283,7 +283,15 @@ final class AppModel {
         sendAgain = .sending
         let moved = try? await services.outbox.sendQuarantinedAgain()
         let after = try? await services.outbox.status()
-        sendAgain = .finished(SendAgainState.result(moved: moved, after: after))
+        sendAgain = .finished(Self.sendAgainResult(moved: moved, after: after))
+    }
+
+    /// `SendAgainState.result`, but never "confirmed" while points of a deleted area stay held: a batch can be
+    /// partly sent, and the held part was not.
+    static func sendAgainResult(moved: Int?, after: OutboxStatus?) -> SendAgainState.Result {
+        let result = SendAgainState.result(moved: moved, after: after)
+        guard result == .accepted, let held = after?.deletedAreaPoints, held > 0 else { return result }
+        return .heldHere(points: held)
     }
 
     func refreshNotificationAnswer() async { notificationAnswer = await permissions.notificationAnswer() }

@@ -96,8 +96,9 @@ import UIKit
             #expect(!text.isEmpty, "string \(index) is empty")
             #expect(!text.contains("\u{2014}") && !text.contains("\u{2013}"), "dash in: \(text)")
         }
-        // A string added to the shared list must be added here too.
-        #expect(Set(Copy.allText.filter { !$0.isEmpty }).isSubset(of: Set(all)))
+        // The shared list holds exactly these, the refusals included: a string in one must be in the other.
+        #expect(Set(Copy.allText) == Set(all))
+        #expect(Copy.allText.count == all.count)
         #expect(!Copy.Tracking.facts.contains { $0.title.localizedCaseInsensitiveContains("motion") })
     }
 

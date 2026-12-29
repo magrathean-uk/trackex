@@ -240,7 +240,9 @@ final class OnboardingReadinessRunner {
     @ObservationIgnored private let tick: Duration
     @ObservationIgnored private var accrued: Duration = .zero
     @ObservationIgnored private var attemptStart: Duration = .zero
+    /// The points the running drain can send, and all it started with (held points included).
     @ObservationIgnored private var outboxTotal: Int?
+    @ObservationIgnored private var outboxStart = 0
     @ObservationIgnored private var running = false
 
     init(source: any OnboardingLoadingSource, uptime: (@MainActor () -> Duration)? = nil,
@@ -341,6 +343,7 @@ final class OnboardingReadinessRunner {
         let before = OutboxReadiness(source.outboxStatus)
         let waiting = Self.waitingPoints(source.outboxStatus)
         outboxTotal = waiting > 0 ? waiting : nil
+        outboxStart = source.outboxStatus?.pendingPoints ?? 0
         await source.drainOutbox()
         try Task.checkCancellation()
         let after = OutboxReadiness(await source.readOutboxStatus())
@@ -354,7 +357,11 @@ final class OnboardingReadinessRunner {
         return true
     }
 
-    private static func waitingPoints(_ status: OutboxStatus?) -> Int { status?.pendingPoints ?? 0 }
+    /// Held points are still stored as pending, but a drain does not send them.
+    private static func waitingPoints(_ status: OutboxStatus?) -> Int {
+        guard let status else { return 0 }
+        return max(0, status.pendingPoints - status.quarantinedPoints)
+    }
 
     // MARK: Live values
 
@@ -362,9 +369,10 @@ final class OnboardingReadinessRunner {
     private func refresh() {
         elapsed = accrued + (uptime() - attemptStart)
         refreshHealth()
-        if let total = outboxTotal, readiness.stage(.outbox)?.state == .active {
-            let left = Self.waitingPoints(source.outboxStatus)
-            readiness.setProgress(.outbox, count: .init(done: min(total, max(0, total - left)), total: total))
+        // Sent points leave the queue; newly held ones stay in it. An unread queue changes nothing.
+        if let total = outboxTotal, let status = source.outboxStatus, readiness.stage(.outbox)?.state == .active {
+            let sent = outboxStart - status.pendingPoints
+            readiness.setProgress(.outbox, count: .init(done: min(total, max(0, sent)), total: total))
         }
         phase = readiness.phase(elapsed: elapsed, longWait: longWait)
     }

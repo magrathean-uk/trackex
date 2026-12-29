@@ -2,8 +2,8 @@ import SwiftUI
 import TrackexCore
 import TrackexUI
 
-// Pages 1 to 3 of first run (Welcome, Privacy, Tracking) (docs/design/DESIGN.md, "First run"; docs/design/mockups/onboarding.html). The
-// type names and initialisers are fixed by B6.0: OnboardingView calls them. The words are in OnboardingCopy.
+// Pages 1 to 3 of first run (Welcome, Privacy, Tracking) (docs/design/DESIGN.md, "First run"). OnboardingView
+// calls them; the words are in OnboardingCopy.
 
 /// Page 1. "Get Started" is the primary action; "Try with Sample Data" the secondary, which runs `onTrySample`
 /// (the shell's route into sample mode, `OnboardingView.onTrySample`). A refusal (false: the phone is paired or
