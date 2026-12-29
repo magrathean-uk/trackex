@@ -35,7 +35,12 @@ public struct ZoneFilter: ZoneFiltering {
                 state = ZoneFilterState(previousRaw: nil, previousRawInside: true)
             }
             // A break owed with no position kept (`withoutInterior`, a withheld fix): the next point emitted carries it.
-            if state.previousRaw == nil, state.previousRawInside, verdict == .clear { candidate.breakBefore = true }
+            if state.previousRaw == nil, state.previousRawInside, verdict == .clear {
+                candidate.breakBefore = true
+                // The raw edge from the withheld fix may pass within the keep margin, and nothing is left to judge
+                // it by: keep this end of it. A point that itself starts a segment has no such edge.
+                if !p.breakBefore, !circles.isEmpty { candidate.keep = true }
+            }
             if let prev = state.previousRaw {
                 let edge = Self.analyse(from: prev.coordinate, to: p.coordinate, circles: circles)
                 // The zones may have changed since the previous call (an edit): the held point and the

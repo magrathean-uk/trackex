@@ -67,6 +67,7 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         let clean = state.withoutInterior(zones: [added])
         #expect(clean.held == nil)
         #expect(clean.previousRaw?.coordinate == added.centre)
+        #expect(clean.previousRaw?.coordinate != held.coordinate, "the hidden position is not carried over")
         #expect(clean.previousRawInside)
         #expect(clean.withoutInterior(zones: [added]) == clean)
         #expect(state.withoutInterior(zones: [zone]) == state)

@@ -26,7 +26,8 @@ public struct ZoneFilterState: Sendable, Hashable {
 /// re-enters it, the re-entry one with `breakBefore`, each outside every zone and timed strictly between the two
 /// raw points of its edge, or left out with the break kept; a raw edge between two outside points that crosses a
 /// zone becomes two rim points with a break; `keep` on every point that, or whose raw edge to a neighbour, lies
-/// within `Contract.keepMarginMetres` of a zone.
+/// within `Contract.keepMarginMetres` of a zone. When a break is owed and no earlier position is kept, that raw edge
+/// cannot be judged, so with any zone the next point emitted is `keep` too, unless it carries its own `breakBefore`.
 /// For any split `a + b` of an input: `filter(a) + filter(b) + finish()` equals
 /// `filter(a + b) + finish()` when the same state value is carried through.
 public protocol ZoneFiltering: Sendable {
