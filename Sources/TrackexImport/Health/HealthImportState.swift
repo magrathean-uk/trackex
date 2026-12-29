@@ -60,6 +60,12 @@ public struct HealthImportState: HealthImportStateStoring, @unchecked Sendable {
         return (defaults.stringArray(forKey: Self.routesKey) ?? []).contains(uuid.uuidString)
     }
 
+    public func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
+        if let store = try await moved() { return try await store.importedRoutes(among: uuids) }
+        let recorded = Set(defaults.stringArray(forKey: Self.routesKey) ?? [])
+        return Set(uuids.filter { recorded.contains($0.uuidString) })
+    }
+
     public func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
         if let store = try await moved() {
             try await store.markRouteImported(uuid, source: source)

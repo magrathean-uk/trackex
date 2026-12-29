@@ -192,12 +192,16 @@ import TrackexCore
             try await store.setHealthAnchor(Data([1, 2]))
             try await store.setHealthAnchor(Data([3]))
             #expect(try await !store.isRouteImported(route))
+            #expect(try await store.importedRoutes(among: [route]).isEmpty)
             try await store.markRouteImported(route, source: .health)
             try await store.markRouteImported(route, source: .health)
         }
         let store = try db.open()
         #expect(try await store.healthAnchor() == Data([3]))
         #expect(try await store.isRouteImported(route))
+        #expect(try await store.importedRoutes(among: [UUID(), route, UUID(), route]) == [route])
+        #expect(try await store.pointSink.importedRoutes(among: [route]) == [route])
+        #expect(try await store.importedRoutes(among: []).isEmpty)
         #expect(try store.rowCount("imported_route") == 1)
     }
 }

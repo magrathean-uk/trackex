@@ -19,10 +19,7 @@ extension HealthRouteImporter {
         try Task.checkCancellation()
         let source = source
         let batch = try await abandoningOnCancel { try await source.routes(since: anchor) }
-        var pending: [UUID] = []
-        for id in batch.routeIDs where try await !state.isRouteImported(id) {
-            pending.append(id)
-        }
+        let pending = try await pendingRoutes(of: batch.routeIDs)
         progress?(HealthImportProgress(done: 0, total: pending.count, pointsRead: 0))
         var tally = ImportPreviewTally()
         var done = 0
@@ -61,17 +58,10 @@ extension HealthRouteImporter {
         var report = HealthImportReport()
         var failure: (any Error)?
         do {
-            var pending: [UUID] = []
-            for id in plan.routeIDs {
-                report.routesSeen += 1
-                if try await state.isRouteImported(id) {
-                    report.routesAlreadyImported += 1
-                } else {
-                    pending.append(id)
-                }
+            // Read again: a background run may have imported a previewed route since.
+            if let pending = try await pendingRoutes(of: plan.routeIDs, into: &report) {
+                try await importPending(pending, into: &report, progress: progress, rules: plan.rules)
             }
-            try await importPending(
-                pending, into: &report, progress: progress, rules: plan.rules)
             if !report.cancelled, !report.rulesChanged, report.routesToRetry == 0, plan.newAnchor != plan.anchor,
                try await state.healthAnchor() == plan.anchor {
                 try await state.setHealthAnchor(plan.newAnchor)
