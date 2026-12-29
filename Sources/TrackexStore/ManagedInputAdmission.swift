@@ -285,7 +285,7 @@ extension PhoneStore {
         guard let cutoff = acceptance.recordedAtOrAfter else { return }
         let position = acceptance.position
         try ManagedInputRows.validate(position)
-        let cutoffMs = Int64(ceil(cutoff.timeIntervalSince1970 * 1000))
+        let cutoffMs = HeldBatchRows.firstMillisecond(notBefore: cutoff)
         try await writer.write { db in
             guard try ManagedInputRows.attempt(for: batch, db) == nil,
                   try ManagedInputRows.position(for: batch, db) == nil else { return }
