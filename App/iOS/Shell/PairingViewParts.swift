@@ -45,8 +45,9 @@ extension PairingView {
     /// Paste, and a picture of the QR code where the camera leads.
     @ViewBuilder var fallbackButtons: some View {
         Button("Paste Invitation") {
-            _ = inputTurn.next()
-            photoTask?.cancel()
+            input.replace()
+            error = nil
+            localNetworkBlocked = false
             editing = false
             text = UIPasteboard.general.string ?? ""
         }
@@ -103,7 +104,7 @@ extension PairingView {
     /// The invitation in monospace in the system's rounded text field. The visible label is gone; the
     /// accessibility label keeps `textFields["Invitation"]` for the UI test.
     var invitationField: some View {
-        TextField("Paste the invitation", text: $text, axis: .vertical)
+        TextField("Paste the invitation", text: editedText, axis: .vertical)
             // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
             .font(MagraType.code)
@@ -126,30 +127,30 @@ extension PairingView {
         }
     }
 
-    /// A picked photo, read off the main thread. Something pasted, scanned or typed meanwhile is newer and stays;
-    /// a newer pick cancels this read.
-    func scan(_ item: PhotosPickerItem) async {
-        let turn = inputTurn.next()
-        let typed = text
-        photo = nil
+    /// What the person types or pastes into the field replaces the input before it.
+    private var editedText: Binding<String> {
+        Binding(get: { text }, set: { edited in
+            guard edited != text else { return }
+            input.replace()
+            error = nil
+            localNetworkBlocked = false
+            text = edited
+        })
+    }
+
+    /// A picked photo, read off the main thread. Something pasted, scanned or typed meanwhile is newer: it
+    /// cancels this read and stays.
+    func scan(_ item: PhotosPickerItem) {
         error = nil
-        readingPhoto = true
-        defer { if inputTurn.isCurrent(turn) { readingPhoto = false } }
-        do {
-            let choice = try await InvitationPhoto.choose(from: item)
-            guard inputTurn.isCurrent(turn), text == typed, !Task.isCancelled else { return }
-            switch choice {
-            case let .one(code):
+        input.readPhoto({ try await InvitationPhoto.choose(from: item) }, finished: { result in
+            switch result {
+            case let .success(.one(code)):
                 text = code
                 editing = false
-            case let .several(codes): photoChoices = codes
-            case .none, .unrelated: error = InvitationPhoto.message(for: choice)
+            case let .success(.several(codes)): photoChoices = codes
+            case let .success(choice): error = InvitationPhoto.message(for: choice)
+            case let .failure(failure): error = InvitationPhoto.message(for: failure)
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard inputTurn.isCurrent(turn), text == typed else { return }
-            self.error = InvitationPhoto.message(for: error)
-        }
+        })
     }
 }

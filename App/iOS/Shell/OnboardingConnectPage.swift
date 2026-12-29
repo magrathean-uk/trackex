@@ -38,15 +38,10 @@ struct OnboardingConnectPage: View {
     /// Set once this page has paired: from then on it only offers Continue, so a second tap on Pair cannot
     /// redeem the same invitation again.
     @State private var justPaired = false
-    /// The latest piece of input: a slow photo read never replaces a newer paste or scan.
-    @State private var inputTurn = InvitationInputTurn()
+    /// The latest piece of input, with the photo being read and the Retry Save offer that belong to it.
+    @State private var input = PairingInput()
     /// Pairing failed because Local Network access is refused: the confirmation card offers Open Settings.
     @State private var localNetworkBlocked = false
-    /// The hub granted the pairing but this iPhone could not save it: Retry save stores that grant.
-    @State private var retrySave = false
-    /// The photo being read; replaced by the next pick, paste or scan, which cancels it.
-    @State private var photoTask: Task<Void, Never>?
-    @State private var readingPhoto = false
     /// Two or more invitations in one photo, until the person chooses.
     @State private var photoChoices: [String] = []
 
@@ -72,11 +67,11 @@ struct OnboardingConnectPage: View {
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
-            photoTask?.cancel()
-            photoTask = Task { await open(item) }
+            photo = nil
+            open(item)
         }
         .invitationChoice($photoChoices) { review($0) }
-        .onDisappear { photoTask?.cancel() }
+        .onDisappear { input.cancelPhoto() }
     }
 
     private var later: OnboardingAction { OnboardingAction("Set Up Later", perform: onSetUpLater) }
@@ -90,6 +85,8 @@ struct OnboardingConnectPage: View {
                 if pasting {
                     invitationField
                     OnboardingTextButton("Paste from Clipboard", identifier: "onboarding.connect.clipboard") {
+                        input.replace()
+                        error = nil
                         text = UIPasteboard.general.string ?? ""
                     }
                 } else if scanning {
@@ -103,7 +100,7 @@ struct OnboardingConnectPage: View {
                             .accessibilityIdentifier("onboarding.scanHint")
                     }
                 }
-                if readingPhoto {
+                if input.isReadingPhoto {
                     ProgressView("Reading the photo")
                         .accessibilityIdentifier("onboarding.connect.reading")
                 }
@@ -190,7 +187,7 @@ struct OnboardingConnectPage: View {
     private static let scanningHeight: CGFloat = 300
 
     private var invitationField: some View {
-        TextField("Paste the invitation", text: $text, axis: .vertical)
+        TextField("Paste the invitation", text: editedText, axis: .vertical)
             // magra-allow: truncation the field grows from 3 to 8 lines and scrolls past that; no text is cut.
             .lineLimit(3...8)
             .font(MagraType.code)
@@ -219,37 +216,34 @@ struct OnboardingConnectPage: View {
         scanning = true
     }
 
-    /// A picked photo: read off the main thread, replaced by anything newer (a newer pick cancels this task, and a
-    /// paste or scan takes a newer turn, so a late result is dropped). One invitation goes to the review, several
-    /// ask which, and anything else says what to do.
-    private func open(_ item: PhotosPickerItem) async {
-        let turn = inputTurn.next()
-        photo = nil
+    /// What the person types or pastes into the field replaces the input before it.
+    private var editedText: Binding<String> {
+        Binding(get: { text }, set: { edited in
+            guard edited != text else { return }
+            input.replace()
+            error = nil
+            text = edited
+        })
+    }
+
+    /// A picked photo: read off the main thread and replaced by anything newer. One invitation goes to the
+    /// review, several ask which, and anything else says what to do.
+    private func open(_ item: PhotosPickerItem) {
         error = nil
-        readingPhoto = true
-        defer { if inputTurn.isCurrent(turn) { readingPhoto = false } }
-        do {
-            let choice = try await InvitationPhoto.choose(from: item)
-            // Read after the await: a paste or scan made while the photo loaded is newer and stays.
-            guard inputTurn.isCurrent(turn), !Task.isCancelled else { return }
-            switch choice {
-            case let .one(code): review(code, turn: turn)
-            case let .several(codes): photoChoices = codes
-            case .none, .unrelated: error = InvitationPhoto.message(for: choice)
+        input.readPhoto({ try await InvitationPhoto.choose(from: item) }, finished: { result in
+            switch result {
+            case let .success(.one(code)): review(code)
+            case let .success(.several(codes)): photoChoices = codes
+            case let .success(choice): error = InvitationPhoto.message(for: choice)
+            case let .failure(failure): error = InvitationPhoto.message(for: failure)
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard inputTurn.isCurrent(turn) else { return }
-            self.error = InvitationPhoto.message(for: error)
-        }
+        })
     }
 
     /// Scanned, pasted or picked text: an invitation goes to the confirmation card, an expired one asks for a
-    /// fresh one, anything else says what it is and leaves the page as it was. `turn` is the photo's turn; a
-    /// paste or a scan takes a new one.
-    private func review(_ code: String, turn: UInt64? = nil) {
-        if turn == nil { _ = inputTurn.next() }
+    /// fresh one, anything else says what it is and leaves the page as it was.
+    private func review(_ code: String) {
+        input.replace()
         switch InvitationInput.intake(code) {
         case let .ready(invitation):
             scanning = false
@@ -275,7 +269,7 @@ extension OnboardingConnectPage {
             primary: OnboardingAction("Pair with This Hub") { await pair(invitation) },
             secondary: later,
             back: .action {
-                _ = inputTurn.next()
+                input.replace()
                 error = nil
                 localNetworkBlocked = false
                 step = .scan
@@ -293,7 +287,7 @@ extension OnboardingConnectPage {
                         PermissionRequester.openSystemSettings()
                     }
                 }
-                if retrySave {
+                if input.offersRetrySave {
                     OnboardingTextButton("Retry Save", identifier: "onboarding.connect.retrySave") {
                         Task { await retry() }
                     }
@@ -303,12 +297,13 @@ extension OnboardingConnectPage {
 
     /// Stores the grant the hub already gave, whatever the invitation's expiry: no new redemption is made.
     private func retry() async {
-        if let failure = await model.retryPairingSave() {
-            retrySave = failure is HubPairingNotSaved
-            error = PairingMessage.text(for: failure)
+        let turn = input.current
+        let failure = await model.retryPairingSave()
+        input.offerRetrySave(failure is HubPairingNotSaved, for: turn)
+        if let failure {
+            if input.isCurrent(turn) { error = PairingMessage.text(for: failure) }
             return
         }
-        retrySave = false
         error = nil
         justPaired = true
         await onContinue()
@@ -322,11 +317,13 @@ extension OnboardingConnectPage {
             return
         }
         localNetworkBlocked = false
-        retrySave = false
+        let turn = input.current
+        input.offerRetrySave(false, for: turn)
         if let failure = await model.pairFailure(invitation) {
-            retrySave = failure is HubPairingNotSaved
+            input.offerRetrySave(failure is HubPairingNotSaved, for: turn)
             let advice = await PairingFailureAdvice.resolve(
                 failure, hubHost: invitation.hubURL.host(), localNetworkDenied: { await LocalNetworkProbe.isDenied() })
+            guard input.isCurrent(turn) else { return }
             error = advice.message
             localNetworkBlocked = advice.opensSettings
             return
@@ -343,7 +340,7 @@ extension OnboardingConnectPage {
             symbol: "clock", title: "Invitation expired",
             message: "Create a new one on your hub.",
             primary: OnboardingAction("Scan New Invitation") {
-                _ = inputTurn.next()
+                input.replace()
                 text = ""
                 step = .scan
                 await startScan()

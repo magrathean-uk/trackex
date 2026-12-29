@@ -52,16 +52,12 @@ struct PairingView: View {
     @State var scanning = false
     @State var scanIgnoredOther = false
     @State var busy = false
-    @State var inputTurn = InvitationInputTurn()
-    /// The hub granted the pairing but this iPhone could not save it: Retry save stores that grant.
-    @State var retrySave = false
+    /// The latest piece of input, with the photo being read and the Retry Save offer that belong to it.
+    @State var input = PairingInput()
     /// The raw invitation text is behind Edit once it reads as an invitation; this opens it.
     @State var editing = false
     /// Pairing failed because Local Network access is refused: Open Settings is offered beside the message.
     @State var localNetworkBlocked = false
-    /// The photo being read; replaced by the next pick, paste or scan, which cancels it.
-    @State var photoTask: Task<Void, Never>?
-    @State var readingPhoto = false
     /// Two or more invitations in one photo, until the person chooses.
     @State var photoChoices: [String] = []
 
@@ -102,7 +98,7 @@ struct PairingView: View {
                     VStack(spacing: MagraSpace.xs) { fallbackButtons }
                 }
                 .buttonStyle(.borderless)
-                if readingPhoto {
+                if input.isReadingPhoto {
                     ProgressView("Reading the photo")
                         .accessibilityIdentifier("pairing.reading")
                 }
@@ -118,7 +114,7 @@ struct PairingView: View {
                         .trackexSecondaryAction()
                         .accessibilityIdentifier("pairing.localNetworkSettings")
                 }
-                if retrySave {
+                if input.offersRetrySave {
                     Button("Retry Save") { retry() }
                         .trackexSecondaryAction(tint: MagraColor.danger)
                         .disabled(busy)
@@ -150,25 +146,24 @@ struct PairingView: View {
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }
-            photoTask?.cancel()
-            photoTask = Task { await scan(item) }
+            photo = nil
+            scan(item)
         }
         .onChange(of: text) { editing = editing && !text.isEmpty }
         .invitationChoice($photoChoices) { code in
-            _ = inputTurn.next()
+            input.replace()
             text = code
             editing = false
             error = nil
         }
-        .onDisappear { photoTask?.cancel() }
+        .onDisappear { input.cancelPhoto() }
         .sheet(isPresented: $scanning) {
             NavigationStack {
                 QRScannerView(
                     accepts: InvitationInput.isInvitation,
                     ignored: { scanIgnoredOther = true },
                     found: { code in
-                        _ = inputTurn.next()
-                        photoTask?.cancel()
+                        input.replace()
                         text = code
                         editing = false
                         error = nil
@@ -202,8 +197,9 @@ struct PairingView: View {
         }
         busy = true
         localNetworkBlocked = false
+        let turn = input.current
         Task {
-            settle(await model.pairFailure(invitation), hubHost: invitation.hubURL.host())
+            settle(await model.pairFailure(invitation), hubHost: invitation.hubURL.host(), turn: turn)
             busy = false
         }
     }
@@ -211,16 +207,18 @@ struct PairingView: View {
     /// Stores the grant the hub already gave, without the invitation (it may have expired since).
     private func retry() {
         busy = true
+        let turn = input.current
         Task {
-            settle(await model.retryPairingSave(), hubHost: nil)
+            settle(await model.retryPairingSave(), hubHost: nil, turn: turn)
             busy = false
         }
     }
 
     /// The outcome: success closes the sheet; a failure is explained as first setup explains it, including a
     /// refused Local Network prompt (`PairingFailureAdvice`), and Retry Save stays for a grant that was not saved.
-    private func settle(_ failure: (any Error)?, hubHost: String?) {
-        retrySave = failure is HubPairingNotSaved
+    /// A failure for input replaced since `turn` says nothing and offers nothing.
+    private func settle(_ failure: (any Error)?, hubHost: String?, turn: UInt64) {
+        input.offerRetrySave(failure is HubPairingNotSaved, for: turn)
         guard let failure else {
             error = nil
             localNetworkBlocked = false
@@ -230,6 +228,7 @@ struct PairingView: View {
         Task {
             let advice = await PairingFailureAdvice.resolve(
                 failure, hubHost: hubHost, localNetworkDenied: { await LocalNetworkProbe.isDenied() })
+            guard input.isCurrent(turn) else { return }
             error = advice.message
             localNetworkBlocked = advice.opensSettings
         }
