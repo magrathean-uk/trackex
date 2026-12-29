@@ -82,7 +82,7 @@ public struct TrackexSeriesCanvas: View {
         public let xLabels: [AxisLabel]
         /// Words for a scrub position in x-domain units (time and value); nil when nothing is near it.
         public let readout: (@Sendable (Double) -> String?)?
-        /// The reduced runs (#307), made once per width and kept for this model only: a new model (another day,
+        /// The reduced dense runs (#307), made once per width and kept for this model only: a new model (another day,
         /// rules or units) starts empty, so a superseded reduction is never drawn and is released with its model.
         let reductions = ReducedRunCache()
 
