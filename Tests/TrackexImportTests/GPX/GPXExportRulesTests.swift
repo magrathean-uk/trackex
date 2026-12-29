@@ -33,12 +33,23 @@ private actor Maker {
     func release() { gate?.resume(); gate = nil }
 }
 
+/// A maker that never waits: `result` runs for each call, may change the rules meanwhile, and gives nil when there is
+/// nothing to export.
+@MainActor private final class ScriptedMaker {
+    private(set) var circles: [[ZoneCircle]] = []
+    var result: (_ call: Int) -> Data? = { _ in nil }
+
+    func make(_ clip: [ZoneCircle]) -> Data? {
+        circles.append(clip)
+        return result(circles.count)
+    }
+}
+
 /// The store as the export sees it: the rules a read returns, and the revision read at publication.
 @MainActor private final class Store {
     var rules = GPXExportRules(clipCircles: [], revision: 1)
     var revision: Int64 = 1
     var writes = 0
-    var calls = 0
 
     func save(_ circles: [ZoneCircle]) {
         revision += 1
@@ -53,6 +64,15 @@ private actor Maker {
     private let zone = ZoneCircle(centre: Coordinate(latitude: 10, longitude: -30), radiusMetres: 100)
 
     private func job(_ maker: Maker, _ store: Store) -> GPXExportJob {
+        GPXExportJob(
+            maker: { _, _, circles, _ in await maker.make(circles) },
+            writer: { data, day in
+                store.writes += 1
+                return GPXTempFile.write(data, day: day)
+            })
+    }
+
+    private func job(_ maker: ScriptedMaker, _ store: Store) -> GPXExportJob {
         GPXExportJob(
             maker: { _, _, circles, _ in await maker.make(circles) },
             writer: { data, day in
@@ -110,45 +130,63 @@ private actor Maker {
         #expect(store.writes == 0)
     }
 
-    /// #181: "nothing to write" under rules that changed meanwhile is no answer; the export runs again.
-    @Test func nothingToWriteUnderOldRulesRunsAgainUnderTheNewOnes() async throws {
+    @Test func rulesChangedDuringAnEmptyResultAreReadAgainBeforeItIsReported() async throws {
+        let maker = ScriptedMaker()
         let store = Store()
-        let zone = zone
-        // Nothing to write under the first rules, which change during that very call.
-        let job = GPXExportJob(
-            maker: { _, _, circles, _ in
-                await MainActor.run { () -> Data? in
-                    store.calls += 1
-                    guard circles.isEmpty else { return Data("new rules".utf8) }
-                    store.save([zone])
-                    return nil
-                }
-            },
-            writer: { data, day in
-                store.writes += 1
-                return GPXTempFile.write(data, day: day)
-            })
+        store.save([zone])
+        maker.result = { call in
+            guard call == 1 else { return Data("call \(call)".utf8) }
+            // The zone that leaves nothing to export is deleted before the empty result arrives.
+            store.save([])
+            return nil
+        }
+        let job = job(maker, store)
         start(job, store)
         await job.finished()
-        #expect(job.failure == nil && !job.busy)
-        #expect(try contents(job.file) == "new rules")
-        #expect(store.calls == 2 && store.writes == 1)
+        #expect(maker.circles == [[zone], []])
+        #expect(try contents(job.file) == "call 2")
+        #expect(store.writes == 1 && !job.failed && !job.busy)
         job.close()
     }
 
-    @Test func nothingToWriteUnderRulesThatKeepChangingStopsAtTheLimit() async {
+    @Test func anEmptyResultUnderTheCurrentRulesIsReportedWithoutAnotherTry() async {
+        let maker = ScriptedMaker()
         let store = Store()
-        let job = GPXExportJob(maker: { _, _, _, _ in
-            await MainActor.run { () -> Data? in
-                store.calls += 1
-                store.save([])
-                return nil
-            }
-        })
+        let job = job(maker, store)
         start(job, store)
         await job.finished()
-        #expect(store.calls == GPXExportJob.maxAttempts)
-        #expect(job.file == nil && job.failure == .couldNotMake)
+        #expect(maker.circles.count == 1)
+        #expect(job.failure == .noEligibleGeometry && store.writes == 0)
+    }
+
+    @Test func emptyResultsUnderRulesThatKeepChangingStopAtTheLimit() async {
+        let maker = ScriptedMaker()
+        let store = Store()
+        maker.result = { call in
+            store.save(Array(repeating: zone, count: call))
+            return nil
+        }
+        let job = job(maker, store)
+        start(job, store)
+        await job.finished()
+        #expect(maker.circles.count == GPXExportJob.maxAttempts)
+        // No result was made under the rules in force, so none says that there is nothing to export.
+        #expect(job.file == nil && job.failure == .couldNotMake && store.writes == 0)
+    }
+
+    @Test func aCancelDuringAnEmptyResultEndsTheExportWithoutAMessage() async {
+        let maker = ScriptedMaker()
+        let store = Store()
+        let job = job(maker, store)
+        maker.result = { _ in
+            store.save([zone])
+            job.cancel()
+            return nil
+        }
+        start(job, store)
+        await job.finished()
+        #expect(maker.circles.count == 1)
+        #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
     }
 
     @Test func aCancelDuringAnEmptyResultUnderOldRulesRunsNothingMore() async {
