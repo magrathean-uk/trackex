@@ -35,8 +35,9 @@ public final class ContextPublisher: @unchecked Sendable {
             send: { try await send(live.rebuild($0)) })
     }
 
-    /// Call once per process launch: sends the stored zones and ack, then follows zone edits.
-    public func launch(ack: WatchAck?) {
+    /// Call once per process launch: sends the stored zones and ack, then follows zone edits. `unless` leaves out a first
+    /// context that another launch path has just sent or tried (`LaunchContext`).
+    public func launch(ack: WatchAck?, unless: @escaping @Sendable (PhoneContext) -> Bool = { _ in false }) {
         let publisher = publisher, store = zoneStore, restored = restored, failures = failures
         let zoneTask = Task { [weak self] in
             // Never before the launch restore: an empty list would wake the watch's GPS inside a zone (DEC-055).
@@ -51,7 +52,7 @@ public final class ContextPublisher: @unchecked Sendable {
                 let circles = edited.map(\.circle)
                 if first {
                     first = false
-                    await failures.attempt { try await publisher.launch(zones: circles, ack: ack, zonesAsOf: asOf) }
+                    await failures.attempt { try await publisher.launch(zones: circles, ack: ack, zonesAsOf: asOf, unless: unless) }
                     await Self.settleLaunchZones(circles, publisher: publisher, store: store, failures: failures)
                     self?.markPublished()
                 } else {

@@ -235,12 +235,14 @@ enum WatchCaption {
 
     /// `waiting` counts every point the phone has not acknowledged, whether or not it has been sent yet. `unsaved`:
     /// a failed write left recent fixes only in memory, so nothing may claim they were handed over. Nil when there
-    /// is nothing to report yet (nothing waiting, never handed over): "Never handed over" read as a fault.
+    /// is nothing to report yet (nothing waiting, never handed over): "Never handed over" read as a fault. Nil also
+    /// while `waiting` is unknown, because the queue has not been read.
     static func handover(
-        waiting: Int, unsaved: Bool = false, last: Date?, now: Date = Date(), calendar: Calendar = .current
+        waiting: Int?, unsaved: Bool = false, last: Date?, now: Date = Date(), calendar: Calendar = .current
     ) -> String? {
         let when = last.map { time($0, now: now, calendar: calendar) }
         if unsaved { return "Recent points not saved yet" }
+        guard let waiting else { return nil }
         if waiting > 0 {
             let count = waiting.formatted()
             guard let when else { return "\(count) waiting · none handed over" }
@@ -254,10 +256,10 @@ enum WatchCaption {
     /// smallest wrist before the phone line and the receipt. With `notificationsOff` (the re-arm alert could not be
     /// seen) the second line says so, unless points wait: only the receipt gives way, and there is no third line.
     static func lines(
-        phone: String, handover: String?, unsaved: Bool, waiting: Int = 0, notificationsOff: Bool = false
+        phone: String, handover: String?, unsaved: Bool, waiting: Int? = 0, notificationsOff: Bool = false
     ) -> [String] {
         if unsaved, let handover { return [handover, phone] }
-        if notificationsOff, waiting == 0 { return [phone, allowNotifications] }
+        if notificationsOff, (waiting ?? 0) == 0 { return [phone, allowNotifications] }
         return [phone, handover].compactMap { $0 }
     }
 

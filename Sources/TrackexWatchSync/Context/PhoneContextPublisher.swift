@@ -53,13 +53,19 @@ public actor PhoneContextPublisher {
 
     /// Every launch: sends the stored settings and acknowledgement (`ack` nil keeps the one held).
     /// `zonesAsOf` is the `zonesGeneration` read before `zones` was: after a newer zone update the
-    /// snapshot is dropped and the held zones go out. Nil applies `zones` unconditionally.
+    /// snapshot is dropped and the held zones go out. Nil applies `zones` unconditionally. A context `unless` answers
+    /// true for is kept and not sent: another launch path sent it (`LaunchContext`).
     @discardableResult
     public func launch(
-        zones: [ZoneCircle]? = nil, ack: WatchAck? = nil, zonesAsOf: Int64? = nil
+        zones: [ZoneCircle]? = nil, ack: WatchAck? = nil, zonesAsOf: Int64? = nil,
+        unless: @Sendable (PhoneContext) -> Bool = { _ in false }
     ) async throws -> PhoneContext {
         if let zones, zonesAsOf.map({ $0 == zonesGeneration }) ?? true { replaceZones(zones) }
         if let ack { self.ack = Self.newer(ack, than: self.ack) }
+        if zonesKnown {
+            let context = current()
+            if unless(context) { return context }
+        }
         return try await publish()
     }
 

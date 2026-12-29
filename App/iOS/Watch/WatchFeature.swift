@@ -164,9 +164,14 @@ struct WatchRuntime {
     ) -> WatchRuntime {
         let link = WatchConnectivityLink(watchLogDirectory: AppServices.watchLogDirectory())
         let backup = ZoneRestore.backup
+        let launch = LaunchContext()
         let context = ContextPublisher(
-            zoneStore: environment.zones, settings: settings, restored: { await backup?.waitUntilSettled() },
-            diagnostics: environment.diagnostics, send: { try link.send($0) })
+            zoneStore: environment.zones, settings: settings,
+            restored: {
+                await backup?.waitUntilSettled()
+                await launch.ended()
+            },
+            diagnostics: environment.diagnostics, send: { try launch.send($0) { try link.send($0) } })
         let receiver = PhoneWatchReceiver(
             sink: environment.pointSink, publisher: context.publisher,
             installs: UserDefaultsWatchInstallStore(defaults: defaults), diagnostics: environment.diagnostics,
@@ -176,16 +181,16 @@ struct WatchRuntime {
         // The last watch context (its floor) is applied after the launch context and before newer deliveries.
         receiver.deliverStored(ReceivedWatchContextStore(defaults: defaults).load())
         link.attach(receiver)
-        let zones = environment.zones, publisher = context.publisher
-        // Each snapshot carries the zone generation read before it, so a zone edit published meanwhile wins.
-        // A context sent before activation fails; once activated, the launch context goes out again.
-        link.setOnActivated {
+        let store = environment.zones, publisher = context.publisher
+        let zones: @Sendable () async -> [ZoneCircle]? = { try? await store.zones().map(\.circle) }
+        // A context sent before activation is held and goes out then. Without one, or for a watch paired since, the
+        // whole context is sent once activated.
+        link.setOnActivated { heldSent in
+            launch.activated(heldSent: heldSent)
             Task {
                 await backup?.waitUntilSettled()
                 guard backup?.settled == true else { return }
-                let asOf = await publisher.zonesGeneration
-                let stored = try? await zones.zones().map(\.circle)
-                _ = try? await receiver.launch(zones: stored, zonesAsOf: asOf)
+                await launch.resend(receiver, publisher: publisher, zones: zones)
             }
         }
         link.activate()
@@ -193,12 +198,9 @@ struct WatchRuntime {
         // acknowledgement is ever published without the zones; zone edits and the heartbeat follow.
         let run = Task {
             await backup?.waitUntilSettled()
-            guard !Task.isCancelled else { return }
-            let asOf = await publisher.zonesGeneration
-            let stored = try? await zones.zones().map(\.circle)
-            await receiver.run(zones: stored, zonesAsOf: asOf)
+            await launch.own(receiver, publisher: publisher, zones: zones)
         }
-        context.launch(ack: nil)
+        context.launch(ack: nil, unless: launch.wasTried)
         return WatchRuntime(link: link, context: context, receiver: receiver, run: run)
     }
 }

@@ -105,7 +105,7 @@ extension WatchTracker {
         logExportStatus = nil
         pendingPoints = 0
         unacknowledgedSeqs = []
-        unacknowledgedPoints = 0
+        unacknowledgedPoints = nil
     }
 
     private static func removeWatchFiles() throws {
