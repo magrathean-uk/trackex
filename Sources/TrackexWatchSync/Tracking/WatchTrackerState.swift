@@ -51,8 +51,8 @@ public struct TrackerSnapshot: Codable, Sendable {
         outingID = try c.decodeIfPresent(String.self, forKey: .outingID)
     }
 
-    /// Positions inside a zone stay in memory only (round 2 review): the motion anchor is written to the file
-    /// only when no zone covers it.
+    /// Positions inside a zone, or possibly inside one, stay in memory only: the motion anchor is written to the
+    /// file only when the zones do not withhold it (`ZoneSet.withholds`).
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(policy, forKey: .policy)
@@ -67,7 +67,7 @@ public struct TrackerSnapshot: Codable, Sendable {
     }
 
     private static func persistable(_ anchor: MotionAnchor?, _ zones: [ZoneCircle]) -> MotionAnchor? {
-        guard let anchor, !ZoneSet(circles: zones).contains(anchor.coordinate) else { return nil }
+        guard let anchor, !ZoneSet(circles: zones).withholds(anchor.point) else { return nil }
         return anchor
     }
 }
@@ -154,15 +154,25 @@ public enum TrackerPaths {
 public struct MotionAnchor: Codable, Equatable, Sendable {
     public let latitude: Double
     public let longitude: Double
+    /// Metres; nil when unknown, also in a file from an older build. Unknown is withheld whenever there is a zone.
+    public let accuracy: Double?
 
-    public init(latitude: Double, longitude: Double) {
+    public init(latitude: Double, longitude: Double, accuracy: Double? = nil) {
         self.latitude = latitude
         self.longitude = longitude
+        self.accuracy = accuracy
     }
 
     public init(_ fix: WatchFix) {
-        self.init(latitude: fix.latitude, longitude: fix.longitude)
+        self.init(latitude: fix.latitude, longitude: fix.longitude, accuracy: fix.horizontalAccuracy)
     }
 
     public var coordinate: Coordinate { Coordinate(latitude: latitude, longitude: longitude) }
+
+    /// The anchor as the admission rule reads a Watch position; the time plays no part in it.
+    fileprivate var point: Point {
+        Point(
+            timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 0, latitude: latitude, longitude: longitude,
+            altitude: nil, horizontalAccuracy: accuracy ?? -1, speed: -1, course: -1, source: .watch)
+    }
 }

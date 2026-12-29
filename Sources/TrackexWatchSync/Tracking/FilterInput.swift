@@ -12,7 +12,8 @@ extension [FilterInput] {
     /// last input. Replaying inputs kept after a failed write from the saved state releases the same points
     /// they would have released one by one, because `filter(a) + filter(b)` equals `filter(a + b)` when the
     /// state is carried. The fix the state saw last, replayed after a relaunch, is dropped
-    /// (`ZoneFilterState.isReplay`), so no fix is released twice.
+    /// (`ZoneFilterState.isReplay`), so no fix is released twice. The state it ends with holds no position the
+    /// zones withhold, also when no input reached the filter (a repeated fix after a zone edit).
     public func replay(through filter: any ZoneFiltering, zones: [ZoneCircle], state: inout ZoneFilterState) -> [Point] {
         var released: [Point] = []
         for input in self {
@@ -21,6 +22,7 @@ extension [FilterInput] {
             case .finish: released += filter.finishStretch(zones: zones, state: &state)
             }
         }
+        state = state.withoutInterior(zones: zones)
         return released
     }
 }

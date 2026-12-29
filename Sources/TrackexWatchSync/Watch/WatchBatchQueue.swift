@@ -64,8 +64,8 @@ public actor WatchBatchQueue {
         /// The zone filter's state after the points in `pending` and the batches, written in the same save as the
         /// points it released (issue 80). Absent from files written before it existed.
         var filter: FilterCheckpoint?
-        /// A queued point a zone covers was removed after the last point kept: the next point appended starts a
-        /// new segment. Absent (false) from files written before it existed.
+        /// A queued point the zones withhold was removed after the last point kept: the next point appended starts
+        /// a new segment. Absent (false) from files written before it existed.
         var owedBreak: Bool?
     }
 
@@ -112,7 +112,7 @@ public actor WatchBatchQueue {
     private let persistence: any WatchSyncPersistence
     private let newInstallID: @Sendable () -> UUID
     private var snapshot: Snapshot
-    /// The zones the queue last reconciled against (`reconcile`); every append drops the points they cover.
+    /// The zones the queue last reconciled against (`reconcile`); every append and seal drops the points they withhold.
     private var zones = ZoneSet(circles: [])
     /// The zone filter checkpoint the queue file held when it was opened; nil for a file without one.
     private nonisolated let openedCheckpoint: FilterCheckpoint?
@@ -168,27 +168,22 @@ public actor WatchBatchQueue {
         try commitMain(next)
     }
 
-    /// Removes every queued point the zones cover (round 2 review): from the pending points and from each sealed
-    /// batch that keeps at least one point, so no sequence is lost or reused. The next point kept after a removed
-    /// one carries `breakBefore`; when none follows yet, the next point appended does. A sealed batch the zones
-    /// cover entirely stays as it is: a batch cannot be empty, and the phone, whose zones these are, drops its
-    /// points on commit. Later appends drop covered points as well, so points the tracker filtered with older
-    /// zones while this ran never enter the queue. The filter checkpoint loses an interior anchor, also that of a
-    /// zone since removed. The tracker calls it before every seal and on every zone change.
+    /// Removes every queued point the zones withhold (`ZoneSet.withholds`: inside one, or possibly inside one by its
+    /// accuracy), from the pending points and from each sealed batch. The next point kept after a removed one carries
+    /// `breakBefore`; when none follows yet, the next point appended does. A sealed batch with nothing left is
+    /// removed: its number is not used again, and the floor passes it once every batch below it is acknowledged.
+    /// Later appends drop withheld points as well, so points the tracker filtered with older zones while this ran
+    /// never enter the queue. The filter checkpoint loses a withheld position, also the anchor of a zone since
+    /// removed. The tracker calls it before every seal and on every zone change.
     public func reconcile(zones circles: [ZoneCircle]) throws {
         zones = ZoneSet(circles: circles)
         var next = snapshot
         var owed = false
         for index in next.unacknowledged.indices {
-            let (kept, stillOwed) = Self.strip(next.unacknowledged[index].points, zones: zones, owed: owed)
-            guard !kept.isEmpty else {
-                // Left whole (see above); the batch after it still starts a new segment.
-                owed = true
-                continue
-            }
-            next.unacknowledged[index].points = kept
-            owed = stillOwed
+            (next.unacknowledged[index].points, owed) = Self.strip(
+                next.unacknowledged[index].points, zones: zones, owed: owed)
         }
+        next.unacknowledged.removeAll { $0.points.isEmpty }
         let (pending, stillOwed) = Self.strip(next.pending, zones: zones, owed: owed)
         next.pending = pending
         if stillOwed { next.owedBreak = true }
@@ -200,8 +195,8 @@ public actor WatchBatchQueue {
         if next != snapshot { try commit(next) }
     }
 
-    /// `points` without those that have no day and those the queue's zones cover, a break owed from before applied to
-    /// the first one kept.
+    /// `points` without those that have no day and those the queue's zones withhold, a break owed from before applied
+    /// to the first one kept.
     private func admitted(_ points: [Point], into next: inout Snapshot) -> [Point] {
         let (dated, undatedBreak) = Self.dated(points, owed: false)
         let (kept, owed) = Self.strip(dated, zones: zones, owed: next.owedBreak ?? false)
@@ -220,7 +215,7 @@ public actor WatchBatchQueue {
         var owed = owed
         var kept: [Point] = []
         for var p in points {
-            if zones.contains(p) {
+            if zones.withholds(p) {
                 owed = true
                 continue
             }
@@ -237,7 +232,10 @@ public actor WatchBatchQueue {
         guard points.allSatisfy({ $0.source == .watch }) else { throw WatchBatchQueueError.notAWatchPoint }
         let through = [snapshot.filter?.through, adoptedThrough, filterState.previousRaw?.timestamp.epochMilliseconds]
             .compactMap { $0 }.max()
-        let checkpoint = FilterCheckpoint(filterState, consumedThrough: through)
+        // Zones that reached the queue while the caller filtered apply to the checkpoint too. With none here, the
+        // state is stored as it is: the queue may not have been reconciled yet, and an anchor must not be lost.
+        let clean = zones.isEmpty ? filterState : filterState.withoutInterior(zones: zones.circles)
+        let checkpoint = FilterCheckpoint(clean, consumedThrough: through)
         guard !points.isEmpty || snapshot.filter != checkpoint else { return }
         var next = snapshot
         next.pending += admitted(points, into: &next)
@@ -263,13 +261,16 @@ public actor WatchBatchQueue {
     static let bodyOverheadBytes = 128
 
     /// Moves every pending point into new batches of at most `Contract.maxWatchBatchPoints` and `maxBodyBytes`,
-    /// each with the next sequence, persists them and returns them for sending.
+    /// each with the next sequence, persists them and returns them for sending. Points the queue's zones withhold
+    /// are left out, also after a `reconcile` that could not be saved.
     @discardableResult
     public func seal() throws -> [WatchBatch] {
         guard !snapshot.pending.isEmpty else { return [] }
         var next = snapshot
         var sealed: [Batch] = []
-        for points in try Self.cut(next.pending) {
+        let (pending, owed) = Self.strip(next.pending, zones: zones, owed: false)
+        if owed { next.owedBreak = true }
+        for points in try Self.cut(pending) {
             next.lastSeq += 1
             sealed.append(Batch(seq: next.lastSeq, points: points))
         }
@@ -306,9 +307,12 @@ public actor WatchBatchQueue {
     }
 
     /// Unacknowledged batches whose transfer is not outstanding (`outstanding` holds the sequences
-    /// of the transfers WatchConnectivity still has queued). Send each again.
+    /// of the transfers WatchConnectivity still has queued). Send each again. A batch that still holds a point the
+    /// queue's zones withhold, because its `reconcile` could not be saved, waits for one that is.
     public func batchesToSend(outstanding: Set<Int>) -> [WatchBatch] {
-        snapshot.unacknowledged.filter { !outstanding.contains($0.seq) }.map(batch)
+        snapshot.unacknowledged
+            .filter { !outstanding.contains($0.seq) && !$0.points.contains(where: zones.withholds) }
+            .map(batch)
     }
 
     /// Deletes every batch at or below `ack.ackedSeq` when the ack is for this install; returns how
@@ -334,9 +338,9 @@ public actor WatchBatchQueue {
         return removed
     }
 
-    /// The watch's floor (DEC-056): every batch at or below it was acknowledged and deleted, so it is never sent
-    /// again. Derived, not persisted: batches are sealed in sequence order and an ack deletes only at or below
-    /// itself, so the unacknowledged batches are always the ones above the floor.
+    /// The watch's floor (DEC-056): every batch at or below it was deleted (acknowledged, or with nothing left to
+    /// send), so it is never sent again. Derived, not persisted: batches are sealed in sequence order and none below
+    /// the first one still held can come back, so the held batches are always above the floor.
     public var floor: Int { (snapshot.unacknowledged.first?.seq ?? snapshot.lastSeq + 1) - 1 }
 
     /// The watch's application context for a tracking state, schema 2 with its floor.
