@@ -45,4 +45,6 @@ Not reusable: the Dawarich iOS app, tess1o/geopulse, mixpeek/amux, LocoKit versi
 
 - A copied file starts with a header line `Source: <donor> ...` where `<donor>` is a name in `NOTICE`.
 - A file from an MPL-2.0 donor also keeps the MPL header (`This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0`).
-- Run `python3 tools/provenance/check.py [root]`; it exits non-zero on an unlisted donor or a missing MPL header. A new donor is added to `NOTICE` (and the licence text to `LICENSES/` if new) by the task that copies it.
+- A file may carry more than one `Source:` line. Every donor named in the first 30 lines must be in `NOTICE` with a licence.
+- A file whose path `NOTICE` lists in a donor's use column must, while it exists, carry a `Source:` header naming at least one of the donors it is listed under. If any donor named in the header or listed for the path is under MPL-2.0, the MPL header is required.
+- Run `python3 tools/provenance/check.py [root]`; it exits non-zero when one of these rules is broken, or when a file cannot be read or a text file cannot be decoded. It does not scan `.git`, `.plan`, `LICENSES`, build output, `node_modules` or its own folder, and it skips binary files and machine-readable Debian copyright files. It checks headers and `NOTICE` entries, not whether code without a header was copied. A new donor is added to `NOTICE` (and the licence text to `LICENSES/` if new) by the task that copies it.
