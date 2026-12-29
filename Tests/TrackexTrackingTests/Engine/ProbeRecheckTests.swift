@@ -33,10 +33,23 @@ import TrackexCore
         }
     }
 
-    private func expire(_ chain: ChainRig) async {
+    /// Expiry has one of two outcomes. While the probe still rests on its candidate it ends inconclusive and the
+    /// sleep comes back, with no alert. Once later evidence has ended the probe and the engine stays awake, the
+    /// recovery is an ordinary armed deadline (DEC-057): nothing was recorded since the exit, so it alerts once.
+    private func expire(_ chain: ChainRig, restores: Bool) async {
         chain.clock.advance(61)
-        await settle("expiry") { chain.watchdogEvents().contains("inconclusive") }
+        if restores {
+            await settle("restored sleep") { chain.engine.isZoneSleeping && chain.rig.waits == 1 }
+        } else {
+            await chain.alerted()
+        }
         await drainTasks()
+        let events = chain.watchdogEvents()
+        #expect(events.contains("inconclusive") == restores)
+        #expect(events.contains("probe_ended") != restores)
+        #expect(events.contains("alert") != restores)
+        #expect(chain.episode.isStoppedEpisodeOpen() != restores)
+        #expect(chain.stoppedAdds == (restores ? 0 : 1))
     }
 
     @Test(arguments: [
@@ -51,9 +64,31 @@ import TrackexCore
         chain.rig.sink.release()
         await settle("probe replacement") { chain.source.updatesCount == 2 }
         await chain.timer(1)
-        await expire(chain)
+        await expire(chain, restores: sleeps)
         #expect(chain.engine.isZoneSleeping == sleeps)
         #expect(chain.rig.waits == (sleeps ? 1 : 0))
+        #expect(chain.rig.zoneTransitions().contains("restore") == sleeps)
+        #expect(chain.rig.zoneTransitions().contains("unheard_exit") != sleeps)
+        chain.engine.stop()
+    }
+
+    /// The fix was observed before the replacement stream subscribed and arrives after the drain ended.
+    @Test(arguments: [
+        (Unheard(seconds: 15), true),
+        (Unheard(seconds: 30), false),
+        (Unheard(seconds: 40, accuracy: 500), true)
+    ])
+    func aFixDeliveredAfterTheDrainStillRulesOutTheProbedSleep(late: Unheard, sleeps: Bool) async {
+        let chain = await probedDrain()
+        let observed = chain.source.epoch
+        chain.rig.sink.release()
+        await settle("probe replacement") { chain.source.updatesCount == 2 }
+        await chain.timer(1)
+        chain.engine.recover(unheard: UnheardLocationEvent(
+            sample: Fix.sample(at: late.seconds, north: 220, accuracy: late.accuracy), epoch: observed))
+        await expire(chain, restores: sleeps)
+        #expect(chain.engine.isZoneSleeping == sleeps)
+        #expect(chain.source.updatesCount == 2, "a late event says nothing about the stream")
         #expect(chain.rig.zoneTransitions().contains("restore") == sleeps)
         #expect(chain.rig.zoneTransitions().contains("unheard_exit") != sleeps)
         chain.engine.stop()
@@ -68,7 +103,7 @@ import TrackexCore
         chain.rig.sink.release()
         await settle("probe replacement") { chain.source.updatesCount == 2 }
         await chain.timer(1)
-        await expire(chain)
+        await expire(chain, restores: true)
         #expect(chain.engine.isZoneSleeping)
         #expect(!chain.rig.zoneTransitions().contains("unheard_exit"))
         chain.engine.stop()
@@ -82,11 +117,7 @@ import TrackexCore
         await chain.timer(1)
         chain.rig.zones.publish([Zones.a, Zones.resized(Zones.b, radius: 140)])
         await settle("edit applied") { chain.rig.snapshots == 2 }
-        chain.clock.advance(61)
-        await settle("expiry") {
-            chain.watchdogEvents().contains("alert") || chain.watchdogEvents().contains("inconclusive")
-        }
-        await drainTasks()
+        await expire(chain, restores: false)
         #expect(!chain.engine.isZoneSleeping)
         #expect(!chain.rig.zoneTransitions().contains("restore"))
         chain.engine.stop()
