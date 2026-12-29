@@ -44,13 +44,20 @@ enum ComplicationRestart {
         outcome(state: state, storedBoot: storedBoot, currentBoot: currentBoot) == .reArm
     }
 
-    /// Seconds since 1970 at which the system booted (the same sysctl as `BootRecord.currentBootTime`).
+    /// Seconds since 1970 at which the system booted. The Watch app reads it here too (`BootRecord.currentBootTime`).
     static func currentBootTime() -> TimeInterval {
+        bootTime(kernel: kernelBootTime(), now: Date(), uptime: ProcessInfo.processInfo.systemUptime)
+    }
+
+    /// The kernel's own boot time, or the clock less the uptime when the kernel gives none.
+    static func bootTime(kernel: timeval?, now: Date, uptime: TimeInterval) -> TimeInterval {
+        guard let kernel, kernel.tv_sec > 0 else { return now.timeIntervalSince1970 - uptime }
+        return TimeInterval(kernel.tv_sec) + TimeInterval(kernel.tv_usec) / 1_000_000
+    }
+
+    private static func kernelBootTime() -> timeval? {
         var value = timeval()
         var size = MemoryLayout<timeval>.size
-        if sysctlbyname("kern.boottime", &value, &size, nil, 0) == 0, value.tv_sec > 0 {
-            return TimeInterval(value.tv_sec) + TimeInterval(value.tv_usec) / 1_000_000
-        }
-        return Date().timeIntervalSince1970 - ProcessInfo.processInfo.systemUptime
+        return sysctlbyname("kern.boottime", &value, &size, nil, 0) == 0 ? value : nil
     }
 }
