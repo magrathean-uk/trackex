@@ -159,6 +159,60 @@ class DayCheckDbTests(unittest.TestCase):
             self.assertIn(f"level {level} cache is unreadable or stale", out)
         self.assertNotIn("Traceback", out)
 
+    def test_line_metadata_the_hub_would_reject_cannot_be_judged(self):
+        # The hub's reader refuses the same cases: cached_text_with_wrong_types_is_not_read in hub/src/geo/day.rs.
+        line = self.line(500, 600)
+        good = {"source": "watch", "mean_speed_mps": 1.5}
+        cases = {
+            "no source": ([line], [{"mean_speed_mps": 1.5}]),
+            "null source": ([line], [{**good, "source": None}]),
+            "text speed": ([line], [{**good, "mean_speed_mps": "1.5"}]),
+            "box of three": ([line], [{**good, "bbox": [10.0, 50.0, 10.1]}]),
+            "text in the box": ([line], [{**good, "bbox": [10.0, 50.0, 10.1, "50.1"]}]),
+            "description not an object": ([line], ["watch"]),
+            "three ordinates": ([[[*p, 0.0] for p in line]], [good]),
+            "one ordinate": ([[[p[0]] for p in line]], [good]),
+            "true ordinate": ([[line[0], [True, 50.1]]], [good]),
+            "text ordinates": ([[[str(x) for x in p] for p in line]], [good]),
+            "ordinate that is not finite": ([[line[0], [float("inf"), 50.1]]], [good]),
+            "ordinate too large for a float": ([[line[0], [10**400, 50.1]]], [good]),
+            "line not a list": ([{}], [good]),
+        }
+        for name, (coords, described) in cases.items():
+            with self.subTest(name):
+                levels = self.all_levels(line)
+                levels[2] = (2, feature(coords, described=described))
+                path = os.path.join(self.tmp.name, f"{name}.sqlite")
+                self.seed(levels=levels, db=path)
+                code, out = self.run_tool(DAY, "--zones", self.zones, env={"TRACKEX_HUB_DB": path})
+                self.assertEqual(code, 3, out)
+                self.assertIn("level 2 cache is unreadable or stale", out)
+                for level in (0, 1, 3):
+                    self.assertNotIn(f"level {level} ", out)
+                self.assertNotIn("Traceback", out)
+                self.assertNotIn("50.", out)
+
+    def test_optional_line_metadata_may_be_absent_or_null(self):
+        line = self.line(500, 600)
+        levels = self.all_levels(line)
+        levels[0] = (2, feature([line], described=[{"source": "watch"}]))
+        levels[1] = (2, feature([line], described=[{"source": "watch", "mean_speed_mps": None, "bbox": None}]))
+        levels[2] = (2, feature([line], described=[{"source": "phone", "mean_speed_mps": 2,
+                                                    "bbox": [10, 50.004, 10.0, 50.006]}]))
+        self.seed(levels=levels)
+        code, out = self.run_tool(DAY, "--zones", self.zones)
+        self.assertEqual(code, 0, out)
+        self.assertIn("4 lines", out)
+
+    def test_a_real_failure_wins_over_line_metadata_the_hub_would_reject(self):
+        levels = self.all_levels(self.line(500, 600))
+        levels[0] = (2, feature([self.line(500, 600)], described=[{"mean_speed_mps": 1.5}]))
+        levels.update(self.lines_at(l3=[self.line(-300, 300)]))
+        self.seed(levels=levels)
+        code, out = self.run_tool(DAY, "--zones", self.zones)
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 line(s) at level 3 enter zone 1", out)
+
     def test_zone_radius_outside_the_contract_range_is_usage(self):
         self.seed(levels=self.all_levels(self.line(500, 600)))
         for radius in (5, 9.9, 5001):

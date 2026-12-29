@@ -86,6 +86,18 @@ def enters(line, zone):
     return any(segment_distance(zone, a, b) < limit for a, b in zip(line, line[1:]))
 
 
+def numbers(value, count):
+    """Whether value is a list of exactly count finite numbers; a JSON true or false is not a number."""
+    return isinstance(value, list) and len(value) == count and all(
+        isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in value)
+
+
+def readable_description(line):
+    """Whether the hub reads this line description: a source, and a speed and a box that may be null or absent."""
+    speed, box = line.get("mean_speed_mps"), line.get("bbox")
+    return isinstance(line["source"], str) and (speed is None or numbers([speed], 1)) and (box is None or numbers(box, 4))
+
+
 def cached_lines(level, vertex_count, text):
     """The lines of one cached level, as the hub's parse_feature reads them; Unjudged when the hub would rebuild."""
     if int(vertex_count) == 0:
@@ -98,9 +110,11 @@ def cached_lines(level, vertex_count, text):
         described = feature["properties"]["lines"]
         if not isinstance(lines, list) or not isinstance(described, list) or len(lines) != len(described):
             raise ValueError("lines")
-        for line in lines:
-            [(float(p[0]), float(p[1])) for p in line]
-    except (ValueError, TypeError, KeyError, IndexError) as error:
+        if not all(isinstance(line, list) and all(numbers(p, 2) for p in line) for line in lines):
+            raise ValueError("coordinates")
+        if not all(readable_description(line) for line in described):
+            raise ValueError("descriptions")
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
         raise Unjudged(f"level {level} cache is unreadable or stale; run with TRACKEX_DAYCHECK_ROUTE=api to rebuild it") from error
     return lines
 

@@ -521,6 +521,53 @@ mod tests {
     }
 
     #[test]
+    fn cached_text_with_wrong_types_is_not_read() {
+        // tools/e2e/tests/test_day_check_db.py holds the offline day check to the same cases.
+        let text = |line: &str, described: &str| {
+            format!(
+                r#"{{"geometry":{{"coordinates":[{line}]}},"properties":{{"lines":[{described}]}}}}"#
+            )
+        };
+        let line = "[[10.0,50.004],[10.0,50.005]]";
+        for described in [
+            r#"{"source":"watch"}"#,
+            r#"{"source":"watch","mean_speed_mps":null,"bbox":null}"#,
+            r#"{"source":"phone","mean_speed_mps":2,"bbox":[10,50.004,10.0,50.006]}"#,
+        ] {
+            assert!(
+                parse_feature(&text(line, described)).is_some(),
+                "{described}"
+            );
+        }
+        for described in [
+            r#"{"mean_speed_mps":1.5}"#,
+            r#"{"source":null}"#,
+            r#"{"source":"watch","mean_speed_mps":"1.5"}"#,
+            r#"{"source":"watch","bbox":[10.0,50.0,10.1]}"#,
+            r#"{"source":"watch","bbox":[10.0,50.0,10.1,"50.1"]}"#,
+            r#""watch""#,
+        ] {
+            assert_eq!(parse_feature(&text(line, described)), None, "{described}");
+        }
+        let too_large = format!("[[1{},50.1]]", "0".repeat(400));
+        for line in [
+            "[[10.0,50.004,0.0]]",
+            "[[10.0]]",
+            "[[true,50.1]]",
+            r#"[["10.0","50.1"]]"#,
+            "[[Infinity,50.1]]",
+            &too_large,
+            "{}",
+        ] {
+            assert_eq!(
+                parse_feature(&text(line, r#"{"source":"watch"}"#)),
+                None,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
     fn history_a_build_outside_the_lock_is_not_written_over_a_changed_day() {
         let dir = std::env::temp_dir().join(format!("trackex-geo-built-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
