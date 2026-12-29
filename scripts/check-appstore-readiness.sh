@@ -23,7 +23,8 @@
 #     file was compared with App Store Connect, which only the owner can open. So an older or missing one is no fault of
 #     the tree: the plain check names it as a GAP and passes, --listing exits 77 (the gate lists that as not run), and
 #     --candidate, the check before a submission, fails on it.
-#   - The store pictures: screens changed since the commit a picture was taken from (receipts.json) are named as a GAP.
+#   - The store pictures: screens changed since the commit a picture was taken from (receipts.json) are named as a GAP,
+#     and so is a file elsewhere in the repository that a Swift link among the screens leads to.
 #     Never a failure: a change to a screen's code often leaves the picture as it was, and only a person can tell.
 # Exit 1 on any failure, listing each.
 set -euo pipefail
@@ -405,15 +406,46 @@ elif gap:
 
 # ---- the store pictures against the screens as they are now ----
 SCREENS = {"iphone": ["App/iOS", "Sources/TrackexUI"], "watch": ["App/Watch"]}
+
+
+def git_out(*arguments):
+    """What Git prints, or None when it fails."""
+    result = subprocess.run(["git", "-C", root, *arguments], capture_output=True, text=True)
+    return result.stdout if result.returncode == 0 else None
+
+
+def linked_sources(folders):
+    """The files outside `folders` that Swift links in them lead to. Git compares a link by its path alone, so a change
+    to the file behind it does not show in the folder of the link."""
+    found = set()
+    entries = (git_out("ls-tree", "-r", "-z", "HEAD", "--", *folders) or "").split("\0")
+    links = [e.split("\t", 1)[1] for e in entries if e.startswith("120000 ") and e.endswith(".swift")]
+    while links:
+        link = links.pop()
+        path = git_out("cat-file", "blob", f"HEAD:{link}")
+        if path is None:  # A partial clone may not hold it.
+            print(f"GAP: docs/appstore/screenshots: the link {link} cannot be read here, so a change to the file behind it "
+                  "is not named", file=sys.stderr)
+            continue
+        target = os.path.normpath(os.path.join(os.path.dirname(link), path))
+        entry = "" if target.startswith(("/", "..")) else git_out("ls-tree", "-z", "HEAD", "--", target) or ""
+        if target not in found and entry.startswith(("100", "120000 ")):
+            found.add(target)
+            if entry.startswith("120000 "):
+                links.append(target)
+    return sorted(found)
+
+
 receipts_path = os.path.join(appstore, "screenshots/receipts.json")
 if os.path.isfile(receipts_path):
     captures = {}
+    watched = {kind: folders + linked_sources(folders) for kind, folders in SCREENS.items()}
     for shot in json.loads(read(receipts_path))["screenshots"]:
         captures.setdefault((shot["kind"], shot["commit"]), []).append(shot["scene"])
     for (kind, commit), scenes in sorted(captures.items()):
         # "+changes" marks a capture from uncommitted work; the commit under it is the nearest one on record.
         diff = subprocess.run(["git", "-C", root, "diff", "--name-only", commit.removesuffix("+changes"), "HEAD", "--",
-                               *SCREENS[kind]], capture_output=True, text=True)
+                               *watched[kind]], capture_output=True, text=True)
         changed = [f for f in diff.stdout.splitlines() if f.endswith(".swift")]
         what = f"docs/appstore/screenshots: {len(scenes)} {kind} picture(s) taken from {commit}"
         if diff.returncode != 0:
