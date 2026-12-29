@@ -74,12 +74,14 @@ extension PhoneStore {
         try await writer.read { db in try Self.batchUpload(id, db) }
     }
 
-    /// The one handoff of a batch to a transport (round 4 blocker 1). Runs `body` with the batch's points as they
-    /// stand (and the watch install of each watch point, as `batchUpload`) holding the store's write lock; `body`
-    /// creates the transport's task (the in-process request or the background upload) with them, and the batch is
-    /// marked handed off in the same transaction. A zone write therefore either commits first, and the recheck here
-    /// withdraws a fix it covers before the read, or commits after, and finds the batch handed off with its transport
-    /// already holding the points. Whatever held the batch before has finished (a failed send, a lost task, an earlier
+    /// The one handoff of a batch to a transport (round 4 blocker 1). Reads the batch's points as they stand (and the
+    /// watch install of each watch point, as `batchUpload`) and marks the batch handed off in one transaction. Only
+    /// after that commit does `body` run, still holding the store's write queue, and create the transport's task (the
+    /// in-process request or the background upload) with them. A task cannot be rolled back, so none exists unless the
+    /// mark is durable. A zone write therefore either commits first, and the recheck here withdraws a fix it covers
+    /// before the read, or runs after `body`, and finds the batch handed off with its transport already holding the
+    /// points. When `body` throws, the mark is taken back; a process that dies in between leaves it, and the next one
+    /// treats the request as one that may land. Whatever held the batch before has finished (a failed send, a lost task, an earlier
     /// process), so its mark is cleared before the recheck. No deletion or import undo commits between the read and
     /// the task either (DEC-060). Synchronous on purpose: nothing can suspend between the read and the task.
     public func withCurrentBatch<T>(
@@ -93,17 +95,27 @@ extension PhoneStore {
         _ id: Int64, _ body: ([Point], [WatchPrivacyGap]) throws -> T
     ) throws -> T {
         let nowMs = clock().storeMilliseconds
-        return try writer.write { db in
-            try Self.openLandingWindow(id, nowMs: nowMs, db)
-            try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
-            try Self.withdrawCovered(batch: id, db)
-            try Self.breakStoredSuccessors(of: id, db)
-            let points = try Self.batchUpload(id, db)
-            let gaps = try WatchPrivacyGapRows.pending(for: points, db)
-            let submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
-            let result = try body(points, submitted)
-            try Self.markHandedOff(id, db)
-            return result
+        return try writer.writeWithoutTransaction { db in
+            var points: [Point] = []
+            var submitted: [WatchPrivacyGap] = []
+            try db.inTransaction {
+                try Self.openLandingWindow(id, nowMs: nowMs, db)
+                try db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
+                try Self.withdrawCovered(batch: id, db)
+                try Self.breakStoredSuccessors(of: id, db)
+                points = try Self.batchUpload(id, db)
+                let gaps = try WatchPrivacyGapRows.pending(for: points, db)
+                submitted = Array(gaps.prefix(Contract.maxOverlandFeatures))
+                try Self.markHandedOff(id, db)
+                return .commit
+            }
+            do {
+                return try body(points, submitted)
+            } catch {
+                // Nothing was submitted. If this write fails too, the mark stays, which only delays.
+                try? db.execute(sql: "UPDATE outbox_operation SET handed_off = 0 WHERE id = ?", arguments: [id])
+                throw error
+            }
         }
     }
 
@@ -180,55 +192,6 @@ extension PhoneStore {
     /// sent again), is caught here instead of by that zone write. Only this batch is read (round 4 medium 2).
     private static func withdrawCovered(batch id: Int64, _ db: Database) throws {
         try ZoneCoverage.withdrawUploads(inside: try GRDBZoneStore.circles(db), batch: id, db)
-    }
-
-    /// How long a request may still land on the hub after its transport ended without a reply (#91). The hub commits a
-    /// request once it has read the whole body, within its 5 s database busy timeout; two minutes is wide margin for a
-    /// slow hub, short enough that a delete held behind it does not keep live points waiting long.
-    public static let landingWindow: TimeInterval = 120
-
-    /// A transport that held the batch ended without the hub confirming its request, which may still land: a delete
-    /// queued behind the batch is confirmed only by a reply received after `landingWindow` from now
-    /// (`acknowledgeDelete`). Nothing when no transport held it.
-    static func openLandingWindow(_ id: Int64, nowMs: Int64, _ db: Database) throws {
-        let until = nowMs + Int64(landingWindow * 1000)
-        try db.execute(sql: """
-            UPDATE outbox_operation SET landing_until_ms = MAX(COALESCE(landing_until_ms, 0), ?)
-            WHERE id = ? AND kind = 'batch' AND handed_off = 1
-            """, arguments: [until, id])
-    }
-
-    /// A batch an earlier build left in flight (marked -1 by migration 0021) may have been submitted with no record of
-    /// it: its window opens now, whether or not a task or a zone write later touches it.
-    static func openLegacyWindows(nowMs: Int64, _ db: Database) throws {
-        try db.execute(
-            sql: "UPDATE outbox_operation SET landing_until_ms = ? WHERE landing_until_ms = -1",
-            arguments: [nowMs + Int64(landingWindow * 1000)])
-    }
-
-    /// No window is longer than `landingWindow`, so a later end was stored while the phone's clock was ahead. It is
-    /// lowered, or a delete and everything behind it would wait until that date.
-    static func capLandingWindows(nowMs: Int64, _ db: Database) throws {
-        let latest = nowMs + Int64(landingWindow * 1000)
-        try db.execute(
-            sql: "UPDATE outbox_operation SET landing_until_ms = ? WHERE landing_until_ms > ?", arguments: [latest, latest])
-    }
-
-    /// Before emptied batches are removed: a refused one that had an earlier request with no reply is retired instead,
-    /// so its `landing_until_ms` still holds a delete behind it.
-    static func retireEmptiedLandings(_ db: Database) throws {
-        try db.execute(sql: """
-            UPDATE outbox_operation SET state = 'acknowledged', error_code = NULL
-            WHERE kind = 'batch' AND state = 'quarantined' AND landing_until_ms IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM pending_upload WHERE pending_upload.batch_id = outbox_operation.id)
-            """)
-    }
-
-    /// A background task the outbox cancelled after an in-process rescue confirmed its batch: its own request may
-    /// still land (`openLandingWindow`).
-    public func cancelledHandoff(_ id: Int64) async throws {
-        let nowMs = clock().storeMilliseconds
-        try await writer.write { db in try Self.openLandingWindow(id, nowMs: nowMs, db) }
     }
 
     private static func markHandedOff(_ id: Int64, _ db: Database) throws {
@@ -327,8 +290,12 @@ extension PhoneStore {
         }
     }
 
-    /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state.
-    public func acknowledgeBatch(_ id: Int64, watchPrivacyGaps: [WatchPrivacyGap] = []) async throws {
+    /// The hub replied `{"result":"ok"}` to a batch in flight: its points leave pending state. With
+    /// `cancellingUpload`, a background task for the batch is still running: the same transaction records that it
+    /// has to be cancelled, which holds later deletes until `cancelledHandoff`.
+    public func acknowledgeBatch(
+        _ id: Int64, watchPrivacyGaps: [WatchPrivacyGap] = [], cancellingUpload: Bool = false
+    ) async throws {
         let nowMs = clock().storeMilliseconds
         try await writer.write { db in
             try db.execute(
@@ -338,6 +305,7 @@ extension PhoneStore {
                     """,
                 arguments: [nowMs, id])
             guard db.changesCount == 1 else { throw StoreError.operationNotAvailable(id) }
+            if cancellingUpload { try Self.markCancellationPending(id, db) }
             let unsent = try WatchPrivacyGapRows.pending(inBatch: id, db)
             for gap in watchPrivacyGaps {
                 try db.execute(sql: "UPDATE watch_privacy_gap SET pending = 0 WHERE watch_install = ? AND after_ms = ?",

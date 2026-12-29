@@ -28,19 +28,21 @@ extension PhoneStore {
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
             try Self.capLandingWindows(nowMs: nowMs, db)
-            guard let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing else { return nil }
+            guard let landing = try Self.landingUntil(beforeDelete: id, nowMs: nowMs, db), nowMs < landing else { return nil }
             return Date(storeMilliseconds: landing)
         }
     }
 
-    /// The latest `landing_until_ms` of the batches ahead of delete `id` in the FIFO.
-    private static func landingUntil(beforeDelete id: Int64, _ db: Database) throws -> Int64? {
+    /// The latest `landing_until_ms` of the batches ahead of delete `id` in the FIFO. A batch whose upload task is
+    /// still to be cancelled counts as a whole window from now: its window has not started.
+    private static func landingUntil(beforeDelete id: Int64, nowMs: Int64, _ db: Database) throws -> Int64? {
         try Int64.fetchOne(db, sql: """
-            SELECT MAX(b.landing_until_ms) FROM outbox_operation b, outbox_operation d
+            SELECT MAX(CASE b.landing_until_ms WHEN ? THEN ? ELSE b.landing_until_ms END)
+            FROM outbox_operation b, outbox_operation d
             WHERE d.id = ? AND b.kind = 'batch' AND b.landing_until_ms IS NOT NULL
               AND (COALESCE(b.order_key, b.id) < COALESCE(d.order_key, d.id)
                    OR (COALESCE(b.order_key, b.id) = COALESCE(d.order_key, d.id) AND b.id < d.id))
-            """, arguments: [id])
+            """, arguments: [cancellationPending, nowMs + Int64(landingWindow * 1000), id])
     }
 
     /// Acknowledges a queued or in-flight batch left with no points (a deletion removed them all)
@@ -70,7 +72,7 @@ extension PhoneStore {
         return try await writer.write { db in
             try Self.openLegacyWindows(nowMs: nowMs, db)
             try Self.capLandingWindows(nowMs: nowMs, db)
-            if let landing = try Self.landingUntil(beforeDelete: id, db), nowMs < landing {
+            if let landing = try Self.landingUntil(beforeDelete: id, nowMs: nowMs, db), nowMs < landing {
                 try db.execute(
                     sql: """
                         UPDATE outbox_operation SET hub_deleted = COALESCE(hub_deleted, 0) + ?, hub_kept = ?

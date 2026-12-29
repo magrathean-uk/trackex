@@ -50,6 +50,24 @@ private final class StoreFile {
             """)
     }
     func allowMarks() throws { try run("DROP TRIGGER refuse_marks") }
+
+    /// Setting a mark fails at once, or only when its transaction commits (a deferred foreign key).
+    func refuseHandoff(atCommit: Bool) throws {
+        guard atCommit else {
+            try run("""
+                CREATE TRIGGER refuse_handoff BEFORE UPDATE OF handed_off ON outbox_operation WHEN NEW.handed_off = 1
+                BEGIN SELECT RAISE(ABORT, 'refused'); END
+                """)
+            return
+        }
+        try run("CREATE TABLE fail_parent (id INTEGER PRIMARY KEY)")
+        try run("CREATE TABLE fail_child (parent INTEGER REFERENCES fail_parent(id) DEFERRABLE INITIALLY DEFERRED)")
+        try run("""
+            CREATE TRIGGER refuse_handoff AFTER UPDATE OF handed_off ON outbox_operation WHEN NEW.handed_off = 1
+            BEGIN INSERT INTO fail_child VALUES (1); END
+            """)
+    }
+    func allowHandoff() throws { try run("DROP TRIGGER refuse_handoff") }
 }
 
 private struct SettlingFailed: Error {}
@@ -264,5 +282,30 @@ struct OutboxHandoffSettlingTests {
         #expect(try start.file.handedOff() == [start.batch])
         #expect(await start.rig.hub.calls.isEmpty)
         #expect(await start.rig.outbox.failures == 0)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func nothingIsSentWhenTheHandoffDoesNotCommit(atCommit: Bool, inProcess: Bool) async throws {
+        let certificate = try StubCertificate.hub.get()
+        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
+        let start = try await Relaunch()
+        let secureStore = InMemorySecureItemStore()
+        try HubCredentialStore(secureStore: secureStore).save(HubDeviceCredential(
+            hubURL: stub.url, tlsPin: certificate.pin, deviceID: UUID(), bearer: stubBearer,
+            expiresAt: Date().addingTimeInterval(86_400)))
+        let uploader = start.uploader(secureStore)
+        let outbox = start.outbox(uploader, sendsInProcess: inProcess)
+        try start.file.refuseHandoff(atCommit: atCommit)
+
+        await outbox.flush()
+        #expect(await start.rig.hub.calls.isEmpty)
+        #expect(await !uploader.isUploading(start.batch))
+        #expect(stub.requests.isEmpty)
+        #expect(await outbox.failures == 1)
+
+        try start.file.allowHandoff()
+        await outbox.flush(trigger: .relaunch)
+        try await eventually("sent once it commits") { try await start.rig.store.pendingPoints().isEmpty }
+        await outbox.stop()
     }
 }

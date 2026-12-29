@@ -23,6 +23,9 @@ public struct OutboxStatus: Sendable, Hashable {
     /// The part of `quarantinedPoints` this phone holds because the hub could not prove that it may take them
     /// (`unprovedInputCode`): never sent, so not refused.
     public var unprovedPoints: Int
+    /// Since when every send has failed to reach the hub; nil once one reached it. Part of the status so that the
+    /// status stream also reports an outage that changes no count.
+    public var unreachableSince: Date?
 
     /// The reason of points held back because a later area delete covers them. The hub did not refuse them.
     public static let deletedAreaCode = "deleted_area"
@@ -39,7 +42,8 @@ public struct OutboxStatus: Sendable, Hashable {
         pendingPoints: Int = 0, queuedOperations: Int = 0, quarantinedOperations: Int = 0,
         quarantinedPoints: Int = 0, pendingDeletions: Int = 0, lastUploadAt: Date? = nil,
         lastDeletionAcknowledgedAt: Date? = nil, quarantineReasons: [String] = [],
-        deletedAreaPoints: Int = 0, quarantinedUndos: Int = 0, unprovedPoints: Int = 0
+        deletedAreaPoints: Int = 0, quarantinedUndos: Int = 0, unprovedPoints: Int = 0,
+        unreachableSince: Date? = nil
     ) {
         self.pendingPoints = pendingPoints
         self.queuedOperations = queuedOperations
@@ -52,6 +56,7 @@ public struct OutboxStatus: Sendable, Hashable {
         self.deletedAreaPoints = deletedAreaPoints
         self.quarantinedUndos = quarantinedUndos
         self.unprovedPoints = unprovedPoints
+        self.unreachableSince = unreachableSince
     }
 }
 
