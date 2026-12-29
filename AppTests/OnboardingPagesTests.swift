@@ -55,7 +55,7 @@ import UIKit
         }
     }
 
-    @Test func welcomeShowsTheLogoAloneAndNoMap() {
+    @MainActor @Test func welcomeShowsTheLogoAloneAndNoMap() {
         let hero = String(reflecting: WelcomePage.Hero.self)
         #expect(WelcomePage.Hero.self == WelcomeLogo.self)
         #expect(!hero.localizedCaseInsensitiveContains("map") && !hero.localizedCaseInsensitiveContains("cartograph"))

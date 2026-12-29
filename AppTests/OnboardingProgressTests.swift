@@ -4,7 +4,7 @@ import Testing
 
 /// The saved page while first run ends, and under refreshes that change nothing.
 @Suite @MainActor struct OnboardingProgressTests {
-    private final class CountingDefaults: UserDefaults, @unchecked Sendable {
+    private final class CountingDefaults: UserDefaults {
         var writes = 0
 
         override func set(_ value: Any?, forKey defaultName: String) {
@@ -72,7 +72,9 @@ import Testing
         #expect(coordinator.flow?.page == .loading)
         host.holds = true
         let refresh = Task { await coordinator.refreshFacts() }
-        while !host.isHolding { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !host.isHolding, ContinuousClock.now < deadline { await Task.yield() }
+        #expect(host.isHolding, "The refresh did not start reading the onboarding facts.")
         return HeldRefresh(coordinator: coordinator, host: host, refresh: refresh)
     }
 

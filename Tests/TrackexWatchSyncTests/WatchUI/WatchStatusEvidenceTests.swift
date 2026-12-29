@@ -132,7 +132,8 @@ import TrackexWatchSync
         let row = Task { @MainActor in
             await status.follow(now: { now }, wait: { _ in try await Task.sleep(for: .seconds(3_600)) }, show: { _ in times += 1 })
         }
-        while times == 0 { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while times == 0, ContinuousClock.now < deadline { await Task.yield() }
         row.cancel()
         await row.value
         #expect(times == 1)
