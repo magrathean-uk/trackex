@@ -110,17 +110,18 @@ extension PhoneTrackingEngine {
     }
 
     /// Saves the stay and the journal together, in one write, with every position the latest zones withhold removed from
-    /// both. Writes nothing while the stored state has not been read, nor, while there is a stay or a fix to save,
-    /// without a current zone list (before the first one, and from the end or replacement of an observation until the
-    /// next one's first): a zone may cover them, and the first write of a process also clears the legacy copy (round 3
-    /// high 1). A write held back is owed (`journalWrites.dirty`) and made when the list comes.
+    /// both. Writes nothing while the stored state has not been read. Without a current zone list (before the first one,
+    /// and from the end or replacement of an observation until the next one's first) it writes only while there is no
+    /// stay and no point in the journal: an end of stream without points holds no position and must outlast the
+    /// process. A zone may cover any other stay or fix, so a mixed journal is held whole (round 3 high 1). A write held
+    /// back is owed (`journalWrites.dirty`) and made when the list comes.
     /// A failed write stays owed and is retried with a growing pause up to `JournalWrites.retryCap`, also while nothing
     /// else happens, and a snapshot equal to the last one written is not written again (round 3 high 4).
     /// Returns whether the state on disk is now this snapshot.
     @discardableResult
     func persist() -> Bool {
         guard recoverState() else { return false }
-        guard journalZones != nil || (pipeline.stay == nil && journal.isEmpty) else {
+        guard journalZones != nil || (pipeline.stay == nil && journal.allSatisfy(\.points.isEmpty)) else {
             journalWrites.dirty = true
             return false
         }

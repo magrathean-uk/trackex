@@ -226,7 +226,7 @@ The store's zone table, read by `PointSink` and the watch context publisher, edi
 
 The phone uses the latest zone list from `updates()` to decide when to sleep while recording. It also uses the list to filter the saved stay and the journal of unconfirmed points, even when idle. When observation ends, the engine discards the list, wakes from zone sleep and tries again after a pause. A recording already in progress continues without zone sleep. Starting a recording opens a new observation and waits for its first list before processing events.
 
-While the list is unavailable, the engine keeps the last saved state and defers any new write that contains a position. Once a fresh list arrives, the engine filters the pending state against it and saves the result. Delivery continues in order throughout. `PointSink` checks the zone table in its own transaction before storing any point.
+While the list is unavailable, the engine keeps the last saved state and defers any new write that contains a position. A write with no open stay and no point is not deferred: an end of stream without points, such as that of a stop, is saved at once, so a relaunch replays it. A journal that also holds a point is deferred as a whole. Once a fresh list arrives, the engine filters the pending state against it and saves the result. Delivery continues in order throughout. `PointSink` checks the zone table in its own transaction before storing any point.
 
 ## `AppEnvironment`
 

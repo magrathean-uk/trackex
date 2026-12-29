@@ -220,7 +220,7 @@ public final class PhoneTrackingEngine {
     var pipelineUntouched = true
     /// The latest zone list of the current observation, followed for the life of the engine (not only while
     /// recording): the journal and the stay are scrubbed against it before every write (#143 review). Nil until its
-    /// first list and after it ended, which holds those writes back (#190, #164).
+    /// first list and after it ended, which holds back writes of a stay or a fix (#190, #164).
     var journalZones: ZoneSet?
     /// Writes of the stay and journal still owed, and their retry (round 3).
     var journalWrites = JournalWrites()
