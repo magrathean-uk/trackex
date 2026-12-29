@@ -52,6 +52,11 @@ class NewestRuntimeTests(unittest.TestCase):
         for listed in (builds, builds[::-1]):
             self.assertEqual(select(listed, "watchOS", "--device-type"), "watchOS-26-10 Apple-Watch-Ultra-3-49mm")
 
+    def test_the_later_build_wins_over_the_name(self):
+        builds = [runtime("watchOS-26-10-B", buildversion="23R9"), runtime("watchOS-26-10-A", buildversion="23R10")]
+        for listed in (builds, builds[::-1]):
+            self.assertEqual(select(listed, "watchOS"), "watchOS-26-10-A")
+
     def test_nothing_fits(self):
         self.assertEqual(select([], "iOS"), "")
         self.assertEqual(select([runtime("iOS-26-9")], "watchOS", "--device-type"), "")

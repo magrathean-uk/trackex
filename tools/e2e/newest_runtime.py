@@ -8,6 +8,7 @@ Used by ui-test.sh, watch-shots.sh and tools/appstore/export-screenshots.sh.
 """
 import itertools
 import json
+import re
 import sys
 
 
@@ -15,7 +16,8 @@ def version_key(runtime):
     """Orders by version; of two variants of one version the plain identifier wins, then the later build."""
     parts = runtime["identifier"].split(".")[-1].split("-")[1:]
     numbers = [int(part) for part in itertools.takewhile(str.isdecimal, parts)]
-    return numbers, len(numbers) - len(parts), runtime["identifier"], runtime.get("buildversion") or ""
+    build = [(int(number), text) for number, text in re.findall(r"(\d+)(\D*)", runtime.get("buildversion") or "")]
+    return numbers, len(numbers) - len(parts), build, runtime["identifier"]
 
 
 def newest(runtimes, platform):
