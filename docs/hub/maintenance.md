@@ -19,7 +19,7 @@ Read `RELEASE.txt` for the version. There are no automatic updates; to find out 
 
 ### Check the schema and the copy
 
-The schema is the number of the database layout. Hub 1.0.0 is at schema 10, 1.0.1 at 12 and 1.0.2 and 1.1.0 at 19, and 1.2.0 at 20 (the store mark). A hub built from the current source is at 22. Schema 17 was an intermediate step that no release shipped. Use the commands for [your install](cli.md#status); the examples here use the plain `trackex-hub`.
+The schema is the number of the database layout. Hub 1.0.0 is at schema 10, 1.0.1 at 12 and 1.0.2 and 1.1.0 at 19, and 1.2.0 at 20 (the store mark). A hub built from the current source is at 23. The step to 23 builds the lines and summaries of some days again where an area was deleted before; no stored point changes. Schema 17 was an intermediate step that no release shipped. Use the commands for [your install](cli.md#status); the examples here use the plain `trackex-hub`.
 
 1. Before changing anything, with the hub still installed, run `trackex-hub status`. `schema_version` is the database and `schema_latest` is what this hub writes. Note both.
 2. Take the manual copy with `trackex-hub backup --out <dir>` (see [Back up](#back-up)). It prints the file's path. Check that it opens and is at the schema you noted: `sqlite3 <copy> 'PRAGMA integrity_check; PRAGMA user_version;'` must print `ok` and that number. Do not go further until it does.
@@ -41,7 +41,7 @@ If an ordinary upgrade stops partway (a power cut, or the service stopped during
 A hub refuses to open a database at a newer schema than it supports, and changes nothing in the file:
 
 ```text
-trackex-hub: database schema version 22 is newer than this hub supports (20)
+trackex-hub: database schema version 23 is newer than this hub supports (20)
 ```
 
 That happens after an upgrade you then undo, or if you point an older hub at a newer database. Do not edit the schema number or delete the file. Install the newer hub again. To go back to the older version you must restore a copy from before the upgrade, and the [restore rules](#restore) apply: that copy lacks everything recorded or deleted since, so keep it offline until you have accounted for those from independently surviving history.

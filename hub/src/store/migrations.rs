@@ -28,6 +28,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../../migrations/0020_store_mark.sql"),
     include_str!("../../migrations/0021_position_jumps.sql"),
     include_str!("../../migrations/0022_rotation_retry.sql"),
+    include_str!("../../migrations/0023_purge_cache_repair.sql"),
 ];
 
 /// The schema version this build writes and reads.
