@@ -66,6 +66,7 @@ public final class DayModel {
     public internal(set) var nextDay: LocalDay?
     /// True while no reading of the days list has answered since a hold or a failure took the neighbours away.
     @ObservationIgnored var neighboursMissing = false
+    @ObservationIgnored var today: @MainActor () -> LocalDay = { DaysSummary.today() }  // Tests set another date.
 
     /// True once the phone has removed the day, whatever the hub later says.
     public private(set) var dayIsGone = false

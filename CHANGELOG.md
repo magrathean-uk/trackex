@@ -79,6 +79,8 @@ iPhone and Apple Watch apps
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - Settings shows where the history stands without waiting for the Map to open.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
+- Days: a thumbnail no longer says that part of a route is hidden when a deleted area only comes near it, or that a day without a line is hidden.
+- Day: with an older hub that cannot be reached, the arrows to the other days also work when the iPhone uses a calendar that counts other years, such as the Buddhist or an Islamic one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
 - Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
 - Health routes are filed under the time zone of their workout, not the one the iPhone was in at the import. A route that cannot be read no longer holds up the others.
