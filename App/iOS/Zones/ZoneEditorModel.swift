@@ -268,9 +268,16 @@ final class ZoneEditorModel {
         }
     }
 
-    /// Declining `shown` keeps the points; the map still hides them (M05). Also puts a result that was read away. An
-    /// offer that has changed since stays.
+    /// Declining `shown` keeps the points; the map still hides them (M05). An offer that has changed since stays.
     func declinePurge(_ shown: PurgeOffer) {
         if keeper[shown.id] == shown { keeper.forget(shown.id) }
+    }
+
+    /// Done under a result: puts it away, also when the same deletion was confirmed since the line was drawn. A question
+    /// or a refusal that took its place has not been read, so it stays.
+    func dismissResult(_ shown: PurgeOffer) {
+        guard let held = keeper[shown.id] else { return }
+        let confirmedSince = held.ticket != nil && held.ticket == shown.ticket && !held.outcome.needsAttention
+        if held == shown || confirmedSince { keeper.forget(shown.id) }
     }
 }

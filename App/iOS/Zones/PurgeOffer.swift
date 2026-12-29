@@ -49,6 +49,28 @@ struct PurgeOffer: Equatable, Identifiable {
     }
 }
 
+/// The question the alert shows. Its buttons act on it, so it is never exchanged for another while the alert is up: the
+/// alert closes first and the open question is put afterwards.
+struct PurgeQuestion {
+    private(set) var shown: PurgeOffer?
+
+    /// The open question changed. True when the alert had to close and `ask` is due once it has.
+    mutating func follow(_ open: PurgeOffer?) -> Bool {
+        guard open != shown else { return false }
+        let wasUp = shown != nil
+        shown = wasUp ? nil : open
+        return wasUp && open != nil
+    }
+
+    /// The alert closed, by a button or by itself.
+    mutating func closed() { shown = nil }
+
+    /// Puts the open question, unless one is up.
+    mutating func ask(_ open: PurgeOffer?) {
+        if shown == nil { shown = open }
+    }
+}
+
 /// The purge offers and their results, one per zone, kept apart from the editor so they outlive it: leaving Zones
 /// and returning shows a pending or refused purge again instead of forgetting it. A question still open when the
 /// app ends is kept in `defaults` by its zone's id alone, so the next visit to Zones asks it again. One per

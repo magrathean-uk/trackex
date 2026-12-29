@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 import TrackexCore
+import TrackexWatchSync
 @testable import Trackex
 
 /// A purge offer is answered only as it was shown, its deletion is followed whoever is on screen, and nothing of it
@@ -56,6 +57,51 @@ import TrackexCore
         try await until { keeper[shown.id]?.outcome == .pending(phone: 3) }
         #expect(deletions.deleted == [.area(shown.circle)])
         #expect(model.openQuestion == other)
+    }
+
+    /// The alert's buttons keep the offer they were drawn with: another one waits until the alert has closed.
+    @Test func theAlertNeverExchangesTheQuestionUnderItsButtons() {
+        func offer(_ radius: Double) -> PurgeOffer {
+            PurgeOffer(id: UUID(), zoneName: "Zone", circle: ZoneCircle(centre: here, radiusMetres: radius), outcome: .offered)
+        }
+        let small = offer(150), large = offer(500)
+        var question = PurgeQuestion()
+        let asksAtOnce = question.follow(small)
+        #expect(!asksAtOnce && question.shown == small)
+        let asksLater = question.follow(large)
+        #expect(asksLater && question.shown == nil, "closed first")
+        question.ask(large)
+        #expect(question.shown == large)
+        question.ask(small)
+        #expect(question.shown == large)
+        let answered = question.follow(nil)
+        #expect(!answered && question.shown == nil)
+        question.ask(nil)
+        #expect(question.shown == nil)
+    }
+
+    /// Done was drawn under "pending" and tapped after the hub had answered.
+    @Test func doneAlsoPutsAwayAResultConfirmedMeanwhileButNeverAnUnreadRefusal() {
+        let keeper = PurgeOfferKeeper()
+        let model = ZoneEditorModel(store: FakeZones(), deletions: NoDeletions(), keeper: keeper)
+        func drawn(then outcome: PurgeOffer.Outcome, ticket: Int64 = 1) -> PurgeOffer {
+            var offer = PurgeOffer(
+                id: UUID(), zoneName: "Zone", circle: ZoneCircle(centre: here, radiusMetres: 150), outcome: .pending(phone: 3))
+            offer.ticket = DeletionID(rawValue: 1)
+            keeper[offer.id] = offer
+            keeper[offer.id]?.outcome = outcome
+            keeper[offer.id]?.ticket = ticket == 0 ? nil : DeletionID(rawValue: ticket)
+            return offer
+        }
+        let confirmed = drawn(then: .confirmed(phone: 3, hub: 9))
+        model.dismissResult(confirmed)
+        #expect(keeper[confirmed.id] == nil)
+        let refused = drawn(then: .quarantined(phone: 3, code: "bad_area"))
+        model.dismissResult(refused)
+        #expect(keeper[refused.id] != nil)
+        let askedAgain = drawn(then: .offered, ticket: 0)
+        model.dismissResult(askedAgain)
+        #expect(keeper[askedAgain.id]?.outcome == .offered)
     }
 
     // MARK: Following the deletion
@@ -136,6 +182,22 @@ import TrackexCore
         PurgeOfferKeeper.replaceShared()
         #expect(PurgeOfferKeeper.shared !== old)
         #expect(old.offers.isEmpty && PurgeOfferKeeper.shared.offers.isEmpty)
+    }
+
+    /// The reset's own step, not only the keeper's method. It runs without a model, as a reset resumed at launch does.
+    @Test func theResetsFirstStepRetiresTheSharedKeeper() async throws {
+        let directory = try LaunchMigrationTests.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let old = PurgeOfferKeeper.shared
+        let zone = UUID()
+        old[zone] = PurgeOffer(
+            id: zone, zoneName: "Zone 1", circle: ZoneCircle(centre: here, radiusMetres: 150), outcome: .offered)
+        let reset = ResetTrackex.live(
+            model: nil, marker: ResetMarker(url: directory.appendingPathComponent("reset.json")), request: WatchErase(),
+            log: ResetLog(url: nil))
+        _ = try await reset.runStep(.stopTracking)
+        #expect(PurgeOfferKeeper.shared !== old && PurgeOfferKeeper.shared.offer == nil)
+        #expect(old.offers.isEmpty)
     }
 
     private func until(_ condition: () -> Bool) async throws {
