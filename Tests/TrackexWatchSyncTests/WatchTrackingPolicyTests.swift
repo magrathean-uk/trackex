@@ -64,6 +64,23 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(reconfigured.state == .full)
     }
 
+    /// A heartbeat is still fresh at exactly the configured age and stale one second later. Each side of the
+    /// boundary has its own policy, so a ping or wait on one cannot affect the other.
+    @Test(arguments: [60.0, 300, 600] as [TimeInterval])
+    func aConfiguredHeartbeatGoesStaleJustAfterItsExactAge(staleAfter: TimeInterval) {
+        var present = armedA()
+        _ = present.handle(.configure(staleAfter: staleAfter), at: at(30))
+        #expect(present.handle(.moving, at: at(staleAfter)) == [])
+        #expect(!present.phoneAbsent && !present.isPhoneAbsent(at: at(staleAfter)))
+        #expect(!present.isTakeoverPending)
+
+        var absent = armedA()
+        _ = absent.handle(.configure(staleAfter: staleAfter), at: at(30))
+        #expect(absent.handle(.moving, at: at(staleAfter + 1)) == [.sendPresencePing])
+        #expect(absent.phoneAbsent && absent.isTakeoverPending)
+        #expect(absent.state == .dormant)
+    }
+
     @Test func enteringAndLeavingAZoneSleepsAndWakesTheGPS() {
         var policy = armedA()
         takeOver(&policy, at: 200)
