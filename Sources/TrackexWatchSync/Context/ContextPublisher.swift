@@ -36,7 +36,7 @@ public final class ContextPublisher: @unchecked Sendable {
     }
 
     /// Call once per process launch: sends the stored zones and ack, then follows zone edits. `unless` leaves out a first
-    /// context that another launch path has just sent or tried (`LaunchContext`).
+    /// context that another launch path has just sent (`LaunchContext`).
     public func launch(ack: WatchAck?, unless: @escaping @Sendable (PhoneContext) -> Bool = { _ in false }) {
         let publisher = publisher, store = zoneStore, restored = restored, failures = failures
         let zoneTask = Task { [weak self] in

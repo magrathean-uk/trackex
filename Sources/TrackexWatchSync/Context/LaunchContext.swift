@@ -4,9 +4,9 @@ import TrackexCore
 
 /// Sends the phone's first context once. At a launch three things want it out: the receiver before it handles a batch,
 /// the zone observation with its first value, and the activation of the session, before which nothing can be sent.
-/// The receiver owns it (`own`). The observation waits for that (`ended`) and leaves out a context that was just tried
-/// (`wasTried`). The activation sends only what this session has not been given (`isOut`), so it is the retry of a send
-/// that failed, and still gives a newly paired watch the whole context.
+/// The receiver owns it (`own`) and the observation waits for that (`ended`). Each sends only what this session has not
+/// been given (`isOut`), so the later ones are the retry of a send that failed, and a newly paired watch still gets the
+/// whole context at its activation.
 public final class LaunchContext: Sendable {
     /// What the launch is about; the heartbeat and the settings have their own publishers.
     private struct Contents: Equatable {
@@ -21,7 +21,6 @@ public final class LaunchContext: Sendable {
         var session: UInt64 = 0
         /// The last contents given to the session, and the session they were given to; nil after a failed send.
         var given: (contents: Contents, session: UInt64)?
-        var tried: Contents?
     }
 
     private let state = Mutex(State())
@@ -35,7 +34,7 @@ public final class LaunchContext: Sendable {
         let contents = Contents(context)
         // Noted before the send, with the session it began in: a send that began before the activation does not count
         // for the session after it, however late its failure is known.
-        state.withLock { ($0.given, $0.tried) = ((contents, $0.session), contents) }
+        state.withLock { $0.given = (contents, $0.session) }
         do {
             try send(context)
         } catch {
@@ -51,9 +50,6 @@ public final class LaunchContext: Sendable {
             return given.contents == Contents(context) && given.session == state.session
         }
     }
-
-    /// The last send, whatever came of it, was of these zones and this acknowledgement.
-    public func wasTried(_ context: PhoneContext) -> Bool { state.withLock { $0.tried == Contents(context) } }
 
     /// Returns once the owner's first context went out or failed, or its launch was given up.
     public func ended() async { for await _ in launch {} }

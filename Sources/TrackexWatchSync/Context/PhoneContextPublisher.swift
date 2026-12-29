@@ -28,6 +28,9 @@ public actor PhoneContextPublisher {
     /// Rises with every zone update; Int64 so it cannot wrap on a 32-bit watch build.
     public private(set) var zonesGeneration: Int64 = 0
     private var ack: WatchAck?
+    /// A launch is sending; the others wait for its end.
+    private var launching = false
+    private var launchWaiters: [CheckedContinuation<Void, Never>] = []
     private let now: @Sendable () -> Date
     private let send: Send
 
@@ -62,6 +65,15 @@ public actor PhoneContextPublisher {
     ) async throws -> PhoneContext {
         if let zones, zonesAsOf.map({ $0 == zonesGeneration }) ?? true { replaceZones(zones) }
         if let ack { self.ack = Self.newer(ack, than: self.ack) }
+        // One launch path at a time, so `unless` knows what came of the send before it.
+        while launching { await withCheckedContinuation { launchWaiters.append($0) } }
+        launching = true
+        defer {
+            launching = false
+            let waiting = launchWaiters
+            launchWaiters = []
+            waiting.forEach { $0.resume() }
+        }
         if zonesKnown {
             let context = current()
             if unless(context) { return context }

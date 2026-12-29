@@ -200,7 +200,7 @@ struct WatchRuntime {
             await backup?.waitUntilSettled()
             await launch.own(receiver, publisher: publisher, zones: zones)
         }
-        context.launch(ack: nil, unless: launch.wasTried)
+        context.launch(ack: nil, unless: launch.isOut)
         return WatchRuntime(link: link, context: context, receiver: receiver, run: run)
     }
 }

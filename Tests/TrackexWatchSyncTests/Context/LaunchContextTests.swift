@@ -112,15 +112,17 @@ private struct PhoneLaunch {
             await settled.value
             await launch.own(receiver, publisher: publisher, zones: { try? await zones.zones().map(\.circle) })
         }
-        context.launch(ack: nil, unless: launch.wasTried)
+        context.launch(ack: nil, unless: launch.isOut)
         return run
     }
 
     func settleZones() { settle.finish() }
 
-    func activate() -> Task<Void, Never> {
+    /// `settled` false: activated before the zones are, and the resend is left to `start`'s own paths.
+    func activate(settled waits: Bool = true) -> Task<Void, Never> {
         let (launch, receiver, publisher, settled, zones) = (launch, receiver, context.publisher, settled, zones)
         launch.activated(heldSent: link.activate())
+        guard waits else { return Task {} }
         return Task {
             await settled.value
             await launch.resend(receiver, publisher: publisher, zones: { try? await zones.zones().map(\.circle) })
@@ -174,19 +176,49 @@ private struct PhoneLaunch {
         await phone.stop(run)
     }
 
-    /// A send that failed before the activation is made good by it, once.
+    /// Nothing can be sent or held yet: the activation makes that good, once.
     @Test func theActivationRetriesAContextThatCouldNotBeSent() async throws {
         let phone = try PhoneLaunch(link: SessionLink(holds: false), zones: LiveZones([first]))
         let run = phone.start()
         phone.settleZones()
-        try await phone.until { phone.zones.isObserved }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(phone.link.attempts == 1 && phone.link.sent.isEmpty, "the observation does not try the same again")
+        // The owner's send and the observation's, which retries it.
+        try await phone.until { phone.link.attempts == 2 }
+        #expect(phone.link.sent.isEmpty)
         await phone.activate().value
         #expect(phone.link.sent.map(\.zones) == [[first.circle]])
         try await phone.editGoesOut(edited)
-        #expect(phone.link.attempts == 3)
+        #expect(phone.link.attempts == 4)
         await phone.stop(run)
+    }
+
+    /// The session is active and refuses one context for a moment: the observation sends it again at once.
+    @Test func aPassingErrorIsMadeGoodWithoutWaitingForAHeartbeat() async throws {
+        let phone = try PhoneLaunch(link: SessionLink(), zones: LiveZones([first]))
+        await phone.activate(settled: false).value
+        phone.link.failNextSend()
+        let run = phone.start()
+        phone.settleZones()
+        try await phone.until { phone.link.sent.count == 1 }
+        try await phone.editGoesOut(edited)
+        #expect(phone.link.attempts == 3, "refused, sent, and the edit")
+        await phone.stop(run)
+    }
+
+    /// Two launch paths at the same moment: the second waits for the first one's send and then has nothing to add.
+    @Test func launchPathsAtTheSameTimeSendOnce() async throws {
+        for _ in 0..<50 {
+            let link = SessionLink(), launch = LaunchContext()
+            launch.activated(heldSent: link.activate())
+            let publisher = PhoneContextPublisher(send: { context in
+                await Task.yield()
+                try launch.send(context) { try link.send($0) }
+            })
+            let zones = [first.circle]
+            await withTaskGroup { group in
+                for _ in 0..<4 { group.addTask { _ = try? await publisher.launch(zones: zones, unless: launch.isOut) } }
+            }
+            #expect(link.attempts == 1)
+        }
     }
 
     /// Another watch was paired: the session is activated again and has nothing yet.
@@ -221,15 +253,15 @@ private struct PhoneLaunch {
                 heartbeatAt: Date(), zones: [zone.circle], staleAfterSeconds: 300, configVersion: version,
                 ack: ack.map { WatchAck(installID: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, ackedSeq: $0) })
         }
-        #expect(!launch.isOut(context(first)) && !launch.wasTried(context(first)))
+        #expect(!launch.isOut(context(first)))
         try launch.send(context(first)) { _ in }
-        #expect(launch.isOut(context(first, version: 7)) && launch.wasTried(context(first)))
+        #expect(launch.isOut(context(first, version: 7)))
         #expect(!launch.isOut(context(edited)) && !launch.isOut(context(first, ack: 3)))
         launch.activated(heldSent: true)
         #expect(launch.isOut(context(first)))
         launch.activated()
-        #expect(!launch.isOut(context(first)) && launch.wasTried(context(first)))
+        #expect(!launch.isOut(context(first)))
         #expect(throws: ScriptedFailure.self) { try launch.send(context(first, ack: 3)) { _ in throw ScriptedFailure() } }
-        #expect(!launch.isOut(context(first, ack: 3)) && launch.wasTried(context(first, ack: 3)))
+        #expect(!launch.isOut(context(first, ack: 3)))
     }
 }
