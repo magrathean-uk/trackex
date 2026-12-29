@@ -379,9 +379,6 @@ pub fn warm_lines_in_tile(
     if let Some(boxes) = geometry::get_boxes(conn, day, level)?
         && boxes.len() % LINE_BOX_BYTES == 0
     {
-        if !geometry::has(conn, day, level)? {
-            return Ok(None);
-        }
         let wanted: Vec<LineBox> = boxes
             .as_chunks::<LINE_BOX_BYTES>()
             .0
@@ -390,7 +387,8 @@ pub fn warm_lines_in_tile(
             .filter(|b| b.bbox.iter().all(|v| v.is_finite()) && box_meets_tile(b.bbox, z, x, y))
             .collect();
         if wanted.is_empty() {
-            return Ok(Some(Vec::new()));
+            // Boxes left behind do not prove the day warm. With a line to read, the geometry read tells.
+            return Ok(geometry::has(conn, day, level)?.then(Vec::new));
         }
         let Some((text, _)) = geometry::get(conn, day, level)? else {
             return Ok(None);
@@ -612,9 +610,17 @@ mod tests {
             rebuild_day(store.conn(), day).unwrap();
         }
         let tile = (13, 4096, 4096);
+        // How often the day was asked for its presence alone: the cached statement keeps its count.
+        let presence_checks = || {
+            let statement = store.conn().prepare_cached(geometry::HAS_SQL).unwrap();
+            statement.get_status(rusqlite::StatementStatus::Run)
+        };
         let near = warm_lines_in_tile(store.conn(), days[2], 0, tile)
             .unwrap()
             .unwrap();
+        assert_eq!(presence_checks(), 0, "the geometry read already tells");
+        warm_lines_in_tile(store.conn(), days[0], 0, tile).unwrap();
+        assert_eq!(presence_checks(), 1, "no line to read, so ask");
         assert_eq!(near.len(), 1);
         assert_eq!(near[0].coordinates.len(), 2);
         assert_eq!(near[0].coordinates[0], [0.001, -0.001]);
@@ -646,15 +652,36 @@ mod tests {
             .unwrap();
         assert_eq!(near.len(), 1);
         assert_eq!(near[0].coordinates[0], [0.001, -0.001]);
-        // A day whose geometry was cleared is cold, whatever boxes remain.
+        // A row without boxes, or one whose box ranges do not fit its text, is parsed whole.
+        rebuild_day(store.conn(), days[2]).unwrap();
+        let boxes = geometry::get_boxes(store.conn(), days[2], 0)
+            .unwrap()
+            .unwrap();
+        let mut misfit = boxes.clone();
+        for record in misfit.as_chunks_mut::<LINE_BOX_BYTES>().0 {
+            record[40..].fill(0xFF);
+        }
+        geometry::put_boxes(store.conn(), days[2], 0, &misfit).unwrap();
+        let unfitted = warm_lines_in_tile(store.conn(), days[2], 0, tile).unwrap();
         store
             .conn()
-            .execute("DELETE FROM day_geometry WHERE day = ?1", [days[0]])
+            .execute("DELETE FROM day_line_boxes WHERE day = ?1", [days[2]])
             .unwrap();
-        assert_eq!(
-            warm_lines_in_tile(store.conn(), days[0], 0, tile).unwrap(),
-            None
-        );
+        let unboxed = warm_lines_in_tile(store.conn(), days[2], 0, tile).unwrap();
+        assert_eq!(unfitted, unboxed);
+        assert_eq!(unboxed.unwrap()[0].coordinates, near[0].coordinates);
+        geometry::put_boxes(store.conn(), days[2], 0, &boxes).unwrap();
+        // A day whose geometry was cleared is cold, whatever boxes remain, near or far.
+        for day in [days[0], days[2]] {
+            store
+                .conn()
+                .execute("DELETE FROM day_geometry WHERE day = ?1", [day])
+                .unwrap();
+            assert_eq!(
+                warm_lines_in_tile(store.conn(), day, 0, tile).unwrap(),
+                None
+            );
+        }
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
