@@ -26,6 +26,12 @@ public struct TrackerSnapshot: Codable, Sendable {
 
     public var zones: ZoneSet { ZoneSet(circles: phoneZones) }
 
+    /// Nothing is tracked, yet the filter state is that of a running stretch: the stretch ended without its last
+    /// point released and its route break noted (`ZoneFiltering.finishStretch` leaves neither).
+    public var hasUnfinishedStretch: Bool {
+        !policy.isTracking && (filterState.held != nil || filterState.previousRaw != nil)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case policy, phoneZones, appliedConfigVersion, boot, zoneSleep, filterState, reArm
         case motionAnchor, phonePosition, outingID

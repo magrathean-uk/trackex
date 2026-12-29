@@ -18,6 +18,13 @@ extension WatchTracker {
     func receivedContext(_ body: Data, atLaunch: Bool) {
         start()
         guard !erasing, eraseCheckpoint?.isPending != true else { return }
+        retryStateLoad()
+        guard !stateLoadPending else {
+            // WatchConnectivity keeps the context too, for a launch after this process.
+            deferred.add(context: body, atLaunch: atLaunch)
+            completeConnectivityTasksIfIdle()
+            return
+        }
         let now = Date()
         let context: PhoneContext
         do {
