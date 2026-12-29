@@ -66,7 +66,6 @@ final class WatchTracker {
 
     var snapshot: TrackerSnapshot
     var pendingPoints = 0
-    var unacknowledgedSeqs: [Int] = []
     /// Points the phone has not acknowledged yet, pending or in sent batches; nil until the queue has been read.
     var unacknowledgedPoints: Int?
     var locationAccess = LocationAccess.unknown

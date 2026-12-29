@@ -132,7 +132,6 @@ final class WatchStatusModel {
             _ = tracker.startedInForeground
             _ = tracker.unacknowledgedPoints
             _ = tracker.recorder.isFailing
-            _ = tracker.unacknowledgedSeqs
             _ = tracker.locationAccess
             _ = tracker.notificationAccess
             _ = tracker.policy.phoneAbsent

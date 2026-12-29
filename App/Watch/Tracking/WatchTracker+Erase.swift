@@ -105,7 +105,6 @@ extension WatchTracker {
         lastFix = nil
         logExportStatus = nil
         pendingPoints = 0
-        unacknowledgedSeqs = []
         unacknowledgedPoints = nil
     }
 

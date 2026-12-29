@@ -121,10 +121,9 @@ extension WatchTracker {
     }
 
     /// A fresh heartbeat marks where the phone was left: the watch's current position, or nothing when the
-    /// watch has none (the next fix while the heartbeat is fresh sets it). Never the phone's own fix.
+    /// watch has none (the next fix then sets it, `checkDistance`). Never the phone's own fix.
     func notePhoneHeard(at now: Date) {
         let here = currentFix(at: now).map { MotionAnchor($0) }
-        if snapshot.phonePosition != here { snapshot.phonePosition = here }
         if snapshot.motionAnchor != here { snapshot.motionAnchor = here }
     }
 

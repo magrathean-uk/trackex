@@ -12,12 +12,6 @@ enum PermissionAnswer: Sendable, Equatable {
     case refused
 }
 
-/// The permission facts onboarding and Settings read.
-struct PermissionFacts: Sendable, Equatable {
-    var location: PermissionAnswer
-    var notifications: PermissionAnswer
-}
-
 /// The Location setting as iOS reports it now: the authorisation and the accuracy. The map's stop
 /// banner reads it whenever the app becomes active.
 struct LocationSetting: Sendable, Equatable {
@@ -101,10 +95,6 @@ final class PermissionRequester: NSObject, CLLocationManagerDelegate, LocationPr
     /// This manager's setting (never the UI tests' override): what onboarding's resume reads.
     func locationSetting() -> LocationSetting {
         LocationSetting(authorisation: manager.authorizationStatus, accuracy: manager.accuracyAuthorization)
-    }
-
-    func facts() async -> PermissionFacts {
-        PermissionFacts(location: locationAnswer(), notifications: await notificationAnswer())
     }
 
     func locationAnswer() -> PermissionAnswer {

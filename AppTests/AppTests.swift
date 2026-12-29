@@ -235,24 +235,6 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
     }
 }
 
-@Suite @MainActor struct WatchdogTrackingStateTests {
-    private func point(at seconds: TimeInterval) -> Point {
-        Point(
-            timestamp: Date(timeIntervalSince1970: seconds), utcOffsetMinutes: 0, latitude: 1, longitude: 2, altitude: nil,
-            horizontalAccuracy: 10, speed: -1, course: -1, source: .phone)
-    }
-
-    @Test func keepsTheNewestRecordedPhonePointInMemory() {
-        let state = WatchdogTrackingState(defaults: freshDefaults())
-        #expect(state.lastPoint == nil)
-        state.didRecord(point(at: 2000))
-        state.didRecord(point(at: 1000))
-        #expect(state.lastPoint == point(at: 2000) && state.lastRecordedAt == Date(timeIntervalSince1970: 2000))
-        state.didRecord(point(at: 3000))
-        #expect(state.lastPoint == point(at: 3000))
-    }
-}
-
 @Suite @MainActor struct FeatureHostTests {
     @Test func launchesTheFeaturesInOrder() {
         // The exact startup list, in order: a duplicate in place of the Watch receiver keeps the count at four.
