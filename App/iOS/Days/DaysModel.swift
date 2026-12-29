@@ -225,6 +225,9 @@ final class DaysModel {
     private func publishRows(_ index: [DaySummary], gone: Set<LocalDay>, areaPending: Bool) {
         days = index.filter { !gone.contains($0.date) }.map { areaPending ? Self.updating($0) : $0 }
         let shown = Set(days.map(\.date))
+        // A day the index leaves out loses its route here, so it is no longer covered: listed again, even with the
+        // same figures, its route is read again.
+        trackedSummaries = trackedSummaries.filter { shown.contains($0.key) }
         setTracks(tracks.filter { shown.contains($0.key) })
         phase = .ready
     }
@@ -232,6 +235,7 @@ final class DaysModel {
     private func remove(_ dates: Set<LocalDay>) {
         guard !dates.isEmpty else { return }
         days.removeAll { dates.contains($0.date) }
+        for date in dates { trackedSummaries[date] = nil }
         setTracks(tracks.filter { !dates.contains($0.key) })
     }
 

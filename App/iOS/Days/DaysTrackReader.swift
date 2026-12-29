@@ -37,6 +37,8 @@ struct DaysTrackReader {
     /// Stops asking when `isCurrent` says that a newer pass has replaced this one.
     func read(_ periods: [TrackPeriod], listed: Set<LocalDay>, isCurrent: @MainActor () -> Bool) async -> Read {
         var read = Read()
+        // Grouped at the first whole year asked for: a changed day is only looked up.
+        lazy var byYear = Dictionary(grouping: listed, by: \.year)
         for period in periods {
             guard isCurrent() else { break }
             guard let value = try? await history.tracks(period: period, level: MapSimplification.coarsest) else { continue }
@@ -46,7 +48,11 @@ struct DaysTrackReader {
             }
             read.answered += 1
             if value.origin == .hub, !value.incomplete {
-                read.covered.formUnion(listed.filter { Self.period(period, holds: $0) })
+                switch period {
+                case let .day(day): if listed.contains(day) { read.covered.insert(day) }
+                case let .year(year): read.covered.formUnion(byYear[year] ?? [])
+                case .all, .month: read.covered.formUnion(listed.filter { Self.period(period, holds: $0) })
+                }
             }
         }
         return read

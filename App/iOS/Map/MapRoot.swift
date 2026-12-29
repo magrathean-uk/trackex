@@ -104,14 +104,10 @@ struct MapRoot: View {
             // Days pulled to refresh or a day was deleted from another tab: read the geometry again.
             Task { await model.reloadIfStale(maxAge: 0) }
         }
-        .onChange(of: shellStatus.outbox?.lastUploadAt) {
-            // New points reached the hub: show them, without waiting for the next foreground.
-            guard scenePhase == .active else { return }
-            Task { await model.refreshAfterUpload() }
-        }
-        .onChange(of: shellStatus.outbox?.pendingPoints) {
-            // A point committed on this phone (the hub may be offline, so no upload follows): draw it on the
-            // pending layer. Shares the upload refresh's one-a-minute throttle and trailing refresh.
+        .onChange(of: MapUploadChange(shellStatus.outbox)) {
+            // Points reached the hub, a deletion was acknowledged, or a point was committed on this phone (the hub may
+            // be offline, so no upload follows): show it without waiting for the next foreground. One value, so an
+            // upload is one refresh; the throttle would answer a second with another read a minute later.
             guard scenePhase == .active else { return }
             Task { await model.refreshAfterUpload() }
         }

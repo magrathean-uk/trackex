@@ -31,13 +31,16 @@ struct DayDetailsSheet: View {
                 }
                 if purpose == .delete { deleteSection(coverage) }
                 exportSection(coverage)
-                Section {
-                    DayFigureRows(stats: model.stats)
-                } footer: {
-                    // What the totals count when zones or deleted areas filter the line the map draws (#306).
-                    if let note = coverage.figuresNote { Text(note).accessibilityIdentifier("day.figuresNote") }
+                // Withdrawn figures are left out, for VoiceOver too; the line at the top says why.
+                if model.readings == .shown {
+                    Section {
+                        DayFigureRows(stats: model.stats)
+                    } footer: {
+                        // What the totals count when zones or deleted areas filter the line the map draws (#306).
+                        if let note = coverage.figuresNote { Text(note).accessibilityIdentifier("day.figuresNote") }
+                    }
                 }
-                DaySpeedChart(model: model)
+                if model.readings != .withdrawn { DaySpeedChart(model: model) }
                 if purpose != .delete { deleteSection(coverage) }
             }
             // The sheet's own glass shows between the groups at the medium height.

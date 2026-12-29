@@ -78,6 +78,7 @@ iPhone and Apple Watch apps
 - Background recording: the circle that notices a departure follows the phone, the alert that tracking stopped no longer depends on the app staying awake, and recording starts again after the location stream goes silent.
 - A 101st zone is refused with a reason. Before, it silently stopped every message to the Watch.
 - Settings shows where the history stands without waiting for the Map to open.
+- The map brings routes back as soon as the hub confirms a deletion, and reads once for an upload instead of again a minute later. A day that the hub leaves out of the list for a moment gets its thumbnail back. **Day details** no longer shows figures or speeds while a day is read again, is deleted or cannot be read.
 - Days gives the real reason when a read fails, and no longer shows a route it could not read as a day without one.
 - Map and Days: map tiles that failed to load are tried again, an interrupted read no longer counts as an answer, and today's line no longer hides earlier visits to the same road.
 - Importing two recordings of the same trip, two Health routes or two GPX files, keeps the first and adds only what the other covers alone. They were joined into one zigzag line, which made the day's distance too long.
