@@ -3,8 +3,8 @@ import GRDB
 import Synchronization
 import TrackexCore
 
-/// A new zone was refused: this many are kept already. The watch context and the exported zones file carry no more,
-/// so one zone too many would stop every message to the watch.
+/// A new zone, or a merged snapshot, was refused: at most this many are kept. The watch context and the exported
+/// zones file carry no more, so one zone too many would stop every message to the watch.
 public struct ZoneLimitReached: Error, Equatable {
     public static let maximum = 100
 
@@ -30,8 +30,6 @@ public struct GRDBZoneStore: ZoneStoring {
     public func save(_ zone: Zone) async throws {
         try validateRadius(zone.circle.radiusMetres)
         guard zone.circle.staysWithinMapLatitudes else { throw StoreError.zoneBeyondMapLatitudes }
-        let kept = try await zones()
-        guard kept.count < ZoneLimitReached.maximum || kept.contains(where: { $0.id == zone.id }) else { throw ZoneLimitReached() }
         try await edit(ZoneRecord(zone: zone, version: 0, modifiedMs: store.clock().storeMilliseconds))
     }
 
@@ -45,10 +43,20 @@ public struct GRDBZoneStore: ZoneStoring {
         try await store.writer.write { db in
             var record = change
             record.version = try Self.version(of: change.id, db) + 1
-            try Self.upsert(record, db)
+            try Self.keepingLimit(db) { try Self.upsert(record, db) }
             try ZoneCoverage.scrub(db)
             if let circle = record.zone?.circle { try ZoneCoverage.withdrawUploads(inside: [circle], db) }
         }
+    }
+
+    /// Runs a zone write inside its transaction and throws `ZoneLimitReached`, rolling it back, when it leaves more
+    /// active zones than the limit and more than before. A store already over it can still be edited and reduced.
+    private static func keepingLimit<T>(_ db: Database, _ write: () throws -> T) throws -> T {
+        let before = try fetchZones(db).count
+        let result = try write()
+        let after = try fetchZones(db).count
+        guard after <= ZoneLimitReached.maximum || after <= before else { throw ZoneLimitReached() }
+        return result
     }
 
     /// Every zone record, live and tombstoned. Synchronous: the backup reads it before anything else reads the zones.
@@ -58,13 +66,14 @@ public struct GRDBZoneStore: ZoneStoring {
 
     /// Applies a merged snapshot in one short transaction (DEC-061): every record that wins over the local one
     /// replaces it; `updates()` then emits the new list. Refuses the whole snapshot when a live record is out of
-    /// range. Returns the circles of zones that became live or moved. `settle` keeps an adoption in the same
-    /// transaction (`PhoneStore.markZonesAdopted`), so a relaunch finds the zones settled.
+    /// range or the result would pass the zone limit (`ZoneLimitReached`). Returns the circles of zones that became
+    /// live or moved. `settle` keeps an adoption in the same transaction (`PhoneStore.markZonesAdopted`), so a
+    /// relaunch finds the zones settled.
     @discardableResult
     public func apply(_ snapshot: ZoneSnapshot, settle: Bool = false) throws -> [ZoneCircle] {
         for zone in snapshot.zones { try validateRadius(zone.circle.radiusMetres) }
         return try store.writer.write { db in
-            let added = try Self.apply(snapshot, db)
+            let added = try Self.keepingLimit(db) { try Self.apply(snapshot, db) }
             if settle { try PhoneStore.markZonesAdopted(db) }
             try store.step(.zoneRecordsApplied)
             return added

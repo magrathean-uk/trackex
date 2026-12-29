@@ -62,10 +62,14 @@ enum ZoneRestoreText {
     static let noBackupDetail = "No zones were found in iCloud Keychain. Nothing is recorded until you add zones, "
         + "such as home or work, or start without them. Zones that arrive later still apply."
     static let addingDetail = "Recording starts when you choose Done Adding Zones."
+    static let overLimitDetail = "Your zones from iCloud Keychain were not restored, because there would be more "
+        + "than \(ZoneLimitReached.maximum). Both lists are kept as they are. If you start now, the zones that were "
+        + "not restored do not apply."
 
     /// The card's words. Only a phone that may still get zones back is told to wait for them: someone who never had
     /// any would wait for good.
     static func card(backup: ZoneBackup.Backup?, zoneCount: Int) -> (title: String, detail: String) {
+        if backup == .overLimit { return (placesTitle, overLimitDetail) }
         if zoneCount > 0 { return (placesTitle, addingDetail) }
         return backup == .empty ? (placesTitle, noBackupDetail) : (title, detail)
     }
