@@ -122,6 +122,26 @@ import TrackexCore
         #expect(!DemoRouteBook.accepts([DemoHistory.centre, apart]))
     }
 
+    /// A line with no length would draw nothing: it is refused, the baked history stays and a later call asks again.
+    @Test func aLineWithoutLengthKeepsTheBakedHistoryAndAllowsARetry() async throws {
+        let routes = DemoRouteBook()
+        let before = try await points(history(routes))
+        let still = Returning { [$0[0], $0[0]] }
+        #expect(await routes.resolve(with: still, stagger: .zero) == 0)
+        #expect(routes.resolvedNames.isEmpty && routes.generation == 0)
+        #expect(try await points(history(routes)) == before)
+        #expect(await routes.resolve(with: Shifted(), stagger: .zero) == DemoHistory.legs.count)
+    }
+
+    @Test func oneEdgeWithLengthIsEnoughAmongRepeatedVerticesAndLoops() {
+        let start = DemoHistory.centre
+        let near = Coordinate(latitude: start.latitude + 0.001, longitude: start.longitude)
+        #expect(!DemoRouteBook.accepts([start, start]))
+        #expect(!DemoRouteBook.accepts([start, start, start]))
+        #expect(DemoRouteBook.accepts([start, start, near, near]))
+        #expect(DemoRouteBook.accepts([start, near, start]))
+    }
+
     /// Apple Maps thins straight roads to vertices up to about 900 m apart: filled in, they pass; a longer gap
     /// stays and is refused as a chord.
     @Test func aThinnedPolylineIsFilledInButALongGapIsNot() {

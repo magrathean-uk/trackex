@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import TrackexCore
 import TrackexHubClient
 
@@ -20,6 +21,13 @@ func log(_ message: String) {
 /// The widest `GET /v1/days` range the hub accepts (3660 days) around every date the tools use.
 let historyRange = (from: LocalDay("2020-01-01")!, to: LocalDay("2029-12-31")!)
 
+/// What a child wrote to one pipe, filled by the thread that drains it.
+private final class PipeContents: Sendable {
+    private let data = Mutex(Data())
+    func set(_ value: Data) { data.withLock { $0 = value } }
+    var value: Data { data.withLock { $0 } }
+}
+
 /// Runs a command to completion and returns its standard output; a non-zero exit is a failure.
 @discardableResult
 func run(_ executable: String, _ arguments: [String]) throws -> String {
@@ -31,8 +39,14 @@ func run(_ executable: String, _ arguments: [String]) throws -> String {
     process.standardOutput = out
     process.standardError = err
     try process.run()
+    // Both pipes are drained at once: a child blocks when either one fills, so reading them in turn can hang.
+    let errors = PipeContents()
+    let drained = DispatchGroup()
+    let errHandle = err.fileHandleForReading
+    DispatchQueue.global().async(group: drained) { errors.set(errHandle.readDataToEndOfFile()) }
     let data = out.fileHandleForReading.readDataToEndOfFile()
-    let errData = err.fileHandleForReading.readDataToEndOfFile()
+    drained.wait()
+    let errData = errors.value
     process.waitUntilExit()
     guard process.terminationStatus == 0 else {
         let detail = (String(bytes: errData, encoding: .utf8) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +105,8 @@ func hubDayPoints(_ hub: any HubAPI, _ day: LocalDay) async throws -> [Point] {
     return points
 }
 
-/// `point_count` per date of `GET /v1/days` over `historyRange`, following the cursor.
+/// `point_count` per date of `GET /v1/days` over `historyRange`, following the cursor. A date listed twice, on one
+/// page or two, is a failure even when both entries agree.
 func hubDayCounts(_ hub: any HubAPI) async throws -> [String: Int] {
     var counts: [String: Int] = [:]
     var cursor: String?
@@ -100,7 +115,10 @@ func hubDayCounts(_ hub: any HubAPI) async throws -> [String: Int] {
             from: historyRange.from, to: historyRange.to, cursor: cursor, ifNoneMatch: nil) else {
             throw E2EFailure("GET /v1/days answered 304 without If-None-Match")
         }
-        for summary in page.days { counts[summary.date.description] = summary.pointCount }
+        for summary in page.days {
+            let day = summary.date.description
+            try expect(counts.updateValue(summary.pointCount, forKey: day) == nil, "GET /v1/days repeats day \(day)")
+        }
         cursor = page.cursor
     } while cursor != nil
     return counts
@@ -143,20 +161,12 @@ func completeTrackLines(
     }
 }
 
-/// Plane geometry around a circle centre (local equirectangular projection, contract earth radius).
+/// Plane geometry around a circle centre, in `ZoneGeometry`'s plane: longitude the short way round, so a zone
+/// beside the antimeridian is judged like any other (#152).
 enum Plane {
-    static func offset(_ c: Coordinate, from centre: Coordinate) -> (x: Double, y: Double) {
-        let r = Contract.earthRadiusMetres
-        let lat0 = centre.latitude * .pi / 180
-        let x = (c.longitude - centre.longitude) * .pi / 180 * cos(lat0) * r
-        let y = (c.latitude - centre.latitude) * .pi / 180 * r
-        return (x, y)
-    }
-
     /// Distance from the circle centre to the segment `a`-`b`, in metres.
     static func distance(from centre: Coordinate, toSegment a: Coordinate, _ b: Coordinate) -> Double {
-        let p = offset(a, from: centre)
-        let q = offset(b, from: centre)
+        let (p, q) = ZoneGeometry.edge(from: a, to: b, around: centre)
         let dx = q.x - p.x
         let dy = q.y - p.y
         let length2 = dx * dx + dy * dy
@@ -167,8 +177,7 @@ enum Plane {
     }
 
     static func inside(_ c: Coordinate, _ circle: ZoneCircle) -> Bool {
-        let o = offset(c, from: circle.centre)
-        return (o.x * o.x + o.y * o.y).squareRoot() < circle.radiusMetres
+        ZoneGeometry.distance(from: circle.centre, to: c) < circle.radiusMetres
     }
 
     /// True when the line enters the circle by more than the contract's rim tolerance.

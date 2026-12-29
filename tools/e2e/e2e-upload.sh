@@ -8,13 +8,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+usage() { echo "usage: tools/e2e/e2e-upload.sh [--deletions]" >&2; exit 2; }
 mode=()
-case "${1:-}" in
-  "") ;;
-  --deletions) mode=(--deletions) ;;
-  *) echo "usage: tools/e2e/e2e-upload.sh [--deletions]" >&2; exit 2 ;;
-esac
-[ "$#" -le 1 ] || { echo "usage: tools/e2e/e2e-upload.sh [--deletions]" >&2; exit 2; }
+# No argument, or exactly --deletions: an empty argument is not the same as none.
+if [ "$#" -ne 0 ]; then
+  [ "$#" -eq 1 ] && [ "$1" = "--deletions" ] || usage
+  mode=(--deletions)
+fi
 if [ -z "${CLEAN_DEV_BUILDS:-}" ]; then
   echo "error: CLEAN_DEV_BUILDS is not set; build output must go under \$CLEAN_DEV_BUILDS/trackex" >&2
   exit 2

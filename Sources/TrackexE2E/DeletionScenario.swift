@@ -22,6 +22,8 @@ func deletionScenario(hubBinary: URL, work: URL, fault: String?) async throws {
     try expect(stored == 2500, "phone store kept \(stored) of 2500 points")
     let deletedDay = days[1][0].day
     let circle = ZoneCircle(centre: days[2][400].coordinate, radiusMetres: 300)
+    // Taken from the generated tracks before anything is deleted.
+    let survivors = expectedSurvivors(days, deletedDay: deletedDay, circle: circle)
 
     let violations = Violations()
     let gate = Gate()
@@ -39,13 +41,49 @@ func deletionScenario(hubBinary: URL, work: URL, fault: String?) async throws {
     case "resurrect-area":
         try await phone.client.ingest([Track.point(day: 0, index: 3, step: 30, shift: 9, at: circle.centre)],
                                       deviceID: "e2e-fault")
+    case "lose-survivor":
+        // One point outside both deletions leaves both stores, through the real deletion path.
+        _ = try await phone.coordinator.delete(.area(ZoneCircle(centre: days[2][700].coordinate, radiusMetres: 10)))
+        await phone.outbox.flush(trigger: .relaunch)
     default:
         break
     }
     try await expectDayGone(deletedDay, phone: phone, hub: hub)
     try await expectAreaGone(circle, phone: phone, hub: hub)
-    try await compareDays(phone: phone, hub: hub, expectedTotal: nil)
-    print("e2e-upload --deletions: no point of the deleted day or circle on the hub; pending until the hub answered")
+    try expectSurvivors(survivors, phone: phone, hub: hub)
+    try await compareDays(phone: phone, hub: hub, expectedTotal: survivors.values.reduce(0) { $0 + $1.count })
+    print("e2e-upload --deletions: no point of the deleted day or circle on the hub, every other point kept; "
+        + "pending until the hub answered")
+}
+
+/// The keys (milliseconds) each day must still hold: every generated point outside the deleted day and circle.
+private func expectedSurvivors(_ tracks: [[Point]], deletedDay: LocalDay, circle: ZoneCircle) -> [String: Set<Int64>] {
+    var survivors: [String: Set<Int64>] = [:]
+    for point in tracks.joined() where point.day != deletedDay && !Plane.inside(point.coordinate, circle) {
+        survivors[point.day.description, default: []]
+            .insert(Int64((point.timestamp.timeIntervalSince1970 * 1000).rounded()))
+    }
+    return survivors
+}
+
+/// Both stores must hold exactly the expected keys, day by day: agreeing with each other is not enough.
+private func expectSurvivors(_ expected: [String: Set<Int64>], phone: Phone, hub: ScratchHub) throws {
+    let stores = [("hub database", hub.database, "SELECT day, ts_ms FROM points"),
+                  ("phone store", phone.database, "SELECT day, t_ms FROM point")]
+    for (name, database, query) in stores {
+        var held: [String: [Int64]] = [:]
+        for row in try sqlite(database, query) {
+            guard row.count == 2, let key = Int64(row[1]) else { throw E2EFailure("\(name): unreadable point row") }
+            held[row[0], default: []].append(key)
+        }
+        for day in Set(expected.keys).union(held.keys).sorted() {
+            let want = expected[day] ?? []
+            let have = held[day] ?? []
+            let missing = want.subtracting(have).count
+            try expect(have.count == want.count && missing == 0,
+                       "\(name) day \(day): \(have.count) points, expected \(want.count) (\(missing) missing)")
+        }
+    }
 }
 
 /// Holds the first ingest at `gate`; every delete request must find its deletion still pending, before
