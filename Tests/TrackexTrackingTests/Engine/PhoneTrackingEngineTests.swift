@@ -18,9 +18,9 @@ import TrackexCore
         ]
         let emitted = await EngineRig(ScriptedLocationSource(script)).run()
 
+        #expect(emitted.allSatisfy { $0.speed >= 0 && $0.source == .phone && $0.event == nil })
         // Written out, not taken from `PointSpacing`, and required before a point is read by its place.
         try #require(emitted.map(\.timestamp) == [0, 8, 18, 30].map(Fix.time))
-        #expect(emitted.allSatisfy { $0.speed >= 0 && $0.source == .phone && $0.event == nil })
         #expect(abs(emitted[2].speed - 3) < 1e-6, "30 m in 10 s from the previous usable fix")
         #expect(emitted[3].speed == 4.5)
     }
