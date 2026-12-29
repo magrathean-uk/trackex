@@ -77,12 +77,16 @@ private struct ScreenRender {
     /// The pixels drawn over the map: any that differs from the dark fill under them, whatever the band colour (the
     /// walking fixture is a cool stroke, so a warm-pixel test would count none of it).
     func litPixels() -> Int {
-        let data = context.data!.assumingMemoryBound(to: UInt8.self)
-        let background = [23, 28, 41]  // `Self.init`'s fill, 0.09, 0.11 and 0.16 of 255
+        Self.litPixels(in: UnsafeRawBufferPointer(start: context.data!, count: context.bytesPerRow * context.height))
+    }
+
+    /// The RGBA pixels of `bytes` with a channel more than 40 from the fill of `init`: 23, 28 and 41 are 0.09, 0.11 and
+    /// 0.16 of 255.
+    static func litPixels(in bytes: UnsafeRawBufferPointer) -> Int {
         var count = 0
-        for index in stride(from: 0, to: context.bytesPerRow * context.height, by: 4) {
-            let away = (0..<3).map { abs(Int(data[index + $0]) - background[$0]) }.max() ?? 0
-            if away > 40 { count += 1 }
+        for index in stride(from: 0, to: bytes.count, by: 4)
+        where abs(Int(bytes[index]) - 23) > 40 || abs(Int(bytes[index + 1]) - 28) > 40 || abs(Int(bytes[index + 2]) - 41) > 40 {
+            count += 1
         }
         return count
     }
@@ -127,6 +131,16 @@ struct MapZoomRenderTests {
     static let zooms: [(name: String, metresPerPoint: Double)] = [
         ("1-city", 4), ("2-town", 16), ("3-region", 128), ("4-country", 1024)
     ]
+
+    @Test("A pixel counts as lit when one channel is more than 40 from the map's fill")
+    func litPixelThreshold() {
+        // Every channel 40 above and blue 40 below, whatever the alpha: none is lit.
+        let near: [UInt8] = [23, 28, 41, 255, 63, 68, 81, 255, 23, 28, 1, 0]
+        #expect(near.withUnsafeBytes { ScreenRender.litPixels(in: $0) } == 0)
+        // One channel at a time 41 above, then blue 41 below: all four are lit.
+        let away: [UInt8] = [64, 28, 41, 255, 23, 69, 41, 255, 23, 28, 82, 255, 23, 28, 0, 255]
+        #expect((near + away).withUnsafeBytes { ScreenRender.litPixels(in: $0) } == 4)
+    }
 
     /// Renders a Health-import-sized history at four zooms from city to country, writes each screen
     /// to `TRACKEX_MAP_SHOTS` and prints the slowest tile. Opt-in, because it is a measurement.
