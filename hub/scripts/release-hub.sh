@@ -135,7 +135,10 @@ for pattern in "trackex_hub-$version-py3-none-macosx_*universal2*.whl" \
   "trackex_hub-$version-py3-none-*manylinux*_aarch64*.whl" "trackex_hub-$version.tar.gz"; do
   # shellcheck disable=SC2086 # the pattern is a glob on purpose
   set -- "$work/pypi"/$pattern
-  [ -f "$1" ] || die "build-wheels.sh left no $pattern"
+  [ -e "$1" ] || die "build-wheels.sh left no $pattern"
+  # The first of several would be a guess, so the release stops.
+  [ "$#" -eq 1 ] || die "build-wheels.sh left $# files for $pattern, expected one: ${*##*/}"
+  [ -f "$1" ] && [ -s "$1" ] || die "build-wheels.sh left an empty ${1##*/}"
   cp "$1" "$out/"
 done
 
