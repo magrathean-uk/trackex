@@ -199,9 +199,7 @@ extension PhoneStore {
             let half = (points.count + 1) / 2
             for part in [points[..<half], points[half...]] {
                 let piece = try Self.insertBatch(db, createdMs: createdMs, place: place, root: root)
-                for point in part {
-                    try db.execute(sql: "UPDATE pending_upload SET batch_id = ? WHERE point_id = ?", arguments: [piece, point])
-                }
+                try Self.assign(part, toBatch: piece, db)
             }
             try db.execute(sql: "UPDATE outbox_operation SET state = 'acknowledged' WHERE id = ?", arguments: [id])
             return true
