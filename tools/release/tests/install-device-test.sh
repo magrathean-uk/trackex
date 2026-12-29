@@ -305,6 +305,11 @@ said "missing watch app names the file" "Watch/TrackexWatch.app/Info.plist"
 run_case "preflight build without the widget is the lead's" 1 "FAIL Release build: the built app is wrong: missing" \
   STUB_WIDGET=none -- --preflight
 said "missing widget names the file" "$widget/Info.plist"
+for fault in "id|bundle ID is 'com.magrathean.trackex.watchkitapp.other'" "build|build number is '9', expected '13'" \
+  "commit|TrackexCommit is '0000000', expected '$sha'"; do
+  run_case "preflight build with a wrong widget is the lead's: ${fault%%|*}" 1 "$widget: ${fault#*|}" \
+    STUB_WIDGET="${fault%%|*}" -- --preflight
+done
 
 touch "$repo/stray.txt"
 run_case "preflight lead and G problems: lead first" 1 "preflight: not ready; lead to fix: working tree; G to fix: signing identity, Xcode account;" \
@@ -356,6 +361,10 @@ sed -i '' 's/^TEAM_ID=.*/TEAM_ID=team/' "$bad/Config/Release.env"
 run_case "preflight malformed team is the lead's" 1 "lacks WATCH_BUNDLE_ID TEAM_ID (not a 10-character team ID: team)" \
   TRACKEX_ROOT="$bad" -- --preflight
 said "malformed team skips the identity check" "skip signing identity: needs TEAM_ID"
+grep -v '^WIDGET_BUNDLE_ID=' "$src/Config/Release.env" >"$bad/Config/Release.env"
+run_case "preflight without the widget's ID is the lead's" 1 "FAIL config: Config/Release.env lacks WIDGET_BUNDLE_ID. lead:" \
+  TRACKEX_ROOT="$bad" -- --preflight
+not_logged "config without the widget's ID builds nothing" "xcodebuild"
 
 run_case "preflight with --device is usage" 2 "usage:" -- --preflight --device x
 run_case "preflight with --build-number is usage" 2 "usage:" -- --build-number 50 --preflight

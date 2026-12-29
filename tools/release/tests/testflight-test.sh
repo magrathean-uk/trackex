@@ -160,10 +160,11 @@ for fault in "none|/Info.plist" "id|: bundle ID is 'com.magrathean.trackex.watch
     STUB_EXPORT_WIDGET="${fault%%|*}" -- upload
   not_logged "that package is not uploaded: ${fault%%|*}" "builds upload"
 done
-# The candidate check in check-appstore-readiness.sh names the same products.
+# The candidate check in check-appstore-readiness.sh lists the same products, no fewer and no more.
 . "$here/../bundle-check.sh"
-if [ "$widget_path" = "$widget" ] && grep -qF "\"Trackex.app/$watch_app_path\"" "$src/scripts/check-appstore-readiness.sh" \
-  && grep -qF "\"Trackex.app/$widget_path\"" "$src/scripts/check-appstore-readiness.sh"; then
+ours="$(printf '%s\n' Trackex.app "Trackex.app/$watch_app_path" "Trackex.app/$widget_path" | sort)"
+theirs="$(sed -n '/^    product_bundles = {$/,/^    }$/s/^ *"\([^"]*\)": .*/\1/p' "$src/scripts/check-appstore-readiness.sh" | sort)"
+if [ "$ours" = "$theirs" ]; then
   passed=$((passed + 1)); echo "PASS the candidate check names the same products"
 else
   failed=$((failed + 1)); echo "FAIL the candidate check names other products than bundle-check.sh"
