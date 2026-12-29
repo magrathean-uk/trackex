@@ -15,14 +15,14 @@ enum WatchPrivacyGapRows {
     }
 
     static func queueCarrier(install: String, after: Int64, _ db: Database) throws -> Bool {
-        guard let id = try successor(install: install, after: after, db) else { return false }
+        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+        guard let id = try successor(install: install, after: after, zones: zones, db) else { return false }
         try db.execute(sql: "INSERT INTO pending_upload (point_id, batch_id) VALUES (?, NULL) ON CONFLICT DO NOTHING",
                        arguments: [id])
         return db.changesCount == 1
     }
 
-    static func successor(install: String, after: Int64, _ db: Database) throws -> Int64? {
-        let zones = ZoneSet(circles: try GRDBZoneStore.circles(db))
+    private static func successor(install: String, after: Int64, zones: ZoneSet, _ db: Database) throws -> Int64? {
         let rows = try Row.fetchCursor(db, sql: """
             SELECT id, lat, lon FROM point
             WHERE source = 'watch' AND watch_install = ? AND t_ms > ? AND upload_withdrawn = 0
@@ -36,24 +36,25 @@ enum WatchPrivacyGapRows {
         return nil
     }
 
-    static func apply(to points: [Point], _ db: Database) throws -> [Point] {
+    /// The points of `rows` (`PointRows.columns`), in their order, with a break on the first eligible fix after each
+    /// gap. That fix is looked for in the whole history, also when `rows` is one day or the newest few, so an earlier
+    /// row outside them keeps the break. The zones are read once: the caller's read is one snapshot of the store.
+    static func points(_ rows: some Sequence<Row>, _ db: Database) throws -> [Point] {
+        let read = rows.map { (id: $0["id"] as Int64, point: PointRows.point($0)) }
+        let installs = Set(read.compactMap { $0.point.source == .watch ? $0.point.uploadDeviceID : nil })
         var successors: Set<Int64> = []
-        let installs = Set(points.compactMap { $0.source == .watch ? $0.uploadDeviceID : nil })
+        var zones: ZoneSet?
         for install in installs {
             let gaps = try Int64.fetchAll(db, sql: "SELECT after_ms FROM watch_privacy_gap WHERE watch_install = ?",
                                           arguments: [install])
             for gap in gaps {
-                if let id = try successor(install: install, after: gap, db) { successors.insert(id) }
+                let current = try zones ?? ZoneSet(circles: GRDBZoneStore.circles(db))
+                zones = current
+                if let id = try successor(install: install, after: gap, zones: current, db) { successors.insert(id) }
             }
         }
-        guard !successors.isEmpty else { return points }
-        return try points.map { point in
-            guard point.source == .watch, let install = point.uploadDeviceID,
-                  let id = try Int64.fetchOne(db, sql: """
-                      SELECT id FROM point WHERE source = 'watch' AND watch_install = ? AND t_ms = ?
-                      """, arguments: [install, point.timestamp.storeMilliseconds]), successors.contains(id) else {
-                return point
-            }
+        return read.map { id, point in
+            guard successors.contains(id) else { return point }
             var result = point
             result.breakBefore = true
             return result

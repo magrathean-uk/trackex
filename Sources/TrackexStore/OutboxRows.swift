@@ -38,11 +38,11 @@ extension PhoneStore {
     /// Every point with a pending-upload row, in commit order.
     public func pendingPoints() async throws -> [Point] {
         try await writer.read { db in
-            let points = try Row.fetchAll(db, sql: """
+            let rows = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id
-                """).map(PointRows.point)
-            return try WatchPrivacyGapRows.apply(to: points, db)
+                """)
+            return try WatchPrivacyGapRows.points(rows, db)
         }
     }
 
@@ -50,22 +50,22 @@ extension PhoneStore {
     /// bounded so an offline import of millions of points is never read for a draw.
     public func recentPendingPoints(limit: Int) async throws -> [Point] {
         try await writer.read { db in
-            let points = try Row.fetchAll(db, sql: """
+            let rows = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 ORDER BY point.id DESC LIMIT ?
-                """, arguments: [max(0, limit)]).map(PointRows.point).reversed()
-            return try WatchPrivacyGapRows.apply(to: Array(points), db)
+                """, arguments: [max(0, limit)])
+            return try WatchPrivacyGapRows.points(rows.reversed(), db)
         }
     }
 
     /// The pending-upload points of one local day, in commit order (uses the `point_day` index).
     public func pendingPoints(on day: LocalDay) async throws -> [Point] {
         try await writer.read { db in
-            let points = try Row.fetchAll(db, sql: """
+            let rows = try Row.fetchAll(db, sql: """
                 SELECT \(PointRows.columns) FROM point JOIN pending_upload ON pending_upload.point_id = point.id
                 WHERE point.day = ? ORDER BY point.id
-                """, arguments: [day.description]).map(PointRows.point)
-            return try WatchPrivacyGapRows.apply(to: points, db)
+                """, arguments: [day.description])
+            return try WatchPrivacyGapRows.points(rows, db)
         }
     }
 
