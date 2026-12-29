@@ -23,7 +23,7 @@ struct ChartUnitChangeTests {
     @Test("The old samples are released, and the new ones are the chart's")
     func oldSamplesAreReleased() async throws {
         let model = await loaded(ChartsFixture.steady)
-        weak var old = model.chartReadings
+        weak let old = model.chartReadings
         #expect(old != nil)
         model.unitsLocale = british
         #expect(old == nil, "the first units' samples are still held")
