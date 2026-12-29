@@ -87,7 +87,9 @@ public final class MapModel {
     /// Deletion checks that refused tiles; a tile refresh that waited across one does not turn them back on.
     @ObservationIgnored var tilesRefused = 0
     @ObservationIgnored var recoveryEpoch = 0
-    var inFlight: Set<Int> = []
+    /// The track reads running. Keyed by recovery epoch and slot, so a read from before a recovery boundary, whose
+    /// answer is dropped, does not stop the read that replaces it.
+    var inFlight: Set<PendingRead> = []
     private var isReloading = false
     /// An upload landed while a read was running; one more reload follows it.
     private var refreshQueued = false

@@ -12,12 +12,19 @@ extension MapModel {
     /// The tile summary says the hub has days it has not built yet while the routes draw from tiles.
     var hubStillBuilding: Bool { drawsFromTiles && (tileRefresh.summary?.cold ?? 0) > 0 }
 
+    /// Routes older than today are neither loaded nor drawn from tiles: the tiles are held back, or have just turned off
+    /// and the whole history is still to be read. Today's answer then says nothing about the other days.
+    private func olderRoutesMissing(_ value: HistoryValue<TrackSet>) -> Bool {
+        routesHeldForTiles || (value.value.period != .all && !drawsFromTiles)
+    }
+
     /// Rebuilds `displayedFreshness` from the level on screen and the coverage flags, so Settings and the map
     /// notice read the same answer. Called wherever one of them changes.
     func syncFreshness() {
         guard let displayedLevel, let value = loaded[displayedLevel] else { return }
         displayedFreshness = HistoryFreshness(
-            origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause, partialReply: value.incomplete || hubStillBuilding,
+            origin: value.origin, fetchedAt: value.fetchedAt, cause: value.cacheCause,
+            partialReply: value.incomplete || hubStillBuilding || olderRoutesMissing(value),
             refreshFailed: refreshFailedOverContent, tilesMissing: tilesMissing, lastConfirmedAt: lastConfirmedAt,
             scope: freshnessScope)
     }

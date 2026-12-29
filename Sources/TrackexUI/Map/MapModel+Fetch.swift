@@ -27,7 +27,7 @@ extension MapModel {
 
     /// Takes a read in: clip, sort, index and comparison off the main actor, then a short swap on it. A deleted
     /// area learnt meanwhile is applied on the main actor instead; a recovery boundary crossed meanwhile drops
-    /// the read.
+    /// the read, and so does the wanted period having arrived at this level first (`isOvertaken`).
     func accept(_ value: HistoryValue<TrackSet>, at level: Int) async {
         let previous = drawn[level]
         let areas = purgedAreas
@@ -35,7 +35,7 @@ extension MapModel {
         let prepared = await Task.detached(priority: .userInitiated) {
             Self.prepare(value, areas: areas, previous: previous)
         }.value
-        guard epoch == recoveryEpoch else { return }
+        guard epoch == recoveryEpoch, !isOvertaken(Slot(level: level, period: value.value.period)) else { return }
         // A rule change that landed while this was read: nothing is drawn until the rules are read again.
         let superseded = rulesAreSuperseded()
         if superseded { supersedeRules() }
