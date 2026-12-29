@@ -41,6 +41,18 @@ Dependencies are not donors. They are listed, with their licence texts, by `scri
 
 Not reusable: the Dawarich iOS app, tess1o/geopulse, mixpeek/amux, LocoKit version 1.
 
+## Legal files in the Release archive
+
+The unsigned iOS Release archive of `3804614d` contains three copies of the `Trackex_TrackexUI.bundle` resource bundle. Each copy matches the generated source files byte for byte.
+
+| Enclosing product | `ThirdPartyNotices.md` | `ThirdPartySBOM.json` | Reader |
+| --- | ---: | ---: | --- |
+| `Trackex.app` | 28,818 bytes | 31,059 bytes | Settings > Licences opens the notices and the component inventory |
+| `Watch/TrackexWatch.app` inside the app | 28,818 bytes | 31,059 bytes | No call from the Watch app |
+| `PlugIns/TrackexWatchWidget.appex` inside the Watch app | 28,818 bytes | 31,059 bytes | No call from the widget |
+
+The files total 179,631 uncompressed bytes, including 119,754 bytes in the two Watch products. The archive does not establish the download size after thinning and compression. The iPhone screens in `App/iOS/Shell/LicencesScreens.swift` use `ThirdPartyLegalDocuments` to read both files from the local module bundle. Keep all three copies until equivalent access to the notices has been established for each product.
+
 ## Rules
 
 - A copied file starts with a header line `Source: <donor> ...` where `<donor>` is a name in `NOTICE`.
