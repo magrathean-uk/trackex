@@ -58,17 +58,16 @@ struct V11PhoneBenchTests {
         var days: [DayTrack] = []
         var bytes = 0
         var decodeTime = Duration.zero
-        let urls = try settings.pageURLs()
-        try #require(!urls.isEmpty)
         meter.restartPeak()
-        for url in urls {
-            let data = try Data(contentsOf: url)
+        let urls = try settings.readPages { data in
             bytes += data.count
             let started = clock.now
             let page = try HubWire.tracksPage(data)
             decodeTime += clock.now - started
             days += page.days
+            return page
         }
+        try #require(!urls.isEmpty)
         row["pages"] = Double(urls.count)
         row["reply_bytes"] = Double(bytes)
         row["decode_secs"] = decodeTime.seconds
