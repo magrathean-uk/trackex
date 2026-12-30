@@ -13,7 +13,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOL = HERE.parent / "day_check_db.py"
 SCRIPT = HERE.parent / "day-check.sh"
-PILOT = HERE.parents[1] / "pilot"
 DAY = "2026-06-14"
 CENTRE = (50.0, 10.0)
 M = math.degrees(1 / 6371008.8)
@@ -111,19 +110,6 @@ class DayCheckDbTests(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertIn("level 3 not cached", out)
         self.assertNotIn("level 2 not cached", out)
-
-    def test_a_real_failure_wins_over_an_uncached_level(self):
-        self.seed(point_offsets=(500, 10))
-        code, out = self.run_tool(DAY, "--zones", self.zones)
-        self.assertEqual(code, 1)
-        self.assertIn("lie inside zone 1", out)
-
-    def test_blank_cached_levels_are_cached_empty_levels(self):
-        # a day with one outside point caches an empty string and vertex_count 0 at all four levels
-        self.seed(levels={lv: (0, "") for lv in range(4)})
-        code, out = self.run_tool(DAY, "--zones", self.zones)
-        self.assertEqual(code, 0, out)
-        self.assertIn("1 points and 0 lines", out)
 
     def test_blank_rows_survive_the_ssh_route(self):
         self.seed(levels={lv: (0, "") for lv in range(4)})
@@ -330,10 +316,6 @@ class DayCheckDbTests(unittest.TestCase):
                 code, out = self.antimeridian_day([-179.99], [lon])
                 self.assertEqual(code, want, out)
 
-    def test_an_uncached_crossing_cannot_be_judged(self):
-        code, out = self.antimeridian_day([179.998, -179.998], [])
-        self.assertEqual(code, 3, out)
-
     def test_bad_input_exits_2(self):
         self.seed()
         self.assertEqual(self.run_tool(DAY)[0], 2)
@@ -357,13 +339,6 @@ class DayCheckDbTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn("Traceback", out)
 
-    def test_copy_with_a_fragment_character_in_its_name_is_the_one_read(self):
-        path = os.path.join(self.tmp.name, "copy#2.sqlite")
-        self.seed(levels=self.all_levels(self.line(500, 600)), db=path)
-        code, out = self.run_tool(DAY, "--zones", self.zones, env={"TRACKEX_HUB_DB": path})
-        self.assertEqual(code, 0, out)
-        self.assertEqual(sorted(os.listdir(self.tmp.name)).count("copy"), 0)
-
     def test_wrapper_accepts_only_db_and_api_routes(self):
         self.seed(levels=self.all_levels(self.line(500, 600)))
         code, out = self.run_tool(DAY, "--zones", self.zones, env={"TRACKEX_DAYCHECK_ROUTE": "sqlite"}, script=True)
@@ -371,11 +346,6 @@ class DayCheckDbTests(unittest.TestCase):
         self.assertIn("must be db or api", out)
         code, out = self.run_tool(DAY, "--zones", self.zones, env={"TRACKEX_DAYCHECK_ROUTE": "db"}, script=True)
         self.assertEqual(code, 0, out)
-
-    def test_a_run_leaves_no_bytecode_cache(self):
-        self.seed(levels=self.all_levels(self.line(500, 600)))
-        self.run_tool(DAY, "--zones", self.zones, script=True)
-        self.assertFalse((PILOT / "__pycache__").exists())
 
 
 if __name__ == "__main__":

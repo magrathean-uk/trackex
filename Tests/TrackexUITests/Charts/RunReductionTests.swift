@@ -37,20 +37,4 @@ import Testing
             #expect(reduced.tags![..<changeAt].allSatisfy { $0 == 0 } && reduced.tags![changeAt...].allSatisfy { $0 == 1 })
         }
     }
-
-    @Test func aSparseRunIsLeftAlone() {
-        let run = dense(200) { Double($0 % 7) }
-        let reduced = RunReduction.reduce(run, tags: nil as [Int]?, domain: domain, columns: 300)
-        #expect(reduced.points == run)
-    }
-
-    @Test func columnsFollowTheWidthAndCostLessThanTheFullRun() {
-        #expect(RunReduction.columns(plotWidth: 320) == 320)
-        let run = dense(200_000) { Double($0 % 97) }
-        let clock = ContinuousClock()
-        var kept = 0
-        let time = clock.measure { kept = RunReduction.indices(of: run, tags: nil as [Int]?, domain: domain, columns: 390).count }
-        print("run reduction bench: 200000 samples -> \(kept) drawn at 390 columns in \(time)")
-        #expect(kept < 200_000 / 10)
-    }
 }

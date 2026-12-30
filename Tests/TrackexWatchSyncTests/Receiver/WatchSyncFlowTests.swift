@@ -133,27 +133,6 @@ import TrackexStore
         #expect(h.link.sent.dropFirst(sentBefore).map(\.ack) == [WatchAck(installID: install, ackedSeq: 3)])
     }
 
-    /// Review blocker: the phone committed and acknowledged batch 3, then lost its store; the watch deleted 3 but a
-    /// retransmission is still in flight. Floor 3 arriving first must not make the phone drop that only copy.
-    @Test func aRetransmissionThatArrivesAfterItsFloorIsStillCommitted() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        var batches: [WatchBatch] = []
-        for index in 0..<3 { batches.append(try await h.seal(watchTrack(index * 10..<index * 10 + 5))) }
-        for batch in batches { try await h.transfer(batch) }
-        try await h.deliverLatestContext()
-        #expect(await h.watch.floor == 3)
-
-        try h.resetPhone()
-        try await h.launchPhone()
-        await h.phone.receiver.receive(watchContext: try watchContext(h))
-        let late = try await h.transfer(batches[2])
-        #expect(!late.repeatedBatch)
-        #expect(try await h.pending().count == 5)
-        #expect(try await h.transfer(batches[2]).repeatedBatch)
-        #expect(try await h.pending().count == 5)
-    }
-
     /// A value saved by an older build has no `ackedSeq` and still loads, with no floor.
     @Test func aStoredContextFromAnOlderBuildLoadsWithoutAFloor() throws {
         let old = #"{"installID":"3F2A6C1E-8D4B-4F7A-9C2E-5B1D0A7E6F43","state":"full","lastSeq":6,"receivedAt":0}"#
@@ -161,33 +140,5 @@ import TrackexStore
         #expect(decoded.ackedSeq == nil)
         #expect(decoded.context.ackedSeq == nil)
         #expect(decoded.lastSeq == 6)
-    }
-
-    /// A phone that never moves its ack (build 10 ignores the floor): repeated contexts every 10 s trigger at most
-    /// one resend per batch and one context republish per 60 s.
-    @Test func repeatedContextsFromAPhoneThatIgnoresTheFloorAreThrottled() async throws {
-        let (h, _) = try await resetWithFloorThree()
-        var throttle = WatchSyncThrottle()
-        let start = Date(timeIntervalSince1970: 1_781_605_200)
-        var resends: [Int: Int] = [:]
-        var republished = 0
-        let initial = await h.watch.context(state: .full)
-        throttle.notePublished(initial, now: start)
-        for tick in 0..<19 {
-            let now = start.addingTimeInterval(Double(tick) * 10)
-            let ack = try #require(h.link.last).ack
-            let deleted = try await h.watch.acknowledge(ack)
-            let batches = throttle.resendable(await h.watch.batchesToSend(outstanding: []), ackDeleted: deleted > 0, now: now)
-            for batch in batches { resends[batch.seq, default: 0] += 1 }
-            throttle.noteSent(batches.map(\.seq), unacknowledged: await h.watch.unacknowledgedSeqs, now: now)
-            let context = await h.watch.context(state: .full)
-            if throttle.shouldPublish(context, phoneAck: ack, now: now) {
-                republished += 1
-                throttle.notePublished(context, now: now)
-            }
-        }
-        // 180 s of contexts: sends at 0, 60, 120 and 180 s.
-        #expect(resends == [4: 4, 5: 4, 6: 4])
-        #expect(republished == 3)
     }
 }

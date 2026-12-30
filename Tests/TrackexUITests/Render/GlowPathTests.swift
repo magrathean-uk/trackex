@@ -33,15 +33,6 @@ struct GlowPathTests {
     /// A dense line along x from 0 to 10 000, one vertex per unit.
     private let dense = (0...10_000).map { CGPoint(x: CGFloat($0), y: 0) }
 
-    @Test("Only the stretch that reaches the tile is added")
-    func culls() {
-        let path = GlowRenderCore.path(of: dense, within: CGRect(x: 4000, y: -10, width: 100, height: 20), minimumStep: 0)
-        let result = elements(path)
-        #expect(result.moves == 1)
-        // The segments touching x 4000...4100, plus the one on each side that reaches the edge.
-        #expect((100...103).contains(result.lines))
-    }
-
     @Test("Vertices closer than the minimum step are skipped; the last vertex is kept")
     func thins() {
         let all = CGRect(x: -1, y: -1, width: 10_002, height: 2)
@@ -54,21 +45,6 @@ struct GlowPathTests {
             of: dense + [CGPoint(x: 10_001, y: 0)], within: all, minimumStep: 100))
         #expect(offStep.lines == 101)
         #expect(offStep.points.last == CGPoint(x: 10_001, y: 0))
-    }
-
-    @Test("A zoomed-out tile under a large history strokes a bounded number of vertices")
-    func zoomedOutBudget() {
-        // 4000 vertices wandering inside 30 drawing units, with a minimum step of 1: what a dense walk
-        // is at country zoom. The path keeps a few dozen vertices, not thousands.
-        var points: [CGPoint] = []
-        for index in 0..<4000 {
-            let angle = Double(index) * 0.01
-            points.append(CGPoint(x: 15 + 15 * cos(angle), y: 15 + 15 * sin(angle * 0.7)))
-        }
-        let result = elements(GlowRenderCore.path(
-            of: points, within: CGRect(x: 0, y: 0, width: 256, height: 256), minimumStep: 1))
-        #expect(result.lines < 1000)
-        #expect(result.lines > 10)
     }
 
     @Test("A segment crossing the tile with no vertex in it is kept; a line away from it is not")

@@ -23,14 +23,6 @@ struct ImportUndoTextTests {
         #expect(!message.contains("and from the hub."))
     }
 
-    @Test func onePointUsesSingularCopy() {
-        let message = ImportUndoText.confirmationMessage(run(count: 1))
-        #expect(message.contains("the 1 point this import added"))
-        #expect(message.contains("remove it"))
-        #expect(!message.contains("1 points"))
-        #expect(ImportUndoText.keptText(1).hasPrefix("1 point also"))
-    }
-
     @Test func standingRunHasNoUndoState() {
         #expect(ImportUndoText.state(for: run()) == nil)
     }

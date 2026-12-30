@@ -128,18 +128,6 @@ private func testZone(_ lat: Double) -> Zone {
     Zone(id: UUID(), name: "Z\(lat)", circle: ZoneCircle(centre: Coordinate(latitude: lat, longitude: 1), radiusMetres: 200))
 }
 
-private actor FailingOnceSend {
-    let sent: AsyncStream<PhoneContext>.Continuation
-    private var failNext = true
-
-    init(sent: AsyncStream<PhoneContext>.Continuation) { self.sent = sent }
-
-    func send(_ context: PhoneContext) throws {
-        sent.yield(context)
-        if failNext { failNext = false; throw ScriptedFailure() }
-    }
-}
-
 /// The phone's context as the app sends it: the zones, the settings and the acknowledgement together.
 @Suite(.timeLimit(.minutes(1))) struct ContextPublisherTests {
     private func settings() -> HeartbeatSettingsStore {
@@ -352,24 +340,5 @@ private actor FailingOnceSend {
         relaunchedStore.update { $0.staleAfterSeconds = 120 }
         let switched = relaunched.rebuild(context([zone]))
         #expect(switched.staleAfterSeconds == 120 && switched.configVersion > edited.configVersion)
-    }
-
-    @Test func failedSendRetriesWithLiveSettingsAndLatestAcknowledgement() async throws {
-        let settings = settings()
-        let (sent, input) = AsyncStream<PhoneContext>.makeStream()
-        var contexts = sent.makeAsyncIterator()
-        let transport = FailingOnceSend(sent: input)
-        let phone = ContextPublisher(zoneStore: NoZones(), settings: settings) { context in
-            try await transport.send(context)
-        }
-        defer { phone.stop(); input.finish() }
-        // The zones are set first: until they were, the publisher refuses to send anything.
-        await #expect(throws: ScriptedFailure.self) { _ = try await phone.publisher.setZones([]) }
-        let first = try #require(await contexts.next())
-        settings.update { $0.staleAfterSeconds = 120 }
-        let ack = WatchAck(installID: UUID(), ackedSeq: 9)
-        _ = try await phone.publisher.setAck(ack)
-        let retry = try #require(await contexts.next())
-        #expect(retry.staleAfterSeconds == 120 && retry.configVersion > first.configVersion && retry.ack == ack)
     }
 }

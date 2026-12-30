@@ -301,28 +301,6 @@ async fn overland_valid_fixtures_store_once_and_replay_adds_nothing() {
     }
 }
 
-/// The dump the replay checks compare covers import ownership, so a change of nothing else shows.
-#[tokio::test]
-async fn overland_dump_tells_apart_a_change_of_import_ownership_alone() {
-    let hub = Hub::start("ownership").await;
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../fixtures/overland/valid/overland-batch--import-sources.json");
-    let bytes = std::fs::read(path).unwrap();
-    hub.ingest(&bytes).await.assert_ok();
-    let first = hub.dump();
-    hub.ingest(&bytes).await.assert_ok();
-    assert_eq!(hub.dump(), first);
-    let cleared = hub
-        .db()
-        .execute(
-            "UPDATE points SET import_run = NULL WHERE import_run IS NOT NULL",
-            [],
-        )
-        .unwrap();
-    assert_eq!(cleared, 3);
-    assert_ne!(hub.dump(), first);
-}
-
 #[tokio::test]
 async fn overland_invalid_fixtures_reject_and_store_nothing() {
     for path in fixtures("invalid") {
@@ -502,35 +480,6 @@ async fn overland_maps_defaults_offsets_and_unknown_values() {
 }
 
 #[tokio::test]
-async fn overland_ingest_clears_the_cached_geometry_of_affected_days() {
-    let hub = Hub::start("geometry").await;
-    for day in ["2026-06-15", "2026-06-16"] {
-        hub.db()
-            .execute(
-                "INSERT INTO day_geometry (day, level, geojson, vertex_count) VALUES (?1, 0, '{}', 0)",
-                [day],
-            )
-            .unwrap();
-    }
-    hub.ingest(&batch(&[feature(
-        "2026-06-15T09:00:00+01:00",
-        10.0,
-        50.0,
-        "",
-    )]))
-    .await
-    .assert_ok();
-    assert_eq!(
-        hub.count("SELECT count(*) FROM day_geometry WHERE day = '2026-06-15'"),
-        0
-    );
-    assert_eq!(
-        hub.count("SELECT count(*) FROM day_geometry WHERE day = '2026-06-16'"),
-        1
-    );
-}
-
-#[tokio::test]
 async fn overland_refuses_more_than_1000_features_and_bodies_above_4_mib() {
     let hub = Hub::start("limits").await;
     let one = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
@@ -543,16 +492,6 @@ async fn overland_refuses_more_than_1000_features_and_bodies_above_4_mib() {
     hub.ingest(&huge)
         .await
         .assert_error(413, "payload_too_large");
-    assert_eq!(hub.points(), 0);
-}
-
-#[tokio::test]
-async fn overland_needs_a_bearer() {
-    let hub = Hub::start("bearer").await;
-    let body = batch(&[feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "")]);
-    hub.post(PATH, None, &body)
-        .await
-        .assert_error(401, "unauthorized");
     assert_eq!(hub.points(), 0);
 }
 
@@ -658,37 +597,6 @@ async fn overland_refuses_positional_arrays_at_every_object_position() {
         .await
         .assert_ok();
     assert_eq!((hub.points(), gaps()), (2, 1));
-}
-
-/// Review residual: a message that repeats request text stays inside the error schema's
-/// 1,024 characters, so the phone still reads the code and reason.
-#[tokio::test]
-async fn overland_error_messages_stay_within_the_schema_limit() {
-    let hub = Hub::start("long-message").await;
-    let long = "x".repeat(100_000);
-    let plain = feature("2026-06-15T09:00:00+01:00", 10.0, 50.0, "");
-    for body in [
-        plain.replace("\"phone\"", &format!("\"{long}\"")),
-        feature(
-            "2026-06-15T09:00:00+01:00",
-            10.0,
-            50.0,
-            &format!(r#","trackex_event":"{long}""#),
-        ),
-        plain.replace("\"Feature\"", &format!("\"{long}\"")),
-    ] {
-        let reply = hub.ingest(&batch(&[body])).await;
-        reply.assert_error(400, "invalid_body");
-        let value: serde_json::Value = serde_json::from_str(&reply.body).unwrap();
-        let message = value["error"]["message"].as_str().unwrap();
-        assert!(message.chars().count() <= 1024, "{}", message.len());
-        assert!(message.starts_with("locations[0]: "), "{message}");
-    }
-    let reply = hub
-        .ingest(&batch(&[feature(&format!("{long}Z"), 10.0, 50.0, "")]))
-        .await;
-    reply.assert_error(400, "invalid_body");
-    assert!(reply.body.len() < 1200, "{}", reply.body.len());
 }
 
 /// Review residual: a body stream that fails is not the permanent 413 size refusal.

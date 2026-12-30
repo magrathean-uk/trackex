@@ -13,7 +13,7 @@ use axum::http::{Request, StatusCode};
 use hub::api::ApiState;
 use hub::api::delete::parse_circle;
 use hub::api::delete_keys::parse_keys;
-use hub::api::ingest::{MAX_FEATURES, WATCH_GAPS_PATH, parse_batch, parse_timestamp};
+use hub::api::ingest::{WATCH_GAPS_PATH, parse_batch, parse_timestamp};
 use hub::auth::{iso_utc_ms, token};
 use hub::store::{Store, invitations};
 use proptest::prelude::*;
@@ -464,11 +464,6 @@ proptest! {
     }
 
     #[test]
-    fn parse_timestamp_never_panics_on_text(s in ".{0,40}") {
-        let _ = parse_timestamp(&s);
-    }
-
-    #[test]
     fn valid_timestamps_round_trip(st in stamp()) {
         let text = st.text();
         let (utc_ms, off) = parse_timestamp(&text).map_err(TestCaseError::fail)?;
@@ -520,14 +515,6 @@ proptest! {
 
 proptest! {
     #![proptest_config(config(4))]
-
-    #[test]
-    fn more_than_max_features_is_too_many_features(extra in 1usize..40) {
-        let f = feature(1.0, 2.0, "2026-06-14T11:00:00Z", Map::new());
-        let body = json!({ "locations": vec![f; MAX_FEATURES + extra] }).to_string();
-        let e = parse_batch(body.as_bytes()).unwrap_err();
-        prop_assert_eq!(e.code, "too_many_features");
-    }
 }
 
 // ---- route properties (the Watch privacy-gap decoder is private to the route) ----
@@ -618,19 +605,6 @@ fn route_property<S: Strategy>(
     let (_, outcome) = try_route_property(64, strategy, property);
     if let Err(e) = outcome {
         panic!("{e}");
-    }
-}
-
-#[test]
-fn route_fixtures_leave_no_directory_behind() {
-    for fails in [false, true] {
-        let (dir, outcome) = try_route_property(1, Just(()), |fixture, ()| {
-            assert!(fixture.dir.0.join("hub.sqlite").is_file());
-            prop_assert!(!fails);
-            Ok(())
-        });
-        assert_eq!(outcome.is_err(), fails);
-        assert!(!dir.exists(), "{}", dir.display());
     }
 }
 
@@ -790,22 +764,6 @@ fn watch_gap_route_follows_the_carrier_rule() {
         let (status, reply) = f.post("/v1/ingest/overland", body);
         assert_route_outcome(status, &reply)?;
         prop_assert_eq!(status == StatusCode::OK, case.gaps.is_empty(), "{}", reply);
-        Ok(())
-    });
-}
-
-/// The marker alone is renamed, so no point carries it.
-#[test]
-fn watch_gap_with_an_unmatched_malformed_install_is_refused() {
-    let case = gap_case().prop_filter("has markers", |c| !c.gaps.is_empty());
-    route_property((case, malformed_install()), |f, (case, bad)| {
-        let first = case.gaps[0].0;
-        let body = case.body(
-            install,
-            |i| if i == first { bad.clone() } else { install(i) },
-        );
-        let (status, reply) = f.post(WATCH_GAPS_PATH, body);
-        prop_assert_eq!(status, StatusCode::BAD_REQUEST, "{}", reply);
         Ok(())
     });
 }

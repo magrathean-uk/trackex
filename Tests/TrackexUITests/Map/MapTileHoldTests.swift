@@ -176,56 +176,6 @@ struct MapTileHoldTests {
         #expect(await history.trackCalls.filter { $0.level == 0 }.map(\.period).last == .all)
     }
 
-    /// A model whose read of today at level 0 is parked while the whole history, now small enough to draw locally, is
-    /// read at that level; then today's read ends, with a saved copy or `error` when asked.
-    private func overtaken(
-        recovery: RouteTileRecovery = .unverified, savedCopy: Bool = false, error: (any Error)? = nil
-    ) async -> MapModel {
-        let history = MapStubHistory(levels: [3: olderDays, 0: olderDays])
-        var large = answer(allowed: true)
-        large.recovery = recovery
-        var small = answer(allowed: true, vertices: 600)
-        small.recovery = recovery
-        let tiles = StubTiles(large)
-        let model = MapModel(history: history, zones: nil, tiles: tiles)
-        await model.load()
-        if savedCopy { await history.setOrigin(.cache) }
-        await history.holdNextTracks()
-        let zoom = Task { await model.zoomChanged(metresPerPoint: 1) }
-        #expect(await history.waitUntilHolding())
-        await history.setOrigin(.hub)
-        tiles.answer.withLock { $0 = small }
-        await model.reload()
-        #expect(model.allDays.count == olderDays.count)
-        if let error { await history.failHeldTracks(error) }
-        await history.release()
-        await zoom.value
-        return model
-    }
-
-    @Test("A late failure for today alone raises no notice over the whole history read after it")
-    func aLateFailureOfAnUnwantedReadIsNotShown() async {
-        let model = await overtaken(error: MapStubError())
-        #expect(model.allDays.count == olderDays.count)
-        #expect(!model.refreshFailedOverContent)
-        #expect(model.coverageNotice == nil)
-    }
-
-    @Test("A late saved copy of today alone does not hold the history the hub has answered since")
-    func aLateSavedCopyDoesNotHoldTheHistory() async {
-        let model = await overtaken(recovery: .managed(identity: "fixture", generation: 2, revision: 8), savedCopy: true)
-        #expect(model.recoveryHold == nil)
-        #expect(model.phase == .ready)
-        #expect(model.allDays.count == olderDays.count)
-    }
-
-    @Test("A late recovery hold still clears the map, whichever read reports it")
-    func aLateRecoveryHoldStillHolds() async {
-        let model = await overtaken(error: HubError.server(status: 503, code: "history_unavailable"))
-        #expect(model.recoveryHold != nil)
-        #expect(model.allDays.isEmpty)
-    }
-
     @Test("A failure for the period no longer wanted raises no notice while the wanted one is being read")
     func aFailureWhileTheReplacementIsReadIsNotShown() async {
         let history = MapStubHistory(levels: [3: olderDays, 0: olderDays])

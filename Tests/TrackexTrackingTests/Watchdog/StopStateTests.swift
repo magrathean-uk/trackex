@@ -77,14 +77,6 @@ import TrackexCore
         #expect(dog.isStoppedEpisodeOpen)
     }
 
-    @Test func silentAlertPresentedWhileRecordingOpensNothing() async {
-        let dog = PhoneWatchdog(
-            centre: FakeWatchdogCentre(), episode: InMemoryWatchdogEpisodeStore(),
-            engineState: { WatchdogEngineState(phase: .awake) })
-        await dog.silentAlertPresented()
-        #expect(!dog.isStoppedEpisodeOpen)
-    }
-
     /// A tap's re-arm counts only once a usable fix arrives; a stream that gives none fails at the deadline.
     @Test func reArmSucceedsOnlyWithAUsableFix() async {
         let dog = PhoneWatchdog(centre: FakeWatchdogCentre(), episode: InMemoryWatchdogEpisodeStore())

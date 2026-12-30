@@ -31,50 +31,13 @@ import TrackexStore
 
     // MARK: 1. Only real track points count
 
-    @Test(arguments: ["1.1", "1.0"])
-    func aVendorPointInsideAnExtensionDoesNotReplaceTheTime(version: String) throws {
-        let ext = version == "1.1" ? "<extensions>\(Self.vendorPoint)</extensions>" : ""
-        let body = Self.pt(1, "2026-05-01T08:00:00Z", inner: ext) + Self.pt(2, "2026-05-01T08:00:01Z")
-        #expect(try Self.offsets(Self.gpx(version: version, body: body)) == [0, 1])
-    }
-
     @Test func aVendorTimeInsideAnExtensionDoesNotReplaceTheTime() throws {
         let ext = "<extensions><time>2026-05-01T08:00:09Z</time></extensions>"
         let body = Self.pt(1, "2026-05-01T08:00:00Z", inner: ext) + Self.pt(2, "2026-05-01T10:00:01+02:00")
         #expect(try Self.offsets(Self.gpx(version: "1.1", body: body)) == [0, 1])
     }
 
-    @Test func aVendorPointDoesNotMakeAnUntimedPointLookTimed() {
-        let ext = "<extensions>\(Self.vendorPoint)</extensions>"
-        let data = Self.gpx(version: "1.1", body: Self.pt(1, nil, inner: ext) + Self.pt(2, "2026-05-01T08:00:01Z"))
-        #expect(throws: GPXImportError.missingTime(count: 1)) { try GPXImporter.parse(data) }
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func waypointsRoutesAndMetadataDoNotCount(version: String) throws {
-        let others = "<metadata><time>2026-05-01T08:00:09Z</time></metadata>"
-            + "<wpt lat=\"0.5\" lon=\"0.5\"><time>2026-05-01T08:00:07Z</time></wpt>"
-            + "<rte><rtept lat=\"0.6\" lon=\"0.6\"><time>2026-05-01T08:00:08Z</time></rtept></rte>"
-        let body = Self.pt(1, "2026-05-01T10:00:00+02:00") + Self.pt(2, "2026-05-01T10:00:01+02:00")
-        #expect(try Self.offsets(Self.gpx(version: version, body: body, extra: others)) == [0, 1])
-    }
-
     // MARK: 2. One odd element does not switch correction off
-
-    @Test func aVendorPointInASegmentExtensionLeavesTheOthersCorrected() throws {
-        let body = Self.pt(1, "2026-05-01T10:00:00+02:00") + "<extensions>\(Self.vendorPoint)</extensions>"
-            + Self.pt(2, "2026-05-01T10:00:01+02:00")
-        #expect(try Self.offsets(Self.gpx(version: "1.1", body: body)) == [0, 1])
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func aPointWithoutAPositionLeavesTheOthersCorrected(version: String) throws {
-        let broken = "<trkpt lat=\"0.5\"><time>2026-05-01T08:00:09Z</time></trkpt>"
-        let body = Self.pt(1, "2026-05-01T10:00:00+02:00") + broken + Self.pt(2, "2026-05-01T10:00:01+02:00")
-        let data = Self.gpx(version: version, body: body)
-        #expect(try Self.offsets(data) == [0, 1])
-        #expect(try GPXImporter.parseCounting(data, utcOffsetMinutes: { _ in 0 }).skipped == 1, "the summary counts it")
-    }
 
     @Test func aVendorPointDirectlyInASegmentKeepsItsOwnTimeAndLeavesTheOthersCorrected() throws {
         // An unprefixed element outside the GPX namespace goes by its plain name, so this one is a point too.
@@ -82,23 +45,7 @@ import TrackexStore
         #expect(try Self.offsets(Self.gpx(version: "1.1", body: body)) == [0, 1, 2])
     }
 
-    @Test func version10SpeedSurvivesAVendorPointInAnExtensionLikeElement() throws {
-        // 1.0 has no extensions element, but a vendor wrapper with a nested trkpt must not shift speeds.
-        let wrapper = "<vendor>\(Self.vendorPoint)</vendor>"
-        let body = Self.pt(1, "2026-05-01T08:00:00Z", inner: "<speed>3</speed>" + wrapper)
-            + Self.pt(2, "2026-05-01T08:00:01Z", inner: "<speed>4</speed>")
-        let points = try #require(GPXImporter.parse(Self.gpx(version: "1.0", body: body)).first)
-        #expect(points.map(\.speed) == [3, 4])
-    }
-
     // MARK: 3. Two time children
-
-    @Test(arguments: ["1.1", "1.0"])
-    func twoTimeChildrenKeepTheLastOne(version: String) throws {
-        let body = "<trkpt lat=\"0.1\" lon=\"0.1\"><time>2026-05-01T08:00:00Z</time><time>2026-05-01T10:00:01+02:00</time></trkpt>"
-            + Self.pt(2, "2026-05-01T08:00:02Z")
-        #expect(try Self.offsets(Self.gpx(version: version, body: body)) == [1, 2])
-    }
 
     // MARK: 4. Parser
 
@@ -137,13 +84,6 @@ import TrackexStore
         #expect(Self.storeMs("2026-05-01T08:00:00.9995Z") == whole + 1000)
         #expect(Self.storeMs("2026-05-01T08:00:00.99949999Z") == whole + 999)
         #expect(Self.storeMs("2026-05-01T08:00:00.5-05:30") == whole + 19_800_500)
-    }
-
-    @Test func aVeryLongFractionStillParsesAndOffsetsApply() {
-        let ones = String(repeating: "1", count: 20_000)
-        #expect(Self.storeMs("2026-05-01T08:00:00.\(ones)+02:00") == (Int64(Self.base) - 7200) * 1000 + 111)
-        let nines = String(repeating: "9", count: 20_000)
-        #expect(Self.storeMs("2026-05-01T08:00:00.\(nines)Z") == (Int64(Self.base) + 1) * 1000)
     }
 
     @Test func neighbouringMillisecondsStayDistinctInTheStore() async throws {

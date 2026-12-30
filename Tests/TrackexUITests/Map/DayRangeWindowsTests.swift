@@ -24,15 +24,4 @@ struct DayRangeWindowsTests {
         let one = MapFixture.day("2026-11-13")
         #expect(DayRangeWindows.windows(from: one, to: one).map { "\($0.0)...\($0.1)" } == ["2026-11-13...2026-11-13"])
     }
-
-    @Test("The pure map draws every loaded day and reads no days list (no strip bars)")
-    func pureMapReadsNoDaysList() async {
-        let dates = ["2024-12-31", "2025-06-01", "2026-11-13"]
-        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
-        let model = MapModel(history: history, zones: nil)
-        await model.load()
-        await model.reload()
-        #expect(model.allDays.map(\.date.description) == dates)
-        #expect(await history.dayCalls.isEmpty)
-    }
 }

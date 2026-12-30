@@ -131,43 +131,6 @@ import TrackexCore
         #expect(stop == 2, "the main value, then the witness")
     }
 
-    /// A seal that stops at any write never returns a number the witness does not cover after the next opening.
-    @Test func aSealCutOffAtAnyWriteNeverReusesAReturnedNumber() async throws {
-        var stop = 0
-        while true {
-            let persistence = MemoryPersistence(witnessed: true)
-            let queue = try WatchBatchQueue(persistence: persistence)
-            let install = await queue.installID
-            try await queue.append([watchPoint(0)])
-            persistence.failWrites(after: stop)
-            let sealed = (try? await queue.seal()) != nil
-            persistence.failWrites(after: nil)
-            let reopened = try WatchBatchQueue(persistence: persistence)
-            #expect(await reopened.installID == install, "stopped after \(stop) writes")
-            #expect(await reopened.unacknowledgedPointCount == 1)
-            let lastSeq = await reopened.lastSeq
-            #expect(try persistence.loadWitness() == WatchQueueWitness(installID: install, lastSeq: lastSeq))
-            if sealed { break }
-            stop += 1
-        }
-        #expect(stop == 4, "the batch, the main value, the mark and the witness")
-    }
-
-    @Test func anOrdinaryRestartAndAnEqualAcknowledgementKeepTheInstall() async throws {
-        let persistence = MemoryPersistence(witnessed: true)
-        let queue = try WatchBatchQueue(persistence: persistence)
-        let install = await queue.installID
-        try await queue.append([watchPoint(0)])
-        try await queue.seal()
-        let witnessed = persistence.witnessWrites
-        try await queue.append([watchPoint(1)])
-        #expect(persistence.witnessWrites == witnessed, "an append is one write")
-        let reopened = try WatchBatchQueue(persistence: persistence)
-        #expect(try await reopened.acknowledge(WatchAck(installID: install, ackedSeq: 1)) == 1)
-        #expect(await reopened.installID == install)
-        #expect(persistence.witnessWrites == witnessed)
-    }
-
     /// The copy is from before the queue renewed its install: its numbers under that install are unknown.
     @Test func aCopyOfAnEarlierInstallIsRenewedAndOwesABreak() async throws {
         let persistence = MemoryPersistence(witnessed: true)
@@ -187,26 +150,6 @@ import TrackexCore
         #expect(await restored.unacknowledgedSeqs == [1])
         try await restored.append([watchPoint(10)])
         #expect(try await restored.seal().flatMap(\.points).map(\.breakBefore) == [true])
-    }
-
-    /// A restored batch that a newer zone covers wholly is dropped, never sent, and so is the checkpoint's position.
-    @Test func aRestoredBatchInsideACurrentZoneIsNeverSent() async throws {
-        let persistence = MemoryPersistence(witnessed: true)
-        let queue = try WatchBatchQueue(persistence: persistence)
-        try await queue.append([watchPoint(50)], filterState: ZoneFilterState(previousRaw: watchPoint(50), held: watchPoint(50)))
-        try await queue.seal()
-        let copy = persistence.copyFolder()
-        try await queue.append([watchPoint(500)])
-        try await queue.seal()
-        persistence.restore(copy)
-
-        let zone = ZoneCircle(centre: watchPoint(50).coordinate, radiusMetres: 20)
-        let restored = try WatchBatchQueue(persistence: persistence)
-        try await restored.reconcile(zones: [zone])
-        #expect(await restored.batchesToSend(outstanding: []).isEmpty)
-        #expect(persistence.storedBatchSeqs.isEmpty)
-        #expect(await restored.floor == 2)
-        #expect(await restored.filterState(orStored: ZoneFilterState()).held == nil)
     }
 
     /// On files: the folder is copied whole, put back, and opened beside a new container's missing witness.

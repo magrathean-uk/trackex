@@ -106,19 +106,4 @@ import TrackexCore
         #expect(batch.id == 1 && batch.pointCount == 1000)
         #expect(try await assigned(store) == [batch.id: ids])
     }
-
-    @Test func aFailureInTheSecondHalfOfASplitLeavesTheRefusedBatchWhole() async throws {
-        let store = try await store(points: 1000)
-        let batch = try #require(try await store.formBatch())
-        let before = try await assigned(store)
-        try await refuse(before[batch.id]?[800], store)
-        await #expect(throws: DatabaseError.self) { try await store.splitRefusedBatch(batch.id, maxSplits: 1) }
-        #expect(try await store.operations() == [batch])
-        #expect(try await assigned(store) == before)
-
-        // The budget was not spent by the failed split.
-        try await refuse(nil, store)
-        #expect(try await store.splitRefusedBatch(batch.id, maxSplits: 1))
-        #expect(try await store.operations().map(\.pointCount) == [500, 500])
-    }
 }

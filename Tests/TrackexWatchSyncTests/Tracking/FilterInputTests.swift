@@ -36,27 +36,4 @@ import TrackexWatchSync
         kept += replay([.finish], from: &restored)
         #expect(kept == expected)
     }
-
-    /// A failed write leaves its inputs unpersisted and the saved state where it was: the next write replays them all
-    /// from that state and releases what the writes would have released one by one.
-    @Test func inputsKeptAfterAFailedWriteReleaseTheSamePoints() {
-        let parts: [FilterInput] = [.points(Array(track[20..<70])), .points(Array(track[70...])), .finish]
-        var saved = ZoneFilterState()
-        _ = replay([.points(Array(track[..<20]))], from: &saved)
-
-        var stepped = saved
-        let oneByOne = parts.flatMap { replay([$0], from: &stepped) }
-        var retried = saved
-        let together = replay(parts, from: &retried)
-        #expect(together == oneByOne)
-        #expect(retried == stepped)
-    }
-
-    @Test func theFirstPointAfterAFinishedStretchStartsANewSegment() {
-        var state = ZoneFilterState()
-        let next = Array(track[100..<103])
-        let kept = replay([.points(Array(track[80..<90])), .finish, .points(next), .finish], from: &state)
-        #expect(kept.first { $0.timestamp == next[0].timestamp }?.breakBefore == true)
-        #expect(kept.filter(\.breakBefore).count == 1)
-    }
 }

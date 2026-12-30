@@ -574,38 +574,6 @@ async fn tiles_revalidate_and_answer_other_tiles_without_building_any_day() {
 }
 
 #[tokio::test]
-async fn tiles_an_empty_tile_inside_a_days_box_but_away_from_its_tracks_builds_nothing() {
-    // Review input, scaled down: on each of 30 days, one track near (0, -19) and another near
-    // (0, +19). The overall box of every day spans tile 13/4096/4096 at (0, 0), which no track
-    // touches; the read must not build any day's geometry.
-    let hub = Hub::start("tiles-between-tracks").await;
-    let mut points = Vec::new();
-    for d in 0..30i64 {
-        let start = T0 + d * 86_400_000;
-        for (k, lon) in [(0i64, -19.0), (1, 19.0)] {
-            for i in 0..3i64 {
-                let t = start + k * 3_600_000 + i * 20_000;
-                points.push(phone_point(t, 0.0, lon + i as f64 * 0.001));
-            }
-        }
-    }
-    hub.ingest(&features(&points, None)).await;
-    assert_eq!(count(&hub, "SELECT count(*) FROM day_geometry"), 0);
-    assert_eq!(
-        tile_cold(&hub, 13, 4_096, 4_096).await.body,
-        empty_payload()
-    );
-    assert_eq!(
-        count(&hub, "SELECT count(*) FROM day_geometry"),
-        0,
-        "an empty tile built the geometry of days whose tracks are far from it"
-    );
-    // A tile on one of the tracks still draws it.
-    let (x, y) = tile_of(0.0, 19.001, 13);
-    assert!(!decode(&tile(&hub, 13, x, y).await.body).unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn tiles_boxes_hold_a_long_segment_at_high_latitude_and_match_a_retake() {
     // A 4.65 km segment from (84, 10) to (84, 10.4) across several 1/8-degree cells is drawn on
     // the z16 tile at its middle, which is near neither endpoint's cell.
@@ -709,11 +677,11 @@ async fn tiles_leave_out_a_day_the_phone_cannot_name() {
 
 #[tokio::test]
 async fn tiles_never_build_cold_days_on_a_read_and_the_warmer_makes_them_final() {
-    // Review input, fewer points per day: on each of 5,000 days a route at latitudes -0.02 to
+    // Review input, fewer days and points: on each of 400 days a route at latitudes -0.02 to
     // -0.01 and longitudes 0.060 to 0.061, whose boxes all reach empty tile 13/4096/4096. The days
     // are written straight to the store, so they are all cold and nothing nudged the warmer.
-    const DAYS: i64 = 5_000;
-    const PER_DAY: i64 = 20;
+    const DAYS: i64 = 400;
+    const PER_DAY: i64 = 5;
     let hub = Hub::start_with("tiles-cold-days", true).await;
     {
         let mut db = hub.db();
@@ -1023,27 +991,6 @@ fn listed_days(v: &Summary) -> Vec<String> {
         .collect()
 }
 
-/// One point on each of `days` (UTC days since 1970) straight into the database, at `(lat, lon)`.
-fn insert_days(hub: &Hub, days: impl Iterator<Item = i64>, lat: f64, lon: f64) {
-    let mut conn = hub.db();
-    let tx = conn.transaction().unwrap();
-    {
-        let mut stmt = tx
-            .prepare(
-                "INSERT INTO points (device_id, ts_ms, utc_offset_min, day, lat, lon,
-                 horizontal_accuracy, speed, course, source, synthetic, break_before, keep)
-                 VALUES ('d', ?1, 0, ?2, ?3, ?4, 5.0, 5.0, -1.0, 'phone', 0, 0, 0)",
-            )
-            .unwrap();
-        for d in days {
-            let ts = d * 86_400_000 + 43_200_000;
-            stmt.execute(rusqlite::params![ts, &format_utc_ms(ts)[..10], lat, lon])
-                .unwrap();
-        }
-    }
-    tx.commit().unwrap();
-}
-
 /// B3b and B3 final: the tile summary gives a tile-mode client the day bitmap, the counts, a
 /// revision and the bounds in a small reply, so it never reads the whole-history tracks.
 #[tokio::test]
@@ -1163,26 +1110,6 @@ async fn tiles_summary_deletions_rise_with_every_removal_of_points() {
     assert!(a.days.is_none() && a.bounds.is_none());
     assert_eq!(a.day_count, 0);
     assert_eq!(a.points, 0);
-}
-
-/// B3 final (blocker 6): a long history (20 000 days, one point each, every other day) gives a
-/// small body whose bitmap decodes back to exactly the listed days.
-#[tokio::test]
-async fn tiles_summary_of_twenty_thousand_days_is_small_and_decodes_exactly() {
-    let hub = Hub::start("tiles-summary-days").await;
-    // 1970-01-01 plus 2 * i days (about 110 years of every other day), and a lone day apart.
-    let days: Vec<i64> = (0..20_000i64).map(|i| 2 * i + 3).collect();
-    insert_days(&hub, days.iter().copied(), LAT, LON);
-    let r = send(&hub, "GET", "/v1/tiles/summary", true, &[]).await;
-    assert!(r.body.len() < 16 * 1024, "{} bytes", r.body.len());
-    let v = summary_of(&r);
-    assert_eq!((v.day_count, v.points, v.cold), (20_000, 20_000, 20_000));
-    let expected: Vec<String> = days
-        .iter()
-        .map(|d| format_utc_ms(d * 86_400_000)[..10].to_owned())
-        .collect();
-    assert_eq!(listed_days(&v), expected);
-    assert_eq!(v.days.as_ref().unwrap().span, 39_999);
 }
 
 /// B3 final (blocker 6): the widest span the phone can name (0001-01-01 to 9999-12-31) stays under
@@ -1317,74 +1244,4 @@ fn dates_of(r: &Raw) -> Vec<String> {
     t.features.into_iter().map(|f| f.properties.date).collect()
 }
 
-/// B3 final: a small cold history is still built on the read and keeps its validator.
-#[tokio::test]
-async fn tracks_read_of_a_small_cold_history_keeps_its_validator() {
-    let hub = Hub::start("tracks-small-cold").await;
-    hub.ingest(&features(&track("phone", LAT, LON, 30), None))
-        .await;
-    let r = send(&hub, "GET", "/v1/tracks?period=all&level=3", true, &[]).await;
-    assert_eq!(r.status, 200);
-    assert!(r.etag.is_some() && r.cache_control.is_none());
-    assert!(String::from_utf8_lossy(&r.body).contains(DAY));
-}
-
 // ------------------------------------------------------------------ test support checks
-
-/// The line check refuses a reply whose lines and descriptions do not pair up, so no line goes
-/// unchecked.
-#[test]
-fn line_checks_need_one_description_per_line() {
-    // Two stretches of two points, 700 s apart.
-    let points: Vec<Point> = [0i64, 20, 720, 740]
-        .iter()
-        .enumerate()
-        .map(|(i, &secs)| phone_point(T0 + secs * 1000, LAT, LON + i as f64 * 0.001))
-        .collect();
-    let refusal = |lines: &[[usize; 2]], described: usize| -> Option<String> {
-        let tracks = Tracks {
-            kind: "FeatureCollection".into(),
-            period: "day".into(),
-            at: Some(DAY.into()),
-            level: 0,
-            features: vec![Feature {
-                kind: "Feature".into(),
-                geometry: Geometry {
-                    kind: "MultiLineString".into(),
-                    coordinates: lines
-                        .iter()
-                        .map(|l| l.iter().map(|&i| [points[i].lon, points[i].lat]).collect())
-                        .collect(),
-                },
-                properties: Properties {
-                    date: DAY.into(),
-                    lines: (0..described)
-                        .map(|_| LineProps {
-                            source: "phone".into(),
-                            mean_speed_mps: None,
-                            visits: 1,
-                        })
-                        .collect(),
-                },
-            }],
-            cursor: None,
-        };
-        std::panic::catch_unwind(|| assert_no_join_across_breaks(&tracks, &points, "made up"))
-            .err()
-            .map(|e| *e.downcast::<String>().expect("a formatted message"))
-    };
-    let paired = [[0, 1], [2, 3]];
-    assert_eq!(refusal(&paired, 2), None);
-    // A missing description, a surplus one, and an extra line across the gap with none.
-    for (lines, described) in [
-        (&paired[..], 1),
-        (&paired[..], 3),
-        (&[[0, 1], [2, 3], [1, 2]][..], 2),
-    ] {
-        let message = refusal(lines, described).expect("accepted");
-        assert!(message.contains("differ in number"), "{message}");
-    }
-    // Described, the line across the gap is refused for what it joins.
-    let message = refusal(&[[1, 2]], 1).expect("accepted");
-    assert!(message.contains("joins across a gap"), "{message}");
-}

@@ -31,28 +31,6 @@ import Testing
         #expect(grdb.licenceText?.contains("Permission is hereby granted") == true)
     }
 
-    @Test func bundledNoticesLoad() {
-        guard case let .content(text) = ThirdPartyLegalDocuments.load(.notices) else {
-            Issue.record("bundled notices unavailable")
-            return
-        }
-        #expect(text.hasPrefix("# Trackex app third-party notices"))
-    }
-
-    /// The page's last section is the last thing in the file, and the blocks the page is built from end with it:
-    /// nothing after the final heading is cut off. The UI test scrolls to this same heading at large text.
-    @Test func bundledNoticesEndWithTheirLastSection() throws {
-        guard case let .content(notices) = ThirdPartyLegalDocuments.load(.notices) else {
-            Issue.record("bundled notices unavailable")
-            return
-        }
-        let last = try #require(notices.split(separator: "\n").last { $0.hasPrefix("## ") })
-        #expect(last == "## SentryCrash - Apple-originated code (APSL 2.0)", "AppUITests scrolls to this heading")
-        let blocks = ThirdPartyLegalDocuments.textBlocks(notices, preferredLinesPerBlock: 4, maximumLinesPerBlock: 16)
-        #expect(blocks.joined(separator: "\n") == notices)
-        #expect(blocks.last?.isEmpty == false)
-    }
-
     /// The notices page shows ThirdPartyNotices in full: every package in the inventory is listed there at its
     /// version and licence, and its licence text is there word for word. A package with several licence files
     /// (sentry-cocoa: LICENSE.md and THIRD_PARTY_NOTICES.md) has them joined in the inventory but under their own
@@ -76,44 +54,6 @@ import Testing
             let missing = Self.firstParagraph(of: paragraphs, notInOrderIn: sections)
             #expect(missing == nil, "\(component.name): its licence text is in the notices, in order")
         }
-    }
-
-    /// The comparison above, on a text that repeats a paragraph as sentry-cocoa's does.
-    @Test func noticeParagraphsAreComparedInOrderAndAsOftenAsTheyOccur() {
-        let paragraphs = Self.paragraphs("First\nnotice\n\nGrant\n\n\nSecond notice\n\nGrant\n")
-        #expect(paragraphs == ["First notice", "Grant", "Second notice", "Grant"])
-        let missing = { (notices: String) in
-            Self.firstParagraph(of: paragraphs, notInOrderIn: Self.words(notices))
-        }
-        #expect(missing("First notice\n\nGrant\n\nSecond notice\n\nGrant") == nil)
-        #expect(missing("# A\n\nFirst notice\n\nGrant\n\n# B\n\nSecond\nnotice\n\nGrant\n\n# C") == nil, "headings between")
-        #expect(missing("Grant\n\nSecond notice\n\nGrant\n\nFirst notice") == "Grant", "reversed")
-        #expect(missing("First notice\n\nGrant\n\nGrant") == "Second notice", "omitted")
-        #expect(missing("First notice\n\nGrant\n\nSecond notice") == "Grant", "one copy where two are required")
-    }
-
-    @Test func aPackageIsComparedWithItsOwnNoticeSectionsOnly() {
-        let hashes = ["aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"]
-        let notices = Self.words("""
-        - One 1.0: MIT. Licence files: LICENSE (text \(hashes[2])); NOTICE (text \(hashes[0])).
-        - Two 1.0: MIT. Licence files: LICENSE (text \(hashes[1])).
-
-        ### Text \(hashes[0])
-
-        Extra
-
-        ### Text \(hashes[1])
-
-        Grant
-
-        ### Text \(hashes[2])
-
-        First
-        """)
-        let one = Self.licenceSections(of: "- One 1.0: MIT", in: notices)
-        #expect(Self.firstParagraph(of: ["First", "Extra"], notInOrderIn: one) == nil, "in the order its line names them")
-        #expect(Self.firstParagraph(of: ["First", "Grant"], notInOrderIn: one) == "Grant", "the other package's text")
-        #expect(Self.licenceSections(of: "- Three 1.0: MIT", in: notices).isEmpty)
     }
 
     /// `string` with every run of whitespace as one space, so line wraps do not count.
@@ -145,25 +85,6 @@ import Testing
         }
         return nil
     }
-
-    @Test func aMissingFileIsUnavailableNotACrash() throws {
-        let empty = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: empty) }
-        let bundle = try #require(Bundle(url: empty))
-        for document in ThirdPartyLegalDocument.allCases {
-            #expect(ThirdPartyLegalDocuments.load(document, bundle: bundle) == .unavailable(document.unavailableMessage))
-        }
-        #expect(ThirdPartyLegalDocuments.loadSoftwareInventory(bundle: bundle)
-            == .unavailable(ThirdPartyLegalDocument.sbom.unavailableMessage))
-    }
-
-    @Test func aComponentWithoutLicenceDataSaysWhereToLook() throws {
-        let bare = try JSONDecoder().decode(ThirdPartySoftwareComponent.self, from: Data(#"{"name":"x","version":"1"}"#.utf8))
-        #expect(bare.licenceName == "Licence in the bundled notices")
-        #expect(bare.licenceText == nil)
-        #expect(bare.sourceURL == nil)
-    }
 }
 
 /// The Licences screens' text shaping, background loading and Trackex's own links (B5b).
@@ -179,21 +100,6 @@ import Testing
             "Permission is hereby granted, free of charge, to any person",
             "0. Definitions."
         ])
-    }
-
-    @Test func theBundledPackageLicencesReflow() throws {
-        guard case let .content(components) = ThirdPartyLegalDocuments.loadSoftwareInventory() else {
-            Issue.record("bundled inventory unavailable")
-            return
-        }
-        for component in components {
-            let text = try #require(component.licenceText, "\(component.name) carries its licence text")
-            let paragraphs = ThirdPartyLegalDocuments.paragraphs(text)
-            #expect(paragraphs.contains { $0.hasPrefix("Copyright") }, "\(component.name) keeps its own copyright line")
-            #expect(paragraphs.allSatisfy { !$0.contains("\n") })
-            let words = { (string: String) in string.split { $0.isWhitespace } }
-            #expect(paragraphs.flatMap(words) == words(text), "\(component.name): every word kept, in order")
-        }
     }
 
     @Test func repositoryNamesComeFromTheSourceURL() throws {

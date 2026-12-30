@@ -85,14 +85,6 @@ import Testing
         #expect(throws: RouteTilePayloadError.truncated) { try RouteTilePayload.decode(Data([1, 0, 0]), for: Self.fixtureKey) }
     }
 
-    @Test func aTileAtTheHubsSegmentBudgetIsSaturated() throws {
-        let key = RouteTileKey(z: 13, x: 100, y: 200)!
-        let full = [RouteTileSegment](
-            repeating: RouteTileSegment(x1: 1, y1: 2, x2: 3, y2: 4), count: RouteTilePayload.segmentBudget)
-        #expect(try RouteTilePayload.decode(Self.payload(key, full), for: key).isSaturated)
-        #expect(try !RouteTilePayload.decode(Self.payload(key, Array(full.dropLast())), for: key).isSaturated)
-    }
-
     @Test func payloadV2FromTheHubsBuilderCarriesDaysSpeedBinsAndWeights() throws {
         // hub/tests/route_tile_fixture.rs: 2026-06-14 a walk at 1.4 m/s (bin 39); 2026-06-13 a drive at
         // 20 m/s (bin 101) and the walk again (kept on 2026-06-14, weight 2); 2026-06-12 a line of unknown

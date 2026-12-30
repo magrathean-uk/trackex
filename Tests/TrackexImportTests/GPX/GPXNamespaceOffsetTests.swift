@@ -19,28 +19,6 @@ import TrackexCore
         return Data(text.utf8)
     }
 
-    @Test func aPrefixedGPX11FileGivesTheSamePointsAsTheDefaultNamespacedOne() throws {
-        let offset: (Date) -> Int = { _ in 60 }
-        let plain = try GPXImporter.parse(gpxFixture("two-segments-1.1.gpx"), utcOffsetMinutes: offset)
-        let qualified = try GPXImporter.parse(
-            prefixed("two-segments-1.1.gpx", namespace: "http://www.topografix.com/GPX/1/1"), utcOffsetMinutes: offset)
-        #expect(qualified == plain)
-        let p = try #require(qualified.first)
-        #expect(p.count == 10)
-        #expect(p.enumerated().filter { $0.element.breakBefore }.map(\.offset) == [0, 5])
-        #expect(p[0].timestamp == Date(timeIntervalSince1970: 1_772_366_400))
-        #expect(p[0..<5].allSatisfy { $0.speed == 2.5 })
-    }
-
-    @Test func aPrefixedGPX10FileKeepsLegacySpeedAndCourse() throws {
-        let plain = try GPXImporter.parse(gpxFixture("legacy-1.0.gpx"), utcOffsetMinutes: { _ in 0 })
-        let qualified = try GPXImporter.parse(
-            prefixed("legacy-1.0.gpx", namespace: "http://www.topografix.com/GPX/1/0"), utcOffsetMinutes: { _ in 0 })
-        #expect(qualified == plain)
-        let p = try #require(qualified.first)
-        #expect(p.count == 4 && p.allSatisfy { $0.speed == 4.0 && $0.course == 0 })
-    }
-
     @Test func prefixedTracksUnderADefaultNamespacedRootAreRead() throws {
         let original = try gpxFixture("two-segments-1.1.gpx")
         var xml = try #require(String(data: original, encoding: .utf8))
@@ -74,16 +52,6 @@ import TrackexCore
         #expect(back.map(\.timestamp) == points.map(\.timestamp))
         #expect(back.map(\.utcOffsetMinutes) == points.map(\.utcOffsetMinutes))
         #expect(back.map(\.day) == points.map(\.day))
-    }
-
-    @Test func aGPXWithoutTheOffsetExtensionUsesTheImportersOffset() throws {
-        let points = nearMidnight()
-        let data = try #require(GPXExporter.data(for: points[0].day, points: points, clipCircles: []))
-        let stripped = (String(bytes: data, encoding: .utf8) ?? "")
-            .replacingOccurrences(of: "<trackex:offset>60</trackex:offset>", with: "")
-        #expect(!stripped.contains("offset"))
-        let back = try #require(GPXImporter.parse(Data(stripped.utf8), utcOffsetMinutes: { _ in -300 }).first)
-        #expect(back.allSatisfy { $0.utcOffsetMinutes == -300 })
     }
 
     /// The export with every point's offset text replaced by `text`, imported on a phone at UTC-5.

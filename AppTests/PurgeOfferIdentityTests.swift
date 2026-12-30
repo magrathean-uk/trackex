@@ -179,15 +179,6 @@ import TrackexWatchSync
         #expect(model.offer == nil && deletions.followers == 0)
     }
 
-    @Test func aResetGivesTheNextInstallationANewKeeper() {
-        let old = PurgeOfferKeeper.shared
-        old[UUID()] = PurgeOffer(
-            id: UUID(), zoneName: "Zone 1", circle: ZoneCircle(centre: here, radiusMetres: 150), outcome: .failed)
-        PurgeOfferKeeper.replaceShared()
-        #expect(PurgeOfferKeeper.shared !== old)
-        #expect(old.offers.isEmpty && PurgeOfferKeeper.shared.offers.isEmpty)
-    }
-
     /// The reset's own step, not only the keeper's method. It runs without a model, as a reset resumed at launch does.
     @Test func theResetsFirstStepRetiresTheSharedKeeper() async throws {
         let directory = try LaunchMigrationTests.temporaryDirectory()

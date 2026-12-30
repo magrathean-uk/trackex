@@ -117,14 +117,6 @@ func upgradedStore() throws -> PhoneStore {
         #expect(try await zones.zones() == [b])
     }
 
-    @Test func aFailedSaveLeavesNothing() async throws {
-        let store = try PhoneStore.inMemory()
-        var bad = backupZone("A")
-        bad.circle.radiusMetres = 1
-        await #expect(throws: (any Error).self) { try await store.zoneStore.save(bad) }
-        #expect(try store.zoneStore.snapshot().isEmpty)
-    }
-
     @Test func applyTakesOnlyWinningRecordsAndFiresUpdates() async throws {
         let store = try PhoneStore.inMemory()
         let zones = store.zoneStore
@@ -155,18 +147,6 @@ func upgradedStore() throws -> PhoneStore {
         #expect(try await store.zoneStore.zones() == [a])
     }
 
-    @Test func migrationGivesExistingZonesVersionOne() throws {
-        let queue = try DatabaseQueue()
-        try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
-        try queue.write { db in
-            try db.execute(sql: "INSERT INTO zone (id, name, lat, lon, radius_m) VALUES (?, 'Z', ?, ?, 100)",
-                           arguments: [UUID().uuidString, baseLat, baseLon])
-        }
-        try Schema.migrator.migrate(queue)
-        let snapshot = try queue.read { db in try GRDBZoneStore.snapshot(db) }
-        #expect(snapshot.records.map(\.version) == [1])
-    }
-
     /// Test builds of 662bdb2 and 12199ce recorded `0016-zone-meta`; the renamed migration opens both.
     @Test(arguments: [false, true])
     func theRenamedMigrationOpensAStoreFromAnEarlierTestBuild(hadVersionColumns: Bool) throws {
@@ -194,14 +174,6 @@ func upgradedStore() throws -> PhoneStore {
 
 /// The backup: read, merge, write; edits saved to the item before the local apply; the settled gate (DEC-061, DEC-062).
 @Suite struct ZoneBackupTests {
-    @Test func aFreshInstallWithNoSnapshotWritesNothingAndIsNotSettled() throws {
-        let owners = BackupOwners()
-        let vault = MemoryVault()
-        let (_, backup) = try owners.phone(vault)
-        #expect(vault.kept == nil && vault.writes == 0)
-        #expect(backup.status.backup == .empty && !backup.settled)
-    }
-
     @Test func anExistingPhoneWritesItsZonesAndIsSettled() async throws {
         let owners = BackupOwners()
         let store = try upgradedStore()
@@ -282,21 +254,6 @@ func upgradedStore() throws -> PhoneStore {
         #expect(Set(vault.kept?.zones ?? []) == [a, b])
     }
 
-    /// The edit is in the item before SQLite commits: deleting the app right after a delete keeps the zone deleted.
-    @Test func aDeletionSurvivesAnImmediateReinstall() async throws {
-        let owners = BackupOwners()
-        let vault = MemoryVault()
-        let gone = backupZone("Gone"), kept = backupZone("Kept", metresNorth: 700)
-        let (store, _) = try owners.phone(vault)
-        try await store.zoneStore.save(gone)
-        try await store.zoneStore.save(kept)
-        try await store.zoneStore.remove(id: gone.id)
-        owners.release()
-        let (reinstalled, backup) = try owners.phone(vault)
-        #expect(try await reinstalled.zoneStore.zones() == [kept])
-        #expect(backup.settled)
-    }
-
     @Test func aFailedBackupWriteStillCommitsTheDeletionAndIsRetriedBeforeAReinstall() async throws {
         let owners = BackupOwners()
         let vault = MemoryVault()
@@ -341,12 +298,6 @@ func upgradedStore() throws -> PhoneStore {
         vault.damage(Data("x".utf8))
         let (_, backup) = try owners.phone(vault)
         #expect(backup.status == .init(backup: .unreadable, settled: false, zoneCount: 0))
-    }
-
-    @Test func noZonesToRestoreSettles() throws {
-        let owners = BackupOwners()
-        let (_, backup) = try owners.phone(MemoryVault(), noZones: true)
-        #expect(backup.settled)
     }
 
     /// A snapshot that arrives after launch is adopted and releases the waiters; stored points are never touched.

@@ -132,11 +132,6 @@ actor ScriptedHub: HubAPI {
     private(set) var stored: [HubKey: Point] = [:]
     private var laterInputs: [HubKey: (revision: UInt64, operationID: String)] = [:]
 
-    func addLaterInput(_ point: Point, operationID: String, revision: UInt64) {
-        let key = HubKey(point, device: "another-device")
-        stored[key] = point
-        laterInputs[key] = (revision, operationID)
-    }
     /// Keys an import undo named (milliseconds, source): never stored again, as on the hub.
     private(set) var undoneKeys: Set<UndoneKey> = []
     /// Features received that the hub already held (a resent batch).
@@ -150,7 +145,6 @@ actor ScriptedHub: HubAPI {
     private var holdNext = false
     private var held: CheckedContinuation<Void, Never>?
     private var holdWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-    var holdWaiterCount: Int { holdWaiters.count }
 
     func script(_ replies: Reply...) {
         self.replies += replies

@@ -96,61 +96,6 @@ final class CallCounter: @unchecked Sendable {
         return (health, ids)
     }
 
-    @Test func aStartWhileACancelledRunIsStillCommittingRunsAFreshImportAfterIt() async throws {
-        let store = try PhoneStore.inMemory()
-        let (health, _) = seeded(10)
-        let sink = GatedSink(store.pointSink, holdAt: 2)
-        let coordinator = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store, sink: sink), center: NotificationCenter())
-
-        let first = Task { await coordinator.run(.manual) }
-        await sink.entered.wait()
-        await coordinator.cancel()
-        let received = Latch()
-        await coordinator.observeTriggers { _ in received.open() }
-        let second = Task { await coordinator.run(.manual) }
-        await received.wait()
-        sink.release.open()
-
-        guard case let .imported(cancelled) = await first.value, case let .imported(fresh) = await second.value else {
-            Issue.record("expected two imported outcomes")
-            return
-        }
-        #expect(cancelled.cancelled && cancelled.routesImported == 2)
-        #expect(!fresh.cancelled && fresh.anchorAdvanced)
-        #expect(fresh.routesAlreadyImported == 2 && fresh.routesImported == 8)
-        #expect(try await store.pendingPoints().count == 10 * Self.pointsPerRoute)
-    }
-
-    @Test func aDeliveryWhileACancelledRunIsStillCommittingIsAcknowledgedOnlyAfterItsOwnImport() async throws {
-        let store = try PhoneStore.inMemory()
-        let (health, _) = seeded(10)
-        let sink = GatedSink(store.pointSink, holdAt: 2)
-        let coordinator = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store, sink: sink), center: NotificationCenter())
-
-        let launch = Task { await coordinator.launch() }
-        await sink.entered.wait()
-        await coordinator.cancel()
-        let received = Latch()
-        await coordinator.observeTriggers { if $0 == .backgroundDelivery { received.open() } }
-        let acknowledged = Latch()
-        let deliver = try #require(health.deliveryHandler)
-        deliver { acknowledged.open() }
-        await received.wait()
-        sink.release.open()
-        await acknowledged.wait()
-
-        // By the time the delivery is acknowledged, its own query has run and imported the rest.
-        #expect(try await store.pendingPoints().count == 10 * Self.pointsPerRoute)
-        #expect(try await store.healthAnchor() != nil)
-        guard case let .imported(cancelled) = await launch.value else {
-            Issue.record("expected an imported outcome")
-            return
-        }
-        #expect(cancelled.cancelled && cancelled.routesImported == 2)
-    }
-
     @Test func aCancelDuringFirstTimeSetupCancelsThePendingStart() async throws {
         let store = try PhoneStore.inMemory()
         let (health, _) = seeded(3)

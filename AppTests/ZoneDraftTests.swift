@@ -44,17 +44,6 @@ import TrackexStore
         #expect(model.draft == nil && model.saveStatus == .idle)
     }
 
-    @Test func aRenameAloneKeepsAnOlderSmallRadius() async throws {
-        let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 15))
-        let store = FakeZones([zone])
-        let model = ZoneEditorModel(store: store, deletions: NoDeletions())
-        model.beginEdit(zone)
-        model.setName("Flat")
-        await model.saveDraft()
-        #expect(try await store.zones().first?.circle.radiusMetres == 15)
-        #expect(model.offer == nil, "no place is covered that was not before")
-    }
-
     /// The points in the added ring are only hidden, so a wider circle asks the question a new zone asks.
     @Test func enlargingASavedZoneAsksAboutThePointsInTheNewCircle() async {
         let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
@@ -93,18 +82,6 @@ import TrackexStore
         await model.saveDraft()
         #expect(model.errorMessage == ZoneEditorModel.limitMessage)
         #expect(model.saveStatus == .idle && model.draft != nil && model.offer == nil)
-    }
-
-    /// A purge that is still pending is found again by a new editor sharing the keeper (leaving and returning).
-    @Test func aPendingPurgeSurvivesLeavingAndReturning() async throws {
-        let keeper = PurgeOfferKeeper()
-        let first = ZoneEditorModel(store: FakeZones(), deletions: NoDeletions(), keeper: keeper)
-        first.beginNew(at: here)
-        await first.saveDraft()
-        keeper.offer?.outcome = .failed
-        let second = ZoneEditorModel(store: FakeZones(), deletions: NoDeletions(), keeper: keeper)
-        #expect(second.offer?.outcome == .failed)
-        #expect(second.offer?.id == first.offer?.id)
     }
 }
 

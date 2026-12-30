@@ -161,14 +161,4 @@ struct OutboxDiscoveryTests {
         #expect(await rig.hub.base.calls == [.ingest(4)], "the receipt settles it")
         #expect(try await rig.store.pendingPoints().isEmpty)
     }
-
-    @Test func aRefusalOfTheSubmittedBatchStillHoldsOnlyTheRefusedPoint() async throws {
-        let rig = try Rig()
-        let points = outboxTrack(from: 0, count: 4)
-        _ = try await rig.store.pointSink.commit(points, origin: .phone, endOfStream: true)
-        await rig.hub.base.refuse([points[2]])
-        await rig.outbox.flush()
-        #expect(try await rig.outbox.status().quarantinedPoints == 1)
-        #expect(await rig.hub.base.stored.count == 3)
-    }
 }

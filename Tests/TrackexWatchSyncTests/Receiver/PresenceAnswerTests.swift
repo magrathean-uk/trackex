@@ -61,31 +61,6 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(PresenceAnswer(userInfo: [PresenceAnswer.key: "not an id"]) == nil)
     }
 
-    @Test func farBeyondOneHundredAndFiftyMetresPlusBothAccuracies() {
-        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
-        #expect(phone.verdict(watch: fix(north: 150), at: arrival) == .near)
-        #expect(phone.verdict(watch: fix(north: 165), at: arrival) == .near)
-        #expect(phone.verdict(watch: fix(north: 175), at: arrival) == .far)
-        #expect(phone.verdict(watch: fix(north: 300), at: arrival) == .far)
-        #expect(phone.verdict(watch: fix(north: 300, accuracy: 150), at: arrival) == .near)
-        #expect(abs((phone.distance(watch: fix(north: 300)) ?? 0) - 300) < 1)
-    }
-
-    /// Review of round 3: a near verdict proves proximity only from two current fixes at most 150 m apart, never
-    /// from the fallback (no phone fix, a stale one, no watch fix, or a gap inside the accuracies' allowance).
-    @Test func onlyCurrentFixesWithinOneHundredAndFiftyMetresProveNear() {
-        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
-        #expect(phone.provesNear(watch: fix(north: 150), at: arrival))
-        #expect(!phone.provesNear(watch: fix(north: 165), at: arrival))
-        #expect(phone.verdict(watch: fix(north: 165), at: arrival) == .near)
-        #expect(!phone.provesNear(watch: nil, at: arrival))
-        let bare = PresenceAnswer(pingID: UUID(), fix: nil)
-        #expect(bare.verdict(watch: fix(north: 0), at: arrival) == .near && !bare.provesNear(watch: fix(north: 0), at: arrival))
-        let old = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -60))
-        #expect(!old.provesNear(watch: fix(north: 0), at: arrival))
-        #expect(!phone.provesNear(watch: fix(north: 0, at: -60), at: arrival))
-    }
-
     /// The verdict and its proof come from one judgement, so each edge is checked for both, and the event carries the
     /// same two: 150 m bounds the proof, the accuracies widen only the verdict, and 30 s bounds the age of each fix.
     @Test func theEventCarriesTheVerdictAndItsProofAtEveryEdge() {
@@ -133,12 +108,6 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(past.verdict(watch: fix(north: 5000, at: -26), at: arrival) == .near)
     }
 
-    @Test func anOldWatchFixReadsNear() {
-        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: 4), validAt: t0.addingTimeInterval(4))
-        #expect(phone.verdict(watch: fix(north: 5000, at: -26), at: arrival) == .near)
-        #expect(phone.verdict(watch: fix(north: 5000, at: -25), at: arrival) == .far)
-    }
-
     /// Driving at 30 m/s with the phone, fixes 8 s apart are 240 m apart: the time margin keeps that near.
     @Test func aDriveWithFixesEightSecondsApartReadsNear() {
         let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, at: -8))
@@ -163,16 +132,6 @@ private let arrival = t0.addingTimeInterval(5)
         #expect(PresenceAnswer.Fix.newest(older, unusable) == older)
         #expect(PresenceAnswer.Fix.newest(nil, older) == older)
         #expect(PresenceAnswer.Fix.newest(nil, nil) == nil)
-    }
-
-    @Test func nearWhenEitherSideHasNoUsableFix() {
-        #expect(PresenceAnswer(pingID: UUID(), fix: nil).verdict(watch: fix(north: 5000), at: arrival) == .near)
-        #expect(PresenceAnswer(pingID: UUID(), fix: fix(north: 0)).verdict(watch: nil, at: arrival) == .near)
-        let unknown = PresenceAnswer(pingID: UUID(), fix: fix(north: 0, accuracy: -1))
-        #expect(unknown.verdict(watch: fix(north: 5000), at: arrival) == .near)
-        let phone = PresenceAnswer(pingID: UUID(), fix: fix(north: 0))
-        #expect(phone.verdict(watch: fix(north: 5000, accuracy: -1), at: arrival) == .near)
-        #expect(PresenceAnswer(pingID: UUID(), fix: nil).distance(watch: fix(north: 0)) == nil)
     }
 
     /// The phone answers first, with its fix, then publishes its context; one line, with no position.

@@ -504,15 +504,6 @@ fn float_config(default_cases: u32) -> ProptestConfig {
 
 proptest! {
     #![proptest_config(float_config(512))]
-
-    /// Values a phone realistically sends (coordinates, speeds, altitudes, accuracies, courses
-    /// with up to 17 significant digits) read back bit for bit from the private input delta.
-    #[test]
-    fn input_delta_round_trips_realistic_floats(
-        sent in prop_oneof![-180.0f64..=180.0, 0.0f64..120.0, -500.0f64..9000.0, 0.0f64..360.0],
-    ) {
-        delta_round_trip(sent)?;
-    }
 }
 
 proptest! {

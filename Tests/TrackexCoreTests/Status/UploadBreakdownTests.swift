@@ -5,14 +5,6 @@ import Testing
 @Suite struct UploadBreakdownTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test func anEmptyPhoneQueueWithWaitingWatchBatchesExplainsTheHeadline() {
-        let breakdown = UploadBreakdown(watchBatchesWaiting: 2, outbox: OutboxStatus())
-        #expect(breakdown.watchRow.value == "2 groups waiting")
-        #expect(breakdown.phoneRow.value == "Nothing waiting")
-        let note = breakdown.watchExplanation ?? ""
-        #expect(note.contains("2 groups") && note.contains("queue on this iPhone is empty"))
-    }
-
     @Test func anUnreadableWatchCountStaysUnknownAndAnUnreadableQueueIsNotZero() {
         let breakdown = UploadBreakdown(watchBatchesWaiting: nil, outbox: nil)
         #expect(breakdown.watchRow.value == "Unavailable")
@@ -111,11 +103,5 @@ import Testing
             pendingPoints: 3, quarantinedOperations: 2, quarantinedPoints: 3,
             quarantineReasons: [OutboxStatus.deletedAreaCode, "invalid_request"], deletedAreaPoints: 3)
         #expect(SendAgainState.result(moved: 1, after: delete) == .accepted)
-    }
-
-    @Test func aLocalHubNeverImpliesAVPN() {
-        #expect(!UploadBreakdown.unreachableNote(hubIsLocal: true).contains("VPN"))
-        #expect(UploadBreakdown.unreachableNote(hubIsLocal: false).contains("If your hub needs a VPN"))
-        #expect(UploadBreakdown.unreachableNote(hubIsLocal: nil).contains("If your hub needs a VPN"))
     }
 }

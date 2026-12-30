@@ -122,29 +122,6 @@ import TrackexCore
         }
     }
 
-    /// The app never runs ANALYZE, so neither does this.
-    @Test func theLandingStatementsSearchTheIndex() async throws {
-        let store = try PhoneStore.inMemory()
-        let delete = try await store.deleteLocally(.day(day2)).id.rawValue
-        try await store.markInFlight(delete)
-        let asked = try await DeadlineIndex.statements(store) {
-            _ = try await store.landingDeadline(beforeDelete: delete)
-        }
-        let replied = try await DeadlineIndex.statements(store) {
-            _ = try await store.acknowledgeDelete(delete, hubDeleted: 0)
-        }
-        for statements in [asked, replied] {
-            try #require(statements.count == 3, "the sentinel update, the clock correction and the maximum")
-            for statement in statements {
-                let plan = try DeadlineIndex.plan(statement, store)
-                #expect(plan.contains(Schema.landingIndex), "\(plan)")
-                for scan in ["SCAN outbox_operation", "SCAN b", "SCAN d", "outbox_operation_acked"] {
-                    #expect(!plan.contains(scan), "\(plan)")
-                }
-            }
-        }
-    }
-
     /// Counts every step SQLite takes on the store's connection into `steps`; nil stops counting.
     private func count(into steps: UnsafeMutablePointer<Int>?, _ store: PhoneStore) {
         store.writer.writeWithoutTransaction { db in

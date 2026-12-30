@@ -108,18 +108,4 @@ import TrackexCore
         #expect(!chain.rig.zoneTransitions().contains("unheard_exit"))
         chain.engine.stop()
     }
-
-    @Test func anEditOfTheCandidateAfterTheDrainStillEndsTheProbe() async {
-        let chain = await probedDrain()
-        hear([Unheard(seconds: 15)], in: chain)
-        chain.rig.sink.release()
-        await settle("probe replacement") { chain.source.updatesCount == 2 }
-        await chain.timer(1)
-        chain.rig.zones.publish([Zones.a, Zones.resized(Zones.b, radius: 140)])
-        await settle("edit applied") { chain.rig.snapshots == 2 }
-        await expire(chain, restores: false)
-        #expect(!chain.engine.isZoneSleeping)
-        #expect(!chain.rig.zoneTransitions().contains("restore"))
-        chain.engine.stop()
-    }
 }

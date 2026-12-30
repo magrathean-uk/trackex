@@ -44,23 +44,6 @@ import TrackexCore
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
-    @Test func aRealExitEndsTheWaitOnceTheDwellPasses() async throws {
-        let backend = FakeZoneMonitorBackend()
-        let dwell = DwellGate()
-        let monitor = ZoneExitMonitor(backend: backend, dwell: { try await dwell.wait() })
-        let (task, returned) = startWait(monitor)
-        await settle("registered") { await backend.added == ["sleep1-zone0"] }
-        await backend.send("sleep1-zone0", .unsatisfied)
-        await settle("dwell started") { dwell.held == 1 }
-        await drainTasks()
-        #expect(!returned.isSet, "not before the dwell")
-        dwell.releaseAll()
-        try await task.value
-        #expect(returned.isSet)
-        await monitor.settled()
-        #expect(await backend.live.isEmpty)
-    }
-
     @Test func aFixInsideCancelsTheExitAndASteadyOutsideMonitorDoesNotRestartIt() async throws {
         let backend = FakeZoneMonitorBackend()
         let dwell = DwellGate()

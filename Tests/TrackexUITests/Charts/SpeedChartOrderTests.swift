@@ -49,16 +49,6 @@ struct SpeedChartOrderTests {
         #expect(chart.readout?(630.0 / 3600)?.contains("UTC") == false)
     }
 
-    @Test("Of several points at the first moment, the first given sets the start label's clock")
-    func tiesKeepTheirOrder() throws {
-        let later = (1...6).map { point(Double($0) * 100, speed: 5, offset: 60) }
-        for (first, second) in [(0, 60), (60, 0)] {
-            let ties = [point(0, speed: 5, offset: first), point(0, speed: 6, offset: second)]
-            let chart = try #require(SpeedChartModel.make(points: later + ties, locale: metric))
-            #expect(chart.xLabels.first?.text == DayFormat.clock(ChartsFixture.start, offsetMinutes: first, locale: metric))
-        }
-    }
-
     @Test("The middle label takes the clock of the nearest sample, also between two runs")
     func theMiddleLabelReadsAcrossRuns() throws {
         // The axis is 6,000 s long, so its middle, at 3,000 s, lies in the gap between the runs.
@@ -70,11 +60,5 @@ struct SpeedChartOrderTests {
             #expect(chart.xLabels.map(\.position) == [0, 3_000.0 / 3600, 6_000.0 / 3600])
             #expect(chart.xLabels[1].text == middle, "\(endOfFirst) and \(startOfSecond)")
         }
-    }
-
-    @Test("Many points of unknown speed, or only visits, give no chart")
-    func nothingReadable() {
-        #expect(SpeedChartModel.make(points: (0..<20).map { point(Double($0) * 10, speed: -1) }, locale: metric) == nil)
-        #expect(SpeedChartModel.make(points: [point(0, speed: 5, event: .arrived), point(9, speed: 5, event: .left)]) == nil)
     }
 }

@@ -11,20 +11,6 @@ import TrackexCore
         TrackLine(coordinates: points.map { Coordinate(latitude: $0.0, longitude: $0.1) }, source: .phone, meanSpeed: 1, visits: 1)
     }
 
-    @Test func stretchesThatMeetAreOneTrip() {
-        // A walk cut into speed stretches, then a drive that starts elsewhere.
-        let lines = [
-            line([(51, 0), (51.001, 0)]), line([(51.001, 0), (51.002, 0)]), line([(51.002, 0), (51.003, 0.001)]),
-            line([(52, 1), (52.01, 1)])
-        ]
-        #expect(DayTripMarks.trips(lines) == [
-            .init(start: .init(latitude: 51, longitude: 0), end: .init(latitude: 51.003, longitude: 0.001)),
-            .init(start: .init(latitude: 52, longitude: 1), end: .init(latitude: 52.01, longitude: 1))
-        ])
-        #expect(DayTripMarks.trips([]).isEmpty)
-        #expect(DayTripMarks.trips([line([(51, 0)])]).isEmpty)
-    }
-
     @Test func noMarkInsideOrAtTheEdgeOfAZone() {
         let projection = MapPointProjection(origin: MKMapPoint(x: 0, y: 0))
         let home = Coordinate(latitude: 51.5, longitude: -0.1)

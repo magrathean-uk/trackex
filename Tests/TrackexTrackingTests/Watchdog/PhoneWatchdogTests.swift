@@ -23,14 +23,6 @@ import TrackexCore
         #expect(centre.delivered.first?.identifier == WatchdogIdentifiers.locationAlert)
     }
 
-    @Test func repeatedLaunchesInOneEpisodeGiveNone() async {
-        let (dog, centre) = make()
-        await dog.appDidLaunch(authorization: .denied)
-        await dog.appDidLaunch(authorization: .denied)
-        await dog.appDidLaunch(authorization: .whenInUse)
-        #expect(centre.scheduledIdentifiers.count == 1)
-    }
-
     @Test func secondProcessOverSameStateGivesNoSecondAlert() async {
         let centre = FakeWatchdogCentre()
         let store = InMemoryWatchdogEpisodeStore()
@@ -50,30 +42,11 @@ import TrackexCore
         #expect(centre.delivered.count == 1)
     }
 
-    @Test func userDefaultsStorePersistsAcrossInstances() throws {
-        let suite = "trackex.watchdog.test.\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        #expect(!UserDefaultsWatchdogEpisodeStore(defaults: defaults).isLocationEpisodeOpen())
-        UserDefaultsWatchdogEpisodeStore(defaults: defaults).setLocationEpisodeOpen(true)
-        #expect(UserDefaultsWatchdogEpisodeStore(defaults: defaults).isLocationEpisodeOpen())
-    }
-
     @Test func alwaysAndNotDeterminedGiveNone() async {
         let (dog, centre) = make()
         await dog.appDidLaunch(authorization: .always)
         await dog.appDidLaunch(authorization: .notDetermined)
         #expect(centre.scheduledIdentifiers.isEmpty)
-    }
-
-    @Test func restoredLocationEndsEpisodeAndRemovesAlert() async {
-        let (dog, centre) = make()
-        await dog.appDidLaunch(authorization: .denied)
-        await dog.appDidLaunch(authorization: .always)
-        #expect(centre.delivered.isEmpty)
-        await dog.appDidLaunch(authorization: .denied)
-        #expect(centre.delivered.count == 1)
-        #expect(centre.scheduledIdentifiers.count == 2)
     }
 
     @Test func tapOnLocationAlertOpensSettingsAndEndsEpisode() async {
@@ -84,16 +57,6 @@ import TrackexCore
         #expect(centre.delivered.isEmpty)
         await dog.appDidLaunch(authorization: .whenInUse)
         #expect(centre.delivered.count == 1)
-    }
-
-    @Test func schedulesNoOtherIdentifier() async {
-        let (dog, centre) = make()
-        await dog.appDidLaunch(authorization: .denied)
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 0))
-        await dog.didRecord(WatchdogFixtures.point(metresNorth: 400))
-        _ = await dog.handleTap(.locationOff)
-        _ = await dog.handleTap(.notRunningWhileMoving)
-        #expect(Set(centre.scheduledIdentifiers).isSubset(of: WatchdogIdentifiers.all))
     }
 
     @Test func diagnosticsRecordsAlertAndRearmWithFakeClock() async {

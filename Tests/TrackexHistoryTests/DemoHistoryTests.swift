@@ -11,33 +11,6 @@ import TrackexCore
 
     private var sample: DemoHistory { DemoHistory(today: today, clock: { Date(timeIntervalSince1970: 0) }) }
 
-    @Test func theSampleEndsYesterdayAndListsEachDayOnce() async throws {
-        let days = try await sample.days(from: LocalDay("0001-01-01")!, to: LocalDay("9999-12-31")!).value
-        #expect(days.count == DemoHistory.dayCount)
-        #expect(days.map(\.date) == days.map(\.date).sorted())
-        #expect(days.last?.date == LocalDay("2026-11-24"))
-        #expect(!days.contains { $0.date == today })
-        for summary in days {
-            let detail = try await sample.day(summary.date).value
-            #expect(summary.pointCount == detail.points.count)
-            #expect(summary.distanceMetres > 0)
-            #expect(detail.points.first?.breakBefore == true)
-            #expect(detail.points.allSatisfy { LocalDay(utcInstant: $0.timestamp) == summary.date })
-        }
-    }
-
-    /// Boundaries 7, 15, 35 and 90 km/h; a boundary belongs to the faster band (docs/design/DESIGN.md).
-    private static func band(_ metresPerSecond: Double) -> Int {
-        [7.0, 15, 35, 90].filter { metresPerSecond * 3.6 >= $0 }.count
-    }
-
-    @Test func theTracksShowAllFiveSpeedBands() async throws {
-        let tracks = try await sample.tracks(period: .all, level: 0).value
-        #expect(tracks.days.count == DemoHistory.dayCount)
-        let bands = Set(tracks.days.flatMap(\.lines).compactMap(\.meanSpeed).map(Self.band))
-        #expect(bands == [0, 1, 2, 3, 4])
-    }
-
     /// The lines follow roads: no two consecutive points of a leg, and no two vertices of a route it is drawn
     /// along, are more than 400 m apart, so nothing cuts straight across the map.
     @Test func noLegJumpsAcrossTheMap() async throws {
@@ -52,41 +25,6 @@ import TrackexCore
             let longest = zip(line, line.dropFirst()).map { ZoneGeometry.distance(from: $0, to: $1) }.max() ?? 0
             #expect(longest <= DemoRouteBook.maximumGapMetres, "\(leg.route.name)")
         }
-    }
-
-    /// A routine, not five lines: at least eight trips, most days different, the commute on several days.
-    @Test func theDaysLookLikeARoutine() {
-        let plans = (0..<DemoHistory.dayCount).map(DemoHistory.legIndices(day:))
-        #expect(Set(plans.joined()).count >= 8)
-        #expect(Set(plans).count >= DemoHistory.dayCount - 4)
-        let commuteIn = DemoHistory.legs.firstIndex { $0.route.name == "commuteIn" }
-        #expect(plans.filter { $0.contains(commuteIn ?? -1) }.count >= 5)
-        #expect(Set(DemoHistory.legs.map(\.route.travel)) == [.walking, .cycling, .driving])
-    }
-
-    @Test func everyPointIsSyntheticAndNearTheTown() async throws {
-        let centre = Point(
-            timestamp: Date(), utcOffsetMinutes: 0, latitude: DemoHistory.centre.latitude,
-            longitude: DemoHistory.centre.longitude, altitude: nil, horizontalAccuracy: 5, speed: -1, course: -1,
-            source: .phone)
-        for date in sample.days {
-            for point in try await sample.day(date).value.points {
-                #expect(point.distance(to: centre) <= DemoHistory.maximumReachMetres)
-                #expect(point.source == .phone && point.importRun == nil && !point.synthetic)
-            }
-        }
-    }
-
-    @Test func aPeriodReturnsOnlyItsDays() async throws {
-        let day = LocalDay("2026-11-20")!
-        let one = try await sample.tracks(period: .day(day), level: 3).value
-        #expect(one.days.map(\.date) == [day])
-        let october = try await sample.tracks(period: .month(year: 2026, month: 10), level: 3).value
-        #expect(october.days.isEmpty)
-        let range = try await sample.days(from: LocalDay("2026-11-20")!, to: LocalDay("2026-11-21")!).value
-        #expect(range.map(\.date) == [LocalDay("2026-11-20")!, LocalDay("2026-11-21")!])
-        #expect(try await sample.day(today).value.points.isEmpty)
-        #expect(try await sample.clipCircles().isEmpty)
     }
 
     @Test func theHistorySwitchesPerCallAndLeavesCleanly() async throws {

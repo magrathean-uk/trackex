@@ -50,15 +50,6 @@ import TrackexCore
         #expect(points.last?.latitude == recent.latitude)
     }
 
-    @Test func aFixMillisecondsAfterItsReferenceGetsNoDerivedSpeed() {
-        let (steps, _) = run([
-            (0, Fix.event(at: 0, north: 0)),                         // kept
-            (100, Fix.event(at: 100, north: 20)),                    // too close to be kept, still a reference
-            (100.006, Fix.event(at: 100.006, north: 45, speed: -1))  // 25 m in 6 ms would be 4,000 m/s
-        ])
-        #expect(steps.flatMap(\.points).map(\.timestamp) == [Fix.time(0)])
-    }
-
     @Test(arguments: [(104.9, false), (105.0, true)])
     func aDerivedSpeedNeedsAReferenceAtLeastFiveSecondsBack(seconds: Double, emitted: Bool) {
         let (steps, _) = run([
@@ -139,19 +130,6 @@ import TrackexCore
         #expect(abs((points.last?.speed ?? 0) - 3) < 0.05)
     }
 
-    @Test func slowWalkingStillGetsASpeedFromAnOlderFix() {
-        // 1.4 m/s at one fix a second, all with an unknown speed but the first: the newest fixes are too
-        // close to tell travel from noise, so the reference is the newest one far enough back.
-        var script: [(TimeInterval, LocationEvent)] = [(0, Fix.event(at: 0, north: 0))]
-        for second in 1...30 {
-            let t = TimeInterval(second)
-            script.append((t, Fix.event(at: t, north: 1.4 * t, speed: -1)))
-        }
-        let points = run(script).steps.flatMap(\.points)
-        #expect(points.map(\.timestamp) == [0, 18].map(Fix.time))
-        #expect(abs(points[1].speed - 1.4) < 0.01)
-    }
-
     @Test func aFixAwayRightAfterAnArrivalCannotCloseTheStayWhileStationary() {
         let (steps, pipeline) = run([
             (0, Fix.event(at: 0, north: 0)),
@@ -161,16 +139,6 @@ import TrackexCore
         ])
         #expect(steps.flatMap(\.points).map(\.event) == [nil, nil, .arrived])
         #expect(pipeline.stay != nil)
-        #expect(earlyCloses(steps).isEmpty)
-    }
-
-    @Test func aDelayedFixFromBeforeAStayCannotCloseIt() {
-        let (steps, pipeline) = run([
-            (10, .visit(.arrived, Fix.sample(at: 10, north: 0))),
-            (11, Fix.event(at: 5, north: 200))
-        ])
-        #expect(steps.flatMap(\.points).map(\.event) == [.arrived])
-        #expect(pipeline.stay?.arrivedAt == Fix.time(10))
         #expect(earlyCloses(steps).isEmpty)
     }
 

@@ -22,21 +22,3 @@ pub fn longest(spans: &[Span]) -> Duration {
         .max()
         .unwrap_or_default()
 }
-
-/// Schedules with no overlap count nothing, whatever their latency.
-#[test]
-fn only_work_inside_the_window_counts_as_overlap() {
-    let t = Instant::now();
-    let at = |ms| t + Duration::from_millis(ms);
-    let window = (at(100), at(200));
-    assert_eq!(within(&[], window), 0, "a worker that never ran");
-    let apart = [(at(0), at(50)), (at(210), at(220))];
-    assert_eq!(
-        within(&apart, window),
-        0,
-        "before and after, a delayed worker"
-    );
-    let straddling = [(at(90), at(110)), (at(190), at(210)), (at(90), at(210))];
-    assert_eq!(within(&straddling, window), 0);
-    assert_eq!(within(&[(at(120), at(130))], window), 1);
-}

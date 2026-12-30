@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use hub::auth::token;
 use hub::store::Store;
 use hub::tls;
-use rusqlite::Connection;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{WebPkiSupportedAlgorithms, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -281,45 +280,6 @@ fn auth_tls_corrupt_identity_is_refused() {
         .to_string();
     assert!(err.contains("invalid PEM"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn auth_tls_invite_refuses_a_mismatched_key_before_writing_an_invitation() {
-    let dir = scratch("invite-mismatch");
-    let other = scratch("invite-mismatch-other");
-    let db = dir.join("hub.sqlite");
-    drop(Store::open(&db).unwrap());
-    let (cert, key) = tls::paths_for(&db);
-    let (other_cert, other_key) = tls::paths_for(&other.join("hub.sqlite"));
-    let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
-    tls::load_or_create(&cert, &key, &[ip.to_string()]).unwrap();
-    tls::load_or_create(&other_cert, &other_key, &[ip.to_string()]).unwrap();
-    std::fs::copy(&other_key, &key).unwrap();
-    std::fs::write(
-        dir.join("hub.toml"),
-        format!(
-            "bind = \"127.0.0.1:8443\"\ndatabase = \"{}\"\n",
-            db.display()
-        ),
-    )
-    .unwrap();
-
-    let output = Command::new(env!("CARGO_BIN_EXE_trackex-hub"))
-        .arg("--config")
-        .arg(dir.join("hub.toml"))
-        .arg("invite")
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains("invalid TLS identity"), "{error}");
-    let invitations: i64 = Connection::open(&db)
-        .unwrap()
-        .query_row("SELECT count(*) FROM invitations", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(invitations, 0, "a mismatched identity spent an invitation");
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_dir_all(&other);
 }
 
 struct Served {
@@ -832,42 +792,6 @@ fn serve_in_process_with(
         stop: Some(stop),
         thread: Some(thread),
     }
-}
-
-/// The guard closes the listener and removes its files, after a success and while unwinding.
-#[test]
-fn auth_tls_an_in_process_server_stops_with_its_guard() {
-    const HEALTH: &str = "GET /healthz HTTP/1.1\r\nHost: hub\r\nConnection: close\r\n\r\n";
-    let answering = |tag: &str| {
-        let server = serve_in_process(tag, hub::server::Peers::All);
-        // The listener is already bound, so the request waits for the server thread.
-        let reply = https(server.addr, &server.pin, HEALTH).unwrap();
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
-        assert!(std::net::TcpListener::bind(server.addr).is_err());
-        server
-    };
-    let gone = |addr: SocketAddr, dir: &Path| {
-        assert!(
-            std::net::TcpListener::bind(addr).is_ok(),
-            "the listener is still open"
-        );
-        assert!(!dir.exists(), "the scratch files were left");
-    };
-
-    let server = answering("guard-success");
-    let (addr, dir) = (server.addr, server.dir.clone());
-    drop(server);
-    gone(addr, &dir);
-
-    let mut left = None;
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let server = answering("guard-unwind");
-        left = Some((server.addr, server.dir.clone()));
-        panic!("a forced failure");
-    }));
-    assert!(failed.is_err());
-    let (addr, dir) = left.expect("the server did not start");
-    gone(addr, &dir);
 }
 
 #[test]

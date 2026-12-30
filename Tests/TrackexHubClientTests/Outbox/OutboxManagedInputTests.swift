@@ -171,25 +171,6 @@ func syntheticInputReceipt(_ binding: HubRecoveryMutation, count: Int) throws ->
         #expect(try await rig.store.pendingPoints().isEmpty)
     }
 
-    @Test func aTemporaryFailureReusesTheOriginalOperationWithinItsGeneration() async throws {
-        let rig = try OutboxRig()
-        let accepted = old
-        let sink = rig.store.pointSink(managedInputPosition: { accepted })
-        _ = try await sink.commit(outboxTrack(from: 20, count: 1), origin: .phone, endOfStream: true)
-        await rig.hub.setRecovery(.managed(old))
-        await rig.hub.script(.fail(.unreachable))
-        await rig.outbox.flush()
-        let first = try #require(await rig.hub.inputBindings.first)
-
-        rig.clock.advance(5)
-        await rig.outbox.flush()
-        let sent = await rig.hub.inputBindings
-        #expect(sent.map(\.operationID) == [first.operationID, first.operationID])
-        #expect(sent.map(\.position) == [old, old])
-        #expect(await rig.hub.inputReceiptQueries == [first.operationID])
-        #expect(try await rig.store.pendingPoints().isEmpty)
-    }
-
     @Test func pairingToAnotherRecoveryIdentityDoesNotSendTheOriginalPendingBody() async throws {
         let database = try OutboxDatabase()
         let source = try OutboxRig(store: database.open())

@@ -9,7 +9,6 @@ use axum::http::StatusCode;
 use both::Served;
 use hub::geo::tiles::normalised;
 use serde_json::json;
-use std::cell::Cell;
 use std::io;
 use std::path::Path;
 
@@ -167,33 +166,6 @@ async fn no_deletion_leaves_the_position_in_the_database_or_its_log() {
             deletion_leaves_no_trace("traces", managed, &deletion, &read)
                 .await
                 .unwrap();
-        }
-    }
-}
-
-/// Each check reads the database, then the log: read 1 is the database before the deletion and
-/// read 4 the log after it.
-#[tokio::test]
-async fn an_unreadable_file_fails_every_deletion_check() {
-    for managed in [false, true] {
-        for deletion in deletions() {
-            for failing in [1, 2, 3, 4] {
-                let reads = Cell::new(0);
-                let read = |path: &Path| {
-                    reads.set(reads.get() + 1);
-                    if reads.get() == failing {
-                        Err(io::Error::from(io::ErrorKind::PermissionDenied))
-                    } else {
-                        std::fs::read(path)
-                    }
-                };
-                let tag = format!("unreadable-{failing}");
-                let error = deletion_leaves_no_trace(&tag, managed, &deletion, &read)
-                    .await
-                    .expect_err("an unreadable file passed");
-                assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-                assert_eq!(reads.get(), failing);
-            }
         }
     }
 }

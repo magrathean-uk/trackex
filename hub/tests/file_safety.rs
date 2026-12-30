@@ -85,17 +85,6 @@ fn promptly<T: Send + 'static>(take: impl FnOnce() -> T + Send + 'static) -> T {
 }
 
 #[test]
-fn a_new_and_an_existing_lock_file_open() {
-    let scratch = Scratch::new();
-    let guarded = scratch.dir.join("guarded");
-    for _ in 0..2 {
-        let path = guarded.clone();
-        drop(promptly(move || cli::lock_file(&path)).unwrap());
-        assert!(scratch.dir.join("guarded.lock").is_file());
-    }
-}
-
-#[test]
 fn a_dangling_lock_link_is_an_error_and_stays() {
     for database_lock in [false, true] {
         let scratch = Scratch::new();

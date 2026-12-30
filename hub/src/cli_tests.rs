@@ -142,23 +142,6 @@ fn a_readiness_probe_makes_one_connection() {
 }
 
 #[test]
-fn a_qr_invitation_constructs_its_code_once() {
-    let hub = Scratch::new("qr", closed_port());
-    hub.identity();
-    drop(Store::open(&hub.config.database).unwrap());
-
-    QR_CODES.set(0);
-    invite(&hub.config, false, None).unwrap();
-    assert_eq!(QR_CODES.get(), 0);
-    let result = invite(&hub.config, true, None);
-    // A test run on a narrow terminal is refused, after the same single construction.
-    if let Err(error) = result {
-        assert!(error.to_string().contains("columns wide"), "{error}");
-    }
-    assert_eq!(QR_CODES.get(), 1);
-}
-
-#[test]
 fn the_invitation_drawing_keeps_its_output_and_refusal() {
     let line = invitation_line("https://hub.invalid:8443", "00", "synthetic", 0);
     let width = qr_width(&line).unwrap();

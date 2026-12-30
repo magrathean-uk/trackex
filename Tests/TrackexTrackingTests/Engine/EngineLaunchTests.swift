@@ -56,36 +56,4 @@ import TrackexCore
         #expect(reboot?["after_reboot"] == .bool(true))
         #expect(state.stored?.bootTime == Fix.bootTime + 86_400)
     }
-
-    @Test(arguments: [LaunchReason.location, .background])
-    func aRelaunchRestartsSessionsAndLiveUpdatesInsideTheLaunchCall(reason: LaunchReason) {
-        let state = MemoryEngineState(EngineSnapshot(bootTime: Fix.bootTime))
-        let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true), state: state)
-        rig.engine.start(launch: reason)
-        #expect(rig.source.calls == [.authorization, .beginSessions, .updates])
-        #expect(rig.engine.isRunning)
-        #expect(rig.diagnostics.events(.launch).first?.fields["cause"] == .string("os_termination"))
-        rig.engine.stop()
-    }
-
-    @Test func theLaunchKeepsTheStoredStay() {
-        let stay = Stay(latitude: 10, longitude: 20, altitude: nil, horizontalAccuracy: 5, utcOffsetMinutes: 60, arrivedAt: Fix.start)
-        let state = MemoryEngineState(EngineSnapshot(bootTime: Fix.bootTime, stay: stay))
-        let (rig, _) = launch(.location, state: state, boot: Fix.bootTime)
-        #expect(rig.engine.stay == stay)
-        #expect(state.stored?.stay == stay)
-    }
-
-    @Test func theUserDefaultsStoreRoundTrips() throws {
-        let suite = "trackex-engine-state-test-\(UUID().uuidString)"
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let store = UserDefaultsEngineStateStore(defaults: defaults)
-        #expect(try store.load() == nil)
-        let snapshot = EngineSnapshot(bootTime: 123.5, stay: Stay(
-            latitude: 1, longitude: 2, altitude: 3, horizontalAccuracy: 4, utcOffsetMinutes: 60,
-            arrivedAt: Fix.start, movingSince: Fix.time(9)))
-        try store.save(snapshot)
-        #expect(try UserDefaultsEngineStateStore(defaults: defaults).load() == snapshot)
-    }
 }

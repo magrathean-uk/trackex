@@ -12,27 +12,24 @@ import TrackexCore
 
     private let region = ZoneStartView(centre: Coordinate(latitude: 47.5, longitude: 19.0), distanceMetres: 400_000)
 
-    @Test func theLastRecordedPointComesFirst() throws {
-        let history = [day("2026-03-01", [(51.5, -0.1)]), day("2026-04-01", [(10, 20), (52.2, 0.1)])]
-        let view = try #require(ZoneStart.resolve(history: history, deviceRegion: region))
-        #expect(view.centre == Coordinate(latitude: 52.2, longitude: 0.1))
-        #expect(view.distanceMetres == ZoneStart.streetDistance)
-    }
-
-    @Test func aDayWithoutLinesIsSkipped() throws {
-        let history = [day("2026-03-01", [(51.5, -0.1)]), DayTrack(date: LocalDay("2026-04-01")!, lines: [])]
-        let view = try #require(ZoneStart.resolve(history: history, deviceRegion: nil))
-        #expect(view.centre == Coordinate(latitude: 51.5, longitude: -0.1))
-    }
-
-    @Test func noHistoryFallsBackToTheDeviceRegionWithinTheCameraRange() throws {
-        let view = try #require(ZoneStart.resolve(history: [], deviceRegion: region))
-        #expect(view.centre == region.centre)
-        #expect(view.distanceMetres == ZoneStart.maximumDistance)
-    }
-
-    @Test func nothingKnownGivesNoStart() {
-        #expect(ZoneStart.resolve(history: [], deviceRegion: nil) == nil)
+    @Test func resolveStartsAt() {
+        let march = day("2026-03-01", [(51.5, -0.1)])
+        let april = day("2026-04-01", [(10, 20), (52.2, 0.1)])
+        let empty = DayTrack(date: LocalDay("2026-04-01")!, lines: [])
+        func street(_ latitude: Double, _ longitude: Double) -> ZoneStartView {
+            ZoneStartView(centre: Coordinate(latitude: latitude, longitude: longitude), distanceMetres: ZoneStart.streetDistance)
+        }
+        let clamped = ZoneStartView(centre: region.centre, distanceMetres: ZoneStart.maximumDistance)
+        // swiftlint:disable:next large_tuple
+        let cases: [(name: String, history: [DayTrack], region: ZoneStartView?, expected: ZoneStartView?)] = [
+            ("the last recorded point comes first", [march, april], region, street(52.2, 0.1)),
+            ("a day without lines is skipped", [march, empty], nil, street(51.5, -0.1)),
+            ("no history: the device region within the camera range", [], region, clamped),
+            ("nothing known", [], nil, nil)
+        ]
+        for (name, history, deviceRegion, expected) in cases {
+            #expect(ZoneStart.resolve(history: history, deviceRegion: deviceRegion) == expected, "\(name)")
+        }
     }
 
     /// APP-11: Add Zone Here is ready only once the camera has stopped on the resolved start, not on the old cross.

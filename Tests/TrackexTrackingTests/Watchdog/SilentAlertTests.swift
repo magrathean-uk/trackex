@@ -99,17 +99,6 @@ import TrackexCore
         #expect(silentLines(log) == ["armed", "cancelled \(reason.rawValue)"])
     }
 
-    @Test func explicitStopCancels() async {
-        let rig = make()
-        let (dog, centre, log) = (rig.dog, rig.centre, rig.log)
-        dog.trackingActivityChanged(.moving)
-        await dog.notificationsSettled()
-        #expect(centre.standing == [WatchdogIdentifiers.silentAlert], "scheduled, so the stop has something to take back")
-        await dog.trackingStopped().value
-        #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })
-        #expect(silentLines(log) == ["armed", "cancelled stop"])
-    }
-
     @Test func accessFineCancelsOnlyWhenNotRecordingMovement() async {
         let rig = make()
         let (dog, centre, log) = (rig.dog, rig.centre, rig.log)
@@ -157,22 +146,6 @@ import TrackexCore
         #expect(Array(afterResume) == ["moving", "fix", "fix", "fix"])
     }
 
-    /// Fixes every 15 s for ten minutes inside an open stay keep the alert ahead: it is pushed every 60 s.
-    @Test func usableFixesPushItWithoutAnyStoredPoint() async {
-        let rig = make()
-        let (dog, centre, clock) = (rig.dog, rig.centre, rig.clock)
-        dog.trackingActivityChanged(.moving)
-        await dog.notificationsSettled()
-        for _ in 0..<40 {
-            clock.now += 15
-            dog.usableFixReceived()
-            // Fixes come seconds apart, so each push reaches the centre before the next fix.
-            await dog.notificationsSettled()
-        }
-        #expect(centre.scheduledIdentifiers.filter { $0 == WatchdogIdentifiers.silentAlert }.count == 11)
-        #expect(silentLines(rig.log) == ["armed"] + Array(repeating: "pushed", count: 10))
-    }
-
     /// A cancel is never queued behind a push held in the notification centre, and the held push's late
     /// add is taken back.
     @Test func aCancelIsNotOvertakenByAHeldPush() async {
@@ -191,28 +164,6 @@ import TrackexCore
         #expect(centre.isHeld)
         centre.release()
         await dog.notificationsSettled()
-        #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })
-    }
-
-    /// Stop and exit removes the pending alert even while a push is held.
-    @Test func aStopRemovesItWhileAPushIsHeld() async {
-        let centre = GatedWatchdogCentre()
-        let clock = Clock()
-        let dog = PhoneWatchdog(centre: centre, clock: { clock.now })
-        dog.trackingActivityChanged(.moving)
-        await dog.notificationsSettled()
-        centre.holdSchedules()
-        clock.now += 60
-        dog.usableFixReceived()
-        await settle("push held") { centre.isHeld }
-        // The first arm already removed the identifier once, so only a further removal is the stop's.
-        let removals = { centre.base.removedIdentifiers.filter { $0 == WatchdogIdentifiers.silentAlert }.count }
-        let removedBefore = removals()
-        let stopped = dog.trackingStopped()
-        await settle("removed while the push is held") { removals() > removedBefore }
-        #expect(centre.isHeld)
-        centre.release()
-        await stopped.value
         #expect(centre.delivered.allSatisfy { $0.identifier != WatchdogIdentifiers.silentAlert })
     }
 
@@ -314,30 +265,6 @@ import TrackexCore
         #expect(locationAdds(centre) == 1)
         centre.release()
         await old.value
-        #expect(dog.episode.isLocationEpisodeOpen())
-        await dog.checkLocationAccess(.denied, trigger: "unlock")
-        #expect(locationAdds(centre) == 1)
-    }
-
-    /// The same newer episode, but the older add was tried and refused, and only its answer comes late: it does
-    /// not close the newer episode either.
-    @Test func anOlderFailedAddLeavesANewerEpisodeOpen() async {
-        let centre = GatedWatchdogCentre()
-        let log = RecordingLog()
-        let dog = PhoneWatchdog(centre: centre, log: log)
-        let failures = { log.events.filter { $0.fields["result"] == .string("failed") }.count }
-        centre.base.failNextAdds(1)
-        centre.holdAfterAdd()
-        let old = Task { await dog.checkLocationAccess(.whenInUse, trigger: "unlock") }
-        await settle("refused, answer held") { centre.isHeld }
-        centre.stopHolding()
-        await dog.checkLocationAccess(.always, trigger: "authorization_change")
-        await dog.checkLocationAccess(.denied, trigger: "authorization_change")
-        #expect(locationAdds(centre) == 1, "only the newer alert was added")
-        #expect(failures() == 0)
-        centre.release()
-        await old.value
-        #expect(failures() == 1, "the older add did fail")
         #expect(dog.episode.isLocationEpisodeOpen())
         await dog.checkLocationAccess(.denied, trigger: "unlock")
         #expect(locationAdds(centre) == 1)

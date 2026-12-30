@@ -27,11 +27,6 @@ import UniformTypeIdentifiers
         #expect(InvitationInput.intake(padded, now: before) == .unrecognised(.tooLong))
     }
 
-    @Test func anInvitationRepeatingAMemberIsUnrecognised() {
-        let repeated = line.replacingOccurrences(of: "{", with: #"{"hub_url":"https://203.0.113.9:8443","#)
-        #expect(InvitationInput.intake(repeated, now: before) == .unrecognised(.unreadable))
-    }
-
     @Test func aPhotoOverTheByteOrPixelCeilingIsRefusedBeforeDecoding() async throws {
         let big = Data(count: InvitationInput.maxPhotoBytes + 1)
         await #expect(throws: InvitationInput.Failure.photoTooLarge) { try await invitationChoice(inPhoto: big) }

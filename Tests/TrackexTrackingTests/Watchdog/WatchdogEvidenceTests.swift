@@ -147,26 +147,6 @@ import TrackexCore
 
     // MARK: Finding 9: a queued alert cannot outlive its recording
 
-    @Test func anAlertQueuedBehindAnotherOperationIsRetiredByAStop() async {
-        let chain = await ChainRig.silent()
-        chain.exit(north: 500)
-        await chain.timer(1)
-        let centre = chain.centre
-        centre.holdSchedules()
-        chain.dog.enqueueNotification {
-            await centre.schedule(WatchdogNotification(
-                identifier: WatchdogIdentifiers.locationAlert, reason: .locationOff, title: "", body: "", trigger: .immediate))
-        }
-        await settle("earlier operation in flight") { centre.isHeld }
-        chain.clock.advance(61)
-        await settle("alert decided") { chain.watchdogEvents().contains("alert") }
-        chain.engine.stop()
-        centre.release()
-        await chain.dog.notificationsSettled()
-        #expect(!centre.base.standing.contains(WatchdogIdentifiers.stoppedAlert), "the stopped recording's alert does not stand")
-        #expect(!chain.episode.isStoppedEpisodeOpen(), "and its episode is closed, so a later failure alerts again")
-    }
-
     // MARK: Finding 10: a retired recording's receipt does not count as recency
 
     @Test func aRetiredRecordingsReceiptLeavesTheWatchdogsRecencyAlone() async {

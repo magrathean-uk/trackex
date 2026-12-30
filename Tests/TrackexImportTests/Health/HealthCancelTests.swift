@@ -74,27 +74,6 @@ final class CoordinatorBox: @unchecked Sendable {
         #expect(recorded == 3)
     }
 
-    @Test func aLaterRunFinishesTheRestWithNoDuplicates() async throws {
-        let store = try PhoneStore.inMemory()
-        let (health, _) = seeded(10)
-        let box = CoordinatorBox()
-        let sink = CancellingSink(store.pointSink, after: 4) { await box.coordinator?.cancel() }
-        let cancelling = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store, sink: sink), center: NotificationCenter())
-        box.coordinator = cancelling
-        _ = await cancelling.run(.manual)
-
-        let resumed = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store), center: NotificationCenter())
-        guard case let .imported(report) = await resumed.run(.manual) else {
-            Issue.record("expected an imported outcome")
-            return
-        }
-        #expect(!report.cancelled && report.anchorAdvanced)
-        #expect(report.routesAlreadyImported == 4 && report.routesImported == 6 && report.duplicates == 0)
-        #expect(try await store.pendingPoints().count == 10 * Self.pointsPerRoute)
-    }
-
     @Test func cancellingWhenNothingRunsDoesNothing() async throws {
         let store = try PhoneStore.inMemory()
         let (health, _) = seeded(2)

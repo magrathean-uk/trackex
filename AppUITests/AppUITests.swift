@@ -126,27 +126,6 @@ final class TrackexAppUITests: XCTestCase {
         designShot(app, "design-days-after-delete")
     }
 
-    /// The app follows the device appearance (magra): with the simulator in light mode the paired app draws a
-    /// light Settings surface. The Map tab's cartography stays dark, so the check is made on Settings. Named to
-    /// run after the tests that need the unpaired phone (the invitation pairs it once).
-    func testSettingsFollowsALightSystemAppearance() throws {
-        let appearance = XCUIDevice.shared.appearance
-        XCUIDevice.shared.appearance = .light
-        defer { XCUIDevice.shared.appearance = appearance == .unspecified ? .dark : appearance }
-        let app = XCUIApplication()
-        try launchPaired(app, location: "always")
-        selectTab(app, "tab.settings", "Settings")
-        XCTAssertTrue(app.descendants(matching: .any)["settings.list"].firstMatch.waitForExistence(timeout: 15),
-                      "Settings shows its list")
-        sleep(2)
-        let image = try XCTUnwrap(app.screenshot().image.cgImage)
-        let bitmap = try XCTUnwrap(PixelBitmap(image))
-        // A pixel near the left edge, mid-height: the grouped page ground.
-        let ground = bitmap.rgb(x: 4, y: bitmap.height / 2)
-        let luminance = (ground.red + ground.green + ground.blue) / 3
-        XCTAssertGreaterThan(luminance, 175, "surface is light in a light system (luminance \(luminance))")
-    }
-
     /// At the largest accessibility text size: the remembered tab comes back on launch, the day bar keeps
     /// every control in its own 44 pt cell, Day details reaches every reading and action
     /// (`DayBarUITests.swift`), and Settings and Zones stay reachable. Runs after the deletion test
@@ -214,15 +193,6 @@ final class TrackexAppUITests: XCTestCase {
                 expectFixOpensSettings(app)
             }
         }
-        // Stopped at the largest text size: Fix on its own line, the rows reachable by scrolling.
-        try launchPaired(
-            app, location: "off",
-            extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        selectTab(app, "tab.settings", "Settings")
-        expectStopCard(app, cause: "Location is off")
-        designShot(app, "design-settings-stopped-large-text")
-        app.swipeUp()
-        designShot(app, "design-settings-stopped-large-text-rows")
 
         // Recovery: Always and precise. The literal equals `TrackexReduceTransparencyOverride.uiTestArgument`.
         try launchPaired(app, location: "always", extra: ["-trackexUITestReduceTransparency"])

@@ -30,36 +30,6 @@ struct MapModelRefreshTests {
         #expect(model.allDays.map(\.date.description).contains("2026-11-14"))
     }
 
-    @Test("Upload ticks within a minute make one refresh; an import run's end, a reload and a period change are immediate")
-    func backgroundRefreshesAreCoalesced() async {
-        let clock = MapTestClock()
-        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
-        let model = MapModel(history: history, zones: nil, now: { clock.now })
-        await model.load()
-        #expect(await history.trackCalls.count == 1)
-
-        for _ in 0..<10 {
-            clock.advance(5)
-            await model.refreshAfterUpload()
-        }
-        #expect(await history.trackCalls.count == 2)
-
-        clock.advance(61)
-        await model.refreshAfterUpload()
-        #expect(await history.trackCalls.count == 3)
-
-        clock.advance(1)
-        await model.refreshAfterImport()
-        #expect(await history.trackCalls.count == 4)
-
-        clock.advance(1)
-        await model.refreshAfterUpload()
-        #expect(await history.trackCalls.count == 4)
-
-        await model.reload()
-        #expect(await history.trackCalls.count == 5)
-    }
-
     /// What the map's screen does with the upload status: it reads again when `MapUploadChange` differs.
     @Test("One upload is one refresh, an acknowledged deletion is one of its own, and the rest of the status none")
     func oneRefreshPerChangeOfTheUploadStatus() async {

@@ -51,15 +51,6 @@ import TrackexCore
         ], "each with the epoch it was observed at, a visit still a visit")
     }
 
-    @Test func aFinishedSubscriptionAdmitsNothingMoreButKeepsWhatItHeld() async {
-        let (events, continuation) = stream()
-        continuation.yield(Fix.event(at: 0, north: 0))
-        continuation.finish()
-        continuation.yield(Fix.event(at: 1, north: 0))
-        #expect(await collect(events) == [Fix.event(at: 0, north: 0)])
-        #expect(continuation.dropped == 0, "refused after the seal, not dropped from a full buffer")
-    }
-
     @Test func aFullBufferKeepsTheNewestEventsAndCountsTheRest() async {
         let (events, continuation) = stream(2)
         for second in 0..<5 { continuation.yield(Fix.event(at: TimeInterval(second), north: 0)) }

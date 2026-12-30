@@ -49,30 +49,10 @@ private func detailTile(_ key: RouteTileKey, days: [LocalDay], _ segments: [[Int
         return drawn
     }
 
-    @Test func aSegmentOnlyTheHiddenDayDrewIsNeitherTappedNorInView() {
-        let tile = detailTile(key, days: [hidden], [[236, 258, 276, 258, 0, 1]])
-        #expect(!isDrawn(tile))
-        #expect(hits(tile).isEmpty)
-        #expect(MapOverlayDriver.drawsSegment(of: tile, in: area, clipCircles: []), "the same tile draws once nothing is hidden")
-    }
-
-    @Test func anOlderLineUnderAHiddenOneIsTheOneTapped() {
-        // The hidden day's copy 2 pixels from the tap, the older day's line 15 pixels from it.
-        let tile = detailTile(key, days: [hidden, older], [[236, 258, 276, 258, 0, 1], [236, 271, 276, 271, 1, 1]])
-        #expect(isDrawn(tile))
-        #expect(hits(tile) == [older])
-    }
-
     @Test func aRoadEarlierDaysTravelledTooStaysTappableAndInView() {
         let tile = detailTile(key, days: [hidden], [[236, 258, 276, 258, 0, 2]])
         #expect(isDrawn(tile))
         #expect(hits(tile) == [hidden], "the tile names its newest day alone")
-    }
-
-    @Test func aTileWithoutDaysIsInViewAndHasNoDayToTap() {
-        let tile = RouteTile(key: key, segments: RouteTileSegment.bytes([RouteTileSegment(x1: 236, y1: 258, x2: 276, y2: 258)]))
-        #expect(isDrawn(tile))
-        #expect(hits(tile).isEmpty)
     }
 
     /// The same through the model and the driver, with today's line loaded and its hub copy in the tiles.

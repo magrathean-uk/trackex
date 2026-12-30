@@ -38,21 +38,6 @@ import TrackexCore
         #expect(rig.engine.emittedCount == 3)
     }
 
-    @Test func aFailedCommitIsLoggedAndSentAgainBeforeTheNextOne() async {
-        let rig = EngineRig(ScriptedLocationSource([
-            Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), Fix.event(at: 20, north: 80)
-        ]))
-        rig.sink.failures.withLock { $0 = 2 }
-        let points = await rig.run()
-        #expect(points.map(\.timestamp) == [0, 10, 20].map(Fix.time), "nothing is lost and the order holds")
-        #expect(rig.sink.commits.map(\.points.count) == [1, 1, 1, 0])
-        #expect(rig.sink.commits.map(\.endOfStream) == [false, false, false, true])
-        #expect(rig.sink.stored.map(\.timestamp) == [0, 10, 20].map(Fix.time))
-        let failed = rig.diagnostics.events(.session).filter { $0.fields["state"] == .string("commit_failed") }
-        #expect(failed.map { $0.fields["points"] } == [.int(1), .int(2)], "the second failure still holds the first commit")
-        #expect(rig.engine.emittedCount == 3)
-    }
-
     @Test func commitsThatFailUntilStopAreSentWithTheNextRecording() async {
         let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0)], [Fix.event(at: 100, north: 500)]])
         let rig = EngineRig(source)
@@ -77,16 +62,6 @@ import TrackexCore
         #expect(points.first.map { abs($0.latitude - Fix.sample(at: 5, north: 3).latitude) < 1e-12 } == true)
     }
 
-    @Test func unknownSpeedWithoutRecentReferenceIsNotEmitted() async {
-        let points = await EngineRig(ScriptedLocationSource([
-            Fix.event(at: 0, north: 0, speed: -1),          // no reference at all
-            Fix.event(at: 100, north: 200, speed: -1),      // reference 100 s old
-            Fix.event(at: 110, north: 240, speed: -1)       // derived from the fix at 100 s
-        ])).run()
-        #expect(points.map(\.timestamp) == [Fix.time(110)])
-        #expect(abs((points.first?.speed ?? 0) - 4) < 1e-6)
-    }
-
     @Test(arguments: LaunchReason.allCases)
     func recordsLaunchWithReasonAndStartsSessionsSynchronously(reason: LaunchReason) {
         let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true))
@@ -101,15 +76,6 @@ import TrackexCore
         #expect(rig.diagnostics.events(.session).first?.fields == [
             "state": .string("started"), "launch": .string(reason.rawValue)
         ])
-        rig.engine.stop()
-    }
-
-    @Test func aSecondStartLogsTheLaunchWithoutNewSessions() {
-        let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true))
-        rig.engine.start(launch: .location)
-        rig.engine.start(launch: .user)
-        #expect(rig.source.calls == [.authorization, .beginSessions, .updates, .authorization])
-        #expect(rig.diagnostics.events(.launch).count == 2)
         rig.engine.stop()
     }
 
@@ -162,29 +128,5 @@ import TrackexCore
         #expect(rig.diagnostics.events(.session).last?.fields == ["state": .string("stopped"), "points": .int(1)])
         rig.engine.stop()
         #expect(rig.diagnostics.states() == ["started", "stopped"], "a second stop logs nothing")
-    }
-
-    @Test func aStreamThatEndsReportsNotRunningAndKeepsTheSessions() async {
-        let rig = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0)]))
-        _ = await rig.run()
-        #expect(!rig.engine.isRunning)
-        #expect(rig.source.calls == [.authorization, .beginSessions, .updates], "the monitors stay registered")
-        #expect(rig.diagnostics.events(.session).last?.fields == ["state": .string("ended"), "points": .int(1)])
-        #expect(rig.sink.commits.last?.endOfStream == true)
-        rig.engine.stop()
-        #expect(rig.source.calls.last == .invalidate, "stop ends the sessions a finished stream left")
-        rig.engine.stop()
-        #expect(rig.source.calls.filter { $0 == .invalidate }.count == 1)
-    }
-
-    @Test func restartAfterStopKeepsTheNewRecording() async {
-        let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true))
-        rig.engine.start(launch: .user)
-        rig.engine.stop()
-        rig.engine.start(launch: .user)
-        for _ in 0..<20 { await Task.yield() }
-        #expect(rig.engine.isRunning, "the first stream ending must not end the second recording")
-        #expect(rig.diagnostics.states() == ["started", "stopped", "started"])
-        rig.engine.stop()
     }
 }

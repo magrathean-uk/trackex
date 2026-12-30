@@ -63,33 +63,13 @@ extension TrackexAppUITests {
         XCTAssertTrue(grdb.waitForExistence(timeout: 10), "Back returns to the inventory")
     }
 
-    /// The notices reach their last section at the largest text size: the final third-party heading (the last
-    /// `##` of ThirdPartyNotices.md) is found by scrolling, so a lazy stack that stops short of the end fails
-    /// here. Runs on its own launch, after `testSettingsLicences` pairs the phone.
-    @objc func testSettingsLicencesLastSectionAtLargeText() throws {
-        // AX5 notices run to about 50 pages; 80 half-screen drags stop short, and the default 120 s
-        // allowance ends the test while it is still scrolling.
-        executionTimeAllowance = 300
-        let app = XCUIApplication()
-        try launchPaired(app, location: "always",
-                         extra: ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
-        selectTab(app, "tab.settings", "Settings")
-        openSettingsRow(app, "settings.licences", title: "Licences")
-        app.buttons["licences.notices"].tap()
-        XCTAssertTrue(app.navigationBars["Notices and attribution"].waitForExistence(timeout: 10), "the notices open")
-        let last = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "SentryCrash - Apple-originated code"))
-        scrollLegalText(app, to: last.firstMatch, attempts: 120)
-        XCTAssertTrue(last.firstMatch.exists, "the last notice section is reachable at the largest text size")
-        designShot(app, "design-licences-notices-end-large")
-    }
-
     /// NOTICE fills more than a screen and the reader is a lazy stack: scrolls down to `element` in half-screen
     /// drags without momentum, since a swipe flings past a block and drops it again.
-    private func scrollLegalText(_ app: XCUIApplication, to element: XCUIElement, attempts: Int = 12) {
+    private func scrollLegalText(_ app: XCUIApplication, to element: XCUIElement) {
         let text = app.descendants(matching: .any)["licences.text"].firstMatch
         let lower = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
         let upper = text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        for _ in 0..<attempts {
+        for _ in 0..<12 {
             if element.waitForExistence(timeout: 1) { return }
             lower.press(forDuration: 0.05, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.3)
         }

@@ -192,14 +192,15 @@ trap 'on_signal 129 "hangup (HUP)"' HUP
 trap 'on_signal 124 "overall timeout of ${TIMEOUT} s (TRACKEX_UI_TIMEOUT) reached"' USR1
 
 # Sampler, every 5 s: the 1-minute load with the phase into load.txt, and the simulator processes
-# (time, pid, %cpu, name of those matching simruntime or CoreSimulator) into procs.txt.
+# (time, pid, %cpu, name of those matching simruntime or CoreSimulator) into procs.txt. It holds none of the
+# script's own output: its last sleep outlives it, and a caller that reads the output would wait for that sleep.
 : >"$work/procs.txt"
 (while :; do
   sample_load >>"$work/load.txt"
   ps -Ao pid=,pcpu=,comm= | awk -v t="$(date -u +%H:%M:%S)" '/simruntime|CoreSimulator/ {
     pid = $1; cpu = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); print t, pid, cpu, $0 }' >>"$work/procs.txt"
   sleep 5
-done) &
+done) >/dev/null 2>&1 &
 sampler_pid=$!
 # Watchdog: after TIMEOUT seconds of run time it signals the script, then stops whatever child it is
 # waiting on. Time spent waiting for the simulator (paused) does not count.

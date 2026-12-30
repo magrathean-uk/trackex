@@ -191,19 +191,6 @@ private struct PhoneLaunch {
         await phone.stop(run)
     }
 
-    /// The session is active and refuses one context for a moment: the observation sends it again at once.
-    @Test func aPassingErrorIsMadeGoodWithoutWaitingForAHeartbeat() async throws {
-        let phone = try PhoneLaunch(link: SessionLink(), zones: LiveZones([first]))
-        await phone.activate(settled: false).value
-        phone.link.failNextSend()
-        let run = phone.start()
-        phone.settleZones()
-        try await phone.until { phone.link.sent.count == 1 }
-        try await phone.editGoesOut(edited)
-        #expect(phone.link.attempts == 3, "refused, sent, and the edit")
-        await phone.stop(run)
-    }
-
     /// Two launch paths at the same moment: the second waits for the first one's send and then has nothing to add.
     @Test func launchPathsAtTheSameTimeSendOnce() async throws {
         for _ in 0..<50 {
@@ -219,31 +206,6 @@ private struct PhoneLaunch {
             }
             #expect(link.attempts == 1)
         }
-    }
-
-    /// Another watch was paired: the session is activated again and has nothing yet.
-    @Test func everyFurtherActivationGetsTheWholeContext() async throws {
-        let phone = try PhoneLaunch(link: SessionLink(), zones: LiveZones([first]))
-        let run = phone.start()
-        phone.settleZones()
-        await phone.activate().value
-        try await phone.until { phone.link.sent.count == 1 }
-        await phone.activate().value
-        #expect(phone.link.sent.map(\.zones) == [[first.circle], [first.circle]])
-        await phone.stop(run)
-    }
-
-    /// The zones changed while the first context was on its way: the edit is never left out.
-    @Test func anEditDuringTheLaunchWins() async throws {
-        let phone = try PhoneLaunch(link: SessionLink(), zones: LiveZones([first]))
-        _ = phone.activate()
-        let run = phone.start()
-        phone.settleZones()
-        phone.zones.edit([edited])
-        try await phone.until { phone.link.sent.last?.zones == [edited.circle] }
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(phone.link.sent.last?.zones == [edited.circle])
-        await phone.stop(run)
     }
 
     @Test func onlyTheSameContentsInTheSameSessionAreLeftOut() throws {

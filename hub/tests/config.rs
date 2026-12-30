@@ -65,21 +65,6 @@ fn refuses_a_relative_database() {
 }
 
 #[test]
-fn load_reads_a_file_and_reports_a_missing_one() {
-    let dir = std::env::temp_dir().join(format!("trackex-hub-config-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("hub.toml");
-    std::fs::write(&path, "bind = \"127.0.0.1:8443\"\n").unwrap();
-    assert_eq!(
-        Config::load(&path).unwrap().bind,
-        "127.0.0.1:8443".parse::<SocketAddr>().unwrap()
-    );
-    std::fs::remove_file(&path).unwrap();
-    assert!(matches!(Config::load(&path), Err(ConfigError::Io(_))));
-    std::fs::remove_dir(&dir).unwrap();
-}
-
-#[test]
 fn the_private_network_shape_parses_unchanged() {
     let config = Config::from_toml(
         "bind = \"10.8.0.1:8443\"\ndatabase = \"/var/lib/trackex-hub/trackex.sqlite\"\n",

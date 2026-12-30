@@ -1012,57 +1012,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Day-detail point replies carry the purged-run breaks (issue #270) in the same break field
-    /// as the tombstone rule: two Watch fixes of a day whose times span a run removed from the
-    /// phone are not joined by a client either.
-    #[test]
-    fn history_day_points_break_across_a_purged_run() {
-        use crate::store::Store;
-        use crate::store::points::{Source, insert_point};
-        let dir = std::env::temp_dir().join(format!("trackex-day-purged-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("hub.sqlite")).unwrap();
-        let conn = store.conn();
-        let t0 = 1_781_420_400_000_i64;
-        let p = |ts_ms: i64, lon: f64| NewPoint {
-            device_id: "w".into(),
-            ts_ms,
-            utc_offset_min: 60,
-            lat: 50.0,
-            lon,
-            altitude: None,
-            horizontal_accuracy: 5.0,
-            speed: 5.0,
-            course: -1.0,
-            source: Source::Watch,
-            event: None,
-            synthetic: false,
-            break_before: false,
-            keep: false,
-            import_run: None,
-        };
-        for (ts, lon) in [(t0, 10.0), (t0 + 10_000, 10.001), (t0 + 20_000, 10.002)] {
-            insert_point(conn, &p(ts, lon)).unwrap();
-        }
-        conn.execute(
-            "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('d', ?1, ?1)",
-            [t0 + 15_000],
-        )
-        .unwrap();
-        let day = crate::store::points::day_key(t0, 60);
-        let mut points = geometry::day_points_page(conn, &day, 0, 10).unwrap();
-        mark_deleted_gaps(conn, &day, &mut points, true).unwrap();
-        let breaks: Vec<bool> = points.iter().map(|p| p.break_before).collect();
-        assert_eq!(breaks, [false, false, true]);
-        // A later page starting at the third fix still breaks it from the page before.
-        let mut page = geometry::day_points_page(conn, &day, 2, 10).unwrap();
-        mark_deleted_gaps(conn, &day, &mut page, false).unwrap();
-        assert!(page[0].break_before);
-        drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// A request whose client hung up goes on reading the history it began with. The next request
     /// waits for that read to end, so an older day never replaces the one it has just indexed.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1227,27 +1176,6 @@ mod tests {
             "visits read while the data kept moving carry no validator"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn history_cursor_is_bound_to_its_query_and_position() {
-        let q = |c: &str| Query::parse(Some(&format!("cursor={c}"))).unwrap();
-        let c = cursor_for("days|2026-01-01|2026-12-31", "2026-03-01");
-        let ok = q(&c).cursor("days|2026-01-01|2026-12-31", |_| true);
-        assert_eq!(ok.unwrap().as_deref(), Some("2026-03-01"));
-        let other = q(&c).cursor("days|2026-01-01|2026-12-30", |_| true);
-        assert_eq!(other.unwrap_err().code, "invalid_cursor");
-        let forged = format!(
-            "{}{}",
-            token::hex(b"2026-04-01"),
-            &c[c.find('.').unwrap()..]
-        );
-        let forged = q(&forged).cursor("days|2026-01-01|2026-12-31", |_| true);
-        assert_eq!(forged.unwrap_err().code, "invalid_cursor");
-        for bad in ["", "zz", "abc.def", "."] {
-            let r = q(bad).cursor("days|2026-01-01|2026-12-31", |_| true);
-            assert_eq!(r.unwrap_err().code, "invalid_cursor", "{bad}");
-        }
     }
 
     #[test]

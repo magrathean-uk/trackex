@@ -35,22 +35,6 @@ import Testing
         #expect(ab.zones.count == 1)
     }
 
-    /// The review's sequence: both phones at the same list; A deletes X, B edits Y twice from its stale list.
-    /// Whatever order the writes meet in, X stays deleted and B's edit of Y survives.
-    @Test func twoPhonesConvergeWithoutResurrection() {
-        let start = ZoneSnapshot(records: [Self.live(Self.x, "x", version: 1, at: 1), Self.live(Self.y, "y", version: 1, at: 1)])
-        var phoneA = start
-        phoneA.records = phoneA.records.map { $0.id == Self.x ? .tombstone(id: Self.x, version: 2, modifiedMs: 5) : $0 }
-        var phoneB = start
-        phoneB.records = phoneB.records.map { $0.id == Self.y ? Self.live(Self.y, "y2", version: 2, at: 6) : $0 }
-        phoneB.records = phoneB.records.map { $0.id == Self.y ? Self.live(Self.y, "y3", version: 3, at: 7) : $0 }
-        let kept = ZoneSnapshotMerge.merge(ZoneSnapshotMerge.merge(start, phoneA), phoneB)
-        let other = ZoneSnapshotMerge.merge(ZoneSnapshotMerge.merge(start, phoneB), phoneA)
-        #expect(kept == other)
-        #expect(kept.record(Self.x)?.deleted == true)
-        #expect(kept.zones.map(\.name) == ["y3"])
-    }
-
     /// The merge itself never truncates to the zone limit: the store and the backup refuse the union.
     @Test func aUnionOverTheZoneLimitKeepsEveryRecordOnceInOrder() throws {
         let shared = (0..<99).map { Self.live(UUID(), "s\($0)", version: 1, at: 1) }

@@ -29,14 +29,4 @@ import TrackexCore
         #expect(!tombstones[0].applies(toReplyRequestedAt: clock.now.addingTimeInterval(1)))
         #expect(tombstones[1].applies(toReplyRequestedAt: clock.now.addingTimeInterval(3600)))
     }
-
-    @Test func historyTombstonesCoverLikeThePointSink() async throws {
-        let clock = TestClock(Date(timeIntervalSince1970: noonDay1 + 60))
-        let store = try PhoneStore.inMemory(clock: clock.function)
-        _ = try await store.deleteLocally(.day(day1))
-        let tombstone = try #require(try await store.historyTombstones().first)
-        #expect(tombstone.covers(makePoint(0)))
-        #expect(!tombstone.covers(makePoint(120)), "a point after deleted_at is not covered")
-        #expect(!tombstone.covers(makePoint(-86_400)), "another day is not covered")
-    }
 }

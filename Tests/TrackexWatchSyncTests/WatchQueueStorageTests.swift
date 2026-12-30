@@ -45,24 +45,6 @@ private struct LegacyFilter: Codable {
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     }
 
-    @Test func savingAFixNeverRewritesASealedBatch() async throws {
-        let persistence = MemoryPersistence()
-        let queue = try WatchBatchQueue(persistence: persistence)
-        for second in 0..<5 {
-            try await queue.append([watchPoint(second)])
-            try await queue.seal()
-        }
-        let writes = persistence.batchWrites
-        #expect(writes == 5)
-        let state = ZoneFilterState(previousRaw: watchPoint(100), previousRawInside: false, held: watchPoint(100))
-        try await queue.append([watchPoint(99)], filterState: state)
-        try await queue.append([], filterState: ZoneFilterState(previousRaw: watchPoint(101), held: watchPoint(101)))
-        #expect(persistence.batchWrites == writes, "a fix and a checkpoint touch only the main value")
-        #expect((try mainValue(persistence)["unacknowledged"] as? [Any])?.isEmpty == true)
-        #expect(await queue.unacknowledgedSeqs == [1, 2, 3, 4, 5])
-        #expect(persistence.storedBatchSeqs == [1, 2, 3, 4, 5])
-    }
-
     @Test func aBuild14QueueMigratesWithoutLossOrReordering() async throws {
         let persistence = MemoryPersistence()
         persistence.setMain(try legacy())

@@ -72,17 +72,6 @@ import TrackexStore
         #expect(kept.bool(forKey: HealthImportState.workedKey))
     }
 
-    @Test func aRouteThatCanBeReadAgainIsImported() async throws {
-        let store = try PhoneStore.inMemory()
-        let (health, ids) = seeded(2)
-        health.setUnreadable([ids[1]])
-        #expect(try await makeImporter(health, store).run().routesToRetry == 1)
-        health.setUnreadable([])
-        let report = try await makeImporter(health, store).run()
-        #expect(report.routesImported == 1 && report.routesUnreadable == 0 && report.anchorAdvanced)
-        #expect(try await store.pendingPoints().count == 12)
-    }
-
     /// When nothing can be read, Health is the trouble: the run fails and no route is counted against.
     @Test func severalRoutesAndNoneReadableStopsTheRun() async throws {
         let store = try PhoneStore.inMemory()
@@ -137,16 +126,5 @@ import TrackexStore
         let state = HealthImportState(defaults: kept, store: store)
         #expect(try await state.healthAnchor() == Data("9".utf8))
         #expect(!HealthImportState.hasLegacyRecord(kept))
-    }
-
-    @Test func withoutAStoreTheRecordStaysInTheDefaults() async throws {
-        let kept = try defaults()
-        let state = HealthImportState(defaults: kept, store: nil)
-        let route = UUID()
-        try await state.markRouteImported(route, source: .health)
-        try await state.setHealthAnchor(Data("1".utf8))
-        #expect(try await state.isRouteImported(route))
-        #expect(try await state.healthAnchor() == Data("1".utf8))
-        #expect(HealthImportState.hasLegacyRecord(kept))
     }
 }

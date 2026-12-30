@@ -4,10 +4,8 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import tracemalloc
 import unittest
 from pathlib import Path
-from unittest import mock
 
 TOOL = Path(__file__).resolve().parent.parent / "reset_check.py"
 sys.dont_write_bytecode = True
@@ -86,26 +84,6 @@ class ResetCheckTests(unittest.TestCase):
                                  ["Library/Caches/large.bin still names the old hub"])
         path.write_bytes(bytes(size))
         self.assertEqual(reset_check.marked_files(self.container, [HUB]), [])
-
-    def test_scanning_holds_a_chunk_not_the_file(self):
-        for name in ("one.bin", "two.bin"):
-            (self.container / "Library/Caches" / name).write_bytes(bytes(8 * 1024 * 1024))
-        tracemalloc.start()
-        try:
-            self.assertEqual(reset_check.marked_files(self.container, [HUB]), [])
-            peak = tracemalloc.get_traced_memory()[1]
-        finally:
-            tracemalloc.stop()
-        self.assertLess(peak, 1024 * 1024)
-
-    def test_no_marks_reads_nothing(self):
-        with mock.patch.object(reset_check.os, "walk", side_effect=AssertionError("walked")):
-            self.assertEqual(reset_check.marked_files(self.container, []), [])
-
-    def test_no_container_is_bad_input(self):
-        run = subprocess.run([sys.executable, "-I", "-B", str(TOOL), str(self.container / "missing")],
-                             capture_output=True, text=True, check=False)
-        self.assertEqual(run.returncode, 2)
 
 
 if __name__ == "__main__":

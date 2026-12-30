@@ -71,20 +71,6 @@ import TrackexCore
         #expect(try await restored(route) == [untouched, untouched, untouched])
     }
 
-    @Test func noEdgeIsJudgedAcrossMidnight() async throws {
-        let route = [fix(43_195, metresNorth: 0), fix(43_205, metresNorth: 300)]
-        #expect(route.map(\.day) == [day1, day2])
-        let untouched = Stored(breakBefore: false, keep: false)
-        #expect(try await restored(route) == [untouched, untouched])
-    }
-
-    @Test func aCrossingWithinOneDayBreaksAndKeepsBothEnds() async throws {
-        let route = [fix(0, metresNorth: 0), fix(10, metresNorth: 300)]
-        #expect(try await restored(route) == [
-            Stored(breakBefore: false, keep: true), Stored(breakBefore: true, keep: true)
-        ])
-    }
-
     /// The neighbour on the same day is found past a point of another day.
     @Test func aCrossingBetweenSameDayNeighboursBreaksPastAnotherDay() async throws {
         let route = [

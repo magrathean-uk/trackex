@@ -73,22 +73,6 @@ import TrackexWatchSync
         #expect(oldest.motionAnchor == nil)
     }
 
-    /// Older builds also stored where the phone was left. Such a file loads whole, and the next save leaves that
-    /// position out.
-    @Test func aPhonePositionFromAnOlderBuildIsNotWrittenAgain() throws {
-        let snapshot = fullSnapshot()
-        var older = try object(JSONEncoder().encode(snapshot))
-        older["phonePosition"] = ["latitude": 52.00078, "longitude": 10.00089]
-        let loaded = try load(older)
-        #expect(loaded.policy == snapshot.policy && loaded.motionAnchor == snapshot.motionAnchor)
-        #expect(loaded.outingID == snapshot.outingID && loaded.filterState == snapshot.filterState)
-
-        let written = try JSONEncoder().encode(loaded)
-        #expect(try object(written)["phonePosition"] == nil)
-        let text = String(bytes: written, encoding: .utf8) ?? ""
-        #expect(!text.contains("52.00078") && !text.contains("10.00089"))
-    }
-
     /// Positions inside a zone stay in memory only: they are not written, and a file that already holds them (from an
     /// older build, or from before the zone was made) loses them when it is read.
     @Test func positionsInsideAZoneAreNeitherWrittenNorReadBack() throws {

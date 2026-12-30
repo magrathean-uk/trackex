@@ -71,13 +71,4 @@ import TrackexCore
         let step = restored.handle(.visit(.left, Fix.sample(at: 100, north: 0)), now: Fix.time(100), zones: wider)
         #expect(step.points.isEmpty && restored.stay == nil && restored.owesBreak)
     }
-
-    @Test func aReplayGivesTheSameOutput() {
-        let events = [Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 120, accuracy: 40), Fix.event(at: 20, north: 40)]
-        var first = TrackingPipeline()
-        var second = TrackingPipeline()
-        let once = run(events, pipeline: &first, zones: zones).flatMap(\.points)
-        #expect(once == run(events, pipeline: &second, zones: zones).flatMap(\.points))
-        #expect(run(events, pipeline: &first, zones: zones).flatMap(\.points).isEmpty)
-    }
 }

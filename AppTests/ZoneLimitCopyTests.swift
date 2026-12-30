@@ -5,28 +5,21 @@ import TrackexStore
 
 /// #184: what a refused merge says, on a fresh install and on a phone that already records.
 @Suite @MainActor struct ZoneLimitCopyTests {
-    @Test func aPhoneThatAlreadyRecordsIsNotToldThatItHasYetToStart() {
-        let refusal = ZoneBackup.Refusal(excess: 1, fixableHere: true)
-        let settled = ZoneRestoreText.refusalDetail(refusal, settled: true)
-        let fresh = ZoneRestoreText.refusalDetail(refusal, settled: false)
-        #expect(settled.contains("Only the zones on this phone apply"))
-        #expect(settled.contains("not backed up"))
-        #expect(!settled.contains("If you start now"))
-        #expect(fresh.contains("If you start now"))
-    }
-
-    @Test func theWayOutNamesHowManyZonesToDelete() {
-        let one = ZoneRestoreText.refusalDetail(.init(excess: 1, fixableHere: true), settled: true)
-        let three = ZoneRestoreText.refusalDetail(.init(excess: 3, fixableHere: true), settled: true)
-        #expect(one.contains("delete 1 zone from this phone"))
-        #expect(three.contains("delete 3 zones from this phone"))
-    }
-
-    @Test func aBackupThatIsTooLargeByItselfIsNotSaidToBeFixableHere() {
-        let detail = ZoneRestoreText.refusalDetail(.init(excess: 2, fixableHere: false), settled: false)
-        #expect(detail.contains("Deleting zones here is not enough"))
-        #expect(detail.contains("another phone"))
-        #expect(!detail.contains("To restore the backup"))
+    @Test func theRefusalDetailSaysWhatAppliesAndTheWayOut() {
+        // swiftlint:disable:next large_tuple
+        let cases: [(name: String, excess: Int, fixableHere: Bool, settled: Bool, says: [String], omits: [String])] = [
+            ("already records", 1, true, true,
+             ["Only the zones on this phone apply", "not backed up", "delete 1 zone from this phone"], ["If you start now"]),
+            ("fresh install", 1, true, false, ["If you start now"], []),
+            ("three too many", 3, true, true, ["delete 3 zones from this phone"], []),
+            ("backup too large by itself", 2, false, false,
+             ["Deleting zones here is not enough", "another phone"], ["To restore the backup"])
+        ]
+        for (name, excess, fixableHere, settled, says, omits) in cases {
+            let detail = ZoneRestoreText.refusalDetail(.init(excess: excess, fixableHere: fixableHere), settled: settled)
+            for words in says { #expect(detail.contains(words), "\(name): \(words)") }
+            for words in omits { #expect(!detail.contains(words), "\(name): \(words)") }
+        }
     }
 
     @Test func theCardShowsTheWayOutOfARefusedMerge() {

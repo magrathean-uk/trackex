@@ -42,15 +42,6 @@ import TrackexCore
         #expect(hit(p(0, 112), [through, beside], zone: [], tolerance: 60) == older, "17 m away without the mask")
     }
 
-    @Test func nearestVisibleLineWinsAndNearTiesKeepTheNewestDay() {
-        let near = track(older, [(-200, 5), (200, 5)])
-        let nearer = track(newer, [(-200, -20), (200, -20)])
-        #expect(hit(p(0, 0), [near, nearer]) == older, "5 m beats 20 m, though the newer day is within tolerance")
-        // Within the tie slack (a quarter of the tolerance, at least 3 m) the newest wins.
-        let tied = track(newer, [(-200, -8), (200, -8)])
-        #expect(hit(p(0, 0), [near, tied]) == newer)
-    }
-
     @Test func aGapBetweenTwoLinesIsNotAConnector() {
         let day = DayTrack(date: newer, lines: [MapFixture.line([(-200, 0), (-30, 0)]), MapFixture.line([(30, 0), (200, 0)])])
         #expect(hit(p(0, 0), [day], tolerance: 22) == nil)

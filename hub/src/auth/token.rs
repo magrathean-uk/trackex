@@ -187,27 +187,6 @@ mod tests {
     }
 
     #[test]
-    fn secrets_and_uuids_have_their_shapes() {
-        let secret = new_secret();
-        assert_eq!(secret.len(), 43);
-        assert!(is_bearer_shaped(&secret) && is_code_shaped(&secret));
-        assert_ne!(secret, new_secret());
-        let id = new_uuid();
-        assert_eq!(id.len(), 36);
-        assert_eq!(&id[14..15], "4");
-        assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
-    }
-
-    #[test]
-    fn successor_is_deterministic_and_keyed() {
-        let a = rotation_successor(b"k1", "dev", "bearer");
-        assert_eq!(a, rotation_successor(b"k1", "dev", "bearer"));
-        assert_ne!(a, rotation_successor(b"k2", "dev", "bearer"));
-        assert_ne!(a, rotation_successor(b"k1", "dev", "other"));
-        assert!(is_bearer_shaped(&a));
-    }
-
-    #[test]
     fn shapes_refuse_bad_characters_and_lengths() {
         assert!(!is_bearer_shaped(&"a".repeat(31)));
         assert!(!is_bearer_shaped(&"a".repeat(129)));

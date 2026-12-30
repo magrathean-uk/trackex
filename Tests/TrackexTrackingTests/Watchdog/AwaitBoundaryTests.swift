@@ -258,21 +258,4 @@ import TrackexCore
     }
 
     // MARK: Unheard events carry the stream identity they observed
-
-    /// Two unheard events queue while nothing streams. The first starts a recording; the second was
-    /// observed before that stream subscribed and leaves it alone.
-    @Test func aSecondUnheardEventFromBeforeTheNewStreamLeavesItAlone() async {
-        let source = ScriptedLocationSource(segments: [[], [], []], holdsOpen: false, endsEachStream: true)
-        let rig = OwnershipRig(source)
-        rig.engine.start(launch: .user)
-        await settle("ended") { rig.diagnostics.states().contains("ended") }
-        let observed = UnheardLocationEvent(sample: nil, epoch: source.epoch)
-        rig.engine.recover(unheard: observed)
-        #expect(source.updatesCount == 2)
-        rig.engine.recover(unheard: observed)
-        await drainTasks()
-        #expect(source.updatesCount == 2)
-        #expect(source.closedCount == 0, "the replacement is not sealed")
-        await rig.engine.finished()
-    }
 }

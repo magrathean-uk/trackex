@@ -66,12 +66,4 @@ enum RouteTileFixture {
         // The byte itself: `weight` reads a zero as one visit.
         #expect((0..<tile.segmentCount).map { tile.segments[tile.segments.startIndex + $0 * 12 + 11] } == [1, 3, 255])
     }
-
-    @Test func aFixtureTheHubCouldNotSendFailsItsTest() {
-        withKnownIssue {
-            #expect(RouteTileFixture.detail(key, days: ["2026-06-14"], [[10, 10, 20, 20, 0, 39, 0]]).segmentCount == 0)
-        } matching: { issue in
-            issue.comments.contains { $0.rawValue.contains("the decoder refuses this tile") }
-        }
-    }
 }

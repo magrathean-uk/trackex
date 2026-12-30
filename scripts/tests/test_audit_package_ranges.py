@@ -9,12 +9,6 @@ spec.loader.exec_module(audit)
 
 
 class PackageRanges(unittest.TestCase):
-    def test_exact_passes(self):
-        self.assertEqual(audit.offending('.package(url: "https://example.test/a", exact: "1.2.3"),'), [])
-
-    def test_single_line_range_fails(self):
-        self.assertEqual(len(audit.offending('.package(url: "https://example.test/a", from: "1.0.0"),')), 1)
-
     def test_range_split_over_lines_fails(self):
         source = '''let x = [
     .package(

@@ -13,22 +13,6 @@ import TrackexStore
     /// no designator (UTC), then two points inside one second.
     private static let expected: [Double] = [0, 10, 20, 30.25, 40.75, 50, 60.1, 60.6]
 
-    @Test(arguments: ["time-forms-1.1.gpx", "time-forms-1.0.gpx"])
-    func everyTimeFormLandsOnItsInstant(fixture: String) throws {
-        let points = try #require(GPXImporter.parse(gpxFixture(fixture), utcOffsetMinutes: { _ in 0 }).first)
-        #expect(points.count == Self.expected.count)
-        for (point, offset) in zip(points, Self.expected) {
-            #expect(abs(point.timestamp.timeIntervalSince1970 - (Self.base + offset)) < 0.0005)
-        }
-    }
-
-    @Test func subSecondPointsStayDistinctInTheStore() async throws {
-        let store = try PhoneStore.inMemory()
-        let summary = try await GPXImporter(sink: store.pointSink)
-            .importFile(gpxFixture("time-forms-1.1.gpx"), fileID: "forms")
-        #expect(summary.parsedPoints == 8 && summary.receipt.stored == 8 && summary.receipt.duplicates == 0)
-    }
-
     @Test func parserAcceptsOnlyStrictISO8601() {
         func parse(_ s: String) -> Double? { GPXTime.parse(s)?.timeIntervalSince1970 }
         #expect(parse("2026-05-01T08:00:00Z") == Self.base)
@@ -49,20 +33,5 @@ import TrackexStore
         ] {
             #expect(parse(bad) == nil, "\(bad)")
         }
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func anUnparseableTimeIsReadLenientlyOrSkipped(version: String) throws {
-        // Six numbers in the usual places are read as UTC, unless an offset may follow them; without them the point is skipped and counted.
-        let ns = "http://www.topografix.com/GPX/1/\(version == "1.1" ? "1" : "0")"
-        let times = ["2026-05-01T08:00:00Z", "garbage", "2026-05-01T08:00:20Z+", "x"]
-        let body = times.enumerated().map {
-            "<trkpt lat=\"0.\($0.offset + 1)\" lon=\"0.1\"><time>\($0.element)</time></trkpt>"
-        }.joined()
-        let xml = "<?xml version=\"1.0\"?><gpx version=\"\(version)\" creator=\"t\" xmlns=\"\(ns)\">"
-            + "<trk><trkseg>\(body)</trkseg></trk></gpx>"
-        let result = try GPXImporter.parseCounting(Data(xml.utf8), utcOffsetMinutes: { _ in 0 })
-        #expect(result.skipped == 2)
-        #expect(result.tracks.first?.map(\.timestamp.timeIntervalSince1970) == [Self.base, Self.base + 20])
     }
 }

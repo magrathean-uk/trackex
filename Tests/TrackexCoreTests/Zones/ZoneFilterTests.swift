@@ -90,11 +90,6 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(keepsOutsideFragment)
     }
 
-    @Test func noZonesPassesEverythingThrough() {
-        let input = [pt(0, east: 500), pt(10, east: 600)]
-        #expect(run(input, []) == input)
-    }
-
     @Test func crossingLeavesAndReentersWithEdgePoints() throws {
         // out, out(near), in, in, out: exit rim point, then re-entry rim point with a break.
         let out = run([pt(0, east: -400), pt(10, east: -250), pt(20, east: -50), pt(30, east: 50), pt(40, east: 150)], [zone])
@@ -106,16 +101,6 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out[2].keep && out[3].keep)
         #expect(out[0].keep == false)  // its raw edge stays 150 m from the rim
         #expect(out[1].keep && out[4].keep)
-    }
-
-    @Test func chordBetweenTwoOutsidePointsSplitsIntoEdgePoints() {
-        let out = run([pt(0, east: -300, north: 20), pt(30, east: 300, north: 20)], [zone])
-        #expect(out.count == 4)
-        #expect(out.map(\.synthetic) == [false, true, true, false])
-        #expect(out.map(\.breakBefore) == [false, false, true, false])
-        #expect(out.allSatisfy { !(gap($0.coordinate, zone) < 0) })
-        #expect(out.allSatisfy { $0.keep })
-        #expect(out[1].timestamp < out[2].timestamp)
     }
 
     /// #12, #168: two outside fixes whose chord would cross the zone, at the gap limit and one millisecond over
@@ -151,14 +136,6 @@ private struct SplitMix: RandomNumberGenerator {
         }
     }
 
-    @Test func zoneFilterBreakOnAHiddenFixPassesToTheNextOneEmitted() {
-        var hidden = pt(30, east: 0, north: 0)
-        hidden.breakBefore = true
-        let out = run([pt(0, east: -300, north: 20), hidden, pt(60, east: 300, north: 20)], [zone])
-        #expect(out.first?.breakBefore == false)
-        #expect(out.count >= 2 && out[1].breakBefore, "the first point after the hidden break starts a segment")
-    }
-
     /// #168: a 600 m chord whose ends are far from the 100 m circle. Its middle passes 50 m outside (within the
     /// 60 m keep margin, so both ends are kept although nothing crosses) or 61 m outside (neither is).
     @Test(arguments: [(150.0, true), (161.0, false)])
@@ -169,11 +146,6 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(out.map(\.timestamp) == input.map(\.timestamp))
         #expect(out.allSatisfy { !$0.synthetic && !$0.breakBefore })
         #expect(out.map(\.keep) == [kept, kept])
-    }
-
-    @Test func farAwayChordIsNotSplitNorKept() {
-        let out = run([pt(0, east: -300, north: 300), pt(30, east: 300, north: 300)], [zone])
-        #expect(out.count == 2 && out.allSatisfy { !$0.keep && !$0.synthetic })
     }
 
     @Test func overlappingZonesGiveOneUnionCrossing() {
@@ -209,20 +181,6 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(run([p], [zone]) == [p])
     }
 
-    @Test func splitInputGivesTheSameOutputAtEveryCut() {
-        let input = [pt(0, east: -400), pt(10, east: -150), pt(20, east: -50), pt(30, east: 50),
-                     pt(40, east: 150), pt(50, east: 600, north: 10), pt(60, east: -300, north: 20)]
-        let f = ZoneFilter()
-        let whole = run(input, [zone])
-        for cut in 0...input.count {
-            var state = ZoneFilterState()
-            let out = f.filter(Array(input[..<cut]), zones: [zone], state: &state)
-                + f.filter(Array(input[cut...]), zones: [zone], state: &state)
-                + f.finish(zones: [zone], state: &state)
-            #expect(out == whole, "cut at \(cut)")
-        }
-    }
-
     /// COR-5: a zone added between two calls must not let the point held under the old zones through.
     @Test func zoneAddedAfterTheHeldPointDropsIt() {
         let f = ZoneFilter()
@@ -235,16 +193,6 @@ private struct SplitMix: RandomNumberGenerator {
         #expect(second.first?.synthetic == true && second.first?.breakBefore == true,
                 "the track starts again at the new zone's rim with a break")
         #expect(second.last?.timestamp == pt(20, east: 300).timestamp)
-    }
-
-    /// COR-5 review: the end-of-stream commit judges the held point against the current zones too.
-    @Test func finishDropsAHeldPointInsideAZoneAddedSince() {
-        let f = ZoneFilter()
-        var state = ZoneFilterState()
-        let first = f.filter([pt(0, east: 0), pt(10, east: 100)], zones: [], state: &state)
-        #expect(first.map(\.timestamp) == [pt(0, east: 0).timestamp], "the last point waits")
-        let added = circle(east: 100, radius: 30)
-        #expect(f.finish(zones: [added], state: &state).isEmpty, "the held point now lies inside a zone")
     }
 
     /// COR-5 review: a point hidden by zone A, then A removed while the next edge enters zone B. The

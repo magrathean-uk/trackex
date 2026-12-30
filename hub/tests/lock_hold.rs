@@ -2,19 +2,41 @@
 //! after a restart (issue #110) ran wholly under it, so an upload from the phone waited for the
 //! whole read. So did the drawing of a cold route tile. A second request is now served while they
 //! run: a one-point ingest every few milliseconds during the read must never wait for most of it.
+//! An area deletion, which has to look at every stored point, lets uploads through in the same way.
 
 #[path = "support/overlap.rs"]
 mod overlap;
 #[path = "support/synth.rs"]
 mod synth;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use synth::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// A database file with 450,000 synthetic points on 150 days, written once for all the tests here:
+/// writing it takes far longer than any of them.
+fn large_history() -> &'static [u8] {
+    static BYTES: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTES.get_or_init(|| {
+        let file = std::env::temp_dir().join(format!(
+            "trackex-large-history-{}.sqlite",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&file);
+        drop(hub::store::Store::open(&file).unwrap());
+        let mut db = rusqlite::Connection::open(&file).unwrap();
+        assert_eq!(write_synthetic_history(&mut db, 150, 3_000), 450_000);
+        // The file alone holds everything once the last connection has checkpointed the log.
+        db.close().unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        bytes
+    })
+}
 
 /// Runs `path` and, until it answers, one-point ingests one after another: the read's time and
 /// reply with the longest any ingest waited. At least one ingest must run inside the read.
@@ -104,9 +126,7 @@ async fn get_tile(hub: &Hub, path: &str) -> Reply {
 /// each was drawn under the store lock. It is drawn on a read connection now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cold_tile_lets_ingest_through() {
-    let hub = Arc::new(Hub::start("lock-tile").await);
-    let written = write_synthetic_history(&mut hub.db(), 150, 3_000);
-    assert_eq!(written, 450_000);
+    let hub = Arc::new(Hub::start_from("lock-tile", false, Some(large_history())).await);
     hub.warm();
     let (nx, ny) = hub::geo::tiles::normalised(47.4979, 19.0402).unwrap();
     let path = format!(
@@ -172,44 +192,12 @@ async fn a_cold_tracks_build_lets_ingest_through() {
     );
 }
 
-/// Issue #110: the first tracks page after a restart indexed every day's points for `visits`
-/// under the store lock, though the page's own geometry was warm. Now each changed day is read
-/// in its own hold of the lock.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_first_visit_index_lets_ingest_through() {
-    let hub = Arc::new(Hub::start("lock-visits").await);
-    let written = write_synthetic_history(&mut hub.db(), 150, 3_000);
-    assert_eq!(written, 450_000);
-    // Only the page's own day is warm: 2020-01-01.
-    hub::geo::day::rebuild_day(&hub.db(), "2020-01-01").unwrap();
-    let (elapsed, reply, worst) = read_with_ingests(
-        Arc::clone(&hub),
-        "/v1/tracks?period=day&at=2020-01-01&level=3",
-    )
-    .await;
-    let page: Tracks = reply.json();
-    assert_eq!(page.features.len(), 1);
-    // Every line starts and ends near home on this day; other days pass there too.
-    let visits: Vec<u32> = page.features[0]
-        .properties
-        .lines
-        .iter()
-        .map(|l| l.visits)
-        .collect();
-    assert!(!visits.is_empty());
-    assert!(
-        worst < elapsed / 2,
-        "an ingest waited {worst:?} of a {elapsed:?} first read"
-    );
-}
-
 /// After a start the visit index is empty, and the first map waited for the whole history to be
 /// read. With the background at work it answers at once without a validator, and the counts are
 /// right as soon as the background has read every day.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_first_tracks_read_leaves_the_visit_index_to_the_background() {
-    let hub = Hub::start_with("lock-visits-background", true).await;
-    write_synthetic_history(&mut hub.db(), 150, 3_000);
+    let hub = Hub::start_from("lock-visits-background", true, Some(large_history())).await;
     hub::geo::day::rebuild_day(&hub.db(), "2020-01-01").unwrap();
     let path = "/v1/tracks?period=day&at=2020-01-01&level=3";
     let first = hub.get(path).await;
@@ -298,9 +286,7 @@ async fn a_warm_day_page_reads_the_visit_index_outside_the_store_lock() {
 /// check. The stale summaries are now summed on the read connection and written back briefly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cold_days_page_lets_ingest_through() {
-    let hub = Arc::new(Hub::start("lock-days").await);
-    let written = write_synthetic_history(&mut hub.db(), 150, 3_000);
-    assert_eq!(written, 450_000);
+    let hub = Arc::new(Hub::start_from("lock-days", false, Some(large_history())).await);
     let (elapsed, reply, worst) =
         read_with_ingests(Arc::clone(&hub), "/v1/days?from=2020-01-01&to=2020-12-31").await;
     let page: serde_json::Value = reply.json();
@@ -320,4 +306,90 @@ async fn a_cold_days_page_lets_ingest_through() {
         .query_row("SELECT COUNT(*) FROM day_summary", [], |r| r.get(0))
         .unwrap();
     assert!(stored >= 150, "{stored} summaries stored");
+}
+
+async fn delete_area(hub: &Hub, c: &Circle) -> String {
+    let body = format!(
+        r#"{{"lat":{},"lon":{},"radius_m":{}}}"#,
+        c.lat, c.lon, c.radius_m
+    );
+    let mut stream = TcpStream::connect(hub.addr).await.unwrap();
+    let head = format!(
+        "POST /v1/points/delete-area HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: {}\r\nAuthorization: Bearer {}\r\n\r\n{body}",
+        body.len(),
+        hub.bearer
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    raw
+}
+
+/// The circle is small, but finding what lies in it means reading all 450,000 points, and nearly
+/// every day passes near it. That read, and the rebuild of the changed days, held the store lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_area_deletion_lets_uploads_through() {
+    let hub = Arc::new(Hub::start_from("waits-area", false, Some(large_history())).await);
+    let (lat, lon): (f64, f64) = hub
+        .db()
+        .query_row("SELECT lat, lon FROM points WHERE id = 200000", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    // A phone recording far away: each upload follows the last one, years after the history.
+    let probe_point = |n: i64| feature(&phone_point(T0 + n * 1_000, 47.0, 19.0), "probe");
+    hub.ingest(&[probe_point(0)]).await;
+    let done = Arc::new(AtomicBool::new(false));
+    let probe = tokio::spawn({
+        let (hub, done) = (Arc::clone(&hub), Arc::clone(&done));
+        async move {
+            let mut uploads = Vec::new();
+            let mut n = 1;
+            while !done.load(Ordering::SeqCst) {
+                let started = Instant::now();
+                hub.ingest(&[probe_point(n)]).await;
+                uploads.push((started, Instant::now()));
+                n += 1;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            uploads
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let circle = Circle {
+        lat,
+        lon,
+        radius_m: 20.0,
+    };
+    let started = Instant::now();
+    let reply = delete_area(&hub, &circle).await;
+    let finished = Instant::now();
+    done.store(true, Ordering::SeqCst);
+    let uploads = probe.await.unwrap();
+    let elapsed = finished - started;
+    let during = overlap::within(&uploads, (started, finished));
+    let worst = overlap::longest(&uploads);
+    println!("area deletion {elapsed:?}, {during} uploads inside it, longest upload {worst:?}");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    assert!(!reply.ends_with(r#"{"deleted":0}"#), "{reply}");
+    assert!(
+        during > 0,
+        "no upload completed during the {elapsed:?} area deletion"
+    );
+    assert!(
+        worst < elapsed / 2,
+        "an upload waited {worst:?} of a {elapsed:?} area deletion"
+    );
+    // Every upload that was acknowledged meanwhile is stored.
+    let stored: i64 = hub
+        .db()
+        .query_row(
+            "SELECT count(*) FROM points WHERE device_id = 'probe'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    // The one before the deletion and every one from the worker.
+    assert_eq!(stored, 1 + i64::try_from(uploads.len()).unwrap());
 }

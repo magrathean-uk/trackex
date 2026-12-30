@@ -88,16 +88,4 @@ private final class CountingHub: HubAPI, Sendable {
         state = .finished(.accepted)
         #expect(visit.message(state) == nil)
     }
-
-    @Test func theWatchRowStartsAgainWhenTheClockOrAReportsTimeChanges() {
-        let heard = Date(timeIntervalSince1970: 1_800_000_000)
-        func showing(heard: Date, clockChanges: Int) -> WatchSummaryRow.Showing {
-            let status = WatchPhoneStatus(state: .full, lastReport: heard, lastHeard: heard, lastSeq: 0, ackedSeq: nil)
-            return .init(status: status, isActive: true, clockChanges: clockChanges)
-        }
-        let before = showing(heard: heard, clockChanges: 0)
-        #expect(before == showing(heard: heard, clockChanges: 0))
-        #expect(before != showing(heard: heard, clockChanges: 1))
-        #expect(before != showing(heard: heard.addingTimeInterval(1), clockChanges: 0))
-    }
 }

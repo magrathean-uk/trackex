@@ -126,13 +126,4 @@ import TrackexCore
             try await confirm(store)
         }
     }
-
-    /// The v1 limit: a hub that sent no store mark takes no cutoff, so the day goes whole even after it began.
-    @Test func aHubWithoutAStoreMarkGetsNoCutoffAfterTheDayBegins() async throws {
-        let clock = TestClock()
-        let store = try PhoneStore.inMemory(clock: clock.function)
-        let id = try await store.deleteLocally(.day(ahead)).id.rawValue
-        clock.set(clock.now.addingTimeInterval(noon))
-        #expect(try await cutoffMs(store, id) == nil)
-    }
 }

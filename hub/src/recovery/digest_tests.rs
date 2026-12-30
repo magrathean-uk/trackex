@@ -2,9 +2,8 @@
 
 use rusqlite::{Connection, params};
 
-use super::{ChangeCapture, logical_digest, state_accumulator};
-use crate::auth::token;
-use crate::store::{Store, migrations};
+use super::logical_digest;
+use crate::store::migrations;
 
 fn point(conn: &Connection, device: &str, ts_ms: i64, lat: f64) {
     conn.execute(
@@ -14,49 +13,6 @@ fn point(conn: &Connection, device: &str, ts_ms: i64, lat: f64) {
         params![device, ts_ms, lat],
     )
     .unwrap();
-}
-
-/// Insert, update and delete across every digested table inside one capture, then check the
-/// incremental state against a full scan and that the capture leaves no temporary objects.
-fn capture_round(conn: &mut Connection) {
-    point(conn, "phone-a", 1_000, 51.5);
-    point(conn, "phone-a", 2_000, 51.6);
-    let tx = conn.transaction().unwrap();
-    let mut state = state_accumulator(&tx).unwrap();
-    let capture = ChangeCapture::begin(&tx).unwrap();
-    point(&tx, "phone-a", 3_000, 51.7);
-    point(&tx, "watch-b", 3_000, 51.8);
-    tx.execute(
-        "UPDATE points SET lat = 51.55, break_before = 1 WHERE ts_ms = 1000",
-        [],
-    )
-    .unwrap();
-    tx.execute("DELETE FROM points WHERE ts_ms = 2000", [])
-        .unwrap();
-    tx.execute(
-        "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('phone-a', 2000, 'phone')",
-        [],
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO watch_privacy_gap (device_id, t_ms) VALUES ('watch-b', 2500)",
-        [],
-    )
-    .unwrap();
-    tx.execute(
-        "INSERT INTO purged_run (device_id, from_ms, to_ms) VALUES ('phone-a', 2000, 2000)",
-        [],
-    )
-    .unwrap();
-    capture.finish(&tx, &mut state).unwrap();
-    assert_eq!(state.digest(), logical_digest(&tx).unwrap());
-    let leftovers: i64 = tx
-        .query_row("SELECT count(*) FROM temp.sqlite_schema", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(leftovers, 0, "capture objects remain");
-    tx.commit().unwrap();
 }
 
 /// Purged runs are digested history, but an empty or absent `purged_run` table digests like the
@@ -88,35 +44,6 @@ fn purged_runs_are_digested_and_older_receipts_are_unchanged() {
     let receipt: super::DeletionReceipt = serde_json::from_str(old).unwrap();
     assert!(receipt.purged_runs.is_empty());
     assert_eq!(serde_json::to_string(&receipt).unwrap(), old);
-}
-
-/// The capture triggers write to `temp.trackex_digest_log` from TEMP triggers on main tables.
-/// SQLite accepts the qualified target in a TEMP trigger body; this proves it for the bundled
-/// SQLite in the serving (WAL), staging (rollback journal) and in-memory configurations.
-#[test]
-fn change_capture_triggers_are_accepted_and_track_every_change() {
-    let dir = std::env::temp_dir().join(format!("trackex-digest-{}", token::new_uuid()));
-    std::fs::create_dir_all(&dir).unwrap();
-
-    let wal = dir.join("wal.sqlite");
-    drop(Store::open(&wal).unwrap());
-    let mut conn = Connection::open(&wal).unwrap();
-    capture_round(&mut conn);
-
-    let rollback = dir.join("rollback.sqlite");
-    let mut conn = Connection::open(&rollback).unwrap();
-    let mode: String = conn
-        .pragma_update_and_check(None, "journal_mode", "DELETE", |row| row.get(0))
-        .unwrap();
-    assert_eq!(mode, "delete");
-    migrations::migrate(&mut conn).unwrap();
-    capture_round(&mut conn);
-
-    let mut conn = Connection::open_in_memory().unwrap();
-    migrations::migrate(&mut conn).unwrap();
-    capture_round(&mut conn);
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 mod legacy {

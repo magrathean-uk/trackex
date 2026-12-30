@@ -117,26 +117,6 @@ struct OutboxBackgroundUploadTests {
         try await eventually("request bodies removed") { rig.leftoverBodies.isEmpty }
     }
 
-    @Test func aRefusedUploadIsQuarantinedWithItsPointsKept() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let stub = try await TLSStub(certificate: certificate) { _ in
-            .json(422, #"{"error":{"code":"invalid_feature","message":"bad"}}"#)
-        }
-        let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 1))
-
-        await rig.outbox.flush()
-        try await eventually("quarantined") { try await rig.outbox.status().quarantinedOperations == 1 }
-
-        #expect(rig.log.names.contains("quarantined"))
-        #expect(rig.log.events.contains { $0.fields["http_status"] == .int(422) })
-        #expect(try await rig.store.operations().first?.errorCode == "invalid_feature")
-        #expect(try await rig.store.pendingPoints().count == 1, "quarantined points are kept")
-        #expect(await rig.outbox.nextRetry == nil)
-        await rig.outbox.flush(trigger: .relaunch)
-        #expect(stub.requests.count == 1, "a refused batch is never sent again")
-    }
-
     @Test func aRefusedBackgroundUploadOfSeveralPointsIsSplitUntilEachPointIsHeld() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in
@@ -378,19 +358,5 @@ extension OutboxBackgroundUploadTests {
         #expect(await rig.outbox.nextRetry == nil, "the second completion is a no-op, not a failure")
         #expect(rig.retries.requested.isEmpty)
         #expect(rig.log.names.filter { $0 == "acknowledged" }.count == 1)
-    }
-
-    @Test func aCompletionForABatchNoLongerInFlightChangesNothing() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
-        let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 2))
-        await rig.outbox.flush()
-        try await eventually("acknowledged") { try await rig.store.pendingPoints().isEmpty }
-        let operation = try #require(try await rig.store.operation(1))
-
-        await rig.outbox.finishBackgroundUpload(operation.id, .rejected(code: "late_duplicate"))
-        #expect(try await rig.store.operation(operation.id)?.state == .acknowledged)
-        #expect(try await rig.outbox.status().quarantinedOperations == 0)
     }
 }

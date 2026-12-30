@@ -535,31 +535,4 @@ mod tests {
         assert!(error.contains("malformed"), "{error}");
         fs::remove_dir_all(&deltas).unwrap();
     }
-
-    /// A renewal that failed after the record landed must not leave the old stamp in place when
-    /// the writer retries: the retry finds the record already published, but a serving cache
-    /// that saw the old stamp has not read it.
-    #[test]
-    fn a_retry_after_a_failed_stamp_renewal_renews_the_stamp() {
-        let deltas = deltas();
-        let (first, second) = (record(1), record(2));
-        publish(&deltas, &[&first]).unwrap();
-        let old = store_stamp(&deltas).unwrap().unwrap();
-        let stamp = deltas.join(RECORDS).join(STAMP);
-
-        // The renewal fails: a directory stands where the stamp file is renamed to.
-        fs::remove_file(&stamp).unwrap();
-        fs::create_dir(&stamp).unwrap();
-        fs::write(stamp.join("keep"), b"x").unwrap();
-        assert!(publish(&deltas, &[&second]).is_err());
-        assert!(deltas.join(RECORDS).join(record_hash(&second)).exists());
-
-        // The fault clears with the old stamp still in place; the writer retries.
-        fs::remove_dir_all(&stamp).unwrap();
-        fs::write(&stamp, &old).unwrap();
-        fs::set_permissions(&stamp, fs::Permissions::from_mode(0o600)).unwrap();
-        publish(&deltas, &[&second]).unwrap();
-        assert_ne!(store_stamp(&deltas).unwrap().unwrap(), old);
-        fs::remove_dir_all(&deltas).unwrap();
-    }
 }

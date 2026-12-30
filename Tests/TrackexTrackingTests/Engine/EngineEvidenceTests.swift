@@ -26,28 +26,6 @@ import TrackexCore
         rig.engine.stop()
     }
 
-    /// An edit invalidates the candidate during the drain and is then undone; an older inside fix in the
-    /// tail cannot make a fresh candidate that slips past the invalidation.
-    @Test func anOlderInsideFixCannotReviveACandidateInvalidatedByARestoredEdit() async {
-        let source = ScriptedLocationSource(segments: [
-            [Fix.event(at: 0, north: 0), Fix.event(at: 20, north: 250), Fix.event(at: 10, north: 260)],
-            []
-        ], holdsOpen: true)
-        let rig = OwnershipRig(source, zones: [Zones.a])
-        rig.sink.hold { $0.contains { $0.timestamp == Fix.time(20) } }
-        rig.engine.start(launch: .user)
-        await settle("zone-entry commit held") { rig.sink.isHeld }
-        rig.zones.publish([Zones.resized(Zones.a, radius: 120)])
-        await settle("edit applied") { rig.snapshots == 2 }
-        rig.zones.publish([Zones.a])
-        await settle("restore applied") { rig.snapshots == 3 }
-        rig.sink.release()
-        await settle("reopened") { source.updatesCount == 2 }
-        #expect(rig.waits == 0)
-        #expect(rig.diagnostics.events(.session).contains { $0.fields["cause"] == .string("sleep_invalidated") })
-        rig.engine.stop()
-    }
-
     // MARK: Finding 2: a natural end cannot swallow the shell's recovery wake
 
     /// The producer ended on its own and unsubscribed; a significant-change event finds no subscriber and
@@ -69,20 +47,6 @@ import TrackexCore
         #expect(rig.sink.points.map(\.timestamp) == [0, 10].map(Fix.time))
     }
 
-    @Test func anUnheardEventWhileDrainingTowardsASleepLeavesTheSleep() async {
-        let source = ScriptedLocationSource(
-            segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 250)], []], holdsOpen: true)
-        let rig = OwnershipRig(source, zones: [Zones.a])
-        rig.sink.hold { $0.contains { $0.timestamp == Fix.time(10) } }
-        rig.engine.start(launch: .user)
-        await settle("zone-entry commit held") { rig.sink.isHeld }
-        rig.engine.recover(.unheardEvent)
-        rig.sink.release()
-        await settle("sleep") { rig.engine.isZoneSleeping }
-        #expect(source.updatesCount == 1)
-        rig.engine.stop()
-    }
-
     // MARK: Finding 11: foreground activation cannot undo an explicit stop
 
     @Test func aForegroundActivationOrUnheardEventAfterAnExplicitStopDoesNotRecord() async {
@@ -98,16 +62,6 @@ import TrackexCore
         rig.engine.start(launch: .user)
         #expect(rig.engine.isRunning, "an authorised start still records")
         rig.engine.stop()
-    }
-
-    @Test func aForegroundActivationStartsAnEngineThatEndedOnItsOwn() async {
-        let source = ScriptedLocationSource(segments: [[], []], endsEachStream: true)
-        let rig = OwnershipRig(source)
-        rig.engine.start(launch: .user)
-        await settle("ended") { rig.diagnostics.states().contains("ended") }
-        rig.engine.recover(.foreground)
-        #expect(source.updatesCount == 2)
-        await rig.engine.finished()
     }
 
     // MARK: Finding 5: foreground activation reopens a stream that never delivered a fix

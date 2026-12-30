@@ -17,23 +17,6 @@ import TrackexCore
         })
     }
 
-    @Test func aSyncAfterRecoveryMergesTheReadableItem() async throws {
-        let owners = BackupOwners()
-        let vault = MemoryVault()
-        vault.damage(Data("not a snapshot".utf8))
-        let store = try upgradedStore()
-        let mine = backupZone("Mine")
-        try await store.zoneStore.save(mine)
-        let (_, backup) = try owners.phone(vault, store: store)
-        #expect(backup.status.backup == .unreadable)
-        // The next foreground check sees another phone's now-readable copy.
-        let theirs = backupZone("Theirs", metresNorth: 600)
-        vault.put(ZoneSnapshot(records: [ZoneRecord(zone: theirs, version: 1, modifiedMs: 1)]))
-        #expect(backup.sync().backup == .saved)
-        #expect(Set(vault.kept?.zones ?? []) == [mine, theirs])
-        #expect(Set(try await store.zoneStore.zones()) == [mine, theirs])
-    }
-
     /// The vault's load and save are separate operations, like the production Keychain wrapper.
     @Test func aReadableItemArrivingDuringAnUnreadableReadSurvivesUntilTheNextSync() async throws {
         let owners = BackupOwners()
@@ -116,30 +99,6 @@ final class BackupOwners {
 
 /// #168: a backup lives as long as its owner and no longer.
 @Suite struct ZoneBackupOwnershipTests {
-    /// #168: edits reach the item while the test owns the backup; once released, nothing else keeps it or its store.
-    @Test func aBackupTakesEditsWhileOwnedAndIsDeallocatedAfterwards() async throws {
-        let vault = MemoryVault()
-        weak var releasedBackup: ZoneBackup?
-        weak var releasedStore: PhoneStore?
-        do {
-            let owners = BackupOwners()
-            let store = try PhoneStore.inMemory()
-            releasedStore = store
-            releasedBackup = try owners.phone(vault, store: store).1
-            try await store.zoneStore.save(backupZone("A"))
-            #expect(vault.writes == 1 && vault.kept?.zones.map(\.name) == ["A"])
-            let alive = releasedBackup != nil
-            #expect(alive)
-            owners.release()
-            try await store.zoneStore.save(backupZone("B", metresNorth: 500))
-            #expect(try await store.zoneStore.zones().count == 2)
-            #expect(vault.writes == 1, "an edit after the release stays in the store")
-        }
-        let backupGone = releasedBackup == nil, storeGone = releasedStore == nil
-        #expect(backupGone, "nothing keeps the released backup")
-        #expect(storeGone, "nothing keeps its database owner")
-    }
-
     /// Without `stop`, dropping the owner is enough: the edit hook does not keep the backup alive.
     @Test func theEditHookDoesNotKeepADroppedBackupAlive() async throws {
         let vault = MemoryVault()

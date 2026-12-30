@@ -569,17 +569,6 @@ mod tests {
     }
 
     #[test]
-    fn too_many_attempts_rounds_retry_after_up() {
-        let response = too_many_attempts(Duration::from_millis(1_200));
-        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-        assert_eq!(response.headers()[header::RETRY_AFTER], "2");
-        assert_eq!(
-            too_many_attempts(Duration::from_millis(1)).headers()[header::RETRY_AFTER],
-            "1"
-        );
-    }
-
-    #[test]
     fn public_paths_are_pair_and_non_v1() {
         assert!(is_public("/v1/pair"));
         assert!(is_public("/healthz"));

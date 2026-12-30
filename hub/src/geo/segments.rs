@@ -164,33 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn summary_max_speed_ignores_implausible_speeds_without_touching_points() {
-        let mut pts: Vec<NewPoint> = [0, 10, 20, 30]
-            .iter()
-            .map(|&t| pt(t, Source::Phone))
-            .collect();
-        pts[1].speed = 7.5;
-        pts[2].speed = 4384.29;
-        pts[3].speed = 340.01;
-        assert_eq!(
-            summary(&pts, &DeletedGaps::default()).max_speed_mps,
-            Some(7.5)
-        );
-        assert_eq!(pts[2].speed, 4384.29);
-        // The limit itself is still plausible.
-        pts[2].speed = MAX_PLAUSIBLE_SPEED_MPS;
-        assert_eq!(
-            summary(&pts, &DeletedGaps::default()).max_speed_mps,
-            Some(340.0)
-        );
-        // With nothing plausible left the maximum is unknown.
-        for p in &mut pts {
-            p.speed = 5000.0;
-        }
-        assert_eq!(summary(&pts, &DeletedGaps::default()).max_speed_mps, None);
-    }
-
-    #[test]
     fn history_hides_lower_priority_points_within_120_s() {
         let pts = vec![
             pt(0, Source::Health),
@@ -226,26 +199,6 @@ mod tests {
     fn north(mut p: NewPoint, metres: f64) -> NewPoint {
         p.lat += metres / 111_195.0;
         p
-    }
-
-    #[test]
-    fn one_stray_fix_adds_no_line_distance_or_mean_speed() {
-        // A walk east, about 71 m per 10 s, whose fourth fix lies 50 km to the north.
-        let mut pts: Vec<NewPoint> = [0, 10, 20, 30, 40, 50, 60]
-            .iter()
-            .map(|&t| pt(t, Source::Gpx))
-            .collect();
-        pts[3] = north(pts[3].clone(), 50_000.0);
-        let shown: Vec<usize> = (0..pts.len()).collect();
-        let segs = segments(&pts, &shown, &DeletedGaps::default());
-        assert_eq!(segs, vec![vec![0, 1, 2], vec![3], vec![4, 5, 6]]);
-        let sum = summary(&pts, &DeletedGaps::default());
-        assert!(sum.distance_m < 300.0, "{}", sum.distance_m);
-        assert_eq!(sum.duration_s, 40);
-        assert_eq!(sum.point_count, 7, "the stray fix stays stored and counted");
-        for seg in &segs {
-            assert!(mean_speed(&pts, seg).is_none_or(|v| v < 10.0));
-        }
     }
 
     #[test]

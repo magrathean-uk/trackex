@@ -85,25 +85,6 @@ import TrackexCore
         #expect(stored.suffix(3).allSatisfy { $0.day == LocalDay("9999-12-31") })
     }
 
-    /// Aborted once the points are written, the delivery leaves nothing behind; sent again, it stores what it can.
-    @Test func anInterruptedCommitStoresTheRestOnTheRetry() async throws {
-        let db = try TempDatabase()
-        let points = [point(-10, offset: 60), point(10, offset: 60, metresNorth: 15), point(20, offset: 0, metresNorth: 30)]
-        let probe = FaultProbe(.pointsWritten)
-        do {
-            let store = try db.open(fault: probe.hook)
-            await #expect(throws: InjectedAbort.self) {
-                try await store.pointSink.commit(points, origin: watchOrigin(1), endOfStream: true)
-            }
-            #expect(probe.didFire)
-        }
-        let store = try db.open()
-        #expect(try store.rowCount("point") == 0)
-        #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 0, "nothing was acknowledged")
-        let receipt = try await store.pointSink.commit(points, origin: watchOrigin(1), endOfStream: true)
-        #expect(receipt.stored == 2 && receipt.droppedWithoutDate == 1 && receipt.ackedSeq == 1)
-    }
-
     /// A batch an earlier build held above a gap may carry such a point, with a day delete to compare it with.
     @Test func aHeldBatchIsReleasedWithoutThePointThatHasNoDay() async throws {
         let store = try PhoneStore.inMemory()

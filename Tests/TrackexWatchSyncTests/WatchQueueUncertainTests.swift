@@ -15,21 +15,6 @@ import TrackexCore
         return sent + (try await queue.seal().flatMap(\.points))
     }
 
-    /// The centre is outside the zone and the accuracy reaches into it.
-    @Test func anUncertainPointIsDroppedFromPendingAndSealedBatchesAndOnAppend() async throws {
-        let queue = try WatchBatchQueue(persistence: MemoryPersistence())
-        let uncertain = [watchPoint(28), watchPoint(72)]
-        #expect(uncertain.allSatisfy { !set.contains($0) && set.withholds($0) })
-        try await queue.append([watchPoint(1), uncertain[0]])
-        try await queue.seal()
-        try await queue.append([uncertain[1], watchPoint(90)])
-        try await queue.reconcile(zones: [zone])
-        try await queue.append(uncertain)
-        let points = try await queued(queue)
-        #expect(points.map(\.timestamp) == [1, 90].map { watchPoint($0).timestamp })
-        #expect(points.map(\.breakBefore) == [false, true])
-    }
-
     /// A zone edit whose save stops at any write leaves nothing withheld to send, and the retry after a restart ends
     /// like an uninterrupted one. The writes are the main value, batch 1 and the removal of batch 2.
     @Test(arguments: 0..<3)

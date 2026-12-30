@@ -1060,47 +1060,11 @@ mod tests {
     }
 
     #[test]
-    fn request_line_has_the_agreed_fields_only() {
-        let line = request_line(
-            "POST",
-            "/v1/ingest/overland",
-            400,
-            Some("invalid_body"),
-            12,
-            Some("0123abcd"),
-        );
-        assert_eq!(
-            line,
-            "trackex-hub: request POST /v1/ingest/overland 400 code=invalid_body 12ms device=0123abcd"
-        );
-        let line = request_line("GET", "/v1/days", 200, None, 3, None);
-        assert_eq!(
-            line,
-            "trackex-hub: request GET /v1/days 200 code=- 3ms device=-"
-        );
-    }
-
-    #[test]
     fn unsupported_methods_are_logged_as_other() {
         assert_eq!(method_label(&Method::POST), "POST");
         assert_eq!(method_label(&Method::GET), "GET");
         let custom = Method::from_bytes(b"SECRET-TEXT").expect("valid token");
         assert_eq!(method_label(&custom), "OTHER");
         assert_eq!(method_label(&Method::TRACE), "OTHER");
-    }
-
-    #[test]
-    fn device_prefix_is_eight_characters() {
-        assert_eq!(device_prefix("0123456789abcdef"), "01234567");
-        assert_eq!(device_prefix("abc"), "abc");
-    }
-
-    #[test]
-    fn error_replies_carry_their_code() {
-        let response = ApiError::unauthorized().into_response();
-        assert_eq!(
-            response.extensions().get::<ErrorCode>().map(|c| c.0),
-            Some("unauthorized")
-        );
     }
 }

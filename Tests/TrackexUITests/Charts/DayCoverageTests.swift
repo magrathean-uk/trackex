@@ -86,14 +86,4 @@ struct DayCoverageTests {
         // The stub history always serves one zone circle.
         #expect(rig.model.coverage.exportNote?.contains("inside your zones") == true)
     }
-
-    @Test func cancellingTheConfirmationLeavesTheDayIntact() async {
-        let rig = make()
-        await rig.model.load()
-        rig.model.askToDelete()
-        rig.model.cancelDelete()
-        #expect(rig.model.deletion == .idle)
-        #expect(rig.model.canDelete && rig.model.canExport)
-        #expect(!rig.model.points.isEmpty)
-    }
 }

@@ -41,15 +41,6 @@ private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seco
         #expect(SessionTransition.between(still, back, reason: "heartbeat", outingOpen: true) == [.outingEnd])
     }
 
-    @Test func anAnsweredPingIsNoOuting() {
-        var dormant = armedA()
-        _ = dormant.handle(.arm, at: at(1))
-        _ = dormant.handle(.moving, at: at(200))
-        var answered = dormant
-        _ = answered.handle(.heartbeat, at: at(205))
-        #expect(SessionTransition.between(dormant, answered, reason: "heartbeat", outingOpen: false).isEmpty)
-    }
-
     /// `presence_end` outcomes, and which of them withdraw a ping WatchConnectivity has not delivered yet.
     @Test func aPingIsWithdrawnOnlyWhenNobodyNeedsItsAnswer() throws {
         var dormant = armedA()

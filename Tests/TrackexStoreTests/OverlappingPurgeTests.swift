@@ -5,7 +5,10 @@ import TrackexCore
 @testable import TrackexStore
 
 @Suite struct OverlappingPurgeTests {
-    private func exercise(refuseFirst: Bool, refuseBeforePlanning: Bool = false) async throws {
+    /// Rows, in order: the first purge refused after the second was planned; the second refused after the first was
+    /// accepted; the first refused before the second was planned.
+    @Test(arguments: [(true, false), (false, false), (true, true)])
+    func overlappingPurgesKeepHeldPointsBack(refuseFirst: Bool, refuseBeforePlanning: Bool) async throws {
         let store = try PhoneStore.inMemory()
         let first = makePoint(0)
         var held = makePoint(10, metresNorth: 50)
@@ -52,12 +55,6 @@ import TrackexCore
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM area_delete_hold") ?? 0
         }
         #expect(holds == 2)
-    }
-
-    @Test func firstRefusedAfterSecondPlanned() async throws { try await exercise(refuseFirst: true) }
-    @Test func secondRefusedAfterFirstAccepted() async throws { try await exercise(refuseFirst: false) }
-    @Test func firstRefusedBeforeSecondPlanned() async throws {
-        try await exercise(refuseFirst: true, refuseBeforePlanning: true)
     }
 
     @Test(arguments: [false, true]) func areaKeepsAnEarlierErasedDetourCovered(refuseBeforePlanning: Bool) async throws {

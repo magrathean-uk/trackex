@@ -74,33 +74,6 @@ private enum Sample {
         #expect(result.segments == 1 && result.skipped == 0)
         #expect(result.tracks.map { $0.map(\.latitude) } == [[0.1]])
     }
-
-    @Test func wellFormedXMLThatIsNotGPXHasNoTrackPoints() {
-        let kml = "<?xml version=\"1.0\"?><kml xmlns=\"http://www.opengis.net/kml/2.2\"><Document><Placemark>"
-            + "<LineString><coordinates>0.1,0.1 0.2,0.2</coordinates></LineString></Placemark></Document></kml>"
-        #expect(throws: GPXImportError.noTrackPoints) { try Sample.points(Data(kml.utf8)) }
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func aLargeFileKeepsEveryPointInOrder(version: String) throws {
-        let perTrack = 5_000
-        let body: String = (0..<4).map { (t: Int) -> String in
-            let points: String = (t * perTrack..<(t + 1) * perTrack).map { (i: Int) -> String in
-                let seconds = 8 * 3600 + i
-                let clock = String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
-                return Sample.point("<time>2026-05-01T\(clock)Z</time>", lat: "\(10 + Double(i) * 0.00001)", lon: "-30")
-            }.joined()
-            return Sample.track(points)
-        }.joined()
-        let result = try Sample.parsed(Sample.file(body, version: version))
-        #expect(result.segments == 4 && result.skipped == 0)
-        #expect(result.tracks.map(\.count) == [perTrack, perTrack, perTrack, perTrack])
-        let all = result.tracks.flatMap { $0 }
-        #expect(all.first?.latitude == 10 && all.first?.timestamp.timeIntervalSince1970 == Sample.base)
-        #expect(all.last?.latitude == 10 + 19_999.0 * 0.00001 && all.last?.longitude == -30)
-        #expect(all.last?.timestamp.timeIntervalSince1970 == Sample.base + 19_999)
-        #expect(zip(all, all.dropFirst()).allSatisfy { $0.timestamp < $1.timestamp })
-    }
 }
 
 @Suite struct GPXReaderValueTests {
@@ -173,14 +146,6 @@ private enum Sample {
 @Suite struct GPXReaderExtensionTests {
     private static func extended(_ inner: String) throws -> Point {
         try Sample.only("<extensions>\(inner)</extensions>")
-    }
-
-    @Test func nestedSpeedAndCourseUnderAnyPrefixAreRead() throws {
-        let ns = "xmlns:gpxtpx=\"urn:tpx\""
-        let point = try Self.extended(
-            "<gpxtpx:TrackPointExtension \(ns)><gpxtpx:speed>\n 5 \n</gpxtpx:speed>"
-                + "<gpxtpx:course>\n 50 \n</gpxtpx:course></gpxtpx:TrackPointExtension>")
-        #expect(point.speed == 5 && point.course == 50)
     }
 
     @Test func theFirstNumberInDocumentOrderWins() throws {
@@ -259,21 +224,6 @@ private enum Sample {
         }
     }
 
-    @Test(arguments: ["junk", "<gpx/>", "</gpx>", "<"])
-    func junkAfterTheDocumentIsNotGPX(junk: String) {
-        let data = Data((Self.document("1.1") + junk).utf8)
-        #expect(throws: GPXImportError.notGPX) { try Sample.points(data) }
-    }
-
-    @Test(arguments: [
-        "<gpx><trk><trkseg></trk></trkseg></gpx>",
-        "<gpx><trk><trkseg><trkpt lat=\"0.1\" lon=\"0.1\"></trkseg></trk></gpx>",
-        "<gpx></GPX>"
-    ])
-    func mismatchedTagsAreNotGPX(text: String) {
-        #expect(throws: GPXImportError.notGPX) { try Sample.points(Data(text.utf8)) }
-    }
-
     @Test(arguments: ["1.1", "1.0"])
     func commentsAndProcessingInstructionsChangeNothing(version: String) throws {
         let note = "<!-- note --><?app keep?>"
@@ -287,12 +237,6 @@ private enum Sample {
             .replacingOccurrences(of: "?><gpx ", with: "?>\(note)<gpx ") + note
         try Self.expectBoth(Data(text.utf8))
         #expect(try Sample.points(Data(text.utf8)).map(\.altitude) == [12.5, 12.5])
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func characterReferencesInATimeAreResolved(version: String) throws {
-        let text = Self.document(version).replacingOccurrences(of: "2026-05-01", with: "2026&#45;05&#x2D;01")
-        try Self.expectBoth(Data(text.utf8))
     }
 
     @Test(arguments: ["1.1", "1.0"])

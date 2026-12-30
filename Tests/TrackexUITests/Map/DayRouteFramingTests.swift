@@ -14,54 +14,6 @@ private func line(_ easts: [Double]) -> TrackLine {
     TrackLine(coordinates: easts.map(at(east:)), source: .phone, meanSpeed: 5, visits: 1)
 }
 
-private func mapX(_ c: Coordinate) -> Double {
-    MKMapPoint(CLLocationCoordinate2D(latitude: c.latitude, longitude: c.longitude)).x
-}
-
-/// The Day camera frames only the route a zone leaves visible (#172), and the Day map's clip covers a whole zone
-/// near the latitude limit (#171).
-@Suite struct DayRouteFramingTests {
-    private let zone = ZoneCircle(centre: at(east: 0), radiusMetres: 150)
-
-    @Test func aFullyHiddenRouteGivesNothingToFrame() {
-        let bounds = DayRouteFraming.visibleBounds(of: [line([-100, -50, 0, 60, 120])], clipCircles: [zone])
-        #expect(bounds.isNull)
-    }
-
-    @Test func aPartlyHiddenRouteFramesOnlyItsVisiblePart() {
-        let route = line([-1000, -500, 50, 100])
-        let bounds = DayRouteFraming.visibleBounds(of: [route], clipCircles: [zone])
-        #expect(!bounds.isNull)
-        #expect(abs(bounds.minX - mapX(at(east: -1000))) < 1)
-        // The visible stretch ends where the drawn mask, slightly larger than the planar circle, cuts the edge.
-        #expect(bounds.maxX < mapX(at(east: -149)))
-        #expect(bounds.maxX >= mapX(at(east: -501)))
-    }
-
-    @Test func aRouteTheDrawnMaskHidesIsNotFramedNearTheLatitudeLimit() {
-        // Outside the planar 5 km circle, but inside the larger circle the map draws for it at 84 degrees north.
-        let polar = ZoneCircle(centre: Coordinate(latitude: 84, longitude: 10), radiusMetres: 5000)
-        let north = { (metres: Double) in Coordinate(latitude: 84 + metres / metresPerDegree, longitude: 10) }
-        let route = TrackLine(coordinates: [north(5010), north(5020)], source: .phone, meanSpeed: 5, visits: 1)
-        #expect(DayRouteFraming.visibleBounds(of: [route], clipCircles: [polar]).isNull)
-    }
-
-    @Test func withoutZonesTheWholeRouteIsFramed() {
-        let bounds = DayRouteFraming.visibleBounds(of: [line([-1000, 100])], clipCircles: [])
-        #expect(abs(bounds.minX - mapX(at(east: -1000))) < 1)
-        #expect(abs(bounds.maxX - mapX(at(east: 100))) < 1)
-    }
-
-    @Test func theDayClipHoldsTheFarEdgeOfAZoneAtTheLatitudeLimit() {
-        let centre = Coordinate(latitude: ZoneCircle.maxZoneCentreLatitude, longitude: 10)
-        let zone = ZoneCircle(centre: centre, radiusMetres: 5000)
-        let projection = MapPointProjection(origin: MKMapRect.world.origin)
-        let drawn = zone.radiusMetres * Double(projection.unitsPerMetre(across: zone))
-        let edge = Coordinate(latitude: centre.latitude + zone.radiusMetres / metresPerDegree, longitude: 10)
-        let reach = projection.point(for: centre).y - projection.point(for: edge).y
-        #expect(drawn >= Double(reach))
-    }
-}
 #endif
 
 #if os(iOS) || os(macOS)

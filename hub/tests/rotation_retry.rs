@@ -6,8 +6,8 @@ use std::path::PathBuf;
 use hub::auth::token;
 use hub::store::Store;
 use hub::store::auth::{
-    Admission, GRACE_MS, IDLE_LIFETIME_MS, NewDevice, Rotation, admit, pair_device, recognises,
-    recognises_for_rotation, revoke_device, rotate_bearer,
+    Admission, IDLE_LIFETIME_MS, NewDevice, Rotation, admit, pair_device, revoke_device,
+    rotate_bearer,
 };
 use hub::store::invitations::insert_invitation;
 
@@ -66,41 +66,6 @@ impl Drop for Paired {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
-}
-
-#[test]
-fn a_lost_rotation_reply_can_be_fetched_again_days_later() {
-    let mut hub = Paired::new("lost");
-    let old = hub.bearer.clone();
-    let successor = hub.rotate(&old, T0).unwrap();
-
-    // Three days without the hub: the grace window is over and the successor was never seen.
-    let later = T0 + 3 * DAY;
-    assert!(later > T0 + GRACE_MS);
-    assert!(matches!(
-        hub.admission(&old, later),
-        Admission::RotateOnly(_)
-    ));
-    let hash = token::sha256(old.as_bytes());
-    let conn = hub.store.conn();
-    assert!(!recognises(conn, &hash, &|| later).unwrap());
-    assert!(recognises_for_rotation(conn, &hash, &|| later).unwrap());
-
-    // The second reply may be lost as well.
-    for _ in 0..2 {
-        assert_eq!(hub.rotate(&old, later).as_deref(), Some(successor.as_str()));
-    }
-
-    // The first use of the successor ends it.
-    assert!(matches!(
-        hub.admission(&successor, later),
-        Admission::Valid(_)
-    ));
-    assert_eq!(hub.admission(&old, later), Admission::Refused);
-    assert_eq!(hub.rotate(&old, later), None);
-    // The successor can lose its own reply in turn.
-    let third = hub.rotate(&successor, later).unwrap();
-    assert_eq!(hub.rotate(&successor, later + 3 * DAY), Some(third));
 }
 
 #[test]

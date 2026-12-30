@@ -10,16 +10,6 @@ import TrackexCore
 @MainActor @Suite struct GPXExportFailureTests {
     private let day = LocalDay(year: 2026, month: 3, day: 14)!
 
-    @Test func noEligibleGeometryIsNotAFailureToMakeTheFile() async {
-        let job = GPXExportJob(maker: { _, _, _, _ in nil })
-        job.start(day: day, points: [], clipCircles: [], allowed: { true })
-        await job.finished()
-        #expect(job.file == nil && !job.busy)
-        #expect(job.failure == .noEligibleGeometry)
-        job.failed = false
-        #expect(job.failure == nil)
-    }
-
     @Test func aRulesReadFailureOrWriteFailureIsAFailure() async {
         let job = GPXExportJob(maker: { _, _, _, _ in Data("x".utf8) }, writer: { _, _ in nil })
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
@@ -46,6 +36,8 @@ import TrackexCore
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await job.finished()
         #expect(job.failure == .noEligibleGeometry)
+        job.failed = false
+        #expect(job.failure == nil, "dismissing the message clears it")
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         #expect(job.failure == nil && job.busy)
         job.start(day: other, points: [], clipCircles: [], allowed: { true })   // ignored while busy

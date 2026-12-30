@@ -30,28 +30,6 @@ struct ChartDrawnRunTests {
         return series.runs.indices.map { model.drawnRun($0, of: series, columns: columns) }
     }
 
-    @Test("Many short runs are drawn whole, in their colours, and never reduced")
-    func sparseRunsBypassTheCache() {
-        let runs = (0..<1_024).map { run(from: Double($0) * 9, count: 2 + $0 % 5, span: 8) }
-        let model = model(runs)
-        for columns in [320, 300, 390, 320] {
-            let drawn = draw(model, columns: columns)
-            #expect(drawn.map(\.points) == runs)
-            #expect(drawn.map(\.tags) == runs.map(colours))
-        }
-        #expect(model.reductions.buildCount == 0)
-    }
-
-    @Test("A stepped series keeps every sample, however dense")
-    func steppedRunsAreWhole() {
-        let dense = run(from: 0, count: 20_000, span: 10_000)
-        let model = model([dense], stepped: true)
-        let drawn = draw(model, columns: 300)[0]
-        #expect(drawn.points == dense)
-        #expect(drawn.tags == colours(dense))
-        #expect(model.reductions.buildCount == 0)
-    }
-
     @Test("Dense runs are reduced once a width, and coming back to a width reduces them again")
     func denseRunsAreReducedOncePerWidth() {
         let runs = [

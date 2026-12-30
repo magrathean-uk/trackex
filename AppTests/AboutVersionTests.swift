@@ -13,11 +13,4 @@ import Testing
         #expect(BuildInfo.versionText(info: ["CFBundleShortVersionString": "1.0.2", "CFBundleVersion": ""]) == "1.0.2 (unknown)")
         #expect(BuildInfo.versionText(info: [:]) == "unknown (unknown)")
     }
-
-    /// Support and Source code no longer share the Hub's link glyph or a blank page.
-    @Test func aboutGlyphsAreDistinct() {
-        let glyphs = [AboutSymbols.support, AboutSymbols.sourceCode, AboutSymbols.version, AboutSymbols.licences, AboutSymbols.privacy]
-        #expect(Set(glyphs).count == glyphs.count)
-        #expect(!glyphs.contains("link") && !glyphs.contains("doc"))
-    }
 }

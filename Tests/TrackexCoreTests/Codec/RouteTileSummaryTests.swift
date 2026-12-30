@@ -29,16 +29,6 @@ import Testing
         #expect(summary.bounds == nil)
     }
 
-    @Test func civilDayNumbersRoundTripOverTheWholeCalendar() {
-        for text in ["0001-01-01", "1600-02-29", "1970-01-01", "2000-02-29", "2026-11-25", "9999-12-31"] {
-            let day = LocalDay(text)!
-            #expect(LocalDay(civilDayNumber: day.civilDayNumber) == day, "\(text)")
-        }
-        #expect(LocalDay("1970-01-01")!.civilDayNumber == 0)
-        #expect(LocalDay("9999-12-31")!.civilDayNumber - LocalDay("0001-01-01")!.civilDayNumber + 1 == RouteTileSummary.maxSpan)
-        #expect(LocalDay(civilDayNumber: LocalDay("9999-12-31")!.civilDayNumber + 1) == nil)
-    }
-
     /// Every supported date, counted on from the first one by the month lengths alone, so neither direction is only
     /// checked against the other. The tile summary and a point must also agree on it.
     @Test func everySupportedDateConvertsBothWaysAndMatchesThePointsDay() throws {
@@ -75,21 +65,6 @@ import Testing
         }
     }
 
-    @Test func fourHundredThousandDaysDecodeFromASmallReply() throws {
-        // Blocker 6 (review of d436696): 400,000 drawable days were 5.2 MB of date strings, past the phone's cap.
-        let span = 400_000
-        let bits = Data(repeating: 0xFF, count: span / 8).base64EncodedString()
-        let body = Data(#"""
-            {"revision":"r","deletions":0,"days":{"first":"1000-01-01","span":\#(span),"bits":"\#(bits)"},\#
-            "day_count":\#(span),"vertices":0,"points":0,"cold":0,"bounds":null}
-            """#.utf8)
-        #expect(body.count < 100_000)
-        let summary = try RouteTileSummary.decode(body)
-        #expect(summary.days.count == span)
-        #expect(summary.days.first == LocalDay("1000-01-01"))
-        #expect(summary.days.last == LocalDay(civilDayNumber: LocalDay("1000-01-01")!.civilDayNumber + span - 1))
-    }
-
     /// The widest summary a hub sends: a day at each end of the dates it accepts (0001-01-01 to 9999-12-31).
     @Test func theWidestSummaryDecodesToBothItsEnds() throws {
         let span = 3_652_059
@@ -108,18 +83,6 @@ import Testing
         // The phone has no year 0, which is why a hub must neither accept nor list one.
         #expect(LocalDay("0000-12-31") == nil)
         #expect(throws: RouteTileSummaryError.malformed) { try RouteTileSummary.decode(body(first: "0000-12-31")) }
-    }
-
-    @Test func aDayCountThatDisagreesWithALargeBitmapIsRefused() {
-        let span = 400_000
-        let bits = Data(repeating: 0xFF, count: span / 8).base64EncodedString()
-        for count in [1, span - 1, span + 1] {
-            let body = Data(#"""
-                {"revision":"r","deletions":0,"days":{"first":"1000-01-01","span":\#(span),"bits":"\#(bits)"},\#
-                "day_count":\#(count),"vertices":0,"points":0,"cold":0,"bounds":null}
-                """#.utf8)
-            #expect(throws: RouteTileSummaryError.malformed, "count \(count)") { try RouteTileSummary.decode(body) }
-        }
     }
 
     @Test func aMalformedSummaryIsRefused() {

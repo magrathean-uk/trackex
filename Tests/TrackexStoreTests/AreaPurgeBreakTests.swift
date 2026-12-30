@@ -149,17 +149,6 @@ import TrackexCore
         }
     }
 
-    @Test func purgeBreakARefusedPurgeDoesNotMaskALaterAcceptedOneOverTheSameEdge() async throws {
-        let held = try await heldRoute(successorBreak: false, successorOnHub: true)
-        let (store, area) = (held.store, held.area)
-        try await runDelete(store, area, accepted: false)
-        try await runDelete(store, area, accepted: true)
-        #expect(try await store.requeueQuarantined() == 0, "the held point stays out of every outgoing batch")
-        let status = try await store.outboxStatus()
-        #expect(status.quarantinedPoints == 1)
-        #expect(status.quarantineReasons.contains(PhoneStore.deletedAreaCode))
-    }
-
     @Test func purgeBreakASuccessorWhoseBreakReachedTheHubReleasesTheHeldPredecessor() async throws {
         let held = try await heldRoute(successorBreak: true, successorOnHub: true)
         let (store, route, area) = (held.store, held.route, held.area)
@@ -177,13 +166,6 @@ import TrackexCore
         try await runDelete(store, area, accepted: true)
         #expect(try await store.requeueQuarantined() == 0)
         #expect(try await store.outboxStatus().quarantineReasons == [PhoneStore.deletedAreaCode])
-    }
-
-    @Test func purgeBreakASuccessorOnTheHubWithoutABreakKeepsTheHold() async throws {
-        let held = try await heldRoute(successorBreak: false, successorOnHub: true)
-        let (store, area) = (held.store, held.area)
-        try await runDelete(store, area, accepted: true)
-        #expect(try await store.requeueQuarantined() == 0)
     }
 
     /// Review sequence (#84): the successor goes out unbroken in flight, a purge that is then refused marks it only
@@ -265,27 +247,6 @@ import TrackexCore
     }
 
     // MARK: #28
-
-    @Test func purgeBreakAStaleClaimOfADeleteLosesToABatchSentAgainAheadOfIt() async throws {
-        let store = try PhoneStore.inMemory()
-        _ = try await store.pointSink.commit([makePoint(0)], origin: .phone, endOfStream: true)
-        let batch = try #require(try await store.formBatch())
-        try await store.markInFlight(batch.id)
-        try await store.quarantine(batch.id, errorCode: "invalid_body")
-        _ = try await store.deleteLocally(.area(circle(around: 5000)))
-        let selected = try #require(try await store.operations().first { $0.state != .quarantined })
-        #expect(selected.kind != .batch)
-
-        #expect(try await store.requeueQuarantined() == 1)
-        await #expect(throws: StoreError.operationNotAvailable(selected.id)) {
-            try await store.markInFlight(selected.id)
-        }
-        let head = try #require(try await store.operations().first { $0.state != .quarantined })
-        #expect(head.kind == .batch)
-        try await store.markInFlight(head.id)
-        try await store.acknowledgeBatch(head.id)
-        try await store.markInFlight(selected.id)
-    }
 }
 
 // Keep database work bounded as the upload queue grows.

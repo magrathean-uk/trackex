@@ -25,17 +25,6 @@ import TrackexStore
         #expect(requests.map(\.ifNoneMatch) == [nil, "d-1", "d-1"])
     }
 
-    @Test func aChangedReplyReplacesTheCache() async throws {
-        let rig = try Rig()
-        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
-        _ = try await rig.history.days(from: day1, to: day10)
-        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "d-2")])
-        let second = try await rig.history.days(from: day1, to: day10)
-        #expect(second.value.map(\.date) == [day1, day2])
-        await rig.hub.setFailure(.unreachable)
-        #expect(try await rig.history.days(from: day1, to: day10).value.map(\.date) == [day1, day2])
-    }
-
     @Test func anUnreachableHubReturnsCachedDataMarkedStale() async throws {
         let rig = try Rig()
         await rig.hub.setTracks(.all, level: 3, [.init(nil, [straightTrack(day10)], nil, "t-1")])
@@ -82,35 +71,6 @@ import TrackexStore
         await #expect(throws: HubError.malformedReply) { try await rig.history.days(from: day1, to: day10) }
     }
 
-    @Test func aSlowHubReturnsTheCacheAtTheDeadline() async throws {
-        let rig = try Rig(cacheDeadline: .milliseconds(50))
-        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
-        let first = try await rig.history.days(from: day1, to: day10)
-        await rig.hub.stall()
-        let slow = try await rig.history.days(from: day1, to: day10)
-        #expect(slow.origin == .cache)
-        #expect(slow.value == first.value)
-        #expect(slow.fetchedAt == first.fetchedAt)
-    }
-
-    @Test func aHubThatAnswersAfterTheDeadlineIsSlowNotUnreachable() async throws {
-        let rig = try Rig(cacheDeadline: .milliseconds(50))
-        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
-        _ = try await rig.history.days(from: day1, to: day10)
-        await rig.hub.delayReplies(to: nil, by: .milliseconds(400))
-        let slow = try await rig.history.days(from: day1, to: day10)
-        #expect(slow.origin == .cache)
-        #expect(slow.cacheCause == .slow)
-        #expect(!HistoryCacheCause.slow.needsPairing)
-        #expect(HistoryCacheCause.slow.mapCaption == "Showing saved map while the hub catches up")
-
-        await rig.hub.delayReplies(to: nil, by: .zero)
-        await rig.hub.setFailure(.unreachable)
-        let down = try await rig.history.days(from: day1, to: day10)
-        #expect(down.cacheCause == .unreachable)
-        #expect(HistoryCacheCause.unreachable.mapCaption == "Offline: showing cached history")
-    }
-
     @Test func aNotPairedHubWithoutACacheThrows() async throws {
         let rig = try Rig()
         await rig.hub.setFailure(.notPaired)
@@ -147,6 +107,7 @@ import TrackexStore
         #expect(slow.origin == .cache)
         #expect(slow.value == first.value)
         #expect(await rig.history.lastCacheCause == .slow)
+        #expect(!HistoryCacheCause.slow.needsPairing)
         #expect(slow.cacheCause == .slow)
         #expect(ContinuousClock.now - started < .seconds(5))
     }

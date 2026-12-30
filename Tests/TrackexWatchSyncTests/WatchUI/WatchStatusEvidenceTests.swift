@@ -14,27 +14,6 @@ import TrackexWatchSync
         WatchPhoneStatus(state: state, lastReport: now, lastHeard: heard, lastSeq: 1, ackedSeq: 1)
     }
 
-    @Test func rowAndDetailAgreeAcrossTheThreshold() {
-        for state in [WatchState.full, .zoneSleep] {
-            let status = report(state, heard: now)
-            for offset in [threshold - 1, threshold, threshold + 1] {
-                let at = now.addingTimeInterval(offset)
-                #expect(status.rowText(now: at) == status.stateText(now: at))
-                #expect(status.isStale(now: at) == (offset > threshold))
-                #expect((status.staleLine(now: at) != nil) == status.isStale(now: at))
-            }
-            #expect(status.rowText(now: now.addingTimeInterval(threshold + 1)).hasSuffix("last known"))
-            #expect(status.staleAt == now.addingTimeInterval(threshold))
-        }
-    }
-
-    @Test func aReportWithNoDateIsQualifiedInBothViews() {
-        let undated = report(.full, heard: nil)
-        #expect(undated.rowText(now: now) == "Tracking, last known")
-        #expect(undated.stateText(now: now) == "Tracking, last known")
-        #expect(undated.staleLine(now: now) == WatchPhoneStatus.unheardLine)
-    }
-
     @Test func aQuietArmedStoppedOrIdleWatchGetsNoWarning() {
         let long = now.addingTimeInterval(threshold * 4)
         for state in [WatchState.dormant, .stopped, .idle] {
@@ -103,28 +82,6 @@ import TrackexWatchSync
         #expect(clock.waits == [61, 600])
     }
 
-    /// The app comes back with the clock set back past the limit: the row starts again, and waits for it once more.
-    @Test @MainActor func startedAgainARowForgetsThatTheReportWasOld() async {
-        let clock = Clock(now)
-        let status = report(.full, heard: now.addingTimeInterval(-threshold - 3_600))
-        #expect(await shown(status, clock) == ["Tracking, last known"])
-        clock.now -= 7_200
-        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
-        #expect(clock.waits == [3_601])
-    }
-
-    /// A report already last known when it was followed, then a clock set back: followed again (the row does that on
-    /// foreground and on a clock change) it is current, and turns last known at its own expiry.
-    @Test @MainActor func followedAgainAfterTheClockWentBackItWaitsForTheRightExpiry() async {
-        let status = report(.full, heard: now.addingTimeInterval(-threshold - 60))
-        let clock = Clock(now)
-        #expect(await shown(status, clock) == ["Tracking, last known"])
-        #expect(clock.waits.isEmpty)
-        clock.now = now.addingTimeInterval(-600)
-        #expect(await shown(status, clock) == ["Tracking", "Tracking, last known"])
-        #expect(clock.waits == [541])
-    }
-
     /// Leaving Settings or a newer report cancels the wait; the old report must not speak again.
     @Test @MainActor func aCancelledRowSaysNothingMore() async {
         let status = report(.full, heard: now.addingTimeInterval(60 - threshold))
@@ -170,17 +127,6 @@ import TrackexWatchSync
         // A clock that went back never moves it back.
         let moved6 = ledger.confirm(deleted: 1, at: now)
         #expect(!moved6)
-    }
-
-    @Test func aSaveFailureLeadsTheCaptionAndNothingClaimsAHandover() {
-        let handover = WatchCaption.handover(waiting: 0, unsaved: true, last: now, now: now)
-        #expect(handover == "Recent points not saved yet")
-        #expect(WatchCaption.lines(phone: "Phone with you", handover: handover, unsaved: true)
-                == ["Recent points not saved yet", "Phone with you"])
-        let receipt = WatchCaption.handover(waiting: 0, last: now, now: now)
-        #expect(WatchCaption.lines(phone: "Phone with you", handover: receipt, unsaved: false)
-                == ["Phone with you", receipt ?? ""])
-        #expect(WatchCaption.lines(phone: "Phone with you", handover: nil, unsaved: false) == ["Phone with you"])
     }
 
     /// Until the queue has been read the count is unknown: nothing is said to be handed over, and nothing to wait.

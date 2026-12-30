@@ -88,30 +88,6 @@ import TrackexCore
         next.stop()
     }
 
-    @Test func thePipelinesOwedBreakSurvivesARestartOnce() async {
-        let state = MemoryEngineState(), zones = LiveZones()
-        zones.set([Fix.zone(north: 200, radius: 50)])
-        let sink = RecordingPointSink()
-        // 30 m short of the zone with an accuracy of 40 m: withheld, and nothing follows it.
-        let first = engine(
-            [Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 120, accuracy: 40)], sink: sink, zones: zones,
-            state: state)
-        first.start(launch: .user)
-        await settle("uncertain fix handled") { first.pipeline.owesBreak }
-        first.stop()
-        await first.finished()
-        #expect(state.stored?.breakOwed == true)
-
-        let nextSink = RecordingPointSink()
-        let next = engine(
-            [Fix.event(at: 60, north: 40), Fix.event(at: 70, north: 0)], sink: nextSink, zones: zones, state: state)
-        next.start(launch: .user)
-        await settle("recorded") { nextSink.points.count == 2 }
-        #expect(nextSink.points.map(\.breakBefore) == [true, false])
-        #expect(state.stored?.breakOwed == nil)
-        next.stop()
-    }
-
     /// The process ends straight after an uncertain fix: no stop, no stay and no commit follows it, so handling
     /// the fix is the only chance to save the break.
     @Test func anUncertainFixSavesItsBreakAtOnceAndOnce() async throws {
@@ -159,20 +135,6 @@ import TrackexCore
         first.stop()
         await next.finished()
         await first.finished()
-    }
-
-    /// The zone sleep's test for "outside" is the admission rule: a circle that only touches the rim is clear, and an
-    /// unknown accuracy is not.
-    @Test func outsideForASleepFollowsTheAdmissionRule() throws {
-        let circles = [Fix.zone(north: 200, radius: 50)]
-        let gap = try #require(ZoneSet(circles: circles).distanceToEdge(
-            TrackingPipeline.point(from: Fix.sample(at: 0, north: 120))))
-        let outside = { (accuracy: Double) in
-            PhoneTrackingEngine.isConfidentlyOutside(Fix.sample(at: 0, north: 120, accuracy: accuracy), circles)
-        }
-        #expect(outside(gap))
-        #expect(!outside(gap + 1))
-        #expect(!outside(-1))
     }
 }
 

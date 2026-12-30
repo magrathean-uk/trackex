@@ -38,19 +38,6 @@ struct OutboxHubReachTests {
         #expect(try await !shows())
     }
 
-    @Test func aHubThatAnswersWithAnErrorEndsTheUnreachablePeriod() async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(outboxTrack(from: 0, count: 1))
-        await rig.hub.script(.fail(.unreachable), .fail(.server(status: 503, code: nil)), .fail(.unreachable))
-        await rig.outbox.flush()
-        #expect(await rig.outbox.hubUnreachableSince() != nil)
-        rig.clock.advance(HubReachNotice.delay)
-        await rig.outbox.flush(trigger: .relaunch)
-        #expect(await rig.outbox.hubUnreachableSince() == nil, "a 503 means the hub was reached")
-        await rig.outbox.flush(trigger: .relaunch)
-        #expect(await rig.outbox.hubUnreachableSince() == rig.clock.now, "a new period starts")
-    }
-
     /// An outage changes no count, yet the screen has to hear of its start and end to set its warning.
     @Test func theStatusUpdatesPublishAnOutageThatChangesNoCount() async throws {
         let rig = try OutboxRig()

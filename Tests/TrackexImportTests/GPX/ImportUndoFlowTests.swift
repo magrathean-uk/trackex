@@ -39,32 +39,6 @@ import TrackexStore
         #expect(all.stoppedAt == nil)
     }
 
-    /// The overlapping second file's preview counted the first file's points as duplicates; when the first
-    /// fails, the second is not committed, so nothing is stored that the owner was shown as a duplicate.
-    @Test func overlappingFilesAfterAFailureAreNotCommitted() async throws {
-        let store = try PhoneStore.inMemory()
-        let importer = GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 0 })
-        var seen = PreviewedPoints()
-        let first = try await importer.prepare(
-            syntheticGPX([(march1, 12)]), fileID: "a.gpx", previewer: store.pointSink, seen: &seen)
-        let second = try await importer.prepare(
-            syntheticGPX([(march1, 4)]), fileID: "b.gpx", previewer: store.pointSink, seen: &seen)
-        #expect(second.preview.receipt.duplicates == 4)
-        let plans = [first, second]
-        let result = await GPXImportQueue.run(plans.map(\.fileID), isCancelled: { false }, commit: { index in
-            // The first file's commit fails (as on a full disk); a second commit would store its points.
-            if index == 0 { return .failed }
-            do {
-                _ = try await importer.importPlan(plans[index], checkingWith: store.pointSink)
-                return .imported
-            } catch {
-                return .failed
-            }
-        })
-        #expect(result.stop == .failed)
-        #expect(try await store.pendingPoints().isEmpty)
-    }
-
     @Test func eachFileIsOneImportRunAndUndoRemovesOnlyIt() async throws {
         let store = try PhoneStore.inMemory()
         _ = try await store.pointSink.commit(

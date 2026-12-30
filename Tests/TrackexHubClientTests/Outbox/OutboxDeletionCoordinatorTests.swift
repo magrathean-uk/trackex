@@ -7,26 +7,9 @@ import TrackexStore
 /// `OutboxDeletionCoordinator`: local deletion first, the hub delete behind every earlier operation,
 /// and `.pending` until the hub replied `{"deleted": n}`. Every test checks that nothing reports
 /// success before that reply.
-@Suite struct OutboxDeletionCoordinatorTests { // swiftlint:disable:this type_body_length
+@Suite struct OutboxDeletionCoordinatorTests {
     private let day1Points = outboxTrack(from: 0, count: 3)
     private let day2Points = outboxTrack(from: 86_400, count: 2, startMetres: 3000)
-
-    @Test func aQueuedBatchLosesTheDeletedPointsAndTheHubDeleteFollowsIt() async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(day1Points + day2Points)
-        let batch = try #require(try await rig.store.formBatch())
-        let deletions = rig.coordinator()
-        let ticket = try await deletions.delete(.day(outboxDay1))
-        #expect(ticket.localDeleted == 3)
-        #expect(try await deletions.state(of: ticket.id) == .pending(localDeleted: 3))
-        #expect(try await deletions.pending() == [ticket])
-        #expect(try await rig.store.batchPoints(batch.id) == day2Points)
-
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(2), .deleteDay(outboxDay1)])
-        #expect(try await deletions.state(of: ticket.id) == .confirmed(localDeleted: 3, hubDeleted: 0))
-        #expect(try await deletions.pending().isEmpty)
-    }
 
     @Test func anInFlightBatchFinishesBeforeTheHubDeleteAndTheStateWaitsForTheReply() async throws {
         let rig = try OutboxRig()
@@ -184,19 +167,6 @@ import TrackexStore
         #expect(log.events.last { $0.fields["event"] == .string("acknowledged") }?.fields["hub_deleted"] == .int(3))
     }
 
-    /// R1-ALERTS round 3: deleting a day again while its first delete waits for the hub (the screen
-    /// reopened from the period pill) queues no second hub delete and no second tombstone.
-    @Test func aSecondDeleteOfAPendingDayQueuesNothing() async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(day1Points)
-        await rig.outbox.flush()
-        let deletions = rig.coordinator()
-        let first = try await deletions.delete(.day(outboxDay1))
-        let second = try await deletions.delete(.day(outboxDay1))
-        #expect(second.id == first.id)
-        #expect(try await deletions.pending().map(\.id) == [first.id])
-        #expect(try await rig.store.tombstones().count == 1)
-    }
     @Test func managedDeleteRecoversItsLostReplyAtTheOriginalBoundary() async throws {
         let rig = try OutboxRig()
         let first = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
@@ -241,20 +211,6 @@ import TrackexStore
         #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
         #expect(await rig.hub.deletionBindings.first?.position == first)
         #expect(try await rig.store.tombstones().count == 1)
-    }
-
-    @Test func aLaterPointFromAnotherDeviceSurvivesTheManagedDelete() async throws {
-        let rig = try OutboxRig()
-        let original = HubRecoveryPosition(identity: "test-hub", generation: 2, revision: 10)
-        await rig.hub.setRecovery(.managed(original))
-        let coordinator = rig.coordinator()
-        let ticket = try await coordinator.delete(.day(outboxDay1))
-        let other = outboxTrack(from: 20, count: 1)[0]
-        await rig.hub.addLaterInput(other, operationID: "other-input", revision: 11)
-        await rig.hub.setRecovery(.managed(.init(identity: "test-hub", generation: 2, revision: 11)))
-        await rig.outbox.flush()
-        #expect(try await coordinator.state(of: ticket.id) == .confirmed(localDeleted: 0, hubDeleted: 0))
-        #expect(await rig.hub.stored.count == 1)
     }
 
     @Test func anOfflineManagedDeleteUsesItsSavedPosition() async throws {

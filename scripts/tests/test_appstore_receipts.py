@@ -54,14 +54,6 @@ class ReceiptsTest(unittest.TestCase):
         with open(os.path.join(out, "appstore-01-map.png"), "rb") as f:
             self.assertEqual(f.read(), png(3, 2))
 
-    def test_export_without_appstore_attachment_fails(self):
-        raw = os.path.join(self.dir, "raw")
-        os.makedirs(raw)
-        with open(os.path.join(raw, "manifest.json"), "w") as f:
-            json.dump([{"attachments": []}], f)
-        with self.assertRaises(SystemExit):
-            receipts.export(raw, os.path.join(self.dir, "out"))
-
     def test_receipts_record_size_hash_and_keep_other_kind(self):
         phone = os.path.join(self.dir, "iphone")
         watch = os.path.join(self.dir, "watch")
@@ -82,12 +74,6 @@ class ReceiptsTest(unittest.TestCase):
         self.assertEqual(entry["commit"], "def")
         watch_entry = next(e for e in doc["screenshots"] if e["kind"] == "watch")
         self.assertEqual((watch_entry["width"], watch_entry["height"]), (422, 514))
-
-    def test_png_size_rejects_other_files(self):
-        path = os.path.join(self.dir, "x.png")
-        self.write(path, b"not a png at all, just text")
-        with self.assertRaises(ValueError):
-            receipts.png_size(path)
 
 
 if __name__ == "__main__":

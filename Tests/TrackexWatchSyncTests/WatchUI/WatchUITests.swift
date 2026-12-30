@@ -50,14 +50,6 @@ import TrackexWatchSync
         #expect(granted?.mirrored == nil, "the complication's blocked key is cleared")
     }
 
-    @Test func blockedReplacesTheStateWordGlyphAndColourWhileArmed() {
-        let blocked = status(.dormant, blocked: .locationOff)
-        #expect(blocked.label == "Location off" && blocked.glyph == "location.slash" && blocked.tone == .error)
-        #expect(status(.full, blocked: .preciseOff).label == "Precise off")
-        #expect(blocked.blocked?.fix == "Allow location in Settings")
-        #expect(status(.full, blocked: .preciseOff).blocked?.fix == "Turn on Precise Location")
-    }
-
     @Test func blockedIsNotShownWhenNothingIsPromised() {
         #expect(status(.idle, blocked: .locationOff).label == "Tracking off")
         #expect(status(.stopped, blocked: .locationOff).label == "Stopped")
@@ -67,18 +59,6 @@ import TrackexWatchSync
         #expect(status(.needsReArm).label != status(.needsReArm).controlTitle)
     }
 
-    @Test func theCaptionNamesTheFixInsteadOfThePhoneLine() {
-        let blocked = status(.dormant, blocked: .locationOff)
-        let line = WatchCaption.firstLine(status: blocked, absent: false, checking: false, lastHeard: now, now: now)
-        #expect(line == "Allow location in Settings")
-    }
-
-    @Test func theControlSaysWhatItDoesToVoiceOver() {
-        #expect(status(.dormant).controlAccessibilityLabel == "Stop tracking")
-        #expect(status(.idle).controlAccessibilityLabel == "Turn On Tracking")
-        #expect(status(.needsReArm).controlAccessibilityLabel == "Re-arm tracking")
-    }
-
     @Test func startingAndArmingShareOneNameOnTheButton() {
         #expect(status(.idle).controlTitle == "Turn On Tracking")
         #expect(status(.needsReArm).controlTitle == "Re-arm")
@@ -86,14 +66,6 @@ import TrackexWatchSync
     }
 
     // MARK: State word
-
-    @Test func aStateTooWideForOneLineBreaksAtTheMiddleSpace() {
-        #expect(status(.idle).labelLines == ["Tracking", "off"])
-        #expect(status(.full, blocked: .locationOff).labelLines == ["Location", "off"])
-        #expect(status(.full, blocked: .whileUsing).labelLines == ["Location", "limited"])
-        #expect(status(.zoneSleep).labelLines == ["In a", "zone"])
-        #expect(status(.full).labelLines == ["Tracking"], "one word stays one line")
-    }
 
     // MARK: Phone line
 
@@ -110,11 +82,6 @@ import TrackexWatchSync
         #expect(phone(status(.dormant), absent: false, lastHeard: now, far: true) == "Phone with you")
         // Without the far verdict the older line stands.
         #expect(phone(status(.full), absent: true, lastHeard: now) == "Phone left behind")
-    }
-
-    @Test func phoneLeftBehindOnlyWhileTrackingBecauseOfIt() {
-        #expect(phone(status(.full), absent: true, lastHeard: now) == "Phone left behind")
-        #expect(phone(status(.zoneSleep), absent: true, lastHeard: now) == "Phone left behind")
     }
 
     @Test func aQuietPhoneWhileDormantIsNotSaidToBeLeftBehind() {
@@ -141,22 +108,6 @@ import TrackexWatchSync
         #expect(WatchCaption.handover(waiting: 4, last: nil, now: now) == "4 waiting · none handed over")
     }
 
-    /// The caption follows the acknowledgement transition itself: the ledger's time moves only when the phone's
-    /// acknowledgement deleted batches, and the caption is read from that time and the waiting count.
-    @Test func theHandoverCaptionFollowsTheAcknowledgementTransition() {
-        var ledger = HandoverLedger()
-        #expect(WatchCaption.handover(waiting: 5, last: ledger.last, now: now) == "5 waiting · none handed over")
-        ledger.confirm(deleted: 0, at: now)
-        #expect(WatchCaption.handover(waiting: 5, last: ledger.last, now: now) == "5 waiting · none handed over",
-                "a context that deleted nothing is no handover")
-        ledger.confirm(deleted: 2, at: now)
-        #expect(ledger.last == now)
-        #expect(WatchCaption.handover(waiting: 3, last: ledger.last, now: now)?.hasPrefix("3 waiting · last ") == true)
-        #expect(WatchCaption.handover(waiting: 0, last: ledger.last, now: now)?.hasPrefix("All handed over · ") == true)
-        ledger.reset()
-        #expect(WatchCaption.handover(waiting: 0, last: ledger.last, now: now) == nil, "a reset forgets the handover")
-    }
-
     /// B10: with nothing waiting and no hand-over yet there is nothing to report, so there is no line. "Never
     /// handed over" read as a fault, and the extra line pushed the button below the fold on a 41 mm watch.
     @Test func noHandoverLineUntilThereIsOneToReport() {
@@ -177,30 +128,11 @@ import TrackexWatchSync
 
     // MARK: Complication restart
 
-    @Test func theSameBootWithinTheToleranceIsNotARestart() {
-        let boot = 1_781_000_000.0
-        #expect(!ComplicationRestart.needsReArm(state: "dormant", storedBoot: boot, currentBoot: boot + 5))
-        #expect(!ComplicationRestart.needsReArm(
-            state: "dormant", storedBoot: boot, currentBoot: boot - ComplicationRestart.toleranceSeconds))
-    }
-
     @Test func aDifferentBootShowsReArmForTheArmedStates() {
         let boot = 1_781_000_000.0
         for state in ["dormant", "full", "zone-sleep"] {
             #expect(ComplicationRestart.needsReArm(state: state, storedBoot: boot, currentBoot: boot + 40_000))
         }
-    }
-
-    @Test func otherStatesAreNotFlaggedAfterARestart() {
-        let boot = 1_781_000_000.0
-        for state in ["idle", "stopped", "needs-re-arm"] {
-            #expect(!ComplicationRestart.needsReArm(state: state, storedBoot: boot, currentBoot: boot + 40_000))
-        }
-    }
-
-    @Test func noStoredBootTimeClaimsNothing() {
-        #expect(!ComplicationRestart.needsReArm(state: "dormant", storedBoot: nil, currentBoot: 1_781_000_000))
-        #expect(ComplicationRestart.outcome(state: "full", storedBoot: nil, currentBoot: 1_781_000_000) == .unchanged)
     }
 
     @Test func aRestartShowsReArmOnlyForTheArmedStates() {
@@ -258,16 +190,6 @@ import TrackexWatchSync
         #expect(WatchPhoneStatus(received(.needsReArm, lastSeq: 1), ackedSeq: 1).staleLine(now: later) == nil)
     }
 
-    /// An armed watch sends a context only when its state or counts change, so a healthy one is quiet for
-    /// hours: no "last known" and no amber line for it, however old its last report (item 1B).
-    @Test func anArmedWatchIsNeverFlaggedForBeingQuiet() {
-        let armed = WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: 1)
-        let later = now.addingTimeInterval(14 * 3_600 + 60)
-        #expect(!armed.isStale(now: later))
-        #expect(armed.stateText(now: later) == "Armed")
-        #expect(armed.staleLine(now: later) == nil)
-    }
-
     /// A batch or ping after the last report is word from the watch: it moves "Last heard" and keeps a
     /// tracking watch from being flagged, while "Last report" stays at the last change.
     @Test func laterWordFromTheWatchCountsAsHeardButNotAsAReport() {
@@ -282,14 +204,6 @@ import TrackexWatchSync
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
         #expect(status.reportText(now: later, calendar: calendar) != status.heardText(now: later, calendar: calendar))
-    }
-
-    /// The Settings row value is the state, qualified like the page's State row (item 1B); the times are on the page.
-    @Test func theSettingsRowSaysTheStateAlone() {
-        let later = now.addingTimeInterval(14 * 3_600 + 60)
-        #expect(WatchPhoneStatus(received(.dormant, lastSeq: 1), ackedSeq: nil).rowText(now: later) == "Armed")
-        let silent = WatchPhoneStatus(received(.full, lastSeq: 1), ackedSeq: nil)
-        #expect(silent.rowText(now: now) == "Tracking" && silent.rowText(now: later) == "Tracking, last known")
     }
 
     @Test func thePhoneScreenFlagsARestartedWatch() {

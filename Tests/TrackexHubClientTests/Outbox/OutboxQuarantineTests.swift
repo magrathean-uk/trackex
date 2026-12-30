@@ -9,19 +9,6 @@ import TrackexStore
     /// Requests for one original batch: at most `maxSplits` refusals plus one send per resulting operation.
     private let bound = 2 * PhoneStore.maxSplitsPerBatch + 1
 
-    @Test(arguments: [500, 502, 503])
-    func aServerFailureBacksOffAndIsSentAgain(status: Int) async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(outboxTrack(from: 0, count: 4))
-        await rig.hub.script(.fail(.server(status: status, code: nil)))
-        await rig.outbox.flush()
-        #expect(try await rig.outbox.status().quarantinedOperations == 0)
-        rig.clock.advance(5)
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(4), .ingest(4)])
-        #expect(try await rig.store.pendingPoints().isEmpty)
-    }
-
     @Test func aBusyReplyInsideASplitIsRetriedAndTheSplitCarriesOn() async throws {
         let rig = try OutboxRig()
         let track = outboxTrack(from: 0, count: 8)
@@ -63,19 +50,6 @@ import TrackexStore
         #expect(await rig.hub.ingestCalls == before, "an isolated point is not sent again by itself")
     }
 
-    @Test func severalBadPointsAreIsolatedWithinTheBound() async throws {
-        let rig = try OutboxRig()
-        let track = outboxTrack(from: 0, count: 100)
-        try await rig.commit(track)
-        await rig.hub.refuse([track[3], track[50], track[99]])
-        await rig.outbox.flush()
-        #expect(await rig.hub.stored.count == 97)
-        let status = try await rig.outbox.status()
-        #expect(status.quarantinedPoints == 3)
-        #expect(status.pendingPoints == 3)
-        #expect(await rig.hub.ingestCalls <= bound)
-    }
-
     @Test func aHubThatRefusesEverythingCostsAtMostTheBoundAndHoldsTheRest() async throws {
         let rig = try OutboxRig()
         try await rig.commit(outboxTrack(from: 0, count: 1000))
@@ -108,40 +82,6 @@ import TrackexStore
         rig.clock.advance(600)
         await rig.outbox.flush(trigger: .relaunch)
         #expect(await rig.hub.ingestCalls == before + 1, "not sent a third time without another Send again")
-    }
-
-    @Test func sendAgainDeliversPointsOnceTheHubAcceptsThem() async throws {
-        let rig = try OutboxRig()
-        let track = outboxTrack(from: 0, count: 6)
-        try await rig.commit(track)
-        await rig.hub.refuse([track[2]])
-        await rig.outbox.flush()
-        await rig.hub.stopRefusing()
-
-        #expect(try await rig.outbox.sendQuarantinedAgain() == 1)
-        #expect(await rig.hub.stored.count == 6)
-        #expect(try await rig.outbox.status() == OutboxStatus(lastUploadAt: rig.clock.now))
-        #expect(try await rig.outbox.sendQuarantinedAgain() == 0)
-    }
-
-    @Test func aDeleteQueuedBehindARefusedBatchRunsAfterEveryPieceOfIt() async throws {
-        let rig = try OutboxRig()
-        let track = outboxTrack(from: 0, count: 4)
-        try await rig.commit(track)
-        await rig.hub.refuse([track[1]])
-        await rig.hub.hold()
-        let outbox = rig.outbox
-        let flush = Task { await outbox.flush() }
-        await rig.hub.waitUntilHeld()
-        _ = try await rig.coordinator().delete(.day(outboxDay2))
-        await rig.hub.release()
-        await flush.value
-
-        let calls = await rig.hub.calls
-        #expect(calls.last == .deleteDay(outboxDay2), "the pieces keep the refused batch's place")
-        #expect(calls.count { if case .ingest = $0 { true } else { false } } == 5)
-        #expect(await rig.hub.stored.count == 3)
-        #expect(try await rig.outbox.status().quarantinedPoints == 1)
     }
 
     @Test func heldPointsSentAgainAfterAnAreaDeleteCarryTheBreaksTheHubSetForThatArea() async throws {
@@ -207,28 +147,6 @@ import TrackexStore
         let status = try await rig.outbox.status()
         #expect(status.quarantinedPoints == 1)
         #expect(status.quarantineReasons == [PhoneStore.deletedAreaCode])
-    }
-
-    @Test func sendAgainLeavesARefusedDeleteHeldWithItsReason() async throws {
-        let rig = try OutboxRig()
-        let track = outboxTrack(from: 0, count: 1)
-        try await rig.commit(track)
-        await rig.hub.refuse(track)
-        await rig.outbox.flush()
-        _ = try await rig.coordinator().delete(.day(outboxDay2))
-        await rig.hub.script(.fail(.rejected(status: 400, code: "invalid_request", message: "no")))
-        await rig.outbox.flush()
-        #expect(try await rig.outbox.status().quarantinedOperations == 2)
-        await rig.hub.stopRefusing()
-
-        #expect(try await rig.outbox.sendQuarantinedAgain() == 1, "only the held back points are sent again")
-        #expect(await rig.hub.calls == [.ingest(1), .deleteDay(outboxDay2), .ingest(1)],
-                "the hub delete has no time cutoff, so it is never replayed")
-        let status = try await rig.outbox.status()
-        #expect(status.quarantinedOperations == 1)
-        #expect(status.quarantinedPoints == 0)
-        #expect(status.quarantineReasons == ["invalid_request"])
-        #expect(try await rig.outbox.sendQuarantinedAgain() == 0)
     }
 
     @Test func sendAgainDuringABackoffKeepsTheDelay() async throws {

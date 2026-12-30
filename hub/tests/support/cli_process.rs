@@ -12,10 +12,6 @@ impl ServeChild {
         Self(command.spawn().unwrap())
     }
 
-    pub fn id(&self) -> u32 {
-        self.0.id()
-    }
-
     pub fn take_stderr(&mut self) -> Option<ChildStderr> {
         self.0.stderr.take()
     }

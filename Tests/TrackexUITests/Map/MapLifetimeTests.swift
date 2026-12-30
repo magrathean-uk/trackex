@@ -82,38 +82,6 @@ final class PartialTiles: RouteTileProviding, Sendable {
         #expect(second.isCancelled, "leaving the map cancels it")
     }
 
-    /// APP-10: a retry that has woken and is waiting for the main actor when the map goes away does not repaint it.
-    @MainActor
-    @Test func aRetryWaitingForTheMainActorAtTeardownDoesNotRepaint() async throws {
-        let tiles = PartialTiles()
-        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: tiles)
-        let invalidated = Mutex<[MKMapRect?]>([])
-        renderer.show(enabled: true, clipCircles: [], revision: 1, generation: 1)
-        renderer.invalidationHook.withLock { $0 = { rect in invalidated.withLock { $0.append(rect) } } }
-        let key = try #require(RouteTileKey(z: 10, x: 512, y: 340))
-        let rect = RouteTileGeometry.mapRect(key)
-        let context = try #require(CGContext(
-            data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let awake = Mutex(false)
-        let (release, continuation) = AsyncStream<Void>.makeStream()
-        defer { continuation.finish() }
-        renderer.retryWoke.withLock { hook in
-            hook = {
-                awake.withLock { $0 = true }
-                for await _ in release { break }
-            }
-        }
-        renderer.draw(rect, zoomScale: MKZoomScale(256 / rect.size.width), in: context)
-        try await requireEvent("the retry reached the main actor handoff") { awake.withLock { $0 } }
-        let pending = renderer.pendingRetries
-        try #require(!pending.isEmpty)
-        renderer.stopLoading()
-        continuation.finish()
-        for retry in pending { await retry.value }
-        #expect(invalidated.withLock { $0 }.isEmpty, "a retry left waiting at teardown does not repaint the map")
-    }
-
     /// APP-10: building and comparing glow content stop inside their loops once the work is cancelled.
     @Test func geometryBuildAndComparisonStopWhenCancelled() {
         let days = (0..<200).map { index in

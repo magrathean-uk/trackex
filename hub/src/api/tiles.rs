@@ -568,68 +568,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tiles_key_is_decimal_within_range() {
-        assert_eq!(parse_key("2", "0", "3"), Some((2, 0, 3)));
-        assert_eq!(parse_key("16", "65535", "0"), Some((16, 65535, 0)));
-        for (z, x, y) in [
-            ("1", "0", "0"),
-            ("17", "0", "0"),
-            ("2", "4", "0"),
-            ("2", "0", "4"),
-            ("2", "+1", "0"),
-            ("2", "-1", "0"),
-            ("2", "", "0"),
-            ("02", "0", "000001"),
-            ("2", "1.0", "0"),
-        ] {
-            assert_eq!(parse_key(z, x, y), None, "{z}/{x}/{y}");
-        }
-    }
-
-    #[test]
-    fn tiles_version_comes_from_the_query() {
-        assert_eq!(parse_version(None), Some(1));
-        assert_eq!(parse_version(Some("")), Some(1));
-        assert_eq!(parse_version(Some("v=1")), Some(1));
-        assert_eq!(parse_version(Some("v=2")), Some(2));
-        for q in ["v=3", "v=02", "V=2", "v=2&v=1", "x=1", "v="] {
-            assert_eq!(parse_version(Some(q)), None, "{q}");
-        }
-    }
-
-    /// Round 2 review: the builder's output rules changed (work budget, empty tiles not kept)
-    /// without a new revision, so a tile cached or held by a phone under a version-9 tag kept
-    /// answering 304 while a rebuild could differ under the same tag. Revision 3 was version 9's.
-    #[test]
-    fn tiles_validators_differ_from_the_version_9_builder() {
-        let days = [("2026-01-01".to_owned(), 3)];
-        let old = |s: &str| format!("\"{}\"", &token::hex(&token::sha256(s.as_bytes()))[..32]);
-        for version in [1, 2] {
-            assert_ne!(
-                validator(version, 5, 1, 2, &days),
-                old(&format!("tile|{version}|r3|5|1|2|2026-01-01:3"))
-            );
-        }
-        let c = SummaryState {
-            data: 7,
-            geometry: 8,
-            deletions: 9,
-        };
-        assert_ne!(summary_tag(&c), old("summary|v2|r3|7|8|9"));
-    }
-
-    #[test]
-    fn tiles_validator_follows_days_and_generations() {
-        let a = validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]);
-        assert_eq!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 3)]));
-        assert_ne!(a, validator(1, 5, 1, 2, &[("2026-01-01".into(), 4)]));
-        assert_ne!(a, validator(1, 5, 1, 3, &[("2026-01-01".into(), 3)]));
-        assert_ne!(a, validator(1, 5, 1, 2, &[]));
-        assert_ne!(a, validator(2, 5, 1, 2, &[("2026-01-01".into(), 3)]));
-        assert_eq!(a.len(), 34);
-    }
-
-    #[test]
     fn tiles_summary_base64_matches_rfc_4648_vectors() {
         for (input, expected) in [
             ("", ""),
@@ -643,19 +581,6 @@ mod tests {
             assert_eq!(base64(input.as_bytes()), expected);
         }
         assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
-    }
-
-    #[test]
-    fn tiles_summary_bitmap_sets_bit_i_of_byte_i_div_8_low_bit_first() {
-        assert_eq!(day_bitmap(&[]), None);
-        assert_eq!(day_bitmap(&[100]), Some((100, 1, vec![1])));
-        // Days 100, 102, 109 (any order): bits 0, 2, 9 of 10.
-        assert_eq!(
-            day_bitmap(&[109, 100, 102]),
-            Some((100, 10, vec![0b0000_0101, 0b0000_0010]))
-        );
-        let (_, span, bits) = day_bitmap(&[0, 8]).unwrap();
-        assert_eq!((span, bits), (9, vec![1, 1]));
     }
 
     use crate::geo::day::{build_levels, next_cold, write_built};

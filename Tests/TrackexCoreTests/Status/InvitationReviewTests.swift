@@ -35,23 +35,18 @@ import Testing
         #expect(InvitationReview(invitation(expiresIn: 0)).validity(now: now).isExpired)
     }
 
-    @Test func oneRelevantCodeAmongUnrelatedOnesIsChosen() {
-        let texts = ["https://example.test/menu", "WIFI:S:guest;;", "invite-a"]
-        #expect(InvitationCandidates.choose(from: texts) { $0.hasPrefix("invite") } == .one("invite-a"))
-    }
-
-    @Test func theSameCodeReadTwiceCountsOnce() {
-        let texts = ["invite-a", " invite-a\n", "poster"]
-        #expect(InvitationCandidates.choose(from: texts) { $0.contains("invite") } == .one("invite-a"))
-    }
-
-    @Test func twoRelevantCodesNeedAChoiceInTheOrderFound() {
-        let texts = ["invite-b", "poster", "invite-a"]
-        #expect(InvitationCandidates.choose(from: texts) { $0.hasPrefix("invite") } == .several(["invite-b", "invite-a"]))
-    }
-
-    @Test func noCodesAndOnlyUnrelatedCodesAreToldApart() {
-        #expect(InvitationCandidates.choose(from: []) { _ in true } == .none)
-        #expect(InvitationCandidates.choose(from: ["a", "b"]) { _ in false } == .unrelated(count: 2))
+    @Test func invitationCandidateChoice() {
+        // swiftlint:disable:next large_tuple
+        let cases: [(name: String, texts: [String], accepts: (String) -> Bool, expected: InvitationCandidates.Choice)] = [
+            ("one among unrelated", ["https://example.test/menu", "WIFI:S:guest;;", "invite-a"],
+             { $0.hasPrefix("invite") }, .one("invite-a")),
+            ("same code twice", ["invite-a", " invite-a\n", "poster"], { $0.contains("invite") }, .one("invite-a")),
+            ("two, in the order found", ["invite-b", "poster", "invite-a"], { $0.hasPrefix("invite") }, .several(["invite-b", "invite-a"])),
+            ("no codes", [], { _ in true }, .none),
+            ("only unrelated", ["a", "b"], { _ in false }, .unrelated(count: 2))
+        ]
+        for (name, texts, accepts, expected) in cases {
+            #expect(InvitationCandidates.choose(from: texts, accepts: accepts) == expected, "\(name)")
+        }
     }
 }

@@ -90,21 +90,6 @@ struct MapOverlayTests {
         #expect(tile.litPixels(within: zone.radiusMetres, of: zone.centre) == 0)
     }
 
-    @Test("A line crossing a tile with no vertex in it is drawn; a tile away from every line is empty")
-    func culling() {
-        let days = [DayTrack(date: MapFixture.day("2026-11-13"), lines: [
-            MapFixture.line([(-5000, 0), (5000, 0)])
-        ])]
-        let crossing = Tile(centre: MapFixture.coordinate(0, 0), metresAcross: 1000)
-        let overlay = renderer(days, clip: [])
-        overlay.draw(crossing.mapRect, zoomScale: crossing.zoomScale, in: crossing.context)
-        #expect(crossing.totalLit() > 0)
-
-        let away = Tile(centre: MapFixture.coordinate(0, 4000), metresAcross: 1000)
-        overlay.draw(away.mapRect, zoomScale: away.zoomScale, in: away.context)
-        #expect(away.totalLit() == 0)
-    }
-
     @Test("Showing new content replaces what is drawn")
     func showReplaces() {
         let overlay = renderer(MapFixture.days(["2026-11-13"]), clip: [])

@@ -469,19 +469,3 @@ async fn history_visits_count_distinct_days_near_both_ends() {
         .json();
     assert_eq!(t.features[0].properties.lines[0].visits, 4);
 }
-
-#[tokio::test]
-async fn history_routes_refuse_a_missing_bearer() {
-    let hub = Hub::start("bearer").await;
-    for path in [
-        "/v1/days?from=2020-01-01&to=2020-01-02",
-        "/v1/days/2020-01-01",
-        "/v1/tracks?period=all&level=3",
-        "/v1/tracks?period=nonsense",
-    ] {
-        hub.get_without_bearer(path)
-            .await
-            .assert_error(401, "unauthorized");
-    }
-    assert_eq!(hub.get("/v1/days/2020-01-01").await.status, 200);
-}

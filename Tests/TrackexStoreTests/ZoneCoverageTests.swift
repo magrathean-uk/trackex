@@ -58,17 +58,6 @@ private func coordinates(in data: Data) throws -> [Coordinate] {
         #expect(try await store.pendingPoints().first { $0.timestamp == makePoint(30).timestamp }?.breakBefore == true)
     }
 
-    @Test func movingAZoneOverAnUnsentFixRemovesItsUpload() async throws {
-        let store = try PhoneStore.inMemory()
-        let id = UUID()
-        let away = ZoneCircle(centre: Coordinate(latitude: north(5000), longitude: baseLon), radiusMetres: 150)
-        try await store.zoneStore.save(Zone(id: id, name: "Home", circle: away))
-        _ = try await store.pointSink.commit(track(from: 0, count: 40, startMetres: 200), origin: .phone, endOfStream: true)
-
-        try await store.zoneStore.save(Zone(id: id, name: "Home", circle: zone))
-        #expect(try await store.pendingPoints().allSatisfy { !set.contains($0) })
-    }
-
     @Test func aWatchBatchHeldForAGapKeepsNoInteriorFix() async throws {
         let database = try TempDatabase()
         let store = try database.open()

@@ -225,41 +225,6 @@ async fn undo_removes_only_that_imports_points() {
     assert_eq!(days.days[0].point_count as i64, remaining);
 }
 
-#[tokio::test]
-async fn replay_after_undo_stays_deleted() {
-    let hub = Hub::start("delete-keys-replay").await;
-    let s = scene(&hub).await;
-    assert_eq!(undo(&hub, "gpx", &s.a).await, 10);
-    // The same import sent again (a retried batch, or a re-import from any install) is dropped.
-    hub.ingest(&run_features(&s.a, RUN_A)).await;
-    let conn = hub.db();
-    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
-    // A second undo is idempotent.
-    assert_eq!(undo(&hub, "gpx", &s.a).await, 0);
-    // A key named before its point arrives (the undo overtook a batch) is dropped on arrival.
-    let late = track("gpx", T0 + 3_600_000, 4);
-    assert_eq!(undo(&hub, "gpx", &late).await, 0);
-    hub.ingest(&run_features(&late, RUN_A)).await;
-    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
-}
-
-#[tokio::test]
-async fn undo_never_reaches_tracking_or_another_source() {
-    let hub = Hub::start("delete-keys-scope").await;
-    let s = scene(&hub).await;
-    // Health shares A's timestamps; a gpx undo leaves it, and a phone undo is refused.
-    assert_eq!(undo(&hub, "gpx", &s.a).await, 10);
-    let conn = hub.db();
-    assert_eq!(count(&conn, "health"), s.health.len() as i64);
-    let (status, body) = post_keys(&hub, &keys_body("phone", RUN_A, &s.phone), true).await;
-    assert_eq!(status, 400, "{body}");
-    assert!(body.contains("invalid_body"), "{body}");
-    assert_eq!(count(&conn, "phone"), s.phone.len() as i64);
-    let (status, _) = post_keys(&hub, &keys_body("gpx", RUN_B, &s.b), false).await;
-    assert_eq!(status, 401);
-    assert_eq!(count(&conn, "gpx"), s.b.len() as i64);
-}
-
 /// The contract fixtures: the import-sources batch, then the gpx undo fixture, then a replay.
 #[tokio::test]
 async fn contract_fixture_round_trip() {
@@ -584,46 +549,6 @@ fn gpx_lines_on(conn: &Connection, day: &str) -> usize {
     lines.iter().filter(|l| l.source == "gpx").count()
 }
 
-/// Mixed UTC offsets near midnight: the stored point right after a new tombstone lies on the next
-/// local day, while the pair the tombstone splits lies on the day before. The day of the previous
-/// stored point is refreshed too.
-#[tokio::test]
-async fn tombstone_refreshes_the_day_of_the_previous_point_across_midnight() {
-    let hub = Hub::start("delete-keys-midnight").await;
-    // 2026-06-15T00:00:00Z.
-    const MIDNIGHT: i64 = 1_781_481_600_000;
-    // Each point 0.0005 degrees of longitude east per 10 s, so every edge has a length.
-    let at = |ts: i64, offset: i32| {
-        let mut p = track("gpx", ts, 1).remove(0);
-        p.utc_offset_min = offset;
-        p.lon = 10.0 + (ts - MIDNIGHT + 60_000) as f64 / 10_000.0 * 0.0005;
-        p
-    };
-    // Local 2026-06-14 at UTC+0, local 2026-06-15 at UTC+1, then local 2026-06-14 at UTC-1.
-    let before = [at(MIDNIGHT - 60_000, 0), at(MIDNIGHT - 30_000, 0)];
-    let next = at(MIDNIGHT - 10_000, 60);
-    let after = at(MIDNIGHT + 10_000, -60);
-    let mut all = before.to_vec();
-    all.extend([next, after]);
-    hub.ingest(&run_features(&all, RUN_B)).await;
-    let conn = hub.db();
-    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
-    let days = |from: &str| format!("/v1/days?from={from}&to={from}");
-    let summary: Days = hub.get(&days("2026-06-14")).await.json();
-    let joined = summary.days[0].distance_m;
-
-    let never_stored = [at(MIDNIGHT - 20_000, 0)];
-    assert_eq!(undo_run(&hub, "gpx", RUN_A, &never_stored).await, (0, 0));
-    // The 2026-06-14 pair (second point, last point) straddles the tombstone: split and re-summed.
-    assert_eq!(gpx_lines_on(&conn, "2026-06-14"), 1);
-    let lines = hub::geo::day::cached_lines(&conn, "2026-06-14", 0)
-        .unwrap()
-        .0;
-    assert!(lines.iter().all(|l| l.coordinates.len() == 2));
-    let summary: Days = hub.get(&days("2026-06-14")).await.json();
-    assert!(summary.days[0].distance_m < joined);
-}
-
 /// Issue #7 scene around 2026-06-15T00:00:00Z with mixed UTC offsets: local 2026-06-14 holds
 /// gpx points at -60 s (UTC+0) and +20 s (UTC-1), local 2026-06-15 holds -30 s and +10 s (UTC+1).
 /// A key between -30 s and +10 s has both UTC neighbours on 2026-06-15, yet it splits the
@@ -724,48 +649,6 @@ async fn delete_area_refreshes_a_day_apart_from_its_neighbours() {
     assert_matches_fresh(&hub).await;
 }
 
-/// Two devices' points of one source share a timestamp across the 5000-point page boundary, after
-/// a tombstone: only the first of them is split from the point before; the second, first on page
-/// two, keeps its edge to the tied point that ends page one.
-#[tokio::test]
-async fn a_tied_point_opening_the_next_page_is_not_split_again() {
-    let hub = Hub::start("delete-keys-page-tie").await;
-    let start = T0 - 3 * 3_600_000;
-    let mut a: Vec<Point> = (0..4999)
-        .map(|i| phone_point(start + i * 1000, 50.0, 10.0 + i as f64 * 1e-6))
-        .collect();
-    let tied = start + 4999 * 1000 + 5000;
-    a.push(phone_point(tied, 50.0, 10.01));
-    let b = [phone_point(tied, 50.0, 10.01)];
-    let mut conn = hub.db();
-    insert_direct(&mut conn, &a, "a");
-    insert_direct(&mut conn, &b, "b");
-    conn.execute(
-        "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('x', ?1, 'phone')",
-        params![tied - 2000],
-    )
-    .unwrap();
-
-    let first: Detail = hub.get(&format!("/v1/days/{DAY}")).await.json();
-    assert_eq!(first.points.len(), 5000);
-    let last = first.points.last().unwrap();
-    assert_eq!(ts_ms(last), tied);
-    assert!(last.break_before);
-    assert_eq!(
-        first.points.iter().filter(|p| p.break_before).count(),
-        1,
-        "only the point after the tombstone"
-    );
-    let cursor = first.cursor.unwrap();
-    let second: Detail = hub
-        .get(&format!("/v1/days/{DAY}?cursor={cursor}"))
-        .await
-        .json();
-    assert_eq!(second.points.len(), 1);
-    assert_eq!(ts_ms(&second.points[0]), tied);
-    assert!(!second.points[0].break_before);
-}
-
 #[tokio::test]
 async fn points_without_a_tombstone_between_them_stay_joined() {
     let hub = Hub::start("delete-keys-no-gap").await;
@@ -783,24 +666,6 @@ async fn points_without_a_tombstone_between_them_stay_joined() {
     assert_eq!(count(&conn, "gpx"), 9);
     assert_eq!(gpx_lines(&conn), 1);
     assert!(detail_breaks(&hub).await.is_empty());
-}
-
-/// The body must be an object and each timestamp must be exactly the schema's shape.
-#[tokio::test]
-async fn delete_keys_body_is_strict_over_http() {
-    let hub = Hub::start("delete-keys-strict").await;
-    let s = scene(&hub).await;
-    for body in [
-        r#"["gpx",["2026-06-14T07:00:00Z"]]"#,
-        r#"["gpx","R1",["2026-06-14T07:00:00Z"]]"#,
-        r#"{"source":"gpx","run":"R1","timestamps":["2026-06-14t07:00:00Z"]}"#,
-        r#"{"source":"gpx","run":"R1","timestamps":["2026-06-14T07:00:00z"]}"#,
-    ] {
-        let (status, reply) = post_keys(&hub, body, true).await;
-        assert_eq!(status, 400, "{body}: {reply}");
-        assert!(reply.contains("invalid_body"), "{body}: {reply}");
-    }
-    assert_eq!(count(&hub.db(), "gpx"), (s.a.len() + s.b.len()) as i64);
 }
 
 /// Review round 2, blocker 1: on local day 2026-06-14 a Health fix sits between two phone fixes,

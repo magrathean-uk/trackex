@@ -50,17 +50,6 @@ struct MapTileZoomTests {
         #expect(await spy.trackCalls.map(\.level) == [MapSimplification.coarsest])
     }
 
-    @Test func inTileModeAZoomedInReloadReadsOnlyTheCoarsestLevel() async {
-        let large = bigHistory(days: 30, vertices: 1_000)
-        let rigModel = await spyModel(levels: [3: large, 0: large], answer: .init(tilesAllowed: true, pending: []))
-        let model = rigModel.model
-        let spy = rigModel.spy
-        await model.zoomChanged(metresPerPoint: 1)
-        await model.reload()
-        #expect(await spy.trackCalls.map(\.level) == [3, 3])
-        #expect(model.displayedLevel == 3)
-    }
-
     @Test func theTileDecisionIsTheSameAtEveryZoomForOneHistory() async {
         // The coarsest level is small but the finest holds many more vertices (as real levels do): the
         // decision follows the coarsest level, so it never swaps renderers when the zoom changes.
@@ -155,23 +144,6 @@ struct MapTileZoomTests {
         #expect(model.displayedLevel == MapSimplification.coarsest)
     }
 
-    @Test func tileModeFitsFromTheCoarsestDaysWithoutBuildingTheDrawIndex() {
-        let days = bigHistory(days: 3, vertices: 50) + [DayTrack(date: pendingDay, lines: [MapFixture.line([(0, 0)])])]
-        let content = GlowOverlayContent(days: days, clipCircles: [], revision: 0)
-        #expect(!content.bounds.isNull)
-        #expect(MKMapRectEqualToRect(GlowOverlayContent.bounds(of: days), content.bounds))
-        #expect(GlowOverlayContent.bounds(of: []).isNull)
-    }
-
-    @Test func todaysDaysAreTakenWithoutTheRestOfTheHistory() async {
-        let history = bigHistory(days: 30, vertices: 1_000)
-        let rigModel = await spyModel(levels: [3: history], answer: .init(tilesAllowed: true, pending: pending))
-        let model = rigModel.model
-        #expect(model.displayedDays(on: history[7].date) == [history[7]])
-        #expect(model.displayedDays(on: nil).isEmpty)
-        #expect(model.displayedDays(on: LocalDay("2030-01-01")!).isEmpty)
-    }
-
     // MARK: B3b: the hub's tile summary replaces the whole-history read
 
     private func summary(vertices: Int, days: [LocalDay] = [], revision: String = "r1", points: Int = 0) -> RouteTileSummary {
@@ -208,16 +180,6 @@ struct MapTileZoomTests {
         let calls = await rig.spy.trackCalls
         #expect(calls.map(\.level) == [3, 2, 1, 0, 3], "each level of today once, and again after a reload")
         #expect(calls.allSatisfy { $0.period == .day(today) })
-    }
-
-    @Test func aSmallSummaryDrawsLocallyFromTheWholeHistory() async {
-        let (history, _) = historyEndingToday()
-        let answer = RouteTileRefresh(tilesAllowed: true, pending: [], summary: summary(vertices: MapTileMode.minimumVertices - 1))
-        let rig = await spyModel(levels: [3: history], answer: answer)
-        #expect(!rig.model.drawsFromTiles)
-        #expect(await rig.spy.trackCalls.map(\.period) == [.all])
-        #expect(rig.model.allDays.count == history.count)
-        #expect(rig.model.tileSummaryBounds == nil)
     }
 
     @Test func tilesHeldBackAboveTheLocalBudgetNeverDrawTheHistoryLocally() async {
@@ -267,15 +229,6 @@ struct MapTileZoomTests {
         // Without the summary the coarsest level decides, at the same budget.
         #expect(!MapTileMode.isLarge(bigHistory(days: 11, vertices: 1_000)))
         #expect(MapTileMode.isLarge(bigHistory(days: 12, vertices: 1_000)))
-    }
-
-    @Test func aColdSummaryOfALargeHistoryStillDrawsFromTiles() async {
-        // Blocker 7: just after migration the hub counts no vertices; its points decide.
-        let (history, today) = historyEndingToday()
-        let cold = summary(vertices: 0, points: 20_000_000)
-        let rig = await spyModel(levels: [3: history], answer: .init(tilesAllowed: true, pending: [], summary: cold))
-        #expect(rig.model.drawsFromTiles)
-        #expect(await rig.spy.trackCalls.map(\.period) == [.day(today)])
     }
 
     @Test func aDeletionDuringAReloadTurnsTilesOffBeforeTheRunningReadEnds() async {

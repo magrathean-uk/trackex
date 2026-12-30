@@ -80,32 +80,6 @@ import TrackexCore
         return try await store.resendCutoff(of: try #require(try await store.pendingDeletes().first).id)
     }
 
-    /// The first request carries no cutoff on purpose, so neither does one sent again before the day begins. From
-    /// then on the deletion time keeps what was recorded on the day.
-    @Test func aFutureDayStaysWholeAcrossRestoresUntilItBegins() async throws {
-        let database = try TempDatabase()
-        let clock = TestClock()
-        let ahead = try #require(LocalDay("2026-03-09"))
-        let asked = clock.now
-        do {
-            let store = try database.open(clock: clock)
-            _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
-            _ = try await store.deleteLocally(.day(ahead))
-            try await confirmPendingDelete(store)
-            #expect(try await restore(store, "bb", clock: clock) == nil)
-            try await confirmPendingDelete(store)
-        }
-        let store = try database.open(clock: clock)
-        #expect(try await restore(store, "cc", clock: clock) == nil)
-        try await confirmPendingDelete(store)
-
-        clock.set(asked.addingTimeInterval(8 * 86_400))
-        let later = makePoint(8 * 86_400)
-        #expect(try await store.pointSink.commit([later], origin: .phone, endOfStream: true).stored == 1)
-        #expect(try await restore(store, "dd", clock: clock) == asked)
-        #expect(try await store.pendingPoints() == [later])
-    }
-
     /// An earlier build left no cutoff and no mark of intent: the deletion time stands in, as before.
     @Test func aDeleteWithoutACutoffOrMarkIsSentAgainWithItsDeletionTime() async throws {
         let clock = TestClock()

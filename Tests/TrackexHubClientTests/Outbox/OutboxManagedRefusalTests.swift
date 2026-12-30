@@ -42,12 +42,4 @@ import TrackexStore
         let message = try #require(SendAgainState.finished(result).message)
         #expect(message.contains("holding back 3 points") && message.contains("did not refuse"))
     }
-
-    /// A real refusal next to them counts only its own points.
-    @Test func aRefusalNextToHeldPointsCountsOnlyItsOwn() {
-        let status = OutboxStatus(
-            pendingPoints: 5, quarantinedOperations: 2, quarantinedPoints: 5,
-            quarantineReasons: [OutboxStatus.unprovedInputCode, "invalid_body"], unprovedPoints: 3)
-        #expect(SendAgainState.result(moved: 2, after: status) == .refusedAgain(points: 2))
-    }
 }

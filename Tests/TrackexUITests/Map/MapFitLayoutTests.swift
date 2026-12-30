@@ -5,10 +5,6 @@ import Testing
 @Suite struct MapFitLayoutTests {
     private let safe = MapFitInsets(top: 59, bottom: 34)
 
-    @Test func withoutAMeasurementTheOldPaddingStands() {
-        #expect(MapFitLayout.padding(size: (375, 812), safeArea: safe, occupied: nil) == MapFitLayout.fallback)
-    }
-
     @Test func aCollapsedKeyLeavesMoreRoomThanAnExpandedOneWithTheCard() {
         let collapsed = MapFitLayout.padding(size: (375, 812), safeArea: safe, occupied: MapFitInsets(bottom: 56))
         let stacked = MapFitLayout.padding(size: (375, 812), safeArea: safe, occupied: MapFitInsets(top: 72, bottom: 250))

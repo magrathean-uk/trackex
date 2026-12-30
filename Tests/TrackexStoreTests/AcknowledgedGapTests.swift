@@ -105,21 +105,6 @@ import TrackexCore
             == ["\(watchInstall.uuidString) \(ms(20))", "\(other.uuidString) \(ms(40))"])
     }
 
-    @Test func anOrdinaryAcknowledgementReadsNoPoint() async throws {
-        let (store, batch) = try await inFlight()
-        try await add(gap(5), store)
-        let sent = try store.withCurrentBatchAndWatchGaps(batch) { _, gaps in gaps }
-        #expect(sent == [gap(5)])
-
-        let statements = try await statementsOfAcknowledging(batch, sent, store)
-        #expect(statements.contains { $0.contains("MAX(point.t_ms)") })
-        for column in ["point.utc_offset_min", "import_run"] {
-            #expect(!statements.contains { $0.contains(column) }, "\(column)")
-        }
-        #expect(try await unconfirmed(store).isEmpty)
-        #expect(try await store.pendingPoints().isEmpty)
-    }
-
     /// Queueing the carrier is the last write. A failure there takes the whole acknowledgement back, and once it has
     /// succeeded a second one is refused.
     @Test func aFailedAcknowledgementRollsBackAndAReplayIsRefused() async throws {

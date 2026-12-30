@@ -71,11 +71,19 @@ impl Hub {
 
     /// [`Hub::start`], with the background day geometry warmer when `warmer`.
     pub async fn start_with(tag: &str, warmer: bool) -> Self {
+        Self::start_from(tag, warmer, None).await
+    }
+
+    /// [`Hub::start_with`] on a database file that holds the bytes of `source`.
+    pub async fn start_from(tag: &str, warmer: bool, source: Option<&[u8]>) -> Self {
         let dir =
             std::env::temp_dir().join(format!("trackex-history-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("hub.sqlite");
+        if let Some(source) = source {
+            std::fs::write(&db, source).unwrap();
+        }
         drop(Store::open(&db).unwrap());
         let clock = std::sync::Arc::new(|| T0);
         let state = if warmer {
@@ -137,10 +145,6 @@ impl Hub {
 
     pub async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Reply {
         self.request("GET", path, true, headers, b"").await
-    }
-
-    pub async fn get_without_bearer(&self, path: &str) -> Reply {
-        self.request("GET", path, false, &[], b"").await
     }
 
     /// Ingests `features` (Overland Feature JSON) in batches of 1000.

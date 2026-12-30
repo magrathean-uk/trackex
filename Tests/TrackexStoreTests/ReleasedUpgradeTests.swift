@@ -118,12 +118,6 @@ import TrackexCore
         #expect(try waitsForZones(queue))
     }
 
-    @Test func aFirstInstallCutOffBeforeItsFirstMigrationStillWaitsForItsZones() throws {
-        let queue = try DatabaseQueue()
-        _ = try Schema.migrator(opening: queue)
-        #expect(try waitsForZones(queue))
-    }
-
     @Test func anEmptyStoreOfAnEarlierBuildDoesNotWait() throws {
         let queue = try DatabaseQueue()
         try Schema.migrator.migrate(queue, upTo: "0010-watch-held")

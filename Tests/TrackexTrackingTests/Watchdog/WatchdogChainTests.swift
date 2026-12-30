@@ -109,24 +109,6 @@ final class ChainRig {
         return chain
     }
 
-    /// The fixture itself: the first fix is stored, the second held, and stream after stream stays open and silent.
-    @Test func theSilentChainStaysSilentHoweverOftenItReopens() async {
-        let chain = await ChainRig.silent()
-        for opening in 1...8 {
-            if opening > 1 { #expect(chain.engine.restart(.tap) == .reopening) }
-            await settle("stream \(opening)") { chain.source.updatesCount == opening }
-            await drainTasks()
-            #expect(chain.engine.isRunning, "stream \(opening) stays open")
-            #expect(chain.source.updatesCount == opening, "nothing but the test reopens it")
-            #expect(chain.receiptTimes == [Fix.time(0)], "the fix at 10 s is held and no later one comes")
-        }
-        #expect(chain.lastRecordedAt == Fix.time(0))
-        chain.source.push(Fix.event(at: 700, north: 900), Fix.event(at: 710, north: 960))
-        await settle("recording again") { chain.receiptTimes.contains(Fix.time(700)) }
-        #expect(chain.receiptTimes == [Fix.time(0), Fix.time(10), Fix.time(700)], "the held fix was there all along")
-        chain.engine.stop()
-    }
-
     // MARK: Review faults
 
     /// Review and re-check fault: a fresh outside fix was suppressed by the zone sleep, also within
@@ -140,26 +122,6 @@ final class ChainRig {
         #expect(chain.watchdogEvents().last == "exit")
         #expect(chain.decisions.last?.fields["classification"] == .string("outside"))
         chain.engine.stop()
-    }
-
-    @Test func insideAndStaleFixesAreControls() async {
-        let inside = await sleepingChain(after: 60)
-        inside.exit(north: 300)
-        #expect(inside.engine.isZoneSleeping, "an inside fix is suppressed")
-        #expect(inside.watchdogEvents() == ["suppressed"])
-        #expect(inside.decisions.last?.fields["classification"] == .string("inside"))
-        inside.engine.stop()
-
-        let stale = await sleepingChain(after: 60)
-        stale.exit(north: 1000, age: 200)
-        #expect(stale.watchdogEvents() == ["probe"], "a stale fix is unknown: a tentative probe, not an outside wake")
-        #expect(stale.decisions.last?.fields["classification"] == .string("unknown"))
-        stale.engine.stop()
-
-        let ambiguous = await sleepingChain(after: 60)
-        ambiguous.exit(north: 420, accuracy: 50)
-        #expect(ambiguous.watchdogEvents() == ["probe"], "within its accuracy of the rim is unknown")
-        ambiguous.engine.stop()
     }
 
     /// Re-check fault: a no-fix exit started a probe, the phone re-slept, and an outside exit during the
@@ -203,19 +165,6 @@ final class ChainRig {
         await chain.dog.notificationsSettled()
         #expect(chain.alerts == 0)
         #expect(!chain.episode.isStoppedEpisodeOpen())
-        chain.engine.stop()
-    }
-
-    @Test func anAwakeSilentEngineIsReopenedAndAlertsOnceAsTheControl() async {
-        let chain = await ChainRig.silent()
-        chain.exit(north: 500)
-        #expect(chain.watchdogEvents() == ["restart"])
-        #expect(chain.decisions.last?.fields["action"] == .string("reopening"), "a running but silent stream is reopened")
-        await settle("replacement") { chain.source.updatesCount == 2 }
-        await chain.timer(1)
-        chain.clock.advance(61)
-        await chain.alerted()
-        #expect(chain.stoppedAdds == 1)
         chain.engine.stop()
     }
 

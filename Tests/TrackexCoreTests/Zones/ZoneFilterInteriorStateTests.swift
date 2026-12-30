@@ -33,18 +33,6 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         #expect(state.held == nil)
     }
 
-    @Test func aReopenedCheckpointResumesOutsideWithABreak() throws {
-        var state = ZoneFilterState()
-        _ = ZoneFilter().filter([pt(0, east: -300), pt(10, east: -200), pt(20, east: 30)], zones: [zone], state: &state)
-        let reopened = try JSONDecoder().decode(Point.self, from: JSONEncoder().encode(state.previousRaw))
-        var resumed = ZoneFilterState(previousRaw: reopened, previousRawInside: state.previousRawInside)
-
-        let out = ZoneFilter().filter([pt(30, east: 250), pt(40, east: 350)], zones: [zone], state: &resumed)
-        let first = try #require(out.first)
-        #expect(first.breakBefore)
-        #expect(!ZoneSet(circles: [zone]).contains(first))
-    }
-
     @Test func aSplitStreamMatchesTheWholeOneAcrossAZone() {
         let points = (0..<12).map { pt($0 * 10, east: -330 + Double($0) * 60) }
         let f = ZoneFilter()
@@ -73,19 +61,5 @@ private func pt(_ seconds: Int, east: Double) -> Point {
         #expect(state.withoutInterior(zones: [zone]) == state)
         // Once that zone is removed its centre is not kept, but the break it owes is.
         #expect(clean.withoutInterior(zones: []) == ZoneFilterState(previousRaw: nil, previousRawInside: true))
-    }
-}
-
-/// Two tracking stretches are never joined, also by a reader that filters across deliveries (round 2 medium).
-@Suite struct ZoneFilterStretchTests {
-    @Test func theFirstPointAfterAStretchEndsStartsANewSegment() throws {
-        var state = ZoneFilterState()
-        let f = ZoneFilter()
-        _ = f.filter([pt(0, east: -300), pt(10, east: -280)], zones: [], state: &state)
-        _ = f.finishStretch(zones: [], state: &state)
-        let next = f.filter([pt(60, east: 300), pt(70, east: 320)], zones: [], state: &state)
-            + f.finish(zones: [], state: &state)
-        #expect(next.first?.breakBefore == true)
-        #expect(next.dropFirst().allSatisfy { !$0.breakBefore })
     }
 }

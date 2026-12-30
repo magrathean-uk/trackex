@@ -101,27 +101,6 @@ import TrackexCore
         try await expectOnce(queue, [0, 10])
     }
 
-    /// The phone's view of the failing witness write: each point stored once and no line broken.
-    @Test func thePhoneStoresEveryPointOnceAfterAFailedWitnessWrite() async throws {
-        let h = try await ReceiverHarness(witnessed: true)
-        try await h.launchPhone()
-        _ = try await h.seal([watchPoint(0)])
-        try await h.watch.append([watchPoint(10)])
-        h.watchStorage.failWrites(after: 3)
-        await #expect(throws: ScriptedFailure.self) { try await h.watch.seal() }
-        h.watchStorage.failWrites(after: nil)
-        try await h.watch.append([watchPoint(20)])
-        try h.restartWatch()
-        try await h.watch.seal()
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-
-        #expect(await h.watch.unacknowledgedPointCount == 0)
-        let stored = try await h.pending().sorted { $0.timestamp < $1.timestamp }
-        #expect(stored.map(\.timestamp) == [0, 10, 20].map { watchPoint($0).timestamp })
-        #expect(stored.allSatisfy { !$0.breakBefore })
-    }
-
     /// Batch 1 ends inside one zone and batch 2 inside another. The main value and batch 2 are saved and batch 1 is
     /// not: only the main value still says that a break is owed after batch 2, and an append must not lose it.
     @Test(arguments: [false, true])

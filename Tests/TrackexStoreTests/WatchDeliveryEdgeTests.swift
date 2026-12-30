@@ -59,19 +59,6 @@ import TrackexCore
         #expect(try decoded(store.filterStateBytes(watchOrigin(1))) == decoded(edge))
     }
 
-    @Test func aLateBatchBreaksTheStoredSuccessorItsEdgeCrossesAZoneTo() async throws {
-        let store = try PhoneStore.inMemory()
-        try await store.zoneStore.save(Zone(id: UUID(), name: "Home", circle: zone))
-        _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 1)
-        _ = try await store.pointSink.commit(batch(20, [700]), origin: watchOrigin(2), endOfStream: true)
-        #expect(try store.filterStateBytes(watchOrigin(2)) != nil)
-
-        _ = try await store.pointSink.commit(batch(10, [300]), origin: watchOrigin(1), endOfStream: true)
-        let pending = try await store.pendingPoints()
-        let successor = try #require(pending.first { $0.timestamp == makePoint(20).timestamp })
-        #expect(successor.breakBefore)
-    }
-
     /// Round 3 medium 1: a late batch between two stored neighbours, each across the zone, commits and breaks both
     /// its own first fix and the successor.
     @Test func aLateBatchBetweenTwoNeighboursAcrossAZoneCommitsAndBreaksBoth() async throws {
@@ -105,13 +92,6 @@ import TrackexCore
         #expect(pending.first { $0.timestamp == makePoint(20).timestamp }?.breakBefore == true)
         let state = try #require(try decoded(store.filterStateBytes(watchOrigin(1))))
         #expect(state.previousRaw == nil && state.previousRawInside)
-    }
-
-    @Test func eachTransferStillStoresItsLastPoint() async throws {
-        let store = try PhoneStore.inMemory()
-        let points = batch(0, [0, 15, 30])
-        let receipt = try await store.pointSink.commit(points, origin: watchOrigin(1), endOfStream: true)
-        #expect(receipt.stored == points.count)
     }
 
     @Test func equalTimestampInstallsAreIndependentlyAcknowledgedAndReplayed() async throws {

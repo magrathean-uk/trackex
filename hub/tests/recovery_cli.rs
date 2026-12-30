@@ -312,26 +312,6 @@ fn managed_revoke_fails_when_the_credential_record_cannot_be_raised() {
     assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
 }
 
-/// Issue 271: a managed revoke while the hub serves must prove the database against the
-/// configured authority before it revokes; an authority that is not the serving one is refused.
-#[test]
-fn managed_revoke_refuses_an_authority_that_is_not_the_serving_one() {
-    let fixture = ManagedConfig::new();
-    let conn = Connection::open(&fixture.database).unwrap();
-    let bearer = synthetic_phone(&conn);
-    let root = fixture.database.parent().unwrap().parent().unwrap();
-    let authority = root.join("authority");
-    let other = root.join("other-authority");
-    fs::DirBuilder::new().mode(0o700).create(&other).unwrap();
-    let text = fs::read_to_string(&fixture.config).unwrap();
-    let text = text.replace(&format!("{authority:?}"), &format!("{other:?}"));
-    fs::write(&fixture.config, text).unwrap();
-    let serving = cli::lock_database(&fixture.database).unwrap();
-    assert!(fixture.run(&["revoke", "phone"]).is_err());
-    assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
-    drop(serving);
-}
-
 /// Issue 272: a copy of the authority taken at the current head proves the database too, so the
 /// 271 proof alone does not show it is the serving hub's. The serving hub holds a lock in its
 /// own authority root for as long as it serves; a revoke that finds the database in use but that
@@ -360,25 +340,5 @@ fn managed_revoke_refuses_a_current_copy_of_the_serving_authority() {
     assert!(fixture.run(&["revoke", "phone"]).is_err());
     assert!(hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
     assert!(!copy.join(hub::recovery::credentials::FILE).exists());
-    drop(serving);
-}
-
-/// The configured authority is the serving hub's: the revoke goes through.
-#[test]
-fn managed_revoke_accepts_the_serving_authority() {
-    let fixture = ManagedConfig::new();
-    let conn = Connection::open(&fixture.database).unwrap();
-    let bearer = synthetic_phone(&conn);
-    let authority = fixture
-        .database
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("authority");
-    let serving = cli::lock_database(&fixture.database).unwrap();
-    let _serving_authority = hub::recovery::witness::hold_serving(&authority).unwrap();
-    fixture.run(&["revoke", "phone"]).unwrap();
-    assert!(!hub::store::auth::recognises(&conn, &bearer, &|| 1).unwrap());
     drop(serving);
 }

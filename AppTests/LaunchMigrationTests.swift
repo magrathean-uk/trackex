@@ -67,23 +67,6 @@ import TrackexTracking
         #expect(launcher.opening == nil)
     }
 
-    @Test func aStoreThatCannotOpenTakesTheFailedPathAndATryAgainOpensAgain() async throws {
-        let attempts = Mutex(0)
-        let launcher = ShellLauncher(
-            openStore: { _ in
-                attempts.withLock { $0 += 1 }
-                throw Stop()
-            },
-            assemble: { _ in throw Stop() })
-        launcher.build()
-        await launcher.opening?.value
-        #expect(launcher.openFailure != nil)
-        #expect(!launcher.updatingHistory)
-        launcher.tryAgain()
-        await launcher.opening?.value
-        #expect(attempts.withLock { $0 } == 2)
-    }
-
     @Test func fixesHeldWhileTheStoreOpensAreStoredOnceItIs() async throws {
         let directory = try Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

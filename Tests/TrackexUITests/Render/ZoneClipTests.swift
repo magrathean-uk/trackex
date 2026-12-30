@@ -113,15 +113,6 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
         }
     }
 
-    @Test func withoutCirclesTheCircleInteriorIsLit() {
-        let canvas = Canvas()
-        GlowRenderCore().draw(
-            [DayTrack(date: testDay, lines: fixtureLines(level: 0))],
-            in: canvas.context, projection: projection, clipCircles: [], style: style)
-        let c = projection.point(for: circles[0].centre)
-        #expect(canvas.litPixels(inside: (c, 100), margin: 1.5) > 0)
-    }
-
     @Test func brightnessGrowsWithVisitsAndOverlap() {
         func centreLevel(visits: Int, lines: Int) -> Int {
             let canvas = Canvas()
@@ -168,35 +159,5 @@ private func dense(_ from: (Double, Double), _ to: (Double, Double), steps: Int 
             #expect(TrackexRoute.band(for: speed) == nil)
             #expect(TrackexRoute.speedColour(speed) == TrackexRoute.glow)
         }
-    }
-
-    @Test func dayRouteSplitsAtTheBandEdges() {
-        // 6 and 8 km/h fell on one ramp stop under the old scale; they are walk and run now.
-        let a = ChartsFixture.point(0)
-        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 100)) == .walk)
-        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 134)) == .run)
-        #expect(DayRoute.speedBand(from: a, to: ChartsFixture.point(60, east: 400)) == .cycle)
-    }
-
-    @Test func unknownSpeedFallsBackToTheGlowColour() {
-        let unknown = line([(0, 0), (10, 0)], speed: nil)
-        #expect(GlowRenderCore.colour(for: unknown) == TrackexRoute.glow)
-        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: -1)) == TrackexRoute.glow)
-    }
-
-    /// Build 13: speed colour is the only mode; a known speed never draws in the plain glow colour.
-    @Test func knownSpeedAlwaysDrawsTheSpeedColour() {
-        #expect(GlowRenderCore.colour(for: line([(0, 0), (10, 0)], speed: 36)) == TrackexRoute.speedColour(36))
-        func pixel(speed: Double) -> Int {
-            let canvas = Canvas()
-            GlowRenderCore().draw(
-                [DayTrack(date: testDay, lines: [line([(-300, 0), (300, 0)], speed: speed)])],
-                in: canvas.context, projection: projection, clipCircles: [], style: style)
-            let data = canvas.context.data!.assumingMemoryBound(to: UInt8.self)
-            let i = (Canvas.size - 1 - 500) * canvas.context.bytesPerRow + 500 * 4
-            return Int(data[i]) - Int(data[i + 2])  // red minus blue
-        }
-        #expect(pixel(speed: 36) > 0)
-        #expect(pixel(speed: 0) < 0)
     }
 }

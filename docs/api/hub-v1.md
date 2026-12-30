@@ -225,7 +225,7 @@ Inputs: `overland-batch--zone-day.json` (53 features, uploaded once), `zones--zo
 | E2 | 4 | 300.0 m | 60 s | first point has `break_before` (it followed a removed point) |
 | Day | 51 stored (48 displayed, 2 of them visit markers, 3 hidden health) | 4015.4 m | 800 s | max speed 5.39 m/s on the detour edge (107.7 m in 20 s) |
 
-Three health points overlap segment A within 120 s, so only the phone line is drawn. Without the `keep` flags, level 3 would draw C's detour as one straight chord through D; the tests in `tools/contract/test_contract.py` prove both that and that no line at level 0 or 3 enters Z or D or joins across a break.
+Three health points overlap segment A within 120 s, so only the phone line is drawn. Without the `keep` flags, level 3 would draw C's detour as one straight chord through D; the tests in `hub/tests/zone_breaks.rs` prove both that and that no line at any level enters Z or D or joins across a break.
 
 A second day, 2026-06-15 (`overland-batch--rules-day.json` uploaded once gives `day-detail--rules-day.json`, `days--rules-day.json` and `tracks--rules-day-level0.json`), holds one case of each rule of interface 3 rules 1 to 3 at its limit: a gap of 600 s and one of 600.001 s, visit points, an overlap of 120 s and one of 120.001 s, a source switch between equal ranks, position jumps in space and at one instant, and a speed above 340 m/s. The hub's tests, the phone's and `tools/contract` read the same files.
 

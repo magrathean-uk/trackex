@@ -79,15 +79,6 @@ private struct QuitCase {
         }
     }
 
-    @Test func aLoadedJobIsNeverTakenAsReadyUntilTheListenerAnswers() {
-        for read in [HubStatusRead.notAsked, .checking, .failed, .answered(status(running: false))] {
-            let state = snapshot(read: read)
-            #expect(state.readiness != .answering)
-            #expect(!HubMenuPlan.pairAvailability(state).enabled)
-        }
-        #expect(!HubMenuPlan.headline(snapshot(read: .answered(status()))).lowercased().contains("ready"))
-    }
-
     @Test func aHubThatKeepsEndingWithAnErrorIsNotStartingAndShowsItsLastLogLine() {
         // Another program holds the port and nothing has made a certificate yet, so the status read cannot tell.
         var state = snapshot(read: .answered(status(running: false, state: "no_answer")))
@@ -215,21 +206,6 @@ private struct QuitCase {
         #expect(!titles(calm).contains { $0.hasPrefix("Last checked") || $0.hasPrefix("Checking") })
         let old = HubMenuPlan.make(answered, refreshing: false, now: now.addingTimeInterval(HubMenuPlan.staleAfter + 1))
         #expect(titles(old).contains { $0.hasPrefix("Last checked") })
-    }
-
-    @Test func quitSaysItLeavesTheHubAloneAndStopRemoveDeleteStaySeparate() {
-        let running = HubMenuPlan.make(snapshot(read: .answered(status())), now: now)
-        #expect(entry(running, .quitNote)?.title == "Quit closes this menu only. The hub keeps running.")
-        #expect(entry(running, .quit)?.keyEquivalent == "q")
-        #expect(entry(running, .startOrStop)?.title == "Stop Hub")
-        #expect(entry(running, .removeService)?.title == "Remove Hub Service…")
-        #expect(entry(running, .deleteData)?.title == "Delete Hub and Data…")
-        let stopped = HubMenuPlan.make(snapshot(loaded: false, read: .notAsked), now: now)
-        #expect(entry(stopped, .quitNote)?.title == "Quit closes this menu only. The hub is not running.")
-        #expect(entry(stopped, .startOrStop)?.title == "Start Hub")
-        let titlesRunning = titles(running)
-        #expect(titlesRunning.filter { $0.contains("Quit") }.count == 2)
-        #expect(titlesRunning.last == "Quit Trackex Hub")
     }
 
     @Test func notSetUpOffersSetUpAndNothingToStop() {

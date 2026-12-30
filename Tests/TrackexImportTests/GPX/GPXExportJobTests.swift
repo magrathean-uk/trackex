@@ -44,18 +44,6 @@ private actor Hold {
 
     private func exists(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
 
-    @Test func aFinishedFileIsSharedWhileTheScreenIsStillThere() async throws {
-        let (job, hold) = try rig()
-        job.start(day: day, points: [], clipCircles: [], allowed: { true })
-        await hold.waitUntilHeld()
-        await hold.release()
-        await job.finished()
-        let file = try #require(job.file)
-        #expect(exists(file.url))
-        job.close()
-        #expect(!exists(file.url) && job.file == nil)
-    }
-
     @Test func aFileFinishedAfterTheScreenWentAwayIsDeletedAtOnce() async throws {
         let (job, hold) = try rig()
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
@@ -88,19 +76,6 @@ private actor Hold {
         job.cancel()
         #expect(job.file == nil && !exists(file.url))
         #expect(!job.busy)
-    }
-
-    /// A file handed in by URL is removed alone: its folder may hold other things.
-    @Test func removingAFileMadeFromAnyURLLeavesItsFolderAndNeighbours() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("trackex-tempfile-\(UUID())")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let mine = folder.appendingPathComponent("mine.gpx"), other = folder.appendingPathComponent("other.txt")
-        try Data("x".utf8).write(to: mine)
-        try Data("y".utf8).write(to: other)
-        GPXTempFile(url: mine).remove()
-        #expect(!FileManager.default.fileExists(atPath: mine.path))
-        #expect(FileManager.default.fileExists(atPath: other.path), "the neighbour in the same folder is untouched")
     }
 
     @Test func aLaunchDeletesOnlyTheExportFoldersLeftBehind() throws {

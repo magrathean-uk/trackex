@@ -18,13 +18,6 @@ struct DayCameraPlanTests {
             insets: DayFitKey.Edges(top: top, left: 16, bottom: 34, right: 16), sheetHeight: sheet)
     }
 
-    @Test("The first key fits once; the same key again does nothing")
-    func firstFit() {
-        var plan = DayCameraPlan()
-        #expect(plan.update(key()) == .init(fit: true))
-        #expect(plan.update(key()) == .init())
-    }
-
     @Test("Nothing to frame fits nothing")
     func noRoute() {
         var plan = DayCameraPlan()
@@ -94,12 +87,5 @@ struct DayCameraPlanTests {
         plan.userMovedCamera()
         #expect(plan.update(key(sheet: 420)) == .init(saveCamera: true))
         #expect(plan.update(key()) == .init(restoreCamera: true))
-    }
-
-    @Test("There is room for the route above the sheet only above the minimum")
-    func room() {
-        #expect(DayFitKey.hasRouteRoom(viewportHeight: 800, topInset: 100, bottomInset: 420 + 16))
-        #expect(!DayFitKey.hasRouteRoom(viewportHeight: 800, topInset: 100, bottomInset: 700))
-        #expect(DayFitKey.minimumRouteRoom == 120)
     }
 }

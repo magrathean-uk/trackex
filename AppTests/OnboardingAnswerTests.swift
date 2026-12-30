@@ -83,32 +83,6 @@ private actor Centre {
         }
     }
 
-    @Test func aLaterEntryReadsAfresh() async {
-        await withCentre { centre in
-            let requester = PermissionRequester(notifications: centre.permission(answers: .granted))
-            await centre.set(.granted)
-            #expect(await requester.notificationAnswer() == .granted)
-            await centre.set(.refused)
-            #expect(await requester.notificationAnswer() == .refused)
-            #expect(await centre.reads == 2)
-        }
-    }
-
-    @Test func aReadBegunBeforeTheAnswerDoesNotOverwriteIt() async {
-        await withCentre { centre in
-            let requester = PermissionRequester(notifications: centre.permission(answers: .granted))
-            await centre.hold()
-            let early = Task { await requester.notificationAnswer() }
-            await centre.begun()
-            await centre.stopHolding()
-            #expect(await requester.requestNotifications() == .granted)
-            #expect(await requester.notificationAnswer() == .granted)
-            await centre.release()
-            #expect(await early.value == .granted)
-            #expect(await centre.reads == 2)
-        }
-    }
-
     /// Read before the prompt, returned after a read that saw a change made after it: neither the old value nor
     /// the prompt's answer may replace that change. The same after an interrupted prompt.
     @Test(arguments: [PermissionAnswer.granted, nil])

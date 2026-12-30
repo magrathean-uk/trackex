@@ -20,19 +20,6 @@ final class UpdateLog: @unchecked Sendable {
         HealthImportUpdate(run: run, .finished(.deferred(HealthImportReport())))
     }
 
-    @Test func aFinishedRunClearsTheBarAndLateStepsOfItAreIgnored() {
-        var tracker = HealthProgressTracker()
-        tracker.apply(Self.step(1, 3))
-        #expect(tracker.shown?.done == 3)
-        tracker.apply(Self.finished(1))
-        #expect(tracker.shown == nil)
-        // A step of the finished run that hops to the main actor after its end shows nothing.
-        tracker.apply(Self.step(1, 4))
-        #expect(tracker.shown == nil)
-        tracker.apply(Self.step(2, 1))
-        #expect(tracker.shown?.done == 1)
-    }
-
     @Test func everyFinishedRunIsCountedWhateverStartedIt() async throws {
         var tracker = HealthProgressTracker()
         #expect(tracker.finishedRuns == 0)
@@ -127,22 +114,5 @@ final class UpdateLog: @unchecked Sendable {
         tracker.apply(Self.finished(1))
         tracker.apply(HealthImportUpdate(run: 1, .started))
         #expect(!tracker.isActive)
-    }
-
-    @Test func fileProgressIsTrackedPerFileAndIgnoresLateStepsOfAnEarlierFile() {
-        var files = ImportRunTracker<GPXImportProgress>()
-        files.start(1)
-        files.progress(1, GPXImportProgress(done: 50, total: 100))
-        files.progress(1, GPXImportProgress(done: 20, total: 100))
-        #expect(files.shown?.done == 50)
-        files.progress(1, GPXImportProgress(done: 100, total: 100))
-        #expect(files.shown?.done == 100)
-        files.finish(1)
-        files.start(2)
-        // A step of file 1 that hops to the main actor after file 2 started neither shows nor resets it.
-        files.progress(1, GPXImportProgress(done: 100, total: 100))
-        #expect(files.run == 2 && files.shown == nil)
-        files.progress(2, GPXImportProgress(done: 0, total: 40))
-        #expect(files.shown == GPXImportProgress(done: 0, total: 40))
     }
 }

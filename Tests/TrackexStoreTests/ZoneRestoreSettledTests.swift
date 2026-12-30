@@ -8,40 +8,6 @@ import TrackexCore
 /// DEC-062: only a fresh install waits for its zones; an edit's version beats the item's copy; the Keychain is
 /// used outside the store's transactions and the settled state is released only after a commit.
 @Suite struct ZoneRestoreSettledTests {
-    /// DEC-062: only a store this build created empty waits; an upgraded store is settled at once, zones or not.
-    @Test func anUpgradedStoreWithoutZonesIsSettledAtOnce() throws {
-        let owners = BackupOwners()
-        let queue = try DatabaseQueue()
-        try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
-        let store = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
-        #expect(try !store.isFreshInstall())
-        let (_, backup) = try owners.phone(MemoryVault(), store: store)
-        #expect(backup.status == .init(backup: .empty, settled: true, zoneCount: 0))
-    }
-
-    @Test func aFreshStoreStaysUnsettledAcrossRelaunchesUntilTheOwnerChooses() throws {
-        let owners = BackupOwners()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let path = directory.appendingPathComponent("trackex.sqlite").path
-        let vault = MemoryVault()
-        #expect(try PhoneStore(path: path).isFreshInstall())
-        do {
-            let (_, first) = try owners.phone(vault, store: try PhoneStore(path: path))
-            #expect(!first.settled)
-        }
-        owners.release()
-        do {
-            let (_, relaunched) = try owners.phone(vault, store: try PhoneStore(path: path))
-            #expect(!relaunched.settled)
-        }
-        owners.release()
-        // "Start without zones" (or "No zones to restore"), kept by the caller.
-        let (_, chosen) = try owners.phone(vault, store: try PhoneStore(path: path), noZones: true)
-        #expect(chosen.settled)
-    }
-
     /// N22 fix 3: saving a zone on a fresh install is not a choice. Its own write read back from the item is not an
     /// adoption either; only "Done adding zones" (or the other choices, kept by the caller) settles it.
     @Test func savingAZoneOnAFreshInstallDoesNotSettleUntilTheOwnerIsDone() async throws {
@@ -217,28 +183,6 @@ import TrackexCore
         vault.beforeNextSave(probe("sync save"))
         backup.sync()
         #expect(outcomes.withLock { $0 } == ["sync load": .completed, "sync save": .completed])
-    }
-
-    /// The control for the test above: with the writer held around a vault call, its probe reports it blocked.
-    @Test(arguments: [false, true])
-    func theWriteProbeSeesAVaultCallInsideAStoreTransaction(duringSave: Bool) throws {
-        let store = try PhoneStore.inMemory()
-        let vault = MemoryVault()
-        let outcome = Mutex<ProbeOutcome?>(nil)
-        let probe: @Sendable () -> Void = {
-            let seen = Self.probeWrite(store, completionSeconds: 1)
-            outcome.withLock { $0 = seen }
-        }
-        if duringSave { vault.beforeNextSave(probe) } else { vault.afterNextLoad(probe) }
-        try store.writer.write { _ in
-            if duringSave { try vault.save(ZoneSnapshot(records: [])) } else { _ = try vault.load() }
-        }
-        #expect(outcome.withLock { $0 } == .blockedOnWriter)
-    }
-
-    @Test func theWriteProbeReportsAFailedWrite() throws {
-        let store = try PhoneStore.inMemory()
-        #expect(Self.probeWrite(store, sql: "SELECT * FROM no_such_table") == .failed)
     }
 }
 

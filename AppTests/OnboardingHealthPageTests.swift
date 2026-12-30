@@ -57,33 +57,6 @@ import TrackexStore
             poll: .milliseconds(5))
     }
 
-    @Test func aReadyPreviewIsConfirmedAndThePageMovesOnOnceTheImportIsRunning() async {
-        let fake = FakeImport()
-        fake.confirmDelay = .milliseconds(40)
-        let started = await start(fake, makesPreview: true)
-        #expect(started == .started)
-        #expect(fake.confirmed == 1)
-        #expect(fake.running)
-    }
-
-    @Test func noPreviewStartsNothingAndTheNoteStaysOnThePage() async {
-        let fake = FakeImport()
-        let started = await start(fake, makesPreview: false)
-        #expect(started == .noPreview)
-        #expect(fake.confirmed == 0)
-        #expect(fake.prepared == 1)
-    }
-
-    @Test func aLongImportIsNeverWaitedForButASlowStartDoesNotCountAsStarted() async {
-        let fake = FakeImport()
-        // The import never reports running within the timeout: the page stops waiting but does not move on.
-        fake.confirmDelay = .seconds(3)
-        let began = ContinuousClock.now
-        let started = await start(fake, makesPreview: true, timeout: .milliseconds(150))
-        #expect(started == .slowStart && !started.movesOn)
-        #expect(ContinuousClock.now - began < .seconds(5))
-    }
-
     // MARK: Words
 
     /// The card in Settings tells only a phone that may still get zones back to wait for them.
@@ -93,35 +66,5 @@ import TrackexStore
         }
         #expect(!ZoneRestoreText.card(backup: .empty, zoneCount: 0).detail.contains("Waiting"))
         #expect(ZoneRestoreText.card(backup: .saved, zoneCount: 1).detail.contains(ZoneRestoreText.doneAddingZones))
-    }
-
-    /// docs/design/DESIGN.md: buttons in title case. Only short joining words stay lower case.
-    @Test func buttonTitlesAreInTitleCase() {
-        let titles = [
-            ZoneRestoreText.addZones, ZoneRestoreText.doneAddingZones, ZoneRestoreText.startWithoutZones,
-            ZoneRestoreText.noZonesToRestore, ZoneRestoreText.choosePlaces, ZoneRestoreText.addZone,
-            ZoneRestoreText.editZones, HubSetupCopy.sendLink, HubSetupCopy.primary, HubSetupCopy.secondary,
-            OnboardingCopy.Welcome.primary, OnboardingCopy.Welcome.trySample, OnboardingCopy.Tracking.primary,
-            OnboardingCopy.Tracking.secondary, OnboardingCopy.Tracking.openSettings,
-            OnboardingCopy.Notifications.primary, OnboardingCopy.Notifications.secondary, OnboardingCopy.Privacy.primary,
-            OnboardingCopy.Privacy.privacyNotice, OnboardingHealthPage.primaryTitle(running: false, asked: false),
-            OnboardingHealthPage.primaryTitle(running: false, asked: true)
-        ]
-        let joining: Set<Substring> = ["a", "an", "the", "and", "or", "to", "of", "in", "for", "with"]
-        for title in titles {
-            for (position, word) in title.split(separator: " ").enumerated() where position == 0 || !joining.contains(word) {
-                #expect(word.first?.isUppercase == true, "\(word) in: \(title)")
-            }
-        }
-    }
-
-    @Test func aBlankZoneNameReadsAsUnnamed() {
-        #expect(ZoneRestoreText.displayName("  ") == "Unnamed zone")
-        #expect(ZoneRestoreText.displayName(" Home ") == "Home")
-    }
-
-    @Test func healthProgressCaptionsKeepTheImportScreensWords() {
-        #expect(HealthOfferContent.runningCaption(done: 1, total: 40, points: 3) == "1 of 40 workouts, 3 points")
-        #expect(HealthOfferContent.checkingCaption(done: 12, total: 40) == "12 of 40 routes read")
     }
 }

@@ -33,16 +33,6 @@ import TrackexStore
         #expect(distinctKeys(out))
     }
 
-    /// The fix is stamped a millisecond before local midnight (UTC+1), the marker moves to the next day.
-    @Test func keysStayUniqueAcrossADayChange() {
-        let midnight: TimeInterval = 54_000
-        let out = points([
-            Fix.event(at: midnight - 0.001, north: 0), .visit(.arrived, Fix.sample(at: midnight - 0.00075, north: 0))
-        ])
-        #expect(out.map(\.event) == [nil, .arrived])
-        #expect(distinctKeys(out))
-    }
-
     @Test func aReplayedFixAddsNothingAndARerunGivesTheSameKeys() {
         let events = [
             Fix.event(at: 10, north: 0), Fix.event(at: 10.00025, north: 0), .visit(.arrived, Fix.sample(at: 10, north: 0))

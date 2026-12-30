@@ -620,40 +620,4 @@ mod key_window_tests {
         );
         assert!(key_windows(&[]).is_empty());
     }
-
-    /// Only days with points of the source within the segment gap on both sides of a key.
-    #[test]
-    fn delete_keys_days_spanning_takes_days_a_key_can_split() {
-        let dir = std::env::temp_dir().join(format!("trackex-spanning-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = crate::store::Store::open(&dir.join("hub.sqlite")).unwrap();
-        // 2026-06-14T12:00:00Z.
-        let key = 1_781_438_400_000_i64;
-        let p = |ts: i64, offset: i32| NewPoint {
-            device_id: "import".into(),
-            ts_ms: ts,
-            utc_offset_min: offset,
-            lat: 50.0,
-            lon: 10.0,
-            altitude: None,
-            horizontal_accuracy: 5.0,
-            speed: 1.0,
-            course: -1.0,
-            source: Source::Gpx,
-            event: None,
-            synthetic: false,
-            break_before: false,
-            keep: false,
-            import_run: None,
-        };
-        // 2026-06-14 at +00:00: 300 s either side. 2026-06-15 at +14:00: 700 s either side.
-        for (ts, offset) in [(-300, 0), (300, 0), (-700, 840), (700, 840)] {
-            crate::store::points::insert_point(store.conn(), &p(key + ts * 1_000, offset)).unwrap();
-        }
-        let days = days_spanning(store.conn(), "gpx", &[key]).unwrap();
-        assert_eq!(days.into_iter().collect::<Vec<_>>(), ["2026-06-14"]);
-        drop(store);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

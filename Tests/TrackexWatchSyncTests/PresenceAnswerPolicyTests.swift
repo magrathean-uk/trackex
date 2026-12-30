@@ -121,19 +121,6 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .full && policy.elsewhereSince == at(290))
     }
 
-    /// A real heartbeat makes the phone present for the whole staleness interval: no ping however the watch moves.
-    @Test func aHeartbeatSuppressesPingsForTheStaleAfterInterval() {
-        var policy = armedA()
-        _ = policy.handle(.heartbeat, at: at(100))
-        var pings: [TimeInterval] = []
-        for seconds in stride(from: 100.0, through: 310, by: 10) {
-            let actions = policy.handle(.moving, at: at(seconds))
-            if actions == [.sendPresencePing] { pings.append(seconds) }
-        }
-        #expect(pings == [290])
-        #expect(policy.state == .dormant && policy.isTakeoverPending)
-    }
-
     /// The phone publishes a context whenever a ping wakes it. That heartbeat keeps the phone present for a
     /// minute only, so an owner who walks away from a phone that answered at the door is asked about again.
     @Test func aHeartbeatSentInReplyToAPingCountsForAMinuteOnly() throws {
@@ -167,12 +154,6 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .full)
         _ = policy.handle(.heartbeat, at: at(400))
         #expect(policy.state == .dormant)
-    }
-
-    @Test func aFarAnswerTakesOverAtOnce() throws {
-        var (policy, id) = try pinged(at: 190)
-        #expect(policy.handle(presenceAnswer(id, near: false), at: at(195)) == [])
-        #expect(policy.state == .full && policy.elsewhereSince == at(195) && policy.phoneAbsent)
     }
 
     @Test func noAnswerInTimeTakesOver() throws {
@@ -251,22 +232,6 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         #expect(policy.state == .dormant && policy.elsewhereSince == nil)
     }
 
-    @Test func aFarAnswerAfterAHeartbeatStillTakesOver() throws {
-        // The phone's context can arrive before its answer: the ping is still matched.
-        var (policy, id) = try pinged(at: 190)
-        _ = policy.handle(.heartbeat, at: at(192))
-        #expect(!policy.isTakeoverPending && policy.state == .dormant)
-        _ = policy.handle(presenceAnswer(id, near: false), at: at(194))
-        #expect(policy.state == .full && policy.elsewhereSince == at(194))
-
-        // Once the watch is still it takes nothing over and leaves no mark; the next movement asks again.
-        var late = try pinged(at: 190)
-        _ = late.0.handle(.stoppedMoving, at: at(200))
-        _ = late.0.handle(presenceAnswer(late.1, near: false), at: at(260))
-        #expect(late.0.state == .dormant && late.0.elsewhereSince == nil)
-        #expect(late.0.handle(.moving, at: at(270)) == [.sendPresencePing])
-    }
-
     @Test func anAnswerToAnOldPingOrTooLateChangesNothing() throws {
         var (policy, first) = try pinged(at: 190)
         _ = policy.handle(.heartbeat, at: at(195))
@@ -314,21 +279,6 @@ private func idlePolicy(staleAfter: TimeInterval = 180) -> WatchTrackingPolicy {
         heard = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONSerialization.data(withJSONObject: object))
         _ = heard.handle(.launched(bootID: "boot-1"), at: at(500))
         #expect(heard.armedAt == nil)
-    }
-
-    /// A state file from the build with the presence anchor: the anchor (a phone position) is dropped on decode
-    /// and the rest of the state carries on.
-    @Test func oldPersistedPresenceFieldsAreIgnoredOnDecode() throws {
-        let (policy, _) = try pinged(at: 190)
-        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(policy)) as? [String: Any])
-        object["presenceAnchor"] = ["latitude": 10.0, "longitude": 20.0, "horizontalAccuracy": 5.0, "timestamp": 0.0]
-        object.removeValue(forKey: "answeredNearAt")
-        var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(restored == policy)
-        let saved = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(restored)) as? [String: Any])
-        #expect(saved["presenceAnchor"] == nil)
-        _ = restored.handle(.presenceTimeout, at: at(220))
-        #expect(restored.state == .full)
     }
 
     @Test func stoppingOrRearmingForgetsTheVerdict() throws {

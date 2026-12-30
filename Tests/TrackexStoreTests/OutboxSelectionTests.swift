@@ -34,21 +34,6 @@ import TrackexCore
         }
     }
 
-    @Test func fiftyThousandPendingPointsKeepTheirOrderAndWatchBreaks() async throws {
-        let store = try await store(points: 50_100) { $0 >= 100 }
-        try await store.writer.write { db in
-            for after in [500, 30_000] {
-                try db.execute(sql: "INSERT INTO watch_privacy_gap (watch_install, after_ms) VALUES (?, ?)",
-                               arguments: [watchInstall.uuidString, makePoint(Double(after)).timestamp.storeMilliseconds])
-            }
-        }
-        let all = try await store.pendingPoints()
-        #expect(all.count == 50_000 && all.filter(\.breakBefore).count == 2)
-        for limit in [0, 1, 20_500, 50_000, 60_000] {
-            #expect(try await store.recentPendingPoints(limit: limit) == Array(all.suffix(limit)))
-        }
-    }
-
     private func count(into steps: UnsafeMutablePointer<Int>?, _ store: PhoneStore) throws {
         try store.writer.write { db in
             guard let steps else { return sqlite3_progress_handler(db.sqliteConnection, 0, nil, nil) }

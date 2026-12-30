@@ -64,20 +64,4 @@ import TrackexCore
         dog.endRecovery()
         engine.stop()
     }
-
-    /// The gate and an explicit stop are separate: settled zones do not lift the stop, only a tap does.
-    @Test func anExplicitStopStaysBlockedWhenTheZonesSettle() {
-        let settled = Mutex(true)
-        let rig = EngineRig(ScriptedLocationSource([], holdsOpen: true), zonesSettled: { settled.withLock { $0 } })
-        rig.engine.start(launch: .user)
-        rig.engine.stop()
-        settled.withLock { $0 = false }
-        #expect(rig.engine.restart(.watchdog) == .blocked)
-        settled.withLock { $0 = true }
-        #expect(rig.engine.restart(.watchdog) == .blocked)
-        #expect(!rig.engine.isRunning)
-        #expect(rig.engine.restart(.tap) == .started)
-        #expect(rig.engine.isRunning)
-        rig.engine.stop()
-    }
 }

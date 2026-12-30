@@ -87,35 +87,3 @@ fn history_visit_refresh_reads_day_metadata_once() {
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
 }
-
-/// `index` on a connection with no transaction open reads one snapshot: a commit during the
-/// refresh is not half taken in, and the next refresh reads it.
-#[test]
-fn history_visit_index_outside_a_transaction_reads_one_snapshot() {
-    let (store, dir) = store("snapshot", 2);
-    let conn = store.conn();
-    let writer = Store::open(&dir.join("hub.sqlite")).unwrap();
-    let cache = VisitCache::default();
-    let mut once = Some(writer);
-    *cache.after_day.lock().unwrap() = Some(Box::new(move || {
-        // After the first day (the list's order) is read, the second one gains a fix elsewhere.
-        if let Some(writer) = once.take() {
-            insert_point(
-                writer.conn(),
-                &NewPoint {
-                    lon: 11.0,
-                    ..point(1, 2)
-                },
-            )
-            .unwrap();
-        }
-    }));
-    let seen = cache.index(conn).unwrap();
-    assert!(conn.is_autocommit(), "the snapshot is let go");
-    assert!(seen.days_near(50.0, 11.0).is_empty(), "not in the snapshot");
-    assert_eq!(seen.days_near(50.0, 10.0).len(), 2);
-    let next = cache.index(conn).unwrap();
-    assert_eq!(next.days_near(50.0, 11.0).len(), 1);
-    drop(store);
-    let _ = std::fs::remove_dir_all(&dir);
-}

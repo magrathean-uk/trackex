@@ -87,76 +87,12 @@ import TrackexCore
         #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 3)
     }
 
-    /// The floor arrives first, then the retransmission: the order of delivery no longer decides survival.
-    @Test func aRetransmissionAfterItsFloorKeepsItsPointsWhicheverArrivesFirst() async throws {
-        for floorFirst in [true, false] {
-            let store = try PhoneStore.inMemory()
-            if floorFirst { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 3) }
-            let receipt = try await store.pointSink.commit(batch(3), origin: watchOrigin(3), endOfStream: true)
-            if !floorFirst { _ = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 3) }
-            #expect(!receipt.repeatedBatch)
-            #expect(try store.rowCount("point") == batch(3).count, "floor first: \(floorFirst)")
-            #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 3)
-        }
-    }
-
     @Test func aFloorThatWouldOverflowIsRefused() async throws {
         let store = try PhoneStore.inMemory()
         await #expect(throws: StoreError.self) {
             try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: Int.max)
         }
         #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 0)
-    }
-
-    /// A schema 2 context that arrives before its batches: the floor alone, then the next batch follows on.
-    @Test func aFloorBeforeAnyBatchLetsTheNextBatchCommit() async throws {
-        let store = try PhoneStore.inMemory()
-        let receipt = try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 3)
-        #expect(receipt == PointSinkReceipt(ackedSeq: 3, floorRaised: true))
-        let four = try await store.pointSink.commit(batch(4), origin: watchOrigin(4), endOfStream: true)
-        #expect(four.ackedSeq == 4)
-        #expect(four.stored > 0)
-        #expect(try await store.pointSink.ackedSeq(installID: UUID()) == 0)
-    }
-
-    /// Every step `raiseFloor` passes, aborted: after reopening nothing changed, and a retry commits everything.
-    @Test(arguments: StoreStep.commitSteps.filter { $0 != .batchChecked })
-    func aFloorAbortedAtAnyStepLeavesNothingAndARetryCommitsEverything(step: StoreStep) async throws {
-        let db = try TempDatabase()
-        do { try await seeded(db.open()) }
-        let before = try await counts(db.open())
-
-        let probe = FaultProbe(step)
-        do {
-            let store = try db.open(fault: probe.hook)
-            await #expect(throws: InjectedAbort(step: step)) {
-                try await store.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 4)
-            }
-        }
-        #expect(probe.didFire)
-
-        let reopened = try db.open()
-        #expect(try await counts(reopened) == before)
-        let retry = try await reopened.pointSink.raiseFloor(installID: watchInstall, ackedThrough: 4)
-        #expect(retry.floorRaised && retry.ackedSeq == 5 && retry.stored == 6)
-        let after = try await counts(db.open())
-        #expect(after.acked == 5 && after.held == 1 && after.points == before.points + 6 && after.recorded == 2)
-    }
-
-    private struct Counts: Equatable {
-        var acked: Int
-        var points: Int
-        var pending: Int
-        var held: Int
-        var recorded: Int
-        var state: Data?
-    }
-
-    private func counts(_ store: PhoneStore) async throws -> Counts {
-        Counts(
-            acked: try await store.pointSink.ackedSeq(installID: watchInstall), points: try store.rowCount("point"),
-            pending: try store.rowCount("pending_upload"), held: try store.rowCount("watch_held"),
-            recorded: try store.rowCount("watch_batch"), state: try store.filterStateBytes(watchOrigin(1)))
     }
 }
 

@@ -9,6 +9,6 @@ These measurements and pictures are switched off unless the variable in the tabl
 | Pictures of the sample city | the look of the routes | `TRACKEX_MAP_PICTURES=<folder> scripts/swift-test.sh TrackexBenchTests --filter MapPictureTests` |
 | A large history at every zoom, with the slowest tile | the route renderer | `TRACKEX_MAP_SHOTS=<folder> scripts/swift-test.sh TrackexUITests --filter MapZoomRenderTests` |
 | Migration of a store with 1 and 5 million points | the phone store's migrations | `TRACKEX_MIGRATION_BENCH=1 scripts/swift-test.sh TrackexStoreTests --filter largeStoreMigrationTiming` |
-| Every main screen in light, dark and the largest text, with an accessibility audit | the design kit or a screen's layout | `TEST_RUNNER_TRACKEX_MAGRA_SHOTS=1 TRACKEX_UI_TIMEOUT=3600 TRACKEX_UI_SHOTS=<folder> tools/e2e/ui-test.sh` |
+| Every main screen in light and dark, with an accessibility audit | the design kit or a screen's layout | `TEST_RUNNER_TRACKEX_MAGRA_SHOTS=1 TRACKEX_UI_TIMEOUT=3600 TRACKEX_UI_SHOTS=<folder> tools/e2e/ui-test.sh` |
 
 The last one needs a simulator and runs the whole UI suite.

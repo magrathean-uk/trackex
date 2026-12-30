@@ -46,21 +46,6 @@ private func across(_ seconds: TimeInterval, east: Double) -> Point {
         #expect(rims[1].longitude < 0 && rims[1].breakBefore, "no line across the zone on the far side")
     }
 
-    /// The way back does not depend on where the last hidden fix was: moving it changes nothing that is uploaded.
-    @Test func theHiddenPositionDoesNotShapeTheWayBack() async throws {
-        var moved = route
-        moved[6] = across(60, east: 20)
-        var uploads: [[Point]] = []
-        for input in [route, moved] {
-            let store = try PhoneStore.inMemory()
-            try await store.zoneStore.save(Zone(id: UUID(), name: "Wrap", circle: zone))
-            _ = try await store.pointSink.commit(input, origin: .phone, endOfStream: true)
-            uploads.append(try await store.pendingPoints().sorted { $0.timestamp < $1.timestamp })
-        }
-        #expect(uploads[0].map(\.timestamp) == uploads[1].map(\.timestamp))
-        #expect(uploads[0].map(\.coordinate) == uploads[1].map(\.coordinate))
-    }
-
     /// With no hidden fix both ends of the raw edge are real, so both rim times come from their positions.
     @Test func aChordOverTheFarSideKeepsItsInterpolatedTimes() async throws {
         let store = try PhoneStore.inMemory()

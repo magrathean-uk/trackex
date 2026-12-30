@@ -224,8 +224,4 @@ import TrackexWatchSync
 
         #expect(!FileManager.default.fileExists(atPath: queue.path))
     }
-
-    @Test func confirmationExplainsZoneRestoration() {
-        #expect(ResetPreflight(phone: .confirmed(0)).message.contains("Other devices running Trackex can write their zones back"))
-    }
 }

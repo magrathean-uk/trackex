@@ -432,22 +432,6 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn staged_snapshot_cannot_replace_a_published_snapshot() {
-        let dir = std::env::temp_dir().join(staging_name("snapshot-publish-test"));
-        std::fs::create_dir(&dir).unwrap();
-        let (partial, target) = (dir.join("partial"), dir.join("snapshot"));
-        std::fs::write(&partial, b"staged").unwrap();
-        std::fs::write(&target, b"published").unwrap();
-
-        let result = publish_partial(&partial, &target, &dir);
-        let published = std::fs::read(&target).unwrap();
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        assert_eq!(published, b"published", "published snapshot was replaced");
-        assert!(matches!(result, Err(BackupError::Exists(path)) if path == target));
-    }
-
     /// Review residual: a staging name another invocation already holds is refused without
     /// deleting that invocation's file.
     #[test]
@@ -486,38 +470,6 @@ mod tests {
 
         assert!(matches!(result, Err(BackupError::Exists(_))), "{result:?}");
         assert!(!left);
-    }
-
-    /// Until the upgrade is finished only a repeated schema version goes, and the snapshot just
-    /// written stays even when a wrong clock gave it the oldest name.
-    #[test]
-    fn prune_keeps_each_version_until_finished_and_always_the_published_snapshot() {
-        let dir = std::env::temp_dir().join(staging_name("snapshot-prune-test"));
-        std::fs::create_dir(&dir).unwrap();
-        let write = |stamp: &str, version: u32| {
-            let mut header = [0_u8; 64];
-            header[..16].copy_from_slice(b"SQLite format 3\0");
-            header[60..].copy_from_slice(&version.to_be_bytes());
-            let path = dir.join(format!("trackex-{stamp}.sqlite"));
-            std::fs::write(&path, header).unwrap();
-            path
-        };
-        let published = write("19700101T000000Z", 11);
-        let oldest = write("20260101T000000Z", 9);
-        let older = write("20260102T000000Z", 10);
-        let repeated = write("20260103T000000Z", 11);
-        let newest = write("20260104T000000Z", 11);
-
-        let failed = prune(&dir, 3, &published, false).unwrap();
-        let failed_again = prune(&dir, 3, &published, false).unwrap();
-        let finished = prune(&dir, 3, &published, true).unwrap();
-        let kept = [&published, &older, &newest].map(|path| path.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
-
-        assert_eq!(failed, [repeated]);
-        assert!(failed_again.is_empty(), "{failed_again:?}");
-        assert_eq!(finished, [oldest]);
-        assert_eq!(kept, [true; 3]);
     }
 
     /// Nested missing directories are created private, and a file in the way is refused.

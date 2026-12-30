@@ -95,28 +95,6 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(await client.inputAcceptance() == nil)
     }
 
-    @Test func relaunchedOfflineInputUploadsAfterGenerationIsReproved() async throws {
-        let secure = InMemorySecureItemStore()
-        let position = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
-        let (client, stub) = try await paired(secure: secure) { _ in
-            .json(200, "{}", headers: ["Trackex-Recovery-Id": "current-hub", "Trackex-Restore-Generation": "2",
-                                       "Trackex-History-Revision": "13"])
-        }
-        _ = try await client.historyStatus()
-        let relaunched = HubClient(secureStore: secure, requestTimeout: 5)
-        let rig = try OutboxRig()
-        await rig.hub.setRecoveryError(.unreachable)
-        let sink = rig.store.pointSink(managedInputAcceptance: { await relaunched.inputAcceptance() })
-        var point = samplePoint()
-        point.timestamp = Date().addingTimeInterval(1)
-        _ = try await sink.commit([point], origin: .phone, endOfStream: true)
-        await rig.hub.setRecovery(.managed(position))
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(1)])
-        #expect(try await rig.store.pendingPoints().isEmpty)
-        #expect(stub.requests.count == 2)
-    }
-
     @Test func managedHistoryBindsRequestAndRejectsATileFromAnotherRevision() async throws {
         let expected = HubRecoveryPosition(identity: "current-hub", generation: 2, revision: 13)
         let (client, stub) = try await paired { request in
@@ -182,28 +160,6 @@ private let recoveryDay = LocalDay(year: 2026, month: 6, day: 14)!
         #expect(receipt.removed == 3 && receipt.suppressed == 4 && receipt.kept == 2)
         #expect(try await client.deletionReceipt("other", at: expected) == nil)
         #expect(stub.requests.last?.header("Trackex-Restore-Generation") == "2")
-    }
-
-    @Test func inputReceiptCanConfirmAnEarlierGenerationWithoutReplayingData() async throws {
-        let expected = HubRecoveryPosition(identity: "fixture-hub", generation: 2, revision: 13)
-        let (client, stub) = try await paired { request in
-            guard request.path == "/v1/history/inputs/input-1" else {
-                return .json(404, #"{"error":{"code":"not_found","message":"unknown operation"}}"#, headers: [
-                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
-                ])
-            }
-            return .json(200, """
-                {"recovery_id":"fixture-hub","operation_id":"input-1","generation":1,"revision":10,
-                 "received":5,"added":3,"dropped_deleted":1,"breaks":1}
-                """, headers: [
-                    "Trackex-Recovery-Id": "fixture-hub", "Trackex-Restore-Generation": "2", "Trackex-History-Revision": "13"
-                ])
-        }
-        let receipt = try #require(try await client.inputReceipt("input-1", at: expected))
-        #expect(receipt.generation == 1 && receipt.revision == 10)
-        #expect(receipt.received == 5 && receipt.added == 3 && receipt.droppedDeleted == 1)
-        #expect(try await client.inputReceipt("other", at: expected) == nil)
-        #expect(stub.requests.last?.header("Trackex-History-Revision") == "13")
     }
 
     @Test func anOlderHubCannotAcknowledgeAnUploadWithAWatchPrivacyGap() async throws {

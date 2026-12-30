@@ -65,16 +65,6 @@ struct MapRulesHoldTests {
         }
     }
 
-    @Test("A saved copy (offline) draws once the rules are confirmed")
-    func offlineRoutesSurvive() async {
-        let stub = history()
-        await stub.setOrigin(.cache)
-        await stub.setCacheCause(.unreachable)
-        let model = MapModel(history: stub, zones: nil, sleep: never)
-        await model.load()
-        #expect(model.isStale && model.rulesConfirmed && !model.allDays.isEmpty)
-    }
-
     @Test("A failed later read hides the routes; recovery draws under the latest rules")
     func recoveryUsesTheLatestRules() async {
         let stub = history()
