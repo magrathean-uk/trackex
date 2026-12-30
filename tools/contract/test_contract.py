@@ -1,4 +1,4 @@
-"""Tests for the contract checker, the schema validator and the fixture semantics."""
+"""Tests for the contract checker and the schema validator, and that the history fixtures match their scenario."""
 import json
 from datetime import datetime
 import os
