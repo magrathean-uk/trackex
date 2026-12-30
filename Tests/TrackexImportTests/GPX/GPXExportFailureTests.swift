@@ -36,6 +36,8 @@ import TrackexCore
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         await job.finished()
         #expect(job.failure == .noEligibleGeometry)
+        job.failed = false
+        #expect(job.failure == nil, "dismissing the message clears it")
         job.start(day: day, points: [], clipCircles: [], allowed: { true })
         #expect(job.failure == nil && job.busy)
         job.start(day: other, points: [], clipCircles: [], allowed: { true })   // ignored while busy

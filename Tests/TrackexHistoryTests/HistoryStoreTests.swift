@@ -107,6 +107,7 @@ import TrackexStore
         #expect(slow.origin == .cache)
         #expect(slow.value == first.value)
         #expect(await rig.history.lastCacheCause == .slow)
+        #expect(!HistoryCacheCause.slow.needsPairing)
         #expect(slow.cacheCause == .slow)
         #expect(ContinuousClock.now - started < .seconds(5))
     }

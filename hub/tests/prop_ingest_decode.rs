@@ -791,3 +791,19 @@ fn watch_gap_with_a_malformed_install_is_refused() {
         Ok(())
     });
 }
+
+/// Regression for HUB-FUZZ-1 (low on its own): the ingest decoder rounds some coordinates one ULP
+/// away from the number the phone sent, because serde_json parses floats without its
+/// `float_roundtrip` feature. Fixed by serde_json `float_roundtrip`.
+#[test]
+fn coordinates_decode_exactly() {
+    let sent = -177.710_710_339_096_47_f64;
+    let body = json!({"locations": [feature(sent, 0.0, "2026-06-14T11:00:00Z", Map::new())]});
+    let points = parse_batch(body.to_string().as_bytes()).unwrap();
+    assert_eq!(
+        points[0].lon.to_bits(),
+        sent.to_bits(),
+        "{} != {sent}",
+        points[0].lon
+    );
+}
