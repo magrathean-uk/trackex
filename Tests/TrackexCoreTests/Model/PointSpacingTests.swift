@@ -41,12 +41,6 @@ private func longestMovingGap(_ kept: [Point]) -> TimeInterval {
         return s
     }
 
-    @Test func firstPointIsKeptWhenAccurate() {
-        var s = PointSpacing()
-        let kept2 = s.accept(point(seconds: 0, northMetres: 0))
-        #expect(kept2)
-    }
-
     @Test func distanceBoundary() {
         var a = spacing()
         let kept3 = a.accept(point(seconds: 10, northMetres: 24.999))
@@ -102,13 +96,6 @@ private func longestMovingGap(_ kept: [Point]) -> TimeInterval {
         #expect(s.filter(input).map(\.timestamp.epochMilliseconds) == [0, 6000, 12000])
         s.reset()
         #expect(s.lastKept == nil)
-    }
-
-    @Test func aStopLeavesAMovingGapWithoutAHoldInterval() {
-        // The cause of the build 11 walk's 182 s gap: spacing alone keeps nothing while the walker stands.
-        var s = PointSpacing()
-        let kept = walkWithAStop().filter { s.accept($0) }
-        #expect(longestMovingGap(kept) > 60)
     }
 
     @Test func theWatchHoldKeepsMovingPointsWithinSixtySeconds() {

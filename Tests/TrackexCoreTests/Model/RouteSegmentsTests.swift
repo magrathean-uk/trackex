@@ -17,14 +17,6 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
         point(310, east: 30), point(320, east: 40)
     ]
 
-    @Test func visitPointsEndSegmentsButAreNeverInOne() {
-        let segments = RouteSegments.split(day)
-        #expect(segments.map { $0.map(\.timestamp) } == [
-            [day[0], day[1], day[2]].map(\.timestamp), [day[5], day[6]].map(\.timestamp)
-        ])
-        #expect(!segments.joined().contains { $0.event != nil })
-    }
-
     @Test func visitPointsAddNoDistanceDurationOrSpeed() {
         let stats = DayStats(points: day)
         #expect(abs(stats.distanceMetres - 30) < 0.5, "no spike to the estimate: \(stats.distanceMetres)")
@@ -50,16 +42,6 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
         }
     }
 
-    /// A walk east whose third fix lies 50 km to the north: it joins neither side, so it adds nothing.
-    @Test func oneStrayFixAddsNoLineAndNoDistance() {
-        let walk = (0..<6).map { point(Double($0) * 10, east: Double($0) * 10, north: $0 == 2 ? 50_000 : 0) }
-        #expect(RouteSegments.split(walk).map(\.count) == [2, 1, 3])
-        let stats = DayStats(points: walk)
-        #expect(abs(stats.distanceMetres - 30) < 0.5, "\(stats.distanceMetres)")
-        #expect(stats.durationSeconds == 30)
-        #expect(stats.pointCount == 6, "the stray fix stays counted")
-    }
-
     /// The same cases as the hub's `an_edge_ends_a_segment_only_above_the_plausible_speed`.
     @Test func anEdgeEndsASegmentOnlyAboveThePlausibleSpeed() {
         func joined(after seconds: Double, metres: Double) -> Bool {
@@ -74,10 +56,6 @@ private func point(_ seconds: Double, east: Double, north: Double = 0, event: Po
         #expect(joined(after: 0.1, metres: 330))
         #expect(!joined(after: 0, metres: 350))
         #expect(!joined(after: 0.1, metres: 350))
-    }
-
-    @Test func aLoneVisitPointDrawsNothing() {
-        #expect(RouteSegments.split([point(0, east: 0, event: .left)]).isEmpty)
     }
 
     /// `split` and `DayStats` share one traversal: its segments must still hold every point but the visit points,

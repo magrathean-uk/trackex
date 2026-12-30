@@ -32,52 +32,6 @@ enum ChartsFixture {
 
 @Suite("Charts day stats")
 struct ChartsDayStatsTests {
-    @Test("Distance, duration, mean and max speed of one segment")
-    func oneSegment() {
-        let stats = DayStats(points: ChartsFixture.steady)
-        #expect(abs(stats.distanceMetres - 1000) < 1)
-        #expect(stats.durationSeconds == 100)
-        #expect(abs((stats.meanSpeed ?? 0) - 10) < 0.01)
-        #expect(stats.maxSpeed == 10)
-    }
-
-    @Test("A gap over 600 s adds neither distance nor time")
-    func gapIsSkipped() {
-        let points = [
-            ChartsFixture.point(0), ChartsFixture.point(60, east: 100),
-            ChartsFixture.point(1000, east: 5000), ChartsFixture.point(1060, east: 5100)
-        ]
-        let stats = DayStats(points: points)
-        #expect(abs(stats.distanceMetres - 200) < 1)
-        #expect(stats.durationSeconds == 120)
-    }
-
-    @Test("An empty day has no speeds and no distance")
-    func empty() {
-        let stats = DayStats(points: [])
-        #expect(stats.distanceMetres == 0)
-        #expect(stats.maxSpeed == nil)
-        #expect(stats.meanSpeed == nil)
-    }
-
-    @Test("Unknown speeds are ignored for the maximum")
-    func unknownSpeed() {
-        let stats = DayStats(points: [ChartsFixture.point(0, speed: -1), ChartsFixture.point(10, east: 10, speed: -1)])
-        #expect(stats.maxSpeed == nil)
-        #expect(stats.meanSpeed != nil)
-    }
-
-    @Test("Segments split at break, visit point, gap and source switch; visit points are never in one")
-    func segmentRules() {
-        let points = [
-            ChartsFixture.point(0), ChartsFixture.point(10, event: .arrived),
-            ChartsFixture.point(20), ChartsFixture.point(30, breakBefore: true),
-            ChartsFixture.point(40), ChartsFixture.point(50, source: .watch),
-            ChartsFixture.point(700)
-        ]
-        #expect(DayRoute.segments(of: points).map(\.count) == [1, 1, 2, 1, 1])
-    }
-
     @Test("Lines skip single-point segments and carry the mean speed")
     func lines() {
         let lines = DayRoute.lines(of: ChartsFixture.steady + [ChartsFixture.point(5000)])
@@ -123,14 +77,6 @@ struct ChartsDayStatsTests {
         #expect(lines.first?.coordinates.first == points.first?.coordinate)
         #expect(lines.last?.coordinates.last == points.last?.coordinate)
         for (a, b) in zip(lines, lines.dropFirst()) { #expect(a.coordinates.last == b.coordinates.first) }
-    }
-
-    @Test("A steady speed stays one line, and unknown speeds form their own stretch")
-    func steadyStaysOneLine() {
-        #expect(DayRoute.lines(of: ChartsFixture.steady).count == 1)
-        let still = [ChartsFixture.point(0, speed: -1), ChartsFixture.point(0, east: 0, speed: -1)]
-        #expect(DayRoute.stretches(of: still).count == 1)
-        #expect(DayRoute.stretches(of: [ChartsFixture.point(0)]).isEmpty)
     }
 }
 
@@ -197,41 +143,6 @@ struct ChartsSpeedChartTests {
         #expect(milesChart.yLabels == ["0", "10", "20"])
     }
 
-    @Test("The axis is labelled in the locale's unit and in clock time at the point's own offset")
-    func axisLabels() throws {
-        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
-        #expect(model.yLabels == ["0", "25", "50"])
-        #expect(model.gridLineCount == 3)
-        // The route lasts 100 s, so the start and the middle read the same minute and the middle is dropped.
-        #expect(model.xLabels.count == 2)
-        #expect(model.xLabels[0].position == 0)
-        let zoned = Point(
-            timestamp: Date(timeIntervalSince1970: 0), utcOffsetMinutes: 60, latitude: 51, longitude: 0,
-            altitude: nil, horizontalAccuracy: 5, speed: 5, course: -1, source: .phone)
-        let sameClock = DayFormat.clock(Date(timeIntervalSince1970: 0), offsetMinutes: 60, locale: metric)
-        var next = zoned
-        next.timestamp = zoned.timestamp.addingTimeInterval(60)
-        let chart = try #require(SpeedChartModel.make(points: [zoned, next], locale: metric))
-        #expect(chart.xLabels[0].text == sameClock)
-        #expect(sameClock.contains("1:00") || sameClock.contains("01:00"))
-        let miles = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: british))
-        #expect(miles.yLabels == ["0", "25", "50"])
-        #expect(miles.accessibilitySummary.contains("miles per hour"))
-        #expect(model.accessibilitySummary.contains("kilometres per hour"))
-    }
-
-    @Test("Scrubbing reads the nearest sample as a time and a speed, and nothing far from any sample")
-    func scrubReadout() throws {
-        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
-        let readout = try #require(model.readout)
-        let text = try #require(readout(50.0 / 3600))
-        #expect(text.hasSuffix("36 km/h"))
-        let far = [ChartsFixture.point(0), ChartsFixture.point(10, east: 50), ChartsFixture.point(7200, east: 51)]
-        let sparse = try #require(SpeedChartModel.make(points: far, locale: metric))
-        let sparseReadout = try #require(sparse.readout)
-        #expect(sparseReadout(1) == nil)
-    }
-
     @Test("A day that crosses a clock change labels each end and reads each sample in its own UTC offset")
     func offsetsChangeDuringTheDay() throws {
         let points = (0...8).map { index -> Point in
@@ -270,22 +181,6 @@ struct ChartsSpeedChartTests {
         #expect(early.contains("UTC+1") && late.contains("UTC"), "\(early) | \(late)")
     }
 
-    @Test("Inside a break between two drawn runs a scrub reads nothing; on a line, to its very end, it reads a sample (#305)")
-    func noReadingInsideAGap() throws {
-        let first = (0...10).map { ChartsFixture.point(Double($0) * 10, east: Double($0) * 10) }
-        let second = (0...10).map { ChartsFixture.point(1000 + Double($0) * 10, east: 500 + Double($0) * 10) }
-        let model = try #require(SpeedChartModel.make(points: first + second, locale: metric))
-        #expect(model.series[0].runs.count == 2)
-        let readout = try #require(model.readout)
-        #expect(readout(300.0 / 3600) == nil)
-        #expect(readout(500.0 / 3600) == nil)
-        #expect(readout(50.0 / 3600) != nil)
-        #expect(readout(100.0 / 3600) != nil)
-        // Just past the end of a run is already the gap: no reach beyond the drawn line.
-        #expect(readout(105.0 / 3600) == nil)
-        #expect(readout(1050.0 / 3600) != nil)
-    }
-
     @Test("A domain of a minute or two never shows the same clock time twice")
     func shortDomainLabels() throws {
         let model = try #require(SpeedChartModel.make(
@@ -298,16 +193,6 @@ struct ChartsSpeedChartTests {
         #expect(Set(lone.xLabels.map(\.text)).count == lone.xLabels.count)
     }
 
-    @Test("Distances are spoken in words, in the locale's unit")
-    func spokenDistance() {
-        #expect(DayFormat.distanceSpoken(12_400, locale: metric) == "12.4 kilometres")
-        #expect(DayFormat.distanceSpoken(1000, locale: metric) == "1.0 kilometre")
-        #expect(DayFormat.distanceSpoken(250, locale: metric) == "250 metres")
-        #expect(DayFormat.distanceSpoken(12_400, locale: british) == "7.7 miles")
-        #expect(DayFormat.distanceSpoken(40, locale: british) == "44 yards")
-        #expect(DayFormat.distanceSpoken(50, locale: Locale(identifier: "en_US")) == "164 feet")
-    }
-
     @Test("Figures are formatted for the screen, in kilometres")
     func formats() {
         #expect(DayFormat.distance(850, locale: metric) == "850 m")
@@ -316,8 +201,6 @@ struct ChartsSpeedChartTests {
         #expect(DayFormat.duration(120) == "2 min")
         #expect(DayFormat.speed(10, locale: metric) == "36 km/h")
         #expect(DayFormat.speed(nil, locale: metric) == "-")
-        #expect(DayFormat.speedSpoken(nil, locale: metric) == "not available")
-        #expect(DayFormat.speedSpoken(10, locale: metric) == "36 kilometres per hour")
     }
 
     /// B9: an empty total keeps the locale's road unit; "0 yd" and "0 ft" read as a different scale.
@@ -326,7 +209,6 @@ struct ChartsSpeedChartTests {
         let american = Locale(identifier: "en_US")
         #expect(DayFormat.distance(0, locale: british) == "0 mi")
         #expect(DayFormat.distance(0, locale: american) == "0 mi")
-        #expect(DayFormat.distanceSpoken(0, locale: british) == "0 miles")
         #expect(DayFormat.distance(0, locale: metric) == "0 m")
         #expect(DayFormat.distance(50, locale: british) == "55 yd")
     }

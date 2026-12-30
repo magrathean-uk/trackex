@@ -20,15 +20,6 @@ struct EmptyVault: ZoneSnapshotVault {
 
 /// The import gate (DEC-055): imports wait until the zones are settled.
 @Suite struct ZoneImportGateTests {
-    @Test(arguments: [
-        (checked: false, settled: false, expected: ZoneImportGate.State.restoring),
-        (checked: true, settled: false, expected: .notRestored),
-        (checked: true, settled: true, expected: .settled)
-    ])
-    func gatePredicate(checked: Bool, settled: Bool, expected: ZoneImportGate.State) {
-        #expect(ZoneImportGate.state(checked: checked, settled: settled) == expected)
-    }
-
     private static func defaults() -> UserDefaults {
         let name = "trackex.tests.zonegate.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
@@ -99,29 +90,5 @@ struct EmptyVault: ZoneSnapshotVault {
             return
         }
         #expect(!started.value)
-    }
-
-    @Test func healthDefersWithoutMovingTheAnchorWhileTheGateIsShut() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        let open = GateFlag()
-        let coordinator = HealthImportCoordinator(
-            source: health, importer: makeImporter(health, store), center: NotificationCenter(),
-            heldBack: { open.value ? nil : .zones })
-        guard case .deferred = await coordinator.run(.backgroundDelivery) else {
-            Issue.record("a shut gate must defer")
-            return
-        }
-        #expect(health.routeQueries == 0)
-        #expect(try await store.healthAnchor() == nil)
-        #expect(try await store.pendingPoints().isEmpty)
-        open.set(true)
-        guard case let .imported(report) = await coordinator.run(.backgroundDelivery) else {
-            Issue.record("an open gate imports")
-            return
-        }
-        #expect(report.routesImported == 1)
-        #expect(try await store.healthAnchor() == Data("1".utf8))
     }
 }

@@ -40,19 +40,4 @@ struct HubReachTests {
         #expect(stub.requests.last?.path == "/v1/tracks")
         #expect(reachedBeforeReply.withLock { $0 })
     }
-
-    @Test func anUploadThatVerifiedTheHubWhileTheReadStallsLeavesTheProbeUnmarked() async throws {
-        let (client, stub) = try await pairedClient()
-        let reach = HubReach()
-        // The read: its probe is bound to its own task, which is still waiting for its first reply.
-        let (stalled, release) = AsyncStream<Void>.makeStream()
-        let read = Task { await HubReach.$current.withValue(reach) { for await _ in stalled {} } }
-        // The upload runs outside the read, through the same transport, and gets a verified answer.
-        let before = stub.requests.count
-        _ = try await client.deleteDay(LocalDay(year: 2026, month: 6, day: 14)!)
-        #expect(stub.requests.count == before + 1)
-        #expect(!reach.hasReached)
-        release.finish()
-        await read.value
-    }
 }

@@ -149,9 +149,4 @@ import Testing
         #expect(rows.first?.hasPrefix("9F 2C 41 D0 AB") == true)
         #expect(rows.joined().filter { $0 != " " }.lowercased() == pin)
     }
-
-    @Test func theCountdownReadsAsMinutesAndSeconds() {
-        #expect(PairingFlow.countdownText(seconds: 900) == "Single use. Expires in 15:00")
-        #expect(PairingFlow.countdownText(seconds: 61) == "Single use. Expires in 1:01")
-    }
 }

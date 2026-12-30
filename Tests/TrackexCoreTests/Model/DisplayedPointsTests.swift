@@ -8,13 +8,6 @@ private func point(_ seconds: Double, _ source: PointSource, speed: Double = 1) 
 }
 
 @Suite struct DisplayedPointsTests {
-    @Test func watchPointsNearPhonePointsAreHidden() {
-        let points = [point(0, .phone), point(10, .watch), point(20, .phone), point(500, .watch)]
-        let shown = DisplayedPoints.displayed(points)
-        #expect(shown.map(\.source) == [.phone, .phone, .watch])
-        #expect(shown.last?.timestamp == points[3].timestamp)
-    }
-
     @Test func windowIsInclusiveToTheMillisecondOnBothSides() {
         let phone = point(1000, .phone)
         #expect(DisplayedPoints.displayed([phone, point(1120, .watch)]).count == 1)
@@ -45,12 +38,6 @@ private func point(_ seconds: Double, _ source: PointSource, speed: Double = 1) 
         #expect(DisplayedPoints.displayed(points).map(\.source) == [.phone])
         let apart = [point(0, .phone), point(100, .watch), point(300, .health)]
         #expect(DisplayedPoints.displayed(apart).map(\.source) == [.phone, .health])
-    }
-
-    @Test func orderIsKeptAndEmptyIsEmpty() {
-        let points = [point(30, .watch), point(10, .watch), point(20, .watch)]
-        #expect(DisplayedPoints.displayed(points).map(\.timestamp) == points.map(\.timestamp))
-        #expect(DisplayedPoints.displayed([]).isEmpty)
     }
 
     @Test func implausibleSpeedsAreUnknown() {

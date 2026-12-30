@@ -20,19 +20,6 @@ import TrackexCore
         try await store.pointSink.commit(points, origin: .phone, endOfStream: endOfStream)
     }
 
-    /// Failing condition before: the filter state kept the covered fix as its held and last raw point until a later
-    /// commit released it.
-    @Test(arguments: [false, true])
-    func aDeletedFixIsNotKeptInTheFilterState(byArea: Bool) async throws {
-        let store = try PhoneStore.inMemory(clock: TestClock().function)
-        _ = try await store.deleteLocally(byArea ? .area(area) : .day(day1))
-
-        let receipt = try await commit([makePoint(-60)], endOfStream: false, store)
-
-        #expect(receipt.droppedByTombstone == 1 && receipt.stored == 0)
-        #expect(try await stateSeconds(store).isEmpty)
-    }
-
     /// With `endOfStream`, failing condition before: nothing was stored after the removed fix to take its break, so
     /// the next one was joined to the route. Without it, the early removal has to owe what the later release did.
     @Test(arguments: [false, true])

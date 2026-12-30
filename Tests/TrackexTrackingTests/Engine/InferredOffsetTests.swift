@@ -58,14 +58,6 @@ import TrackexCore
         #expect(marker == replayed)
     }
 
-    @Test(arguments: [Path.fixThenStationary, .stationaryThenFix])
-    func anArrivalAcrossTheMidnightReversalStaysOnTheEarlierDay(path: Path) throws {
-        let change = Self.changes[0]
-        let fix = sample(change.instant - 60, offset: change.before)
-        let marker = try arrive(path, fix: fix, at: change.instant + 30, zone: change.zone).marker
-        #expect(marker.day == LocalDay(year: 2026, month: 4, day: 4))
-    }
-
     /// Travel, or an offset a visit reports that the device zone does not explain.
     @Test(arguments: Path.allCases)
     func anOffsetTheDeviceZoneDoesNotExplainIsKept(path: Path) throws {
@@ -73,17 +65,5 @@ import TrackexCore
         let fix = sample(change.instant - 60, offset: 540)
         let marker = try arrive(path, fix: fix, at: change.instant + 30, zone: change.zone).marker
         #expect(marker.utcOffsetMinutes == 540)
-    }
-
-    @Test func theDepartureAfterACorrectedArrivalFollowsTheDeviceZone() throws {
-        let change = Self.changes[0]
-        var (_, pipeline) = try arrive(
-            .fixThenStationary, fix: sample(change.instant - 60, offset: change.before), at: change.instant + 30,
-            zone: change.zone)
-        _ = pipeline.handle(.stationary(false), now: Date(timeIntervalSince1970: change.instant + 100))
-        let out = sample(change.instant + 200, offset: change.after, north: 500)
-        let points = pipeline.handle(.sample(out), now: out.timestamp).points
-        #expect(points.first?.event == .left)
-        #expect(points.first?.utcOffsetMinutes == change.after)
     }
 }

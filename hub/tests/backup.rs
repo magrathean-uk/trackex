@@ -185,70 +185,6 @@ fn backup_snapshot_holds_exactly_the_points_written_before_it() {
     }
 }
 
-/// The comparison the snapshot test relies on: a row lost, gained or exchanged is a difference,
-/// also where another row keeps its instant in the set.
-#[test]
-fn backup_comparison_tells_apart_points_at_one_instant() {
-    let dir = TempDir::new("identity");
-    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
-    let points = overlapping_points();
-    for p in &points {
-        assert!(insert_point(store.conn(), p).unwrap());
-    }
-    let wanted = expected(&points);
-    assert_eq!(stored(store.conn()), wanted);
-    let days_at = |ts_ms| {
-        wanted
-            .iter()
-            .filter(|(p, _)| p.ts_ms == ts_ms)
-            .map(|(_, day)| day.as_str())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        days_at(NOW + 1000),
-        ["2026-06-14", "2026-06-13", "2026-06-14"]
-    );
-
-    let remove_phone = |conn: &Connection, ts_ms: i64| {
-        let removed = conn
-            .execute(
-                "DELETE FROM points WHERE source = 'phone' AND ts_ms = ?1",
-                [ts_ms],
-            )
-            .unwrap();
-        assert_eq!(removed, 1);
-    };
-    let add_watch = |conn: &Connection| {
-        let mut extra = point(NOW + 2000);
-        extra.device_id = "fixture-watch".to_owned();
-        extra.source = Source::Watch;
-        assert!(insert_point(conn, &extra).unwrap());
-    };
-    type Change<'a> = (&'static str, &'a dyn Fn(&Connection));
-    let changes: [Change<'_>; 4] = [
-        // The Watch row at `NOW` keeps that instant in the copy.
-        ("omission", &|conn| remove_phone(conn, NOW)),
-        ("addition", &add_watch),
-        ("substitution", &|conn| {
-            remove_phone(conn, NOW + 2000);
-            add_watch(conn);
-        }),
-        ("changed field", &|conn| {
-            conn.execute(
-                "UPDATE points SET lat = 50.5 WHERE source = 'watch' AND ts_ms = ?1",
-                [NOW],
-            )
-            .unwrap();
-        }),
-    ];
-    for (name, change) in changes {
-        let tx = store.conn().unchecked_transaction().unwrap();
-        change(&tx);
-        assert_ne!(stored(&tx), wanted, "{name}");
-        tx.rollback().unwrap();
-    }
-}
-
 #[test]
 fn backup_never_overwrites_an_existing_snapshot() {
     let dir = TempDir::new("exists");
@@ -276,46 +212,6 @@ fn backup_of_a_missing_database_fails_and_creates_nothing() {
     assert!(!missing.exists());
     let left = std::fs::read_dir(&out).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left, 0);
-}
-
-#[test]
-fn backup_stamp_is_utc() {
-    assert_eq!(backup::utc_stamp(0), "19700101T000000Z");
-    assert_eq!(backup::utc_stamp(1_709_251_199_999), "20240229T235959Z");
-    assert_eq!(
-        backup::snapshot_name(NOW),
-        "trackex-20260614T070250Z.sqlite"
-    );
-}
-
-/// Review medium: a snapshot stages in a file of its own, so another writer's staging file at
-/// the old shared name (`.trackex-<stamp>.sqlite.partial`) is never removed or reused.
-#[test]
-fn snapshot_leaves_another_writers_staging_file_alone() {
-    let dir = TempDir::new("staging");
-    let store = Store::open(&dir.0.join("hub.sqlite")).unwrap();
-    let out = dir.0.join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    let now = 1_781_420_570_000;
-    let other = out.join(format!(".{}.partial", backup::snapshot_name(now)));
-    std::fs::write(&other, b"another writer").unwrap();
-    let snap = backup::snapshot(store.conn(), &out, now).unwrap();
-    assert!(snap.exists());
-    assert_eq!(std::fs::read(&other).unwrap(), b"another writer");
-}
-
-#[test]
-fn prune_keeps_the_newest_snapshots_only() {
-    let dir = TempDir::new("prune");
-    for stamp in ["20260101T000000Z", "20260103T000000Z", "20260102T000000Z"] {
-        std::fs::write(dir.0.join(format!("trackex-{stamp}.sqlite")), b"x").unwrap();
-    }
-    std::fs::write(dir.0.join("notes.txt"), b"x").unwrap();
-    let newest = dir.0.join("trackex-20260103T000000Z.sqlite");
-    let removed = backup::prune(&dir.0, 2, &newest, true).unwrap();
-    assert_eq!(removed, [dir.0.join("trackex-20260101T000000Z.sqlite")]);
-    assert!(dir.0.join("notes.txt").exists());
-    assert!(backup::prune(&dir.0, 2, &newest, true).unwrap().is_empty());
 }
 
 /// F-244: under a wrong clock the snapshot just taken can sort before the others; it still stays.

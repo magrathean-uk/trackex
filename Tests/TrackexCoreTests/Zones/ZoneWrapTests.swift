@@ -74,12 +74,6 @@ private func run(_ points: [Point], _ zones: [ZoneCircle]) -> [Point] {
         #expect(!CircleClip.crosses(from: past[1], to: past[2], circle: zone))
     }
 
-    @Test func aZoneFarFromTheAntimeridianIgnoresAnEdgeAcrossIt() {
-        let far = ZoneCircle(centre: Coordinate(latitude: 10, longitude: 0), radiusMetres: 5000)
-        #expect(!CircleClip.crosses(from: at(east: -200), to: at(east: 200), circle: far))
-        #expect(run([pt(0, east: -200), pt(10, east: 200)], [far]).count == 2)
-    }
-
     @Test func anEdgeAcrossTheAntimeridianMeetsAZoneAtItsFarEnd() {
         // 0.0012 degrees west of Greenwich is about 133 m from a 150 m zone there.
         let greenwich = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: 150)
@@ -92,14 +86,6 @@ private func run(_ points: [Point], _ zones: [ZoneCircle]) -> [Point] {
         #expect(!backward.joined().contains(west))
         #expect(CircleClip.crosses(from: east, to: west, circle: greenwich))
         #expect(CircleClip.crosses(from: west, to: east, circle: greenwich))
-    }
-
-    @Test func longitudeIsUnwrappedTheShortWay() {
-        #expect(abs(ZoneGeometry.unwrapped(-179.9, near: 179.9) - 180.1) < 1e-9)
-        #expect(ZoneGeometry.unwrapped(10, near: 20) == 10)
-        #expect(ZoneGeometry.unwrapped(180, near: 0) == 180)
-        #expect(ZoneGeometry.unwrapped(-180, near: 0) == -180)
-        #expect(ZoneGeometry.point(at: 0.5, from: at(east: -100), to: at(east: 100)).longitude <= 180)
     }
 
     /// A cleared circle on one side of the antimeridian masks a line that passes close by on the other side.

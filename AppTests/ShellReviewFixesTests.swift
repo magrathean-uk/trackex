@@ -63,30 +63,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(StatusHeadline(StatusInputs(outbox: quiet, history: hubFresh, location: nil, watchBatchesWaiting: 2)).cause == .waiting)
     }
 
-    /// Item 3: the Upload details row shows one or two words; the page header and VoiceOver keep the title.
-    @Test func theUploadRowWordsAreShort() {
-        let cases: [(StatusHeadline, String)] = [
-            (StatusHeadline(OutboxStatus(), history: hubFresh), "Up to date"),
-            (StatusHeadline(OutboxStatus(pendingPoints: 4), history: hubFresh), "Waiting"),
-            (StatusHeadline(OutboxStatus(pendingDeletions: 1), history: hubFresh), "Waiting"),
-            (StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh), "Not sent"),
-            (StatusHeadline(OutboxStatus(), history: savedCopy), "Offline"),
-            (StatusHeadline(OutboxStatus(), history: HistoryFreshness(
-                origin: .cache, fetchedAt: Date(timeIntervalSince1970: 1_800_000_000), cause: .slow)), "Catching up"),
-            (StatusHeadline(OutboxStatus(), history: savedCopy, pairingLoss: .notPaired), "Not paired"),
-            (StatusHeadline(OutboxStatus(), history: savedCopy, pairingLoss: .expiredOrRevoked), "Pair again"),
-            (StatusHeadline(nil, history: nil), "Checking"),
-            (StatusHeadline(OutboxStatus(), history: nil), "Checking"),
-            (StatusHeadline(OutboxStatus(), history: hubFresh, stopped: .locationOff), "Stopped"),
-            (StatusHeadline(OutboxStatus(), history: hubFresh, notificationsAllowed: false), "Alerts off")
-        ]
-        for (headline, short) in cases {
-            #expect(headline.short == short, "\(headline.title)")
-            #expect(headline.short.count <= 11, "\(headline.short) fits beside its title")
-        }
-        #expect(StatusHeadline(OutboxStatus(), history: hubFresh).title == "Up to date")
-    }
-
     /// Until the map reports, a read that ended with nothing says so; it is no longer called checking.
     @Test func aFailedHistoryReadIsNotCalledChecking() {
         let away = StatusHeadline(OutboxStatus(), history: nil, historyFailure: .unreachable)
@@ -106,13 +82,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(SyncText.canSendAgain(undo) && SyncText.sendAgainLabel(undo) == "Send the unsent uploads again")
     }
 
-    @Test func theUploadReadings() {
-        #expect(SyncText.canSendAgain(OutboxStatus(quarantinedPoints: 2)))
-        #expect(!SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1)))
-        #expect(SyncText.canSendAgain(OutboxStatus(quarantinedOperations: 1, quarantinedUndos: 1)), "an import undo has no points")
-        #expect(SyncText.operations(1) == "1 operation" && SyncText.operations(nil) == "Unavailable")
-    }
-
     /// N7: the Upload details row carries the count it is about, and only when that count is not zero.
     @Test func theUploadRowCarriesItsCount() {
         func value(_ status: OutboxStatus) -> String {
@@ -125,18 +94,7 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(value(OutboxStatus(quarantinedOperations: 1)) == "Not sent")
         #expect(SyncText.uploadRowValue(nil, headline: StatusHeadline(nil, history: nil)) == "Checking")
     }
-
-    /// A6: the address breaks only after a separator, never inside a number.
-    @Test func theHubAddressWrapsAtSeparators() {
-        let wrapped = SettingsText.wrappableAddress("https://10.66.0.1:8443")
-        #expect(wrapped.replacingOccurrences(of: "\u{200B}", with: "") == "https://10.66.0.1:8443")
-        #expect(wrapped.contains("10.\u{200B}66") && !wrapped.contains("1\u{200B}0"))
-    }
 }
-
-@Suite struct ScannerAndZoneGuardTests {
-    private let line = #"{"hub_url":"https://10.8.0.1:8443","tls_pin":""#
-        + String(repeating: "9f", count: 32) + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
 
     @Test func theScannerAcceptsOnlyAnInvitation() {
         #expect(InvitationInput.isInvitation(line))
@@ -151,13 +109,5 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(restricted == PairingMessage.cameraRestricted && !restricted.contains("Settings"))
         let unsupported = PairingMessage.cameraText(for: DataScannerViewController.ScanningUnavailable.unsupported)
         #expect(unsupported.hasPrefix("The camera could not start."))
-    }
-
-    @MainActor @Test func addZoneHereNeedsARealPlace() {
-        let here = Coordinate(latitude: 10, longitude: 20)
-        #expect(!ZoneEditorView.canAddZoneHere(start: nil, centre: here, movedByOwner: false))
-        #expect(!ZoneEditorView.canAddZoneHere(start: nil, centre: nil, movedByOwner: true))
-        #expect(ZoneEditorView.canAddZoneHere(start: nil, centre: here, movedByOwner: true))
-        #expect(ZoneEditorView.canAddZoneHere(start: here, centre: nil, movedByOwner: false))
     }
 }

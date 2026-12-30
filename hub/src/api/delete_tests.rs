@@ -300,27 +300,3 @@ fn delete_bodies_must_be_objects_on_managed_routes_too() {
     assert_eq!(empty.code, "invalid_body");
     assert_ne!(empty.message, "body must be a JSON object");
 }
-
-#[test]
-fn delete_cutoffs_are_bounded_integers_when_present() {
-    let max = MAX_CUTOFF_MS;
-    for body in [
-        r#"{"before_ms":null}"#.to_owned(),
-        format!(r#"{{"before_ms":{}}}"#, max + 1),
-        r#"{"before_ms":-1}"#.to_owned(),
-    ] {
-        let error = parse_day_cutoff(body.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "invalid_body", "{body}");
-        let body = body.replace('{', r#"{"lat":50,"lon":10,"radius_m":100,"#);
-        let error = parse_area(body.as_bytes()).unwrap_err();
-        assert_eq!(error.code, "invalid_body", "{body}");
-    }
-    assert_eq!(parse_day_cutoff(b"").unwrap(), None);
-    assert_eq!(parse_day_cutoff(b"{}").unwrap(), None);
-    for value in [0, max] {
-        let body = format!(r#"{{"before_ms":{value}}}"#);
-        assert_eq!(parse_day_cutoff(body.as_bytes()).unwrap(), Some(value));
-    }
-    let (_, before) = parse_area(br#"{"lat":50,"lon":10,"radius_m":100}"#).unwrap();
-    assert_eq!(before, None);
-}

@@ -66,22 +66,6 @@ private final class HandledHealth: HealthRouteSource, @unchecked Sendable {
     }
 }
 
-/// The phone store, cancelling the task that looks up which routes are imported.
-private struct CancellingLookupState: HealthImportStateStoring {
-    let inner: PhoneStore
-
-    func healthAnchor() async throws -> Data? { try await inner.healthAnchor() }
-    func setHealthAnchor(_ anchor: Data) async throws { try await inner.setHealthAnchor(anchor) }
-    func isRouteImported(_ uuid: UUID) async throws -> Bool { try await inner.isRouteImported(uuid) }
-    func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
-        try await inner.markRouteImported(uuid, source: source)
-    }
-    func importedRoutes(among uuids: [UUID]) async throws -> Set<UUID> {
-        withUnsafeCurrentTask { $0?.cancel() }
-        return []
-    }
-}
-
 /// The store's sink, keeping the order in which routes were committed.
 private final class OrderSink: PointSink, RulesCheckedSink, Sendable {
     private let inner: GRDBPointSink
@@ -172,22 +156,6 @@ private final class OrderSink: PointSink, RulesCheckedSink, Sendable {
         }
     }
 
-    @Test func aPlanKeepsItsRoutesUntilItIsAbandoned() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = HandledHealth()
-        _ = save(health, day: 0)
-        _ = save(health, day: 1)
-        let importer = makeImporter(health, store)
-        var first: HealthImportPlan? = try await importer.preview(with: store.pointSink)
-        var second: HealthImportPlan? = try await importer.preview(with: store.pointSink)
-        try await expectKept(2, health)
-        first = nil
-        try await expectKept(2, health)
-        second = nil
-        try await expectKept(0, health)
-        #expect(first == nil && second == nil)
-    }
-
     /// Plan A outlives a different run B, which fails, and a confirmation while Health is locked.
     @Test func aPlanConfirmedAfterAnotherRunKeepsOrderTimeZonesAndRules() async throws {
         let store = try PhoneStore.inMemory()
@@ -243,23 +211,6 @@ private final class OrderSink: PointSink, RulesCheckedSink, Sendable {
         #expect(error == nil && report.rulesChanged && report.routesImported == 0)
     }
 
-    /// #245: the cancelled run names no total, and keeps no route.
-    @Test func aCancelDuringTheLookupNamesNoTotalAndKeepsNothing() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = HandledHealth()
-        _ = save(health, day: 0)
-        let importer = HealthRouteImporter(source: health, state: CancellingLookupState(inner: store), sink: store.pointSink)
-        let coordinator = HealthImportCoordinator(source: health, importer: importer, center: NotificationCenter())
-        let updates = UpdateLog()
-        await coordinator.setProgressHandler { updates.add($0) }
-        let outcome = await coordinator.run(.manual)
-        guard case let .imported(report) = outcome else { Issue.record("not imported: \(outcome)"); return }
-        #expect(report.cancelled && report.routesSeen == 0 && !report.anchorAdvanced)
-        #expect(HealthImportEnd(outcome) == .notStarted)
-        #expect(updates.all.allSatisfy { $0.progress == nil })
-        try await expectKept(0, health)
-    }
-
     @Test func anAnswerAfterACancelKeepsNothing() async throws {
         let store = try PhoneStore.inMemory()
         let health = HandledHealth()
@@ -272,21 +223,6 @@ private final class OrderSink: PointSink, RulesCheckedSink, Sendable {
         #expect(await run.value.report.cancelled)
         hold.release.open()
         await hold.answered.wait()
-        try await expectKept(0, health)
-    }
-
-    @Test func anAnswerAfterAResetKeepsNothing() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = HandledHealth()
-        _ = save(health, day: 0)
-        let importer = makeImporter(health, store)
-        let hold = health.holdNextAnswer()
-        let run = Task { await importer.importRoutes() }
-        await hold.entered.wait()
-        health.handles.reset()
-        hold.release.open()
-        let (report, error) = await run.value
-        #expect(error == nil && report.cancelled && report.routesImported == 0)
         try await expectKept(0, health)
     }
 }

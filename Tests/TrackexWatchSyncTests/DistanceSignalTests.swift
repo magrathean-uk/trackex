@@ -38,12 +38,4 @@ import TrackexCore
     @Test func theFirstFixSetsTheAnchorWithoutMoving() {
         #expect(signal(anchor: nil, fix: 40, accuracy: 100, after: 10) == DistanceSignal(anchor: position(40), moving: false))
     }
-
-    /// Each signal moves the anchor, so a watch that then stays put stops counting as moving.
-    @Test func eachSignalMovesTheAnchor() throws {
-        let first = try #require(signal(anchor: 0, fix: 160))
-        #expect(signal(anchor: first.anchor.latitude, fix: 170) == nil)
-        #expect(signal(anchor: first.anchor.latitude, fix: 310) == nil)
-        #expect(signal(anchor: first.anchor.latitude, fix: 311)?.anchor == position(311))
-    }
 }

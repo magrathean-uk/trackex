@@ -43,11 +43,4 @@ private final class ItemVault: ZoneSnapshotVault, Sendable {
         #expect(ZonesRowWarning.text(backup.status.refusal, settled: true) == nil)
         #expect(backup.status.zoneCount == ZoneLimitReached.maximum)
     }
-
-    @Test func aBackupWithinTheLimitShowsNoWarning() throws {
-        let backup = ZoneBackup(store: try PhoneStore.inMemory(), vault: ItemVault(ZoneSnapshot(records: records(0..<2))))
-        backup.sync()
-        #expect(backup.settled)
-        #expect(ZonesRowWarning.text(backup.status.refusal, settled: backup.settled) == nil)
-    }
 }

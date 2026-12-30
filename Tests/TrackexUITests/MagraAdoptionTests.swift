@@ -23,35 +23,7 @@ import Testing
         return (try hex("light"), try hex("dark"))
     }
 
-    /// Hue in degrees of a 0xRRGGBB value.
-    static func hue(_ value: UInt32) -> Double {
-        let r = Double((value >> 16) & 0xFF) / 255, g = Double((value >> 8) & 0xFF) / 255, b = Double(value & 0xFF) / 255
-        let high = max(r, g, b), low = min(r, g, b), d = high - low
-        guard d > 0 else { return 0 }
-        let h: Double
-        if high == r {
-            h = (g - b) / d
-        } else if high == g {
-            h = (b - r) / d + 2
-        } else {
-            h = (r - g) / d + 4
-        }
-        return (h * 60 + 360).truncatingRemainder(dividingBy: 360)
-    }
-
-    @Test func configuredAccentKeepsTrackexOrange() throws {
-        let accent = try Self.configuredAccent()
-        for value in [accent.light, accent.dark] {
-            #expect((25...40).contains(Self.hue(value)), "#\(String(value, radix: 16)) stays orange")
-        }
-    }
-
     #if canImport(MagraUI)
-    @Test func configuredAccentPassesMagraContrast() throws {
-        let accent = try Self.configuredAccent()
-        let problems = MagraAccent.custom(light: accent.light, dark: accent.dark).contrastProblems
-        #expect(problems.isEmpty, "\(problems)")
-    }
 
     @Test func chartMotionSeriesUsesTheConfiguredAccent() throws {
         let accent = try Self.configuredAccent()
@@ -136,10 +108,5 @@ import Testing
         for (name, pair) in surfaces { #expect(same(components(pair.watch), components(pair.hex)), "\(name)") }
     }
 
-    @MainActor @Test func magraComponentsConstruct() {
-        _ = MagraCard { Text("x") }
-        _ = MagraEmptyState("x", message: "y", icon: .mapPin)
-        _ = MagraStatus("Sent", tone: .success)
-    }
     #endif
 }

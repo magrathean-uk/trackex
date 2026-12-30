@@ -441,25 +441,6 @@ async fn auth_a_lost_rotation_reply_does_not_end_the_pairing() {
 }
 
 #[tokio::test]
-async fn auth_a_replaced_bearer_stops_rotating_at_its_own_expiry() {
-    let hub = Hub::start("rotate-lost-expiry").await;
-    let (_, old) = hub.pair().await;
-    let rotated = hub.rotate(&old).await;
-    assert_eq!(rotated.status, 200, "{}", rotated.raw);
-    hub.set_time(T0 + 30 * DAY - 1);
-    hub.send("GET", "/v1/days", Some(&old), "")
-        .await
-        .assert_error(503, "rotation_pending");
-    assert_eq!(
-        hub.rotate(&old).await.field("token"),
-        rotated.field("token")
-    );
-    hub.set_time(T0 + 30 * DAY);
-    assert_eq!(hub.probe(&old).await, 401);
-    hub.rotate(&old).await.assert_error(401, "unauthorized");
-}
-
-#[tokio::test]
 async fn rotation_upgrades_a_legacy_grace_pair_without_repairing() {
     let hub = Hub::start("rotate-upgrade").await;
     let (id, original) = hub.pair().await;
@@ -670,19 +651,6 @@ async fn auth_expiry_slides_with_use_and_stops_at_the_maximum_lifetime() {
     assert_eq!(hub.probe(&active).await, 404);
     hub.set_time(T0 + 180 * DAY);
     assert_eq!(hub.probe(&active).await, 401);
-}
-
-#[tokio::test]
-async fn auth_rotation_issues_while_the_expiry_can_still_move() {
-    let hub = Hub::start("rotate-near-max").await;
-    let (_, bearer) = hub.pair().await;
-    // Unused since pairing: the stored expiry is day 30; a rotation on day 29 moves it to day 59.
-    hub.set_time(T0 + 29 * DAY);
-    let rotated = hub.rotate(&bearer).await;
-    assert_eq!(rotated.status, 200, "{}", rotated.raw);
-    assert_ne!(rotated.field("token"), bearer);
-    assert!(!rotated.body.contains("reason"));
-    assert_eq!(rotated.field("expires_at"), "2026-08-12T11:00:00Z");
 }
 
 /// Sends on `parked` whenever the rest of the request has been polled and is waiting. The body

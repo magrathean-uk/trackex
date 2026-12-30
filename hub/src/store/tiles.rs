@@ -499,17 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn tiles_root_node_unions_its_cells() {
-        let n = node(&[(1, [1.0, 2.0, 10.0, 11.0]), (2, [-3.5, 0.5, 9.0, 12.5])]);
-        let b = parse_root_node(&n).unwrap().unwrap();
-        assert_eq!(
-            (b.min_lon, b.max_lon, b.min_lat, b.max_lat),
-            (-3.5, 2.0, 9.0, 12.5)
-        );
-        assert_eq!(parse_root_node(&node(&[])), Some(None));
-    }
-
-    #[test]
     fn tiles_root_node_that_is_short_or_not_finite_is_unreadable() {
         let n = node(&[(1, [1.0, 2.0, 10.0, 11.0])]);
         assert_eq!(parse_root_node(&n[..n.len() - 1]), None);

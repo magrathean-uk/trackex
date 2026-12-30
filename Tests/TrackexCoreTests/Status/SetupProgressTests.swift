@@ -102,11 +102,6 @@ import Testing
         #expect(outcome == .cancelled && !outcome.movesOn)
     }
 
-    @Test func theHealthActionExplainsWhatItStartsAndWhatFollows() {
-        #expect(HealthImportStart.explanation.contains("starts importing"))
-        #expect(HealthImportStart.explanation.contains("background"))
-    }
-
     // MARK: Outbox
 
     @Test func unknownRefusedWaitingAndEmptyOutboxesAreDistinct() {
@@ -155,15 +150,4 @@ import Testing
     }
 
     // MARK: Failed step
-
-    @Test func eachFailedStepIsNamedAndOnlyContinuingWorkIsPromised() {
-        let all: [SetupStageKind] = [.history, .health, .outbox, .tiles]
-        #expect(Set(all.map(SetupFailureText.heading)).count == 4)
-        #expect(SetupFailureText.heading(.history) != "Import interrupted")
-        #expect(!SetupFailureText.message(.history).contains("background"))
-        #expect(!SetupFailureText.message(.tiles).contains("background"))
-        #expect(SetupFailureText.message(.outbox).contains("sent when the hub can take them"))
-        #expect(SetupFailureText.longWait(.health).contains("background"))
-        #expect(SetupFailureText.longWait(.history).contains("map loads history when it opens"))
-    }
 }

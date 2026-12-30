@@ -156,15 +156,6 @@ actor MapStubHistory: HistoryReading {
         heldDeletions?.resume()
         heldDeletions = nil
     }
-
-    func dayDeletions() async throws -> [LocalDay: Int64] {
-        let snapshot = deletions
-        if holdNextDeletions {
-            holdNextDeletions = false
-            await withCheckedContinuation { heldDeletions = $0 }
-        }
-        return snapshot
-    }
 }
 
 final class RevisionBox: @unchecked Sendable {

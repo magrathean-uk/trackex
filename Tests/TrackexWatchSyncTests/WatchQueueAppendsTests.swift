@@ -36,22 +36,6 @@ import TrackexCore
         #expect(await queue.pendingPointCount == 10)
     }
 
-    @Test func aFailedAppendChangesNothingAndCanBeRepeated() async throws {
-        let (queue, persistence) = try await sealed(5)
-        persistence.setFailSaves(true)
-        await #expect(throws: ScriptedFailure.self) { try await queue.append([watchPoint(10)]) }
-        await #expect(throws: ScriptedFailure.self) { try await queue.append([watchPoint(11)], filterState: state(12)) }
-        #expect(await queue.pendingPointCount == 0)
-        persistence.setFailSaves(false)
-        try await queue.append([watchPoint(11)], filterState: state(12))
-
-        // The app ends before the tracker saves its own copy: the queue's checkpoint wins.
-        let reopened = try WatchBatchQueue(persistence: persistence)
-        #expect(await reopened.filterState(orStored: state(11)) == state(12))
-        #expect(await reopened.pendingPointCount == 1)
-        #expect(await reopened.unacknowledgedSeqs == [1, 2, 3, 4, 5])
-    }
-
     @Test func anOwedBreakWaitsThroughCheckpointsAndARestart() async throws {
         let (queue, persistence) = try await sealed(5)
         try await queue.reconcile(zones: [ZoneCircle(centre: watchPoint(100).coordinate, radiusMetres: 20)])

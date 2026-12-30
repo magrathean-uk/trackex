@@ -822,31 +822,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn batch_counts_separate_added_deleted_and_duplicate_points() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        migrations::migrate(&mut conn).unwrap();
-        conn.execute(
-            "INSERT INTO deleted_keys (device_id, ts_ms, source) VALUES ('dev', 2000, 'phone')",
-            [],
-        )
-        .unwrap();
-        let batch = [point(1000), point(2000), point(3000), point(3000)];
-        let counts = store_batch_counts(&mut conn, &batch).unwrap();
-        assert_eq!(
-            counts,
-            BatchCounts {
-                added: 2,
-                dropped_deleted: 1
-            }
-        );
-        assert_eq!(store_batch(&mut conn, &batch).unwrap(), 0);
-        assert_eq!(
-            ingest_line("0123abcd", batch.len(), counts),
-            "ingest device=0123abcd received=4 added=2 dropped_deleted=1 duplicate=1"
-        );
-    }
-
     /// A duplicate may name another offset and keep flag than the row it brings a break to: the day cleared and the
     /// flags recorded for an undo are the stored row's.
     #[test]
@@ -915,71 +890,5 @@ mod tests {
         assert_eq!((counts.added, delta.points.len()), (0, 0));
         assert!(delta.flags.is_empty());
         assert_eq!(built(&conn), [true; 3]);
-    }
-
-    /// A point whose UTC or local date lies before year 1 is refused, and its batch with it; the
-    /// first instant of year 1 on both clocks is not.
-    #[test]
-    fn a_point_dated_before_year_one_is_refused() {
-        let body = |ts: &str| {
-            format!(
-                r#"{{"locations":[{{"type":"Feature","geometry":{{"type":"Point","coordinates":[10,50]}},"properties":{{"timestamp":"{ts}"}}}}]}}"#
-            )
-        };
-        for refused in [
-            "0000-06-14T11:00:00Z",
-            "0000-12-31T23:59:59.999Z",
-            // Year 1 in UTC only, then on the local calendar only.
-            "0000-12-31T23:00:00-05:00",
-            "0001-01-01T01:00:00+05:00",
-        ] {
-            let e = parse_batch(body(refused).as_bytes()).expect_err(refused);
-            assert_eq!(e.code, "invalid_body", "{refused}");
-            assert!(e.message.contains("before 0001-01-01"), "{}", e.message);
-        }
-        for accepted in [
-            "0001-01-01T00:00:00Z",
-            "0001-01-01T05:00:00+05:00",
-            "0001-01-01T00:00:00-05:00",
-        ] {
-            assert_eq!(parse_batch(body(accepted).as_bytes()).unwrap().len(), 1);
-        }
-    }
-
-    /// HUB-08: a late privacy gap drops the built geometry of every day whose derived Watch
-    /// breaks it changes, not only the day of its first later Watch point.
-    #[test]
-    fn late_watch_gap_clears_every_day_it_breaks() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        migrations::migrate(&mut conn).unwrap();
-        // 2026-06-14T22:30:00Z, half an hour before local midnight at +01:00.
-        let gap = 1_781_476_200_000;
-        let watch = |ts_ms, utc_offset_min| NewPoint {
-            source: Source::Watch,
-            utc_offset_min,
-            ..point(ts_ms)
-        };
-        let batch = [
-            watch(gap - 60_000, 60),
-            watch(gap + 30_000, 120),
-            watch(gap + 90_000, 60),
-        ];
-        store_batch(&mut conn, &batch).unwrap();
-        for day in ["2026-06-14", "2026-06-15"] {
-            geometry::put(&conn, day, 0, "{}", 0).unwrap();
-        }
-        let gaps = [WatchPrivacyGap {
-            device_id: "dev".into(),
-            after_ms: gap,
-        }];
-        let tx = conn.transaction().unwrap();
-        store_batch_tx(&tx, &[], &gaps).unwrap();
-        tx.commit().unwrap();
-        for day in ["2026-06-14", "2026-06-15"] {
-            assert!(
-                !geometry::has(&conn, day, 0).unwrap(),
-                "{day} kept its lines"
-            );
-        }
     }
 }

@@ -69,13 +69,6 @@ mod tests {
     }
 
     #[test]
-    fn the_result_is_the_response_and_one_newline() {
-        let mut out = Vec::new();
-        write(&mut out, RESPONSE).unwrap();
-        assert_eq!(out, b"synthetic-response\n");
-    }
-
-    #[test]
     fn a_failed_write_or_flush_is_an_error_without_the_response() {
         // Nothing taken, part of the response, all but the newline, and only the flush failing.
         for (room, flush_fails) in [

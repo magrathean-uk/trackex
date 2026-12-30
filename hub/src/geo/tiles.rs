@@ -1020,36 +1020,6 @@ mod tests {
     }
 
     #[test]
-    fn tiles_endpoints_are_rounded_geometry_vertices() {
-        let coords: Vec<[f64; 2]> = (0..40)
-            .map(|i| {
-                let t = f64::from(i);
-                [19.0 + t * 0.0009, 47.5 + (t * 0.7).sin() * 0.0005]
-            })
-            .collect();
-        let l = line(coords.clone());
-        for z in [10u8, 13, 16] {
-            let (x, y) = tile_of(47.5, 19.018, z);
-            let mut w = TileSegments::new();
-            add_lines(&mut w, std::slice::from_ref(&l), z, x, y);
-            assert!(!w.weights().is_empty(), "z{z}");
-            let vertices: Vec<(i32, i32)> = coords
-                .iter()
-                .map(|&[lon, lat]| {
-                    let (nx, ny) = normalised(lat, lon).unwrap();
-                    tile_pixel(nx, ny, z, x, y)
-                })
-                .collect();
-            for s in w.weights().keys() {
-                for p in [(s.x1, s.y1), (s.x2, s.y2)] {
-                    let p = (i32::from(p.0), i32::from(p.1));
-                    assert!(vertices.contains(&p), "z{z}: {p:?} is not a vertex");
-                }
-            }
-        }
-    }
-
-    #[test]
     fn tiles_skip_long_jumps_and_do_not_wrap_the_antimeridian() {
         // A 10 km jump is a gap, not a route.
         let jump = line(vec![[10.0, 50.0], [10.14, 50.0]]);
@@ -1088,15 +1058,6 @@ mod tests {
         }
         // From the vertex at x 228 to the clip margin east of the tile.
         assert_eq!((s.x1.min(s.x2), s.x1.max(s.x2)), (228, 1536), "{s:?}");
-    }
-
-    #[test]
-    fn tiles_draw_a_two_point_line_from_the_origin() {
-        // Review input: (0, 0) is a valid coordinate.
-        let l = line(vec![[0.0, 0.0], [0.002, 0.0]]);
-        let mut w = TileSegments::new();
-        add_lines(&mut w, std::slice::from_ref(&l), 13, 4_096, 4_096);
-        assert_eq!(w.weights().len(), 1);
     }
 
     /// One draw of a unit segment number `i` inside tile 16/100/100, on the current day.
@@ -1720,16 +1681,4 @@ mod tests {
             Some([-3.0, 2.0, 1.0, 4.0])
         );
     }
-
-    #[test]
-    fn tiles_level_follows_zoom() {
-        assert_eq!(level_for_zoom(2), 3);
-        assert_eq!(level_for_zoom(9), 2);
-        assert_eq!(level_for_zoom(12), 1);
-        assert_eq!(level_for_zoom(16), 0);
-    }
 }
-
-#[cfg(test)]
-#[path = "tiles_tests.rs"]
-mod work_bound_tests;

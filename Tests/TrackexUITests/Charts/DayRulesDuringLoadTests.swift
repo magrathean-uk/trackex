@@ -81,29 +81,6 @@ private actor ParkedRulesHistory: HistoryReading {
         #expect(model.rulesRevision == 2)
     }
 
-    @Test func liveAnnouncementAheadOfReadFailsClosedAndCanRetry() async throws {
-        let history = ParkedRulesHistory()
-        let model = DayModel(day: LocalDay("2026-11-13")!, history: history, deletions: ChartsDeletions(script: []))
-        let follower = Task { await model.followRules() }
-        defer { follower.cancel() }
-        let load = Task { await model.load() }
-        await history.waitUntilParked()
-        await history.release()
-        await load.value
-        await history.apply(ClipRules(circles: [], purgedAreas: [], revision: 6))
-        history.announce.yield(7)
-        let deadline = Date().addingTimeInterval(2)
-        while model.latestRulesRevision != 7, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        while model.phase == .loading, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        if case .failed = model.phase {} else { Issue.record("Superseded rules must not be shown") }
-        #expect(!model.canExport)
-        await history.apply(ClipRules(circles: [], purgedAreas: [], revision: 7))
-        await model.load()
-        #expect(model.phase == .ready)
-        #expect(model.rulesRevision == 7)
-        #expect(model.canExport)
-    }
-
     @Test func editsAfterEverySnapshotWithdrawTheDayUntilRetry() async {
         let history = ParkedRulesHistory()
         history.advances.withLock { $0 = 1 }

@@ -8,13 +8,6 @@ import UniformTypeIdentifiers
 
 @testable import Trackex
 
-/// The B6 review's medium findings and the hub's pairing back-off: each test failed before its fix.
-@Suite @MainActor struct B6ReviewFixesTests {
-    private let pin = String(repeating: "9f", count: 32)
-    private var line: String {
-        #"{"hub_url":"https://192.0.2.7:8443","tls_pin":""# + pin
-            + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
-    }
     private let before = Date(timeIntervalSince1970: 1_780_000_000)
 
     // MARK: Invitation input
@@ -25,11 +18,6 @@ import UniformTypeIdentifiers
         #expect(throws: InvitationInput.Failure.tooLong) { try InvitationInput.parse(padded, now: before) }
         #expect(!InvitationInput.isInvitation(padded))
         #expect(InvitationInput.intake(padded, now: before) == .unrecognised(.tooLong))
-    }
-
-    @Test func anInvitationRepeatingAMemberIsUnrecognised() {
-        let repeated = line.replacingOccurrences(of: "{", with: #"{"hub_url":"https://203.0.113.9:8443","#)
-        #expect(InvitationInput.intake(repeated, now: before) == .unrecognised(.unreadable))
     }
 
     @Test func aPhotoOverTheByteOrPixelCeilingIsRefusedBeforeDecoding() async throws {

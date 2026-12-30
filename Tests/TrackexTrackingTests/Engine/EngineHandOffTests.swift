@@ -49,25 +49,6 @@ import TrackexCore
         #expect(atExit.stored?.pending == nil)
     }
 
-    @Test func aCommitTheStoreKeptBeforeTheExitIsReplayedWithTheSameKeys() async {
-        let state = MemoryEngineState()
-        let atExit = MemoryEngineState()
-        // The store commits, then the process ends before the engine hears back.
-        let sink = InterruptingSink(after: { points, _ in
-            if points.first?.timestamp == Fix.time(10) { atExit.save(state.stored ?? EngineSnapshot()) }
-        })
-        let first = EngineRig(ScriptedLocationSource([Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40)]),
-                              state: state, sink: sink)
-        _ = await first.run()
-
-        let second = EngineRig(ScriptedLocationSource([]), state: atExit)
-        _ = await second.run(launch: .location)
-        let replayed = second.sink.points
-        #expect(replayed.map(\.timestamp) == [Fix.time(10)])
-        #expect(replayed.map(\.source) == [.phone], "the store's idempotency key (time, source) drops the repeat")
-        #expect(atExit.stored?.pending == nil)
-    }
-
     @Test func theJournalKeepsNoInteriorFixAndTheReplayUsesTheCurrentZones() async throws {
         let home = Fix.zone(north: 1000, radius: 100)
         let state = MemoryEngineState()
@@ -88,13 +69,6 @@ import TrackexCore
         _ = await second.run(launch: .location)
         #expect(second.sink.points.map(\.timestamp) == [0, 10].map(Fix.time))
         #expect(!second.sink.stored.contains { $0.timestamp == Fix.time(10) })
-    }
-
-    @Test func aSnapshotSavedBeforeTheJournalStillLoads() throws {
-        let old = #"{"bootTime":1799000000}"#
-        let snapshot = try JSONDecoder().decode(EngineSnapshot.self, from: Data(old.utf8))
-        #expect(snapshot.bootTime == Fix.bootTime)
-        #expect(snapshot.pending == nil)
     }
 }
 

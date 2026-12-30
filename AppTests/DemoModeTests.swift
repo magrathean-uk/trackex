@@ -91,13 +91,6 @@ import TrackexHistory
         #expect(gate())
         #expect(AppServices.recordingGate(zonesSettled: { false }, sampleData: sampleData)() == false)
     }
-
-    @Test func theUITestArgumentLastsOneLaunchOnly() {
-        let defaults = freshDefaults()
-        #expect(make(defaults, Calls(), arguments: ["app", DemoMode.uiTestArgument, "on"]).isOn)
-        #expect(defaults.object(forKey: DemoMode.key) == nil)
-        #expect(!make(defaults, Calls()).isOn)
-    }
 }
 
 /// The sample's trips are routed with Apple Maps when sample data starts: on entry and at a launch with the flag

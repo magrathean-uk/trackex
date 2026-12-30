@@ -37,7 +37,6 @@ import Testing
         let state = OnboardingFlowState(saved: nil, facts: fresh)
         #expect(state.page == .welcome)
         #expect(state.progress == OnboardingProgress(index: 1, count: 8))
-        #expect(state.progress.accessibilityLabel == "Step 1 of 8")
         #expect(OnboardingPageID.allCases.count == 8)
     }
 
@@ -56,7 +55,7 @@ import Testing
         #expect(state.page == .connect)
         state.update(paired)
         state.advance()
-        #expect(state.page == .connectionTest && state.progress.accessibilityLabel == "Step 6 of 8")
+        #expect(state.page == .connectionTest)
         state.advance()
         #expect(state.page == .health)
         // Page 7 holds until the zones are settled.

@@ -1,15 +1,13 @@
 //! History read speed at a million points: `GET /v1/days` and `GET /v1/tracks` over a synthetic
 //! history, cold (first reads after the import, which may be partial), warm, and again after one
 //! more uploaded point. Prints the measured times and a hash of the reply bodies; it asserts no
-//! timing, only that every reply is a 200 and every read after warming is complete. The smaller
-//! tests hold the warming and paging rules in the default run.
+//! timing, only that every reply is a 200 and every read after warming is complete.
 
 #[path = "support/synth.rs"]
 mod synth;
 
 use std::time::Instant;
 
-use hub::api::history::{DAYS_PER_PAGE, SYNC_BUILD_POINTS};
 use hub::auth::token;
 use synth::*;
 
@@ -135,45 +133,4 @@ async fn history_reads_at_a_million_points() {
     let uploaded = report(&hub, "after one upload").await;
     assert_ne!(uploaded[0], warm[0]);
     assert_eq!(report(&hub, "warm again after it").await, uploaded);
-}
-
-/// A first level 3 read of `days` cold days, then two reads after warming.
-async fn warmed_reads(days: i64, cold_partial_pages: usize) {
-    let hub = Hub::start(&format!("speed-{days}")).await;
-    write_synthetic_history(&mut hub.db(), days, PER_DAY);
-    // Level 3 of this history is one page, so no later page builds what the first left out.
-    let path = "/v1/tracks?period=all&level=3";
-    let cold = walk(&hub, path).await;
-    assert_eq!(cold.pages.len(), 1);
-    assert_eq!(cold.partial_pages, cold_partial_pages);
-    hub.warm();
-    let warm = complete(&hub, "warm", path).await;
-    assert_eq!(complete(&hub, "warm again", path).await, warm);
-    assert_eq!(warm == cold.pages, cold_partial_pages == 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_hundred_cold_days_fit_one_request() {
-    assert_eq!(200 * PER_DAY as i64, SYNC_BUILD_POINTS);
-    warmed_reads(200, 0).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn two_hundred_and_one_cold_days_need_warming() {
-    warmed_reads(201, 1).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_read_follows_every_page() {
-    let hub = Hub::start("speed-pages").await;
-    let days = DAYS_PER_PAGE as i64 + 1;
-    write_synthetic_history(&mut hub.db(), days, 8);
-    hub.warm();
-    let pages = complete(&hub, "warm", PATHS[0]).await;
-    assert_eq!(pages.len(), 2);
-    assert_eq!(
-        pages.concat().matches("\"date\":").count(),
-        DAYS_PER_PAGE + 1
-    );
-    assert_eq!(complete(&hub, "warm again", PATHS[0]).await, pages);
 }

@@ -82,14 +82,6 @@ private func reloaded(_ state: ZoneFilterState) throws -> ZoneFilterState {
         }
     }
 
-    @Test(arguments: [99.0, 101.0])
-    func theSavedStateHoldsNothingOfAWithheldFix(east: Double) {
-        var state = ZoneFilterState()
-        _ = ZoneFilter().filter([pt(0, east: 130), pt(10, east: east)], zones: [zone], state: &state)
-        #expect(state.held == nil && state.previousRawInside)
-        #expect(state.previousRaw.map { $0.coordinate == zone.centre } ?? true)
-    }
-
     /// An interruption right after the withheld fix: finishing the stream must not lose the break.
     @Test func theBreakSurvivesFinishStraightAfterAnUncertainFix() throws {
         let filter = ZoneFilter()

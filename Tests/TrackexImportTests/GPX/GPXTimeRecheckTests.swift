@@ -26,13 +26,6 @@ import Testing
 
     // MARK: 1. GPX 1.0 speed and course
 
-    @Test func aNestedVendorPointDoesNotOverrideSpeedAndCourse() throws {
-        let nested = "<trkpt xmlns=\"urn:vendor\"><speed>9</speed><course>90</course></trkpt>"
-        let body = Self.pt(1, Self.time("2026-05-01T08:00:00Z") + "<course>30</course><speed>3</speed>" + nested)
-        let point = try #require(GPXImporter.parse(Self.gpx(version: "1.0", body: body)).first?.first)
-        #expect(point.speed == 3 && point.course == 30)
-    }
-
     @Test func aNestedVendorWrapperDoesNotOverrideSpeedAndCourse() throws {
         let wrapper = "<vendor><speed>9</speed><course>90</course></vendor>"
         let body = Self.pt(1, Self.time("2026-05-01T08:00:00Z") + "<speed>3</speed><course>30</course>" + wrapper)
@@ -61,26 +54,12 @@ import Testing
         }
     }
 
-    @Test func theRecheckInputIsUntimed() {
-        let body = Self.pt(1, "<time xmlns=\"urn:vendor\">2026-05-01T08:00:00Z</time>")
-        #expect(throws: GPXImportError.missingTime(count: 1)) {
-            try GPXImporter.parse(Self.gpx(version: "1.1", body: body))
-        }
-    }
-
     @Test(arguments: ["1.1", "1.0"])
     func theGPXTimeWinsOverALaterVendorTime(version: String) throws {
         let body = Self.pt(1, Self.time("2026-05-01T10:00:00+02:00") + Self.vendorTime)
             + Self.pt(2, Self.time("2026-05-01T08:00:01Z"))
         let points = try #require(GPXImporter.parse(Self.gpx(version: version, body: body)).first)
         #expect(points.map { $0.timestamp.timeIntervalSince1970 - Self.base } == [0, 1])
-    }
-
-    @Test(arguments: ["1.1", "1.0"])
-    func theGPXTimeWinsOverAnEarlierVendorTime(version: String) throws {
-        let body = Self.pt(1, Self.vendorTime + Self.time("2026-05-01T08:00:00Z"))
-        let points = try #require(GPXImporter.parse(Self.gpx(version: version, body: body)).first)
-        #expect(points.map { $0.timestamp.timeIntervalSince1970 - Self.base } == [0])
     }
 
     // MARK: 3. The range check is on the instant

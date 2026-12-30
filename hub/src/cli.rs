@@ -2549,7 +2549,7 @@ enum Port {
 }
 
 /// How long the hub may take to answer [`ask_port`].
-const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+const ANSWER_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 
 /// Asks the configured port for `/readyz`, trusting only the certificate with `pin`: an open port
 /// alone can be another program's.

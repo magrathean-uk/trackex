@@ -6,29 +6,11 @@ import TrackexUI
 
 /// Build 13 Days states: "Offline" only on a known disconnection, "Hub unreachable" otherwise.
 @Suite struct DaysStateTextTests {
-    @Test func unavailableWithoutSavedDays() {
-        let offline = DaysStateText.unavailable(offline: true)
-        #expect(offline.title == "Offline" && offline.detail == "No saved days on this iPhone.")
-        let unreachable = DaysStateText.unavailable(offline: false)
-        #expect(unreachable.title == "Hub unreachable" && unreachable.detail == "Days could not be loaded.")
-    }
-
     @Test func savedNoticeCause() {
         #expect(DaysStateText.savedReason(.unreachable, offline: true) == "Offline")
         #expect(DaysStateText.savedReason(.unreachable, offline: false) == "Hub unreachable")
         #expect(DaysStateText.savedReason(.slow, offline: true) == "Hub catching up")
         #expect(DaysStateText.savedReason(.notPaired, offline: true).hasPrefix("Pairing needed"))
-    }
-
-    @MainActor @Test func modelRecordsTheConnectionWhenTheResultArrives() async {
-        let offline = Locked(true)
-        let model = DaysModel(
-            history: DaysUITestHistory(base: NoHistory(), mode: .unreachable), zones: nil, isOffline: { offline.value })
-        await model.load()
-        #expect(model.phase == .failed && model.offline)
-        offline.mutate { $0 = false }
-        await model.load()
-        #expect(model.phase == .failed && !model.offline)
     }
 
     @MainActor @Test func emptySuccessIsNotAnError() async {

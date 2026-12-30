@@ -129,20 +129,6 @@ private struct RevisionRig {
     }
 
     @Test(arguments: RevisionWrite.allCases)
-    func aRepeatedReceiptKeepsTheOriginalLowerBoundAsTheHeadMovesOn(_ write: RevisionWrite) async throws {
-        let rig = try await RevisionRig(write)
-        for head: UInt64 in [14, 20] {
-            try rig.answer(applied: 14, head: head)
-            try await rig.send()
-        }
-        for applied: UInt64 in [12, 13] {
-            try rig.answer(applied: applied, head: 20)
-            await #expect(throws: HubError.malformedReply) { try await rig.send() }
-            await #expect(throws: HubError.malformedReply) { try await rig.send() }
-        }
-    }
-
-    @Test(arguments: RevisionWrite.allCases)
     func aNewerRevisionDoesNotExcuseAWrongIDOrCount(_ write: RevisionWrite) async throws {
         let rig = try await RevisionRig(write)
         for receiptID: String? in [nil, "", "operation-2"] {

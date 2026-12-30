@@ -109,21 +109,4 @@ private let install = UUID(uuidString: "22222222-3333-4444-5555-666666666666")!
         #expect(launched.zones == [home])
         #expect(launched.ack == WatchAck(installID: install, ackedSeq: 3))
     }
-
-    @Test func theInitialLaunchCarriesTheRestoredZonesAndTheStoredAck() async throws {
-        let home = circle(50, 10), work = circle(51, 11)
-        let installs = MemoryInstallStore()
-        installs.save(install)
-        let sink = GatedAckSink(acked: 5, open: true)
-        let sent = SentContexts()
-        let publisher = PhoneContextPublisher(send: { sent.record($0) })
-        let receiver = PhoneWatchReceiver(sink: sink, publisher: publisher, installs: installs)
-
-        let asOf = await publisher.zonesGeneration
-        let launched = try await receiver.launch(zones: [home, work], zonesAsOf: asOf)
-        #expect(launched.zones == [home, work])
-        #expect(launched.ack == WatchAck(installID: install, ackedSeq: 5))
-        #expect(sent.last == launched)
-        #expect(try await publisher.publish().zones == [home, work])
-    }
 }

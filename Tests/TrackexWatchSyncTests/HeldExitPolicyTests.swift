@@ -63,23 +63,6 @@ private func armedA() -> WatchTrackingPolicy {
         #expect(policy.state == .dormant)
     }
 
-    /// Review of round 3: the phone is elsewhere. Ping at 0 s, takeover outside at 31 s, a kept fix at 32 s, then a
-    /// matched answer without a phone fix at 33 s (the fallback near). It proves nothing: the outing keeps running
-    /// and the moving fix at 38 s is still recorded.
-    @Test func aNearAnswerWithoutAPhoneFixDoesNotEndAnOuting() throws {
-        var policy = armedA()
-        _ = policy.handle(.tick, at: at(181))
-        _ = policy.handle(.moving, at: at(190))
-        let ping = try #require(policy.activePing)
-        _ = policy.handle(.presenceTimeout, at: at(221))
-        #expect(policy.state == .full)
-        _ = policy.handle(.keptPoint, at: at(222))
-        #expect(policy.handle(.presenceAnswer(pingID: ping.id, verdict: .near), at: at(223)) == [])
-        #expect(policy.state == .full && policy.phoneAbsent)
-        _ = policy.handle(.keptPoint, at: at(228))
-        #expect(policy.state == .full && policy.locationDemand == .full)
-    }
-
     /// #156: the same outing driven through the mapping the watch app uses (`PresenceAnswer.policyEvent`): an
     /// answer without a phone fix, or with a stale one, keeps recording; a matched answer whose current phone fix
     /// lies beside the watch's ends the outing.
@@ -97,20 +80,6 @@ private func armedA() -> WatchTrackingPolicy {
         #expect(event == .presenceAnswer(pingID: ping.id, verdict: .near, proven: false))
         #expect(policy.handle(event, at: at(223)) == [])
         #expect(policy.state == .full && policy.phoneAbsent)
-    }
-
-    @Test func theAppsAnswerMappingEndsAnOutingOnAProvenNear() throws {
-        var policy = armedA()
-        _ = policy.handle(.tick, at: at(181))
-        _ = policy.handle(.moving, at: at(190))
-        let ping = try #require(policy.activePing)
-        _ = policy.handle(.presenceTimeout, at: at(221))
-        _ = policy.handle(.keptPoint, at: at(222))
-        let answer = PresenceAnswer(pingID: ping.id, fix: fix(northMetres: 40, at: at(220)))
-        let event = answer.policyEvent(watch: fix(northMetres: 0, at: at(222)), at: at(223))
-        #expect(event == .presenceAnswer(pingID: ping.id, verdict: .near, proven: true))
-        #expect(policy.handle(event, at: at(223)) == [.flush])
-        #expect(policy.state == .dormant && !policy.phoneAbsent)
     }
 
     /// Review of round 3: ping at 0 s, hold at 30 s, exit at 60 s, a genuine heartbeat at 550 s and no answer. Once

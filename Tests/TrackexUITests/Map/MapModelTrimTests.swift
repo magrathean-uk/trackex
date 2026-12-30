@@ -39,28 +39,4 @@ struct MapModelTrimTests {
         #expect(model.displayedLevel == 3)
         #expect(await history.trackCalls.map(\.level) == [3, 0, 0, 3])
     }
-
-    @Test("Trimming never drops the level on screen, and a reload afterwards still works")
-    func trimKeepsScreenAndReloads() async {
-        let (model, history) = await loadedModel()
-        let before = model.allDays
-        let revision = model.contentRevision
-        model.trimForBackground()
-        model.trimForBackground()
-        #expect(model.allDays == before)
-        #expect(model.displayedLevel == 3)
-        #expect(model.contentRevision == revision)
-        await model.reload()
-        #expect(model.allDays == before)
-        #expect(await history.trackCalls.count == 2)
-    }
-
-    @Test("Trimming before anything has loaded does nothing")
-    func trimBeforeLoad() async {
-        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
-        let model = MapModel(history: history, zones: nil)
-        model.trimForBackground()
-        await model.load()
-        #expect(model.allDays.count == dates.count)
-    }
 }

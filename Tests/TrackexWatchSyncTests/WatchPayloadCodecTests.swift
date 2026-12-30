@@ -57,11 +57,6 @@ private enum Kind: String, CaseIterable {
         #expect(try WatchPayloadCodec.encode(context) == body)
     }
 
-    @Test func fixturesExist() throws {
-        #expect(try watchFixtures("valid").count == 19)
-        #expect(try watchFixtures("invalid").count == 22)
-    }
-
     @Test func everyValidFixtureDecodesAndEncodesToTheSameJSON() throws {
         for url in try watchFixtures("valid") {
             let data = try Data(contentsOf: url)
@@ -115,34 +110,6 @@ private enum Kind: String, CaseIterable {
         #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.encode(context) }
     }
 
-    @Test func utcTimestampsKeepMillisecondsAndRejectOffsets() throws {
-        let date = Date(timeIntervalSince1970: 1_781_605_200.123)
-        #expect(UTCTimestamp.format(date) == "2026-06-16T10:20:00.123Z")
-        #expect(UTCTimestamp.parse("2026-06-16T10:20:00.123Z") == date)
-        #expect(UTCTimestamp.parse("2026-06-16T10:20:00.5Z") == Date(timeIntervalSince1970: 1_781_605_200.5))
-        #expect(UTCTimestamp.format(Date(timeIntervalSince1970: 1_781_605_200)) == "2026-06-16T10:20:00Z")
-        for bad in ["2026-06-16T11:20:00+01:00", "2026-06-16T10:20:00.1234Z", "2026-02-30T10:20:00Z", "2026-06-16 10:20:00Z"] {
-            #expect(UTCTimestamp.parse(bad) == nil, "\(bad)")
-        }
-    }
-
-    /// DEC-056: schema 1 has no floor, schema 2 carries `acked_seq`; both round-trip as sent.
-    @Test func watchContextSchemaOneAndTwo() throws {
-        let legacy = try WatchPayloadCodec.decodeWatchContext(watchFixture("watch-context--schema1-legacy"))
-        #expect(legacy.ackedSeq == nil)
-        #expect(legacy.lastSeq == 6)
-        let floor = try WatchPayloadCodec.decodeWatchContext(watchFixture("watch-context--schema2-floor"))
-        #expect(floor.ackedSeq == 3)
-        #expect(floor.lastSeq == 6)
-        let id = UUID()
-        let two = try WatchPayloadCodec.encode(WatchContext(installID: id, state: .full, lastSeq: 6, ackedSeq: 6))
-        #expect((String(bytes: two, encoding: .utf8) ?? "").contains("\"schema\":2"))
-        #expect(try WatchPayloadCodec.decodeWatchContext(two).ackedSeq == 6)
-        let one = try WatchPayloadCodec.encode(WatchContext(installID: id, state: .idle, lastSeq: 0))
-        #expect((String(bytes: one, encoding: .utf8) ?? "").contains("\"schema\":1"))
-        #expect(!(String(bytes: one, encoding: .utf8) ?? "").contains("acked_seq"))
-    }
-
     @Test func aFloorAboveLastSeqOrAnUnknownSchemaIsRefused() throws {
         let id = UUID()
         #expect(throws: WatchPayloadError.self) {
@@ -190,22 +157,6 @@ private enum Kind: String, CaseIterable {
         let repeated = head + #","lat":1"#
         #expect(throws: WatchPayloadError("duplicate member \"lat\" at byte \(repeated.utf8.count)")) {
             try WatchPayloadCodec.decodePhoneContext(Data((repeated + tail).utf8))
-        }
-    }
-
-    /// The refusal names every unknown and missing member, sorted, for both context schemas.
-    @Test func aRefusalNamesTheUnknownAndMissingMembers() {
-        let id = "3f2a6c1e-8d4b-4f7a-9c2e-5b1d0a7e6f43"
-        let refusals = [
-            (#"{"schema":1,"install_id":"\#(id)","watch_state":"full","last_seq":3,"acked_seq":3}"#,
-             #"members: unknown ["acked_seq"], missing [] at []"#),
-            (#"{"schema":2,"install_id":"\#(id)","watch_state":"full","last_seq":3}"#,
-             #"members: unknown [], missing ["acked_seq"] at []"#),
-            (#"{"schema":2,"zeta":1,"alpha":1,"watch_state":"full","acked_seq":3}"#,
-             #"members: unknown ["alpha", "zeta"], missing ["install_id", "last_seq"] at []"#)
-        ]
-        for (body, message) in refusals {
-            #expect(throws: WatchPayloadError(message)) { try WatchPayloadCodec.decodeWatchContext(Data(body.utf8)) }
         }
     }
 

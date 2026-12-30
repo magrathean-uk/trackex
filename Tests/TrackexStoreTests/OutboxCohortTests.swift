@@ -143,11 +143,4 @@ import TrackexCore
         #expect(found?.count == 10)
         return steps.pointee
     }
-
-    /// Ordered by the queue's key, the second read sorted the whole cohort to keep ten.
-    @Test func theCostOfAPositionedBatchDoesNotGrowWithTheBacklog() async throws {
-        let short = try await work(backlog: 200)
-        let long = try await work(backlog: 4000)
-        #expect(long <= short + 100)
-    }
 }

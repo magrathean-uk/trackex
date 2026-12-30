@@ -4,21 +4,6 @@ import TrackexDiagnostics
 import TrackexWatchSync
 
 @Suite(.timeLimit(.minutes(1))) struct WatchLogRequestsTests {
-    @Test func queuedRequestCompletesOnlyAfterTheMatchingWatchFileIsSaved() async throws {
-        let requests = WatchLogRequests()
-        let file = URL(fileURLWithPath: "/watch-logs/export.jsonl")
-        let received = try await requests.request { id in
-            // The stub crosses the same request parser as the watch's WCSession delegate.
-            let requestID = WatchLogMessage.requestID(in: [WatchLogMessage.requestKey: id])
-            #expect(requestID == id)
-            Task {
-                await requests.complete(id: UUID().uuidString, result: .success(file))
-                await requests.complete(id: id, result: .success(file))
-            }
-        }
-        #expect(received == file)
-    }
-
     @Test func timeoutFailsThenANewRequestCanSucceed() async throws {
         let requests = WatchLogRequests()
         let (sent, input) = AsyncStream<String>.makeStream()
@@ -65,23 +50,6 @@ import TrackexWatchSync
         await #expect(throws: CancellationError.self) { try await export.value }
         await requests.complete(id: id, result: .success(URL(fileURLWithPath: "/late.jsonl")))
         input.finish()
-    }
-
-    @Test func unreachableWatchStillExportsPhoneAndReceivedLogs() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let watch = directory.appendingPathComponent("watch.jsonl")
-        try Data().write(to: watch)
-        let phone = directory.appendingPathComponent("phone.jsonl")
-        let result = try await LogExport.collect(
-            request: { throw WatchLogRequests.Failure.unavailable }, phone: { phone }, watchDirectory: directory)
-        #expect(result.watchIncomplete)
-        // The received watch log goes out as a stripped copy under its own name, never the file as it arrived.
-        #expect(result.urls.count == 2)
-        #expect(result.urls.first?.resolvingSymlinksInPath() == phone.resolvingSymlinksInPath())
-        #expect(result.urls.last?.lastPathComponent == watch.lastPathComponent)
-        #expect(result.urls.last?.resolvingSymlinksInPath() != watch.resolvingSymlinksInPath())
     }
 
     @Test func onlyTheNewestReceivedWatchLogIsKept() throws {

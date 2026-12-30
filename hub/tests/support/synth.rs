@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use hub::api::ApiState;
 use hub::auth::token;
 use hub::geo::day::{build_levels, next_cold, write_built};
-use hub::geo::{EARTH_RADIUS_M, KEEP_MARGIN_M, edge_circle_gap, format_utc_ms, project};
+use hub::geo::{EARTH_RADIUS_M, edge_circle_gap, format_utc_ms};
 use hub::store::{Store, invitations};
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -71,11 +71,19 @@ impl Hub {
 
     /// [`Hub::start`], with the background day geometry warmer when `warmer`.
     pub async fn start_with(tag: &str, warmer: bool) -> Self {
+        Self::start_from(tag, warmer, None).await
+    }
+
+    /// [`Hub::start_with`] on a database file that holds the bytes of `source`.
+    pub async fn start_from(tag: &str, warmer: bool, source: Option<&[u8]>) -> Self {
         let dir =
             std::env::temp_dir().join(format!("trackex-history-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("hub.sqlite");
+        if let Some(source) = source {
+            std::fs::write(&db, source).unwrap();
+        }
         drop(Store::open(&db).unwrap());
         let clock = std::sync::Arc::new(|| T0);
         let state = if warmer {
@@ -137,10 +145,6 @@ impl Hub {
 
     pub async fn get_with(&self, path: &str, headers: &[(&str, &str)]) -> Reply {
         self.request("GET", path, true, headers, b"").await
-    }
-
-    pub async fn get_without_bearer(&self, path: &str) -> Reply {
-        self.request("GET", path, false, &[], b"").await
     }
 
     /// Ingests `features` (Overland Feature JSON) in batches of 1000.
@@ -382,72 +386,6 @@ fn gap(p: &Point, c: &Circle) -> f64 {
     edge_circle_gap((p.lat, p.lon), (p.lat, p.lon), (c.lat, c.lon), c.radius_m)
 }
 
-fn inside_any(p: &Point, zones: &[Circle]) -> bool {
-    zones.iter().any(|c| gap(p, c) < 0.0)
-}
-
-/// The parts `(start, end)`, as fractions of the raw edge `a`-`b`, inside the union of the zones,
-/// overlapping parts merged; and whether the edge comes within the keep margin of a zone.
-fn inside_parts(a: &Point, b: &Point, zones: &[Circle]) -> (bool, Vec<(f64, f64)>) {
-    let mut near = false;
-    let mut parts = Vec::new();
-    for c in zones {
-        let edge = edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (c.lat, c.lon), c.radius_m);
-        near |= edge <= KEEP_MARGIN_M;
-        let pa = project(c.lat, c.lon, a.lat, a.lon);
-        let pb = project(c.lat, c.lon, b.lat, b.lon);
-        let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
-        let len2 = dx * dx + dy * dy;
-        let ends_outside = gap(a, c) >= 0.0 && gap(b, c) >= 0.0;
-        if len2 == 0.0 || (ends_outside && edge > -RIM_TOLERANCE_M) {
-            continue;
-        }
-        let qb = 2.0 * (pa.0 * dx + pa.1 * dy);
-        let disc = qb * qb - 4.0 * len2 * (pa.0 * pa.0 + pa.1 * pa.1 - c.radius_m * c.radius_m);
-        if disc <= 0.0 {
-            continue;
-        }
-        let start = ((-qb - disc.sqrt()) / (2.0 * len2)).max(0.0);
-        let end = ((-qb + disc.sqrt()) / (2.0 * len2)).min(1.0);
-        if end > start {
-            parts.push((start, end));
-        }
-    }
-    parts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::new();
-    for part in parts {
-        match merged.last_mut() {
-            Some(last) if part.0 <= last.1 => last.1 = last.1.max(part.1),
-            _ => merged.push(part),
-        }
-    }
-    (near, merged)
-}
-
-/// A rim point at fraction `t` of `a`-`b`, moved by millimetres until no zone holds it. An entry
-/// point (back outside) takes its fields from `b` and carries the break; an exit point from `a`.
-fn rim_point(a: &Point, b: &Point, t: f64, zones: &[Circle], entry: bool) -> Point {
-    let length = hub::geo::haversine_m(a.lat, a.lon, b.lat, b.lon);
-    let step = if length > 0.0 { 0.001 / length } else { 0.0 };
-    let mut p = if entry { b } else { a }.clone();
-    let mut u = t;
-    for tries in 0.. {
-        p.lat = a.lat + (b.lat - a.lat) * u;
-        p.lon = a.lon + (b.lon - a.lon) * u;
-        if step == 0.0 || tries == 2000 || !inside_any(&p, zones) {
-            break;
-        }
-        u = (u + if entry { step } else { -step }).clamp(0.0, 1.0);
-    }
-    let (ta, tb) = (ts_ms(a), ts_ms(b));
-    p.timestamp = format_utc_ms(ta + ((tb - ta) as f64 * u).round() as i64);
-    p.event = None;
-    p.synthetic = true;
-    p.break_before = entry;
-    p.keep = true;
-    p
-}
-
 /// What the phone keeps of a hidden fix: its time, at the centre of the zone it lies deepest in.
 fn anchored(p: &Point, zones: &[Circle]) -> Point {
     let mut a = p.clone();
@@ -461,71 +399,6 @@ fn anchored(p: &Point, zones: &[Circle]) -> Point {
         (a.horizontal_accuracy, a.speed, a.course) = (-1.0, -1.0, -1.0);
     }
     a
-}
-
-/// Appends a rim point, unless it shares the storage key (source and millisecond) of the point
-/// before it: a sink would drop it, so the break it carries passes to the next point.
-fn emit_rim(out: &mut Vec<Point>, mut p: Point, owed: &mut bool) {
-    p.break_before |= *owed;
-    if out
-        .last()
-        .is_some_and(|l| l.source == p.source && ts_ms(l) == ts_ms(&p))
-    {
-        *owed = p.break_before;
-        return;
-    }
-    *owed = false;
-    out.push(p);
-}
-
-/// Builds synthetic input shaped like a zone-filtered track, from one source's raw track: for the
-/// constructed track tests and the benchmark generator.
-///
-/// This is not a reference for the phone's `ZoneFilter`: it approximates it and, for one, takes
-/// no account of accuracy. Expected phone output is in `fixtures/geometry/valid/zone-filter--cases.json`
-/// (`docs/api/zone-fixtures.md`).
-pub fn synthetic_zone_cut(raw: &[Point], zones: &[Circle]) -> Vec<Point> {
-    let mut out: Vec<Point> = Vec::new();
-    // The last raw fix (anchored when hidden) with whether it was hidden, and the last outside
-    // point, which waits for the raw edge to its successor.
-    let mut previous: Option<(Point, bool)> = None;
-    let mut held: Option<Point> = None;
-    for p in raw {
-        // No raw edge joins across a break or a sampling gap.
-        if previous
-            .as_ref()
-            .is_some_and(|(a, _)| p.break_before || ts_ms(p) - ts_ms(a) > 600_000)
-        {
-            out.extend(held.take());
-            previous = None;
-        }
-        let inside = inside_any(p, zones);
-        let mut candidate = p.clone();
-        candidate.keep |= zones.iter().any(|c| gap(p, c) <= KEEP_MARGIN_M);
-        if let Some((a, hidden)) = &previous {
-            let (near, parts) = inside_parts(a, p, zones);
-            if let Some(mut h) = held.take() {
-                h.keep |= near;
-                out.push(h);
-            }
-            let mut owed = *hidden;
-            for (start, end) in parts {
-                if start > 0.0 {
-                    emit_rim(&mut out, rim_point(a, p, start, zones, false), &mut owed);
-                }
-                owed = true;
-                if end < 1.0 {
-                    emit_rim(&mut out, rim_point(a, p, end, zones, true), &mut owed);
-                }
-            }
-            candidate.keep |= near;
-            candidate.break_before |= owed;
-        }
-        previous = Some((anchored(p, zones), inside));
-        held = (!inside).then_some(candidate);
-    }
-    out.extend(held);
-    out
 }
 
 // ------------------------------------------------------------------ checks

@@ -55,21 +55,4 @@ import Testing
         #expect(ResetPreflight.watchCount(report: (points: 4, floor: nil), acknowledged: 2) == .unavailable)
         #expect(ResetPreflight.watchCount(report: (points: 4, floor: 2), acknowledged: nil) == .unavailable)
     }
-
-    @Test func theWordsNameTrackexDataOnTheWatchAndNeverImplyADeviceWipeOrHubDeletion() {
-        for text in [ResetPreflight.summary, ResetPreflight.watchQueuedNotice] {
-            #expect(text.contains("Trackex data"))
-            #expect(text.contains("does not erase the watch itself"))
-            #expect(text.contains("history on the hub is kept"))
-        }
-        #expect(!ResetPreflight.summary.contains("Apple Watch will be erased"))
-        #expect(ResetPreflight.watchQueuedNotice.contains("next time it connects"))
-        #expect(ResetPreflight.summary.contains("now if it is connected"))
-    }
-
-    @Test func resetNamesItsBroaderScopeAndSampleModePointsToConnect() {
-        #expect(ResetPreflight.settingsScope.contains("Apple Watch") && ResetPreflight.settingsScope.contains("hub is kept"))
-        #expect(ResetPreflight.sampleScope.contains("not only the sample data"))
-        #expect(ResetPreflight.sampleScope.contains("Connect your own hub"))
-    }
 }

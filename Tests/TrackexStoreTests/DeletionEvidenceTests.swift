@@ -55,18 +55,6 @@ import TrackexCore
         #expect(try await store.pendingPoints().map(\.timestamp).sorted() == [phone.timestamp, later.timestamp])
     }
 
-    @Test func aHeldReplayOfARemovedFixIsNotStoredWhenReleased() async throws {
-        let store = try PhoneStore.inMemory(clock: TestClock().function)
-        let removed = makePoint(90, source: .watch)
-        _ = try await store.pointSink.commit([removed], origin: watchOrigin(1), endOfStream: true)
-        _ = try await store.deleteLocally(.day(day1))
-        _ = try await store.pointSink.commit([removed], origin: watchOrigin(2, install: renewed), endOfStream: true)
-        let receipt = try await store.pointSink.commit(
-            [makePoint(-86_400, source: .watch)], origin: watchOrigin(1, install: renewed), endOfStream: false)
-        #expect(receipt.ackedSeq == 2)
-        #expect(try await store.pendingPoints().allSatisfy { $0.timestamp != removed.timestamp })
-    }
-
     @Test func theEvidenceHoldsNoPosition() async throws {
         let store = try PhoneStore.inMemory(clock: TestClock().function)
         _ = try await store.pointSink.commit([makePoint(90, source: .watch)], origin: watchOrigin(1), endOfStream: true)

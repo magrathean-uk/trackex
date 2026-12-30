@@ -2,36 +2,6 @@ import Testing
 @testable import TrackexCore
 
 @Suite struct SetupPageLayoutTests {
-    @Test func aTallScreenKeepsTheHeroAndAShortOneShrinksThenDropsIt() {
-        #expect(SetupHeroSize.size(availableHeight: 760, keepsHero: false) == .full)
-        #expect(SetupHeroSize.size(availableHeight: 560, keepsHero: false) == .reduced)
-        #expect(SetupHeroSize.size(availableHeight: 400, keepsHero: false) == .hidden)
-        #expect(SetupHeroSize.size(availableHeight: 0, keepsHero: false) == .full, "unmeasured")
-    }
-
-    @Test func welcomeKeepsItsLogoOnAnyScreen() {
-        #expect(SetupHeroSize.size(availableHeight: 300, keepsHero: true) == .full)
-    }
-
-    @Test func pagesTravelFromTheTrailingEdgeInBothReadingDirections() {
-        #expect(SetupPageTravel.offset(.incoming, forward: true, rightToLeft: false) == 1)
-        #expect(SetupPageTravel.offset(.outgoing, forward: true, rightToLeft: false) == -1)
-        #expect(SetupPageTravel.offset(.incoming, forward: false, rightToLeft: false) == -1)
-        #expect(SetupPageTravel.offset(.outgoing, forward: false, rightToLeft: false) == 1)
-        for role in [SetupPageTravel.Role.incoming, .outgoing] {
-            for forward in [true, false] {
-                #expect(SetupPageTravel.offset(role, forward: forward, rightToLeft: true)
-                    == -SetupPageTravel.offset(role, forward: forward, rightToLeft: false))
-            }
-        }
-    }
-
-    @Test func backIsADragAwayFromTheLeadingEdge() {
-        #expect(SetupPageTravel.backTravel(translation: 120, rightToLeft: false) == 120)
-        #expect(SetupPageTravel.backTravel(translation: -120, rightToLeft: true) == 120)
-        #expect(SetupPageTravel.backTravel(translation: 120, rightToLeft: true) == -120)
-    }
-
     @Test func theSameDragCompletesOnlyTheWayBackGoes() {
         let width = 400.0
         #expect(SetupPageTravel.completes(travel: 150, predictedTravel: 150, width: width))

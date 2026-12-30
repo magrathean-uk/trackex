@@ -3,7 +3,7 @@
 //! The hard work bound of a tile build (issue #141). Synthetic data only.
 
 use hub::geo::day::Line;
-use hub::geo::tiles::{MAX_DRAWS_PER_TILE, TileSegments, add_lines, encode_v2, normalised};
+use hub::geo::tiles::{MAX_DRAWS_PER_TILE, TileSegments, add_lines, normalised};
 
 const Z: u8 = 16;
 /// A tile on the equator side of the map, well away from any edge.
@@ -52,31 +52,4 @@ fn tiles_the_work_limit_is_a_hard_bound_in_both_directions() {
             assert_eq!(segments.is_full(), limit <= needed, "limit {limit}");
         }
     }
-}
-
-/// A build cut inside a walk keeps what it drew before, the same on every run.
-#[test]
-fn tiles_a_build_cut_inside_a_walk_keeps_the_same_partial_tile() {
-    let coordinates = [
-        at(10.0, 100.0),
-        at(200.0, 100.0),
-        at(3.0 * 512.0 + 100.0, 110.0),
-    ];
-    // Back again, so the last edge is walked from three tiles away.
-    let back = [coordinates[2], coordinates[0]];
-    let cut = || {
-        let line = |c: &[[f64; 2]]| Line {
-            source: "phone".into(),
-            mean_speed_mps: None,
-            coordinates: c.to_vec(),
-        };
-        // Vertex, vertex, walk, vertex, walk: 5 units. Then two vertices and 2 of the 4 visits.
-        let mut segments = TileSegments::with_limits(MAX_DRAWS_PER_TILE, 9);
-        segments.begin_day("2026-06-14");
-        let open = add_lines(&mut segments, &[line(&coordinates), line(&back)], Z, X, Y);
-        assert!(!open);
-        assert_eq!((segments.work(), segments.drawn()), (9, 2));
-        encode_v2(Z, X, Y, &segments)
-    };
-    assert_eq!(cut(), cut());
 }

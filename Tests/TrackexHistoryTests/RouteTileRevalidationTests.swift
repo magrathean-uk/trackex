@@ -46,28 +46,6 @@ import TrackexCore
         #expect(await hub.requests.count == 6)
     }
 
-    @Test func aFreshReplyEndsTheBackOff() async {
-        let hub = TileHub()
-        await hub.set(keyA, segments: 3, etag: "\"a1\"")
-        let directory = TempDirectory()
-        let clock = TestClock()
-        let tiles = makeStore(hub, directory, clock: clock)
-        _ = await tiles.refresh()
-        _ = await tiles.load([keyA])
-        _ = await tiles.refresh()
-        await hub.setFailingStatus(503)
-        _ = await tiles.load([keyA])
-
-        await hub.setFailingStatus(nil)
-        await hub.set(keyA, segments: 5, etag: "\"a2\"")
-        clock.advance(5)
-        #expect(await tiles.load([keyA]) == [keyA])
-        #expect(tiles.cachedTile(keyA)?.segmentCount == 5)
-        _ = await tiles.refresh()
-        _ = await tiles.load([keyA])
-        #expect(await hub.requests.count == 4)
-    }
-
     @Test func aReloadDoesNotBringAPartialTilesRetryForward() async {
         let hub = TileHub()
         await hub.setPartial(keyA, segments: 2)

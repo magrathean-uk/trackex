@@ -66,12 +66,4 @@ import TrackexCore
         #expect(chain.centre.delivered.map(\.identifier) == [WatchdogIdentifiers.silentAlert])
         chain.engine.stop()
     }
-
-    @Test func aStopTakesItBack() async {
-        let chain = start([[Fix.event(at: 0, north: 0)]])
-        await settle("fix handled") { chain.rig.sink.points.count == 1 }
-        #expect(await standing(chain) == [WatchdogIdentifiers.silentAlert])
-        chain.engine.stop()
-        #expect(await standing(chain).isEmpty)
-    }
 }

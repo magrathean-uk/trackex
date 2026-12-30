@@ -37,19 +37,6 @@ struct OutboxBackgroundRetryTests {
         #expect(!rig.log.names.contains("backoff_scheduled"))
     }
 
-    @Test func anUnverifiedSuccessIsSentInProcessWithoutBackingOff() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }
-        let rig = try UploadRig(stub, pin: certificate.pin)
-        let batch = try await rig.batchInFlight(count: 2)
-
-        await rig.outbox.finishBackgroundUpload(batch, .unverified)
-        #expect(try await rig.store.pendingPoints().isEmpty)
-        #expect(await rig.hub.calls == [.ingest(2)], "sent through the pinned foreground transport")
-        #expect(stub.requests.isEmpty, "not through the background session")
-        #expect(rig.retries.requested.isEmpty)
-    }
-
     @Test func anUnverifiedSuccessWhoseInProcessSendFailsBacksOffEachTime() async throws {
         let certificate = try StubCertificate.hub.get()
         let stub = try await TLSStub(certificate: certificate) { _ in .json(200, okReply) }

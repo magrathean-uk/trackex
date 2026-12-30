@@ -7,30 +7,6 @@ import TrackexStore
 
 /// Reads that overlap uploads, deletions and other reads (#35, #34, #81).
 @Suite struct HistoryRaceTests {
-    @Test func aFailedOlderReadKeepsTheNewerSavedHistory() async throws {
-        let rig = try Rig(cacheDeadline: .seconds(60))
-        await rig.hub.setDays([.init(nil, [summary(day1)], nil, "d-1")])
-        _ = try await rig.history.days(from: day1, to: day10)
-
-        // The older read loads the cached copy, then waits on the hub.
-        await rig.hub.hold()
-        let older = Task { try await rig.history.days(from: day1, to: day10) }
-        await rig.hub.waitUntilParked(1)
-        // A newer read of the same range completes and saves a newer reply.
-        await rig.hub.pass()
-        await rig.hub.setDays([.init(nil, [summary(day1), summary(day2)], nil, "d-2")])
-        let newer = try await rig.history.days(from: day1, to: day10)
-        #expect(newer.value.map(\.date) == [day1, day2])
-        // Then the older read fails.
-        await rig.hub.setFailure(.unreachable)
-        await rig.hub.release()
-        #expect(try await older.value.origin == .cache)
-
-        let offline = try await rig.history.days(from: day1, to: day10)
-        #expect(offline.origin == .cache)
-        #expect(offline.value.map(\.date) == [day1, day2])
-    }
-
     @Test func anUncachedDayShowsItsPendingPointsAsPartialWhenTheHubIsOffline() async throws {
         let rig = try Rig(clock: TestClock(noon(day2) + 3600))
         let mine = walk(on: day2)

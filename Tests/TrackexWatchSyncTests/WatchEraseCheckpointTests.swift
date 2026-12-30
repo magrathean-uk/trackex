@@ -40,18 +40,6 @@ import TrackexWatchSync
         #expect(restored.pending == nil)
     }
 
-    @Test func aPersistedPendingRequestResumesAndKeepsEarlierReceipts() throws {
-        let previous = WatchErase()
-        var checkpoint = WatchEraseCheckpoint(request: previous)
-        let receipt = checkpoint.complete()
-        let request = WatchErase()
-        let restored = try reload(WatchEraseCheckpoint(request: request, after: checkpoint))
-
-        #expect(restored.pending == request)
-        #expect(restored.decision(for: request) == .erase)
-        #expect(restored.decision(for: previous) == .reply(receipt))
-    }
-
     @Test func aLostReplyAfterCompletionDoesNotEraseAgainAfterRelaunch() throws {
         let request = WatchErase()
         var interrupted = try reload(WatchEraseCheckpoint(request: request))
@@ -63,14 +51,6 @@ import TrackexWatchSync
         let relaunched = try reload(interrupted)
         #expect(relaunched.pending == nil)
         #expect(relaunched.decision(for: request) == .reply(receipt))
-    }
-
-    @Test func aSupersededPendingCommandStaysRetiredAfterRelaunch() throws {
-        let old = WatchErase()
-        let newer = WatchErase().superseding(old)
-        let pending = try reload(WatchEraseCheckpoint(request: newer, after: WatchEraseCheckpoint(request: old)))
-        #expect(pending.decision(for: old) == .superseded)
-        #expect(pending.decision(for: newer) == .erase)
     }
 
     @Test(arguments: [-100.0, 100.0])

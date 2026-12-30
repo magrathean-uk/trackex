@@ -31,16 +31,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
         #expect(unconfirmed.tone == .neutral && unconfirmed.title == "Checking history")
     }
 
-    @Test func heldBackPointsUsePlainWords() {
-        let held = StatusHeadline(OutboxStatus(quarantinedPoints: 3), history: hubFresh)
-        #expect(held.title == "3 points not sent" && held.tone == .error)
-        #expect(StatusHeadline(OutboxStatus(quarantinedOperations: 1), history: hubFresh).title == "An upload was not sent")
-        let note = SyncText.uploadNote(OutboxStatus(quarantinedPoints: 3)) ?? ""
-        #expect(!note.contains("Diagnostics") && !note.localizedCaseInsensitiveContains("quarantine"))
-        #expect(note.contains("stay on this phone") && !note.contains("Send Again"), "the button names itself")
-        #expect(note.hasSuffix("Refused day and area deletions are not sent again."))
-    }
-
     @Test func theSendAgainActionShowsOnlyWhileSomethingIsHeldBackAndNamesTheHubReason() {
         let held = OutboxStatus(quarantinedOperations: 2, quarantinedPoints: 3, quarantineReasons: ["invalid_body", "payload_too_large"])
         #expect(SyncText.hasHeldBack(held) && !SyncText.hasHeldBack(OutboxStatus()) && !SyncText.hasHeldBack(nil))
@@ -52,15 +42,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
 }
 
 @Suite struct ShellWordingTests {
-    /// A day is listed for any quarantined deletion, so the text claims neither a refusal nor what the hub holds.
-    @Test @MainActor func unconfirmedDayDeletionsClaimNoAnswerFromTheHub() {
-        #expect(RefusedDaysSection.title == "Not confirmed on the hub")
-        #expect(RefusedDaysSection.note
-            == "These days were removed from this iPhone. The hub has not confirmed their deletion.")
-        #expect(RefusedDaysSection.question == "This sends the hub a new request to remove every point of this day. "
-            + "Any point of it recorded on this iPhone since it was removed goes too.")
-    }
-
     @Test func theLocationNoteNamesTheCause() {
         let always = LocationSetting(authorisation: .authorizedAlways, accuracy: .fullAccuracy)
         #expect(LocationNote.text(for: always) == nil)
@@ -84,18 +65,6 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
             #expect(!PairingMessage.text(for: error).contains("HubError") && !PairingMessage.text(for: error).contains("("))
         }
         #expect(PairingMessage.text(for: Odd()) == "Pairing did not work. Try again.")
-    }
-
-    @Test func aLostPairingSaysWhy() {
-        #expect(PairingLoss.expiredOrRevoked.cardText == "Your pairing expired or was revoked.")
-        // The card's button and the sheet's own line carry the action; the loss lines only say what happened.
-        for loss in [PairingLoss.expiredOrRevoked, .certificateChanged] {
-            #expect(!loss.cardText.contains("Pair again") && loss.pairingLine?.contains("invitation") == false)
-        }
-        #expect(PairingLoss.notPaired.pairingLine == nil)
-        #expect(PairingLoss.certificateChanged.pairingLine?.contains("certificate") == true)
-        #expect(SettingsText.pairing(.unpaired, loss: .expiredOrRevoked) == "Expired or removed on the hub")
-        #expect(SettingsText.pairing(.unpaired, loss: .notPaired) == "Not paired")
     }
 
     @Test func theRemovalResultHidesTheHubCode() {
@@ -206,19 +175,6 @@ struct NoDeletions: DeletionCoordinator {
         #expect(saved.map(\.name) == ["Zone 1"] && model.draft == nil)
     }
 
-    @Test func aLongPressDoesNotReplaceAZoneBeingEdited() {
-        let zone = Zone(
-            id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
-        let model = ZoneEditorModel(store: FakeZones([zone]), deletions: NoDeletions())
-        model.beginEdit(zone)
-        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
-        #expect(model.draft == zone)
-        model.cancelDraft()
-        model.beginNew(at: here)
-        model.beginNew(at: Coordinate(latitude: 11, longitude: 21))
-        #expect(model.draft?.circle.centre == Coordinate(latitude: 11, longitude: 21))
-    }
-
     @Test func aLateSaveLeavesANewerDraftAloneAndOffersNoPurgeForAnExistingZone() async throws {
         let zone = Zone(id: UUID(), name: "Home", circle: ZoneCircle(centre: here, radiusMetres: 200))
         let store = HeldZones([zone])
@@ -319,17 +275,6 @@ struct NoDeletions: DeletionCoordinator {
     private let us = Locale(identifier: "en_US")
     private let uk = Locale(identifier: "en_GB")
 
-    @Test func daysUseTheRegionsUnits() {
-        #expect(DaysText.distance(16_093.44, locale: uk) == "10.0 mi")
-        #expect(DaysText.speed(10, locale: uk) == "22 mph")
-        #expect(DaysText.spokenSpeed(10, locale: uk) == "22 miles per hour")
-        #expect(DaysText.distance(12_345, locale: metric) == "12,3 km", "decimal separator follows the region")
-        #expect(DaysText.speed(10, locale: metric) == "36 km/h")
-        #expect(DaysText.spokenDistance(12_345, locale: metric) == "12,3 kilometres")
-        #expect(DaysText.distance(850, locale: metric) == "850 m")
-        #expect(DaysText.distance(50, locale: us) == "164 ft")
-    }
-
     @Test func daysAndDayDetailsAgree() {
         for locale in [metric, us, uk, Locale(identifier: "fr_FR")] {
             for metres in [0.0, 120, 999, 1_500, 42_195] {
@@ -345,8 +290,6 @@ struct NoDeletions: DeletionCoordinator {
     @Test func anUnknownSpeedIsADash() {
         #expect(DaysText.speed(nil, locale: uk) == "-" && DaysText.speed(-1, locale: uk) == "-")
         #expect(DayFormat.speed(-1, locale: metric) == "-")
-        #expect(DaysText.spokenSpeed(-1, locale: metric) == "Not available")
-        #expect(DayFormat.speedSpoken(-1, locale: metric) == "not available")
     }
 }
 

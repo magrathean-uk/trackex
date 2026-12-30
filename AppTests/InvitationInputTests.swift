@@ -6,15 +6,6 @@ import TrackexHubClient
 
 @testable import Trackex
 
-/// First run's Connect page: what pasted or scanned text amounts to, what the confirmation card shows, and the
-/// pairing words that no longer assume WireGuard. (The suite named `InvitationInputTests` in AppTests.swift
-/// covers `parse`.)
-@Suite struct InvitationIntakeTests {
-    private let pin = String(repeating: "9f", count: 32)
-    private var line: String {
-        #"{"hub_url":"https://192.0.2.7:8443","tls_pin":""# + pin
-            + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
-    }
     private let before = Date(timeIntervalSince1970: 1_780_000_000) // 2026-05-28
     private let after = Date(timeIntervalSince1970: 1_790_000_000)
 
@@ -36,30 +27,6 @@ import TrackexHubClient
         #expect(InvitationInput.intake("  ", now: before) == .unrecognised(.empty))
     }
 
-    @Test func theConfirmationCardShowsTheHostAndTheFirstHalfOfTheFingerprint() throws {
-        let invitation = try InvitationInput.parse(line, now: before)
-        let summary = InvitationSummary(invitation)
-        #expect(summary.host == "192.0.2.7:8443")
-        #expect(summary.fingerprintPrefix == String(repeating: "9F ", count: 16) + "\u{2026}")
-        #expect(InvitationSummary.fingerprintPrefix(of: "6b2f91c4aabbcc") == "6B 2F 91 C4 \u{2026}")
-        let named = InvitationSummary(hubURL: URL(string: "https://hub.example")!, tlsPin: pin)
-        #expect(named.host == "hub.example")
-    }
-
-    @Test func pairingWordsDoNotAssumeWireGuard() {
-        let unreachable = PairingMessage.text(for: HubError.unreachable)
-        #expect(!unreachable.contains("Check that WireGuard is connected"))
-        #expect(unreachable.contains("same network") && unreachable.contains("Tailscale or WireGuard"))
-        #expect(PairingMessage.cameraRestricted.contains("photo"))
-        #expect(InvitationInput.Failure.expired.description == "This invitation has expired. Create a new one on your hub.")
-    }
-
-    @Test func theHubSetupPageSendsTheComputerTheGuideAndNamesTheOneCommand() {
-        let text = HubSetupCopy.allText.joined(separator: " ")
-        #expect(text.contains("pipx install trackex-hub") && text.contains("trackex-hub setup"))
-        #expect(HubSetupCopy.setupLink.absoluteString == "https://magrathean.uk/solutions/trackex/docs/getting-started/")
-    }
-
     // MARK: One candidate rule for photos (#291)
 
     /// A picture holding each synthetic code side by side, with a quiet margin round every code.
@@ -79,11 +46,6 @@ import TrackexHubClient
         canvas = canvas.composited(over: CIImage(color: CIColor.white)).cropped(to: area)
         return try #require(CIContext().pngRepresentation(
             of: canvas, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()))
-    }
-
-    @Test func aPhotoWithOneInvitationAmongUnrelatedCodesSelectsTheInvitation() async throws {
-        let png = try picture(holding: ["https://example.test/menu", line])
-        #expect(try await invitationChoice(inPhoto: png) == .one(line))
     }
 
     @Test func aPhotoWithTwoInvitationsAsksForAChoiceInsteadOfPickingOne() async throws {

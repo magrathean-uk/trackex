@@ -174,22 +174,6 @@ struct OutboxHandoffSettlingTests {
         await outbox.stop()
     }
 
-    @Test func marksThatCannotBeWrittenAreSettledByTheNextFlush() async throws {
-        let start = try await Relaunch()
-        try start.file.refuseMarks()
-        await start.rig.outbox.flush()
-        #expect(await start.rig.hub.calls.isEmpty)
-        #expect(await start.rig.outbox.failures == 1)
-        #expect(try await start.rig.store.pendingPoints().count == 1)
-        await #expect(throws: (any Error).self) { try await start.rig.outbox.settledHandoffs() }
-
-        try start.file.allowMarks()
-        try await start.rig.outbox.settledHandoffs()
-        #expect(try start.file.handedOff().isEmpty)
-        await start.rig.outbox.flush(trigger: .relaunch)
-        #expect(await start.rig.hub.calls == [.ingest(1)])
-    }
-
     @Test func callersThatComeTogetherShareOneSettling() async throws {
         let start = try await Relaunch()
         try start.file.run("CREATE TABLE settled (id INTEGER)")

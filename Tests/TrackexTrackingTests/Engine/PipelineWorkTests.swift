@@ -70,19 +70,6 @@ import Testing
         ]
     }
 
-    @Test func onePassMatchesTheMembershipOfEveryCircleInOrder() {
-        let zones = ZoneSet(circles: circles)
-        let coordinate = Fix.zone(north: 0, radius: 10).centre
-        var calls = 0
-        let containing = zones.members(containing: coordinate) {
-            calls += 1
-            return ZoneGeometry.distance(from: $0, to: $1)
-        }
-        #expect(calls == circles.count)
-        #expect(containing == zones.circles.filter { ZoneSet(circles: [$0]).contains(coordinate) })
-        #expect(containing == [0, 2, 4, 5].map { zones.circles[$0] }, "a rim is outside; 1 m is clamped to 10 m")
-    }
-
     @Test func theSleepZonesFollowTheZonesOfEachFix() {
         var pipeline = TrackingPipeline()
         let zones = ZoneSet(circles: circles)

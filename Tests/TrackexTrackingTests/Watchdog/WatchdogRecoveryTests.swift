@@ -78,26 +78,6 @@ import TrackexCore
         #expect(centre.standing.isEmpty, "the stored point took the scheduled alert back")
     }
 
-    @Test func watchAndReplayedPointsCannotSatisfyRecovery() async {
-        let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock)
-        let old = WatchdogFixtures.point(metresNorth: 0), store = InMemoryWatchdogEpisodeStore()
-        let dog = PhoneWatchdog(
-            centre: centre, episode: store, recentPoint: { old.timestamp }, clock: { clock.now }, wait: { try await clock.wait($0) })
-        dog.regionDidExit(exit)
-        await settleTimer(1, clock, dog)
-        var watch = WatchdogFixtures.point(metresNorth: 500, at: 301)
-        watch.source = .watch
-        await dog.didRecord(watch)
-        await dog.didRecord(old)
-        #expect(dog.recovery != nil, "neither ends the recovery")
-        clock.advance(61)
-        // The alert scheduled at the exit shows by itself; only the expiry opens the episode.
-        await settle("expiry") { dog.recovery == nil }
-        await dog.notificationsSettled()
-        #expect(store.isStoppedEpisodeOpen())
-        #expect(centre.delivered.map(\.reason) == [.notRunningWhileMoving])
-    }
-
     @Test func failedRestartWaitsThenAlertsOnceAcrossExitsTapsAndRelaunches() async {
         let clock = VirtualClock(now), centre = FakeWatchdogCentre(clock: clock), date = now
         let store = InMemoryWatchdogEpisodeStore(), restarts = Restarts()

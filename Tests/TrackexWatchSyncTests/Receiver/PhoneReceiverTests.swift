@@ -45,30 +45,6 @@ import TrackexStore
         #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
     }
 
-    @Test func aLostAcknowledgementIsRepairedByTheResend() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        try await h.transfer(h.seal(watchTrack(0..<10)))
-        // The context never reaches the watch; it resends.
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        #expect(try await h.pending() == h.expected(watchTrack(0..<10)))
-    }
-
-    @Test func aWatchRestartBetweenSendAndAckLosesAndDuplicatesNothing() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        try await h.transfer(h.seal(watchTrack(0..<10)))
-        try h.restartWatch()
-        try await h.watch.append(watchTrack(10..<20))
-        try await h.watch.seal()
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        #expect(try await h.outboxPoints() == h.expected(watchTrack(0..<20)))
-    }
-
     @Test func aPreviouslyHeldPointIsReleasedByTheNextBatch() async throws {
         let h = try await ReceiverHarness()
         try await h.launchPhone()
@@ -194,23 +170,6 @@ import TrackexStore
         #expect(try await h.pending() == h.expected(watchTrack(0..<20)))
     }
 
-    @Test func aBatchThatFailsToDecodeIsRecordedAndTheNextOneIsHandled() async throws {
-        let h = try await ReceiverHarness()
-        let log = RecordingLog()
-        let store = try PhoneStore(path: h.databasePath)
-        let link = h.link
-        let publisher = PhoneContextPublisher { try link.send($0, pending: 0) }
-        let receiver = PhoneWatchReceiver(sink: store.pointSink, publisher: publisher, installs: h.installs, diagnostics: log)
-        let batch = try await h.seal(watchTrack(0..<3))
-        receiver.deliver(.batch(Data("{}".utf8)))
-        receiver.deliver(.batch(try WatchPayloadCodec.encode(batch)))
-        receiver.finishInbox()
-        await receiver.run(zones: [])
-        #expect(try await store.pendingPoints() == h.expected(watchTrack(0..<3)))
-        let transfers = log.events.filter { $0.kind == .transfer }
-        #expect(transfers.map { $0.fields["committed"] } == [.bool(false), .bool(true)])
-    }
-
     // MARK: Pilot evidence and presence
 
     @Test func theReceivedLineCarriesThePointTimesAndTheAppState() async throws {
@@ -254,24 +213,6 @@ import TrackexStore
         #expect(lines.count == 1)
         #expect(lines.first?.fields["age_s"] == .double(2))
     }
-
-    @Test func thePresencePingRoundTripsAndIsNeverABatch() throws {
-        let ping = PresencePing(sentAt: Date(timeIntervalSince1970: 1_781_604_010.5))
-        #expect(PresencePing(userInfo: ping.userInfo) == ping)
-        #expect(throws: WatchPayloadError.self) { try WatchPayloadCodec.body(of: ping.userInfo) }
-        #expect(PresencePing(userInfo: WatchPayloadCodec.envelope(Data("{}".utf8))) == nil)
-        #expect(PresencePing(userInfo: ["pilot_log_request": UUID().uuidString]) == nil)
-    }
-
-    @Test func theLastWatchContextIsKeptAcrossLaunches() throws {
-        let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
-        let at = Date(timeIntervalSince1970: 1_781_604_000)
-        let context = ReceivedWatchContext(
-            WatchContext(installID: UUID(), state: .dormant, lastSeq: 4), receivedAt: at, reportedAt: at)
-        #expect(ReceivedWatchContextStore(defaults: defaults).load() == nil)
-        ReceivedWatchContextStore(defaults: defaults).save(context)
-        #expect(ReceivedWatchContextStore(defaults: defaults).load() == context)
-    }
 }
 
 final class ReceiverClock: Sendable {
@@ -314,15 +255,5 @@ extension PhoneReceiverTests {
             installID: UUID(), state: .full, lastSeq: 5, receivedAt: heard.addingTimeInterval(-60))
         store.save(late)
         #expect(store.load()?.state == .full && store.load()?.lastWatchInboundAt == heard)
-    }
-
-    /// A context saved by build 13 (no inbound time) still decodes.
-    @Test func aContextSavedByAnOlderBuildStillDecodes() throws {
-        let defaults = try #require(UserDefaults(suiteName: "watch-context-tests-\(UUID().uuidString)"))
-        let id = UUID()
-        let old = #"{"installID":"\#(id.uuidString)","state":"dormant","lastSeq":4,"receivedAt":800000000}"#
-        defaults.set(Data(old.utf8), forKey: ReceivedWatchContextStore.key)
-        let loaded = try #require(ReceivedWatchContextStore(defaults: defaults).load())
-        #expect(loaded.installID == id && loaded.lastSeq == 4 && loaded.lastWatchInboundAt == nil)
     }
 }

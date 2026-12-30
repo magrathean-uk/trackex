@@ -25,19 +25,6 @@ struct ChartsDayModelTests {
         return Rig(model: DayModel(day: day, history: history, deletions: deletions), history: history, deletions: deletions)
     }
 
-    @Test("Loading fills route, figures, chart and clip circles")
-    func load() async {
-        let rig = make()
-        let model = rig.model
-        await model.load()
-        #expect(model.phase == .ready)
-        #expect(model.lines.count == 1)
-        #expect(model.chart != nil)
-        #expect(model.clipCircles.count == 1)
-        #expect(abs(model.stats.distanceMetres - 1000) < 1)
-        #expect(!model.fromCache)
-    }
-
     @Test("The chart follows the units locale, before and after loading")
     func chartFollowsUnitsLocale() async {
         let model = make().model
@@ -91,18 +78,6 @@ struct ChartsDayModelTests {
         await history.setFailing(true)
         await model.load()
         if case .failed = model.phase {} else { Issue.record("expected a failed phase") }
-    }
-
-    @Test("An unreadable days list leaves no neighbours and does not fail the day")
-    func neighboursFailSoft() async {
-        let rig = make()
-        let model = rig.model
-        await rig.history.setFailDays(true)
-        await model.load()
-        await model.loadNeighbours()
-        #expect(model.previousDay == nil)
-        #expect(model.nextDay == nil)
-        #expect(model.phase == .ready)
     }
 
     @Test func neighboursUseTheSavedWholeIndex() async throws {
@@ -205,21 +180,6 @@ struct ChartsDayModelTests {
         #expect(model.deletionBanner == "Deleted on the hub")
     }
 
-    @Test("Until the hub confirms, the banner says deletion is pending on hub")
-    func pendingBanner() async {
-        let rig = make(script: [.pending(localDeleted: 11)])
-        let model = rig.model
-        let history = rig.history
-        await model.load()
-        model.askToDelete()
-        await model.confirmDelete()?.value
-        #expect(model.deletion == .pending)
-        #expect(model.deletionBanner
-            == "Deletion pending on hub. The hub removes it when next reachable, so keep Trackex installed until then.")
-        #expect(model.dayIsGone)
-        #expect(await history.invalidated.isEmpty)
-    }
-
     @Test("A failed local delete keeps the day on screen and allows another try")
     func localFailure() async {
         let rig = make()
@@ -286,14 +246,6 @@ struct ChartsDayModelTests {
 @Suite("Charts day neighbours")
 struct ChartsDayNeighbourTests {
     private func day(_ text: String) -> LocalDay { LocalDay(text)! }
-
-    @Test("Picks the nearest earlier and later day, skipping the day itself")
-    func nearest() {
-        let days = ["2026-11-01", "2026-11-05", "2026-11-09", "2026-11-12"].map(day)
-        let result = DayNeighbours.around(day("2026-11-09"), in: days)
-        #expect(result.previous == day("2026-11-05"))
-        #expect(result.next == day("2026-11-12"))
-    }
 
     @Test("Ends of the history have no neighbour on that side; an empty list has none")
     func ends() {

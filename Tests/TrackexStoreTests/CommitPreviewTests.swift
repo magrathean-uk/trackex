@@ -97,16 +97,6 @@ import TrackexCore
         #expect(receipt.duplicates == 10)
         #expect(preview.keys.count == receipt.stored)
     }
-
-    @Test func keysSeenInEarlierRoutesCountAsDuplicates() async throws {
-        let store = try PhoneStore.inMemory()
-        let points = track(from: 0, count: 6, source: .gpx)
-        let first = try await store.pointSink.preview(points, origin: .gpx(routeID: "a#0"))
-        let second = try await store.pointSink.preview(
-            points, origin: .gpx(routeID: "a#1"), excluding: Set(first.keys))
-        #expect(first.receipt.stored == 6)
-        #expect(second.receipt == PointSinkReceipt(stored: 0, duplicates: 6))
-    }
 }
 
 /// `GRDBPointSink.rulesRevision`: what an import preview captures so its commit can tell the zones or

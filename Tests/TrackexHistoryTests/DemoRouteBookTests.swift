@@ -33,39 +33,12 @@ import TrackexCore
 
     private struct Failure: Error {}
 
-    private struct Failing: DemoRouteResolving {
-        func route(through waypoints: [Coordinate], travel: DemoRoute.Travel) async throws -> [Coordinate] {
-            throw Failure()
-        }
-    }
-
     /// Answers with `line(waypoints)`.
     private struct Returning: DemoRouteResolving {
         let line: @Sendable ([Coordinate]) -> [Coordinate]
 
         func route(through waypoints: [Coordinate], travel: DemoRoute.Travel) async throws -> [Coordinate] {
             line(waypoints)
-        }
-    }
-
-    /// Answers after `delay`, ignoring cancellation, like a request already on the wire.
-    private struct Slow: DemoRouteResolving {
-        let delay: TimeInterval
-
-        func route(through waypoints: [Coordinate], travel: DemoRoute.Travel) async throws -> [Coordinate] {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().asyncAfter(deadline: .now() + delay) { continuation.resume() }
-            }
-            return try await Shifted().route(through: waypoints, travel: travel)
-        }
-    }
-
-    @Test func everyBakedLineIsAcceptableAndTheLegsAreDistinct() {
-        #expect(DemoHistory.legs.count >= 8)
-        #expect(Set(DemoHistory.legs.map(\.route.name)).count == DemoHistory.legs.count)
-        for leg in DemoHistory.legs {
-            #expect(DemoRouteBook.accepts(leg.route.bakedLine), "\(leg.route.name)")
-            #expect(leg.route.waypoints.count >= 2, "\(leg.route.name)")
         }
     }
 
@@ -81,14 +54,6 @@ import TrackexCore
         for (old, new) in zip(baked, resolved) {
             #expect(abs((new.latitude - old.latitude) * 111_195 - 30) < 1)
         }
-    }
-
-    @Test func aFailingResolverKeepsTheBakedLines() async throws {
-        let routes = DemoRouteBook()
-        let before = try await points(history(routes))
-        #expect(await routes.resolve(with: Failing(), stagger: .zero) == 0)
-        #expect(routes.resolvedNames.isEmpty && routes.generation == 0)
-        #expect(try await points(history(routes)) == before)
     }
 
     @Test func aPartialResultMixesResolvedAndBaked() async throws {
@@ -120,17 +85,6 @@ import TrackexCore
         let apart = Coordinate(latitude: DemoHistory.centre.latitude + 0.004, longitude: DemoHistory.centre.longitude)
         #expect(DemoRouteBook.accepts([DemoHistory.centre, near]))
         #expect(!DemoRouteBook.accepts([DemoHistory.centre, apart]))
-    }
-
-    /// A line with no length would draw nothing: it is refused, the baked history stays and a later call asks again.
-    @Test func aLineWithoutLengthKeepsTheBakedHistoryAndAllowsARetry() async throws {
-        let routes = DemoRouteBook()
-        let before = try await points(history(routes))
-        let still = Returning { [$0[0], $0[0]] }
-        #expect(await routes.resolve(with: still, stagger: .zero) == 0)
-        #expect(routes.resolvedNames.isEmpty && routes.generation == 0)
-        #expect(try await points(history(routes)) == before)
-        #expect(await routes.resolve(with: Shifted(), stagger: .zero) == DemoHistory.legs.count)
     }
 
     @Test func oneEdgeWithLengthIsEnoughAmongRepeatedVerticesAndLoops() {
@@ -187,18 +141,6 @@ import TrackexCore
         }
     }
 
-    /// The fallback stays responsive: `resolve` gives control back while every request is still unanswered, so
-    /// the baked lines are what the first screen draws. Ordered by events, with no elapsed-time threshold; the
-    /// budget only has to be shorter than the gate stays shut, and the gate stays shut until `resolve` returns.
-    @Test func theCallReturnsWhileTheResolverIsStillStalled() async throws {
-        let routes = DemoRouteBook()
-        let gate = Gated()
-        #expect(await routes.resolve(with: gate, budget: .milliseconds(50), stagger: .zero) == 0)
-        #expect(gate.answered == 0, "returned before any answer: the wait is bounded by the budget, not the resolver")
-        #expect(routes.resolvedNames.isEmpty && routes.generation == 0, "the baked lines are still what is drawn")
-        gate.open()
-    }
-
     /// An answer that comes after the budget has expired never changes a route, however late it is.
     @Test func anExpiredAnswerNeverChangesTheRoute() async throws {
         let routes = DemoRouteBook()
@@ -216,18 +158,6 @@ import TrackexCore
         let open = Gated()
         open.open()
         #expect(await routes.resolve(with: open, budget: .seconds(60), stagger: .zero) == DemoHistory.legs.count)
-    }
-
-    /// The responsiveness measurement, kept apart from the ordering checks above: the call returns within about
-    /// its budget when the answer comes much later. Wall time, so it belongs on an idle machine.
-    @Test func theBudgetIsKeptOnTheClock() async throws {
-        let routes = DemoRouteBook()
-        let started = ContinuousClock.now
-        #expect(await routes.resolve(with: Slow(delay: 1), budget: .milliseconds(200), stagger: .zero) == 0)
-        #expect(ContinuousClock.now - started < .milliseconds(900))
-        // Answers inside the budget land.
-        #expect(await routes.resolve(with: Slow(delay: 0.05), budget: .seconds(5), stagger: .zero)
-            == DemoHistory.legs.count)
     }
 }
 

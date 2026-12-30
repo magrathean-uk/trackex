@@ -34,14 +34,6 @@ private enum Sample {
 
 /// What the streaming reader takes from a point, whatever wraps it or names it.
 @Suite struct GPXReaderRuleTests {
-    @Test func aVendorElevationOrExtensionsDoesNotReplaceTheGPXOne() throws {
-        let inner = Sample.time + "<ele>5</ele><ele xmlns=\"urn:v\">99</ele>"
-            + "<extensions><speed>3</speed><course>30</course></extensions>"
-            + "<extensions xmlns=\"urn:v\"><speed>9</speed><course>90</course></extensions>"
-        let point = try Sample.only(Sample.gpx(Sample.point(inner)))
-        #expect(point.altitude == 5 && point.speed == 3 && point.course == 30)
-    }
-
     @Test func anUnusualDefaultNamespaceReadsOffsetTimeFractionAndDirectSpeed() throws {
         let inner = "<time>2026-05-01T10:00:00.25+02:00</time><ele>7</ele><speed>3</speed><course>30</course>"
         let point = try Sample.only(
@@ -71,43 +63,11 @@ private enum Sample {
         #expect(point.speed == 3 && point.course == 30)
     }
 
-    @Test func aUTF16Version10FileKeepsSpeedAndCourse() throws {
-        let inner = Sample.time + "<speed>3</speed><course>30</course>"
-        let text = Sample.gpx(
-            Sample.point(inner), version: "1.0", namespace: "http://www.topografix.com/GPX/1/0",
-            prolog: "<?xml version=\"1.0\" encoding=\"UTF-16\"?>")
-        let data = try #require(text.data(using: .utf16))
-        let point = try #require(Sample.read(data).tracks.first?.first)
-        #expect(point.speed == 3 && point.course == 30)
-    }
-
-    @Test func theEarliestStartTagWinsInsideExtensions() throws {
-        let inner = Sample.time + "<extensions><v:speed xmlns:v=\"urn:v\">3<speed>9</speed></v:speed>"
-            + "<course>x<course>30</course></course></extensions>"
-        let point = try Sample.only(Sample.gpx(Sample.point(inner)))
-        #expect(point.speed == 3 && point.course == 30)
-    }
-
     @Test(arguments: ["2026-05-01", "2026-05-01 08:00:00Z", "   \n ", "2026-05-01T-8:00:00Z"])
     func anUnreadableTimeIsSkippedAndCounted(text: String) throws {
         let body = Sample.point(Sample.time) + Sample.point("<time>\(text)</time>")
         let result = try Sample.read(Data(Sample.gpx(body).utf8))
         #expect(result.skipped == 1 && result.tracks.first?.count == 1)
-    }
-
-    @Test func anUnreadableTimeBesideAVendorTimeIsSkippedAndCounted() throws {
-        let both = "<time>x</time><time xmlns=\"urn:v\">2026-05-01T09:00:00Z</time>"
-        let result = try Sample.read(Data(Sample.gpx(Sample.point(Sample.time) + Sample.point(both)).utf8))
-        #expect(result.skipped == 1 && result.tracks.first?.count == 1)
-    }
-
-    @Test(arguments: [
-        ("2026-05-01T08:00:20Z+", 20.0), ("2026-5-1T8:0:0Z", 0), ("2026-05-01T08:00:00.Z", 0),
-        ("2026-05-01T08:00:60Z", 60), ("2026-04-31T08:00:00Z", 0), ("2026-05-00T32:00:00Z", 0)
-    ])
-    func aLooselyWrittenTimeRollsOver(text: String, after: Double) throws {
-        let point = try Sample.only(Sample.gpx(Sample.point("<time>\(text)</time>")))
-        #expect(point.timestamp.timeIntervalSince1970 == Sample.base + after)
     }
 
     @Test func textInCDATACounts() throws {

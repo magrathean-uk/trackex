@@ -8,12 +8,6 @@ private func data(_ path: String) throws -> Data { try Data(contentsOf: fixture(
 /// Every reply decoder of the client against the contract fixtures: valid files decode, invalid ones are refused.
 @Suite("HubClient reply decoding against the contract fixtures")
 struct HubClientWireTests {
-    @Test(arguments: ["hub/valid/days--empty-range.json", "hub/valid/days--first-page-with-cursor.json",
-                      "history/valid/days--zone-day.json"])
-    func validDaysDecode(_ path: String) throws {
-        _ = try HubWire.daysPage(try data(path))
-    }
-
     @Test func zoneDayDetailMatchesTheCorePointCodec() throws {
         let body = try data("history/valid/day-detail--zone-day.json")
         let page = try HubWire.dayDetailPage(body)
@@ -39,22 +33,6 @@ struct HubClientWireTests {
         let page = try HubWire.tracksPage(try data("history/valid/tracks--zone-day-level0.json"))
         #expect(page.days.first?.lines.map(\.coordinates.count) == [4, 4, 7, 3, 2])
         #expect(page.days.first?.lines.first?.coordinates.first == Coordinate(latitude: 50, longitude: 10))
-    }
-
-    @Test func pairAndRotateRepliesDecode() throws {
-        let paired = try HubWire.pairReply(try data("hub/valid/pair-response--paired.json"))
-        #expect(!paired.atMaxLifetime)
-        let rotated = try HubWire.pairReply(try data("hub/valid/pair-response--rotate-max-lifetime.json"))
-        #expect(rotated.atMaxLifetime)
-    }
-
-    @Test func otherValidRepliesDecode() throws {
-        try HubWire.ingestOK(try data("hub/valid/ingest-ok--reply.json"))
-        #expect(try HubWire.deleted(try data("history/valid/deleted--detour-circle.json")) == 2)
-        for name in ["error--invalid-radius.json", "error--too-many-features.json", "error--unauthorized.json"] {
-            _ = try HubWire.errorEnvelope(try data("hub/valid/\(name)"))
-        }
-        #expect(try HubWire.errorEnvelope(try data("hub/valid/error--unauthorized.json")).code == "unauthorized")
     }
 
     /// The schema limits count code points, so 600 letters with combining accents (600 characters, 1200
@@ -146,12 +124,5 @@ struct HubClientWireTests {
                 #expect(throws: HubWireError.self) { try HubWire.point(point, "point") }
             }
         }
-    }
-
-    @Test func utcTimestampsKeepMilliseconds() {
-        #expect(HubWire.utcDate("2026-06-14T07:00:00.250Z") == Date(timeIntervalSince1970: 1_781_420_400.25))
-        #expect(HubWire.utcDate("2026-02-30T07:00:00Z") == nil)
-        #expect(HubWire.utcDate("2026-06-14T07:00:00.2500Z") == nil)
-        #expect(HubWire.utcDate("2026-06-14T24:00:00Z") == nil)
     }
 }

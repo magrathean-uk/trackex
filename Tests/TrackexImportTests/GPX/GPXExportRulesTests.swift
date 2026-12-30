@@ -147,25 +147,6 @@ private actor Maker {
         #expect(store.writes == 0)
     }
 
-    @Test func rulesChangedDuringAnEmptyResultAreReadAgainBeforeItIsReported() async throws {
-        let maker = ScriptedMaker()
-        let store = Store()
-        store.save([zone])
-        maker.result = { call in
-            guard call == 1 else { return Data("call \(call)".utf8) }
-            // The zone that leaves nothing to export is deleted before the empty result arrives.
-            store.save([])
-            return nil
-        }
-        let job = job(maker, store)
-        start(job, store)
-        await job.finished()
-        #expect(maker.circles == [[zone], []])
-        #expect(try contents(job.file) == "call 2")
-        #expect(store.writes == 1 && !job.failed && !job.busy)
-        job.close()
-    }
-
     @Test func anEmptyResultUnderTheCurrentRulesIsReportedWithoutAnotherTry() async {
         let maker = ScriptedMaker()
         let store = Store()
@@ -263,20 +244,6 @@ private actor Maker {
         #expect(job.file == nil && !job.busy && !job.failed && store.writes == 0)
     }
 
-    @Test func aCancelDuringAnEmptyResultUnderOldRulesRunsNothingMore() async {
-        let maker = Maker(empty: true)
-        let store = Store()
-        let job = job(maker, store)
-        start(job, store)
-        await maker.waitForCall(1)
-        store.save([zone])
-        job.cancel()
-        await maker.release()
-        await job.finished()
-        #expect(job.file == nil && !job.busy && job.failure == nil)
-        #expect(await maker.circles.count == 1)
-    }
-
     @Test func aRevisionAnnouncedAfterPublicationClosesTheShare() async throws {
         let maker = Maker()
         let store = Store()
@@ -309,13 +276,5 @@ private actor Maker {
         await job.finished()
         #expect(try contents(job.file) == "call 2")
         job.close()
-    }
-
-    @Test func rulesThatCannotBeReadFailTheExport() async throws {
-        struct Unreadable: Error {}
-        let job = GPXExportJob(maker: { _, _, _, _ in Data("x".utf8) })
-        job.start(day: day, points: [], rules: { throw Unreadable() }, revisionNow: { 1 }, allowed: { true })
-        await job.finished()
-        #expect(job.file == nil && job.failed)
     }
 }

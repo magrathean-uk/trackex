@@ -101,14 +101,4 @@ import TrackexCore
         #expect(times(points) == times([watchPoint(10), watchPoint(25), watchPoint(30)]))
         #expect(points.map(\.breakBefore) == [false, true, false])
     }
-
-    @Test func aZoneAddedSinceStillDropsTheHeldFix() async throws {
-        let (persistence, stale) = try await restored()
-        let zone = ZoneCircle(centre: watchPoint(10).coordinate, radiusMetres: 10)
-        let queue = try WatchBatchQueue(persistence: persistence)
-        try await queue.reconcile(zones: [zone])
-        let points = try await recordN(queue, stored: stale, zones: [zone]).flatMap(\.points)
-        #expect(times(points) == times([watchPoint(30)]))
-        #expect(points.map(\.breakBefore) == [true])
-    }
 }

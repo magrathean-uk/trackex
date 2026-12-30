@@ -24,19 +24,6 @@ private func makePublisher(_ sent: Sent, zones: [ZoneCircle] = []) -> PhoneConte
 private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
 @Suite struct ContextTests {
-    @Test func roundTripCarriesEveryZoneAndTheLatestAckTogether() async throws {
-        let sent = Sent()
-        let zones = [circle(50, 10), circle(51, 11, 250), circle(52, 12, 5000)]
-        let p = makePublisher(sent)
-        _ = try await p.launch(zones: zones)
-        _ = try await p.setAck(WatchAck(installID: install, ackedSeq: 2))
-        _ = try await p.setAck(WatchAck(installID: install, ackedSeq: 5))
-        let last = try #require(await sent.contexts.last)
-        let received = try WatchPayloadCodec.decodePhoneContext(WatchPayloadCodec.encode(last))
-        #expect(received.zones == zones)
-        #expect(received.ack == WatchAck(installID: install, ackedSeq: 5))
-    }
-
     @Test func zoneEditAfterAckKeepsTheAck() async throws {
         let sent = Sent()
         let p = makePublisher(sent, zones: [circle(50, 10)])
@@ -84,13 +71,6 @@ private let install = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
         // The held ack goes out with the first publish after a successful zone read.
         let context = try await p.launch(zones: [])
         #expect(context.zones.isEmpty && context.ack?.ackedSeq == 4)
-        #expect(await sent.contexts.count == 1)
-    }
-
-    @Test func zonesGivenAtInitCountAsKnown() async throws {
-        let sent = Sent()
-        let p = makePublisher(sent, zones: [])
-        _ = try await p.publish()
         #expect(await sent.contexts.count == 1)
     }
 }

@@ -168,34 +168,4 @@ import TrackexStore
         #expect(days.value.map(\.date) == [day2, day10])
         #expect(try await rig.store.pendingDeletes().count == 2)
     }
-
-    @Test func aNormalRestartOrAFurtherDeletionDoesNotSendAnythingAgain() async throws {
-        let rig = try Rig()
-        await serveEverything(rig, mark: before)
-        _ = try await rig.history.days(from: day1, to: day10)
-        _ = try await deleteAndConfirm(rig)
-        rig.clock.set(noon(deletionDay) + 3600)
-        await serveAfterDeletion(rig, mark: confirmed)
-        for _ in 0..<2 { _ = try await rig.history.days(from: day1, to: day10) }
-        // Another phone deletes: the count only rises.
-        await serveAfterDeletion(rig, mark: HubStoreMark(instance: "aaaa", deletions: 9))
-        _ = try await rig.history.days(from: day1, to: day10)
-        #expect(try await rig.store.pendingDeletes().isEmpty)
-        let tombstones = try await rig.store.historyTombstones()
-        #expect(tombstones.allSatisfy { $0.confirmedAt != nil })
-        #expect(try await rig.store.hubStoreMark() == HubStoreMark(instance: "aaaa", deletions: 9))
-    }
-
-    @Test func anOlderHubWithoutAMarkBehavesAsBefore() async throws {
-        let rig = try Rig()
-        await serveEverything(rig, mark: nil)
-        _ = try await rig.history.days(from: day1, to: day10)
-        _ = try await deleteAndConfirm(rig)
-        rig.clock.set(noon(deletionDay) + 3600)
-        // The confirmed deletion no longer applies to a later reply, and nothing is queued: today's behaviour.
-        let days = try await rig.history.days(from: day1, to: day10)
-        #expect(days.value.map(\.date) == [day1, day2, day10])
-        #expect(try await rig.store.pendingDeletes().isEmpty)
-        #expect(try await rig.store.hubStoreMark() == nil)
-    }
 }

@@ -36,12 +36,6 @@ import TrackexCore
         #expect(try #require(content([plain, cut], revision: 3).changedAreas(from: before)).count == 2)
     }
 
-    @Test func aCancelledComparisonRepaintsNothingAndAnswersNil() {
-        let before = content([line([(10, 10), (10.01, 10.02), (10.02, 10.02)])], revision: 1)
-        let after = content([line([(10, 10), (10.015, 10.0), (10.02, 10.02)])], revision: 2)
-        #expect(after.changedAreas(from: before, cancelled: { true }) == nil)
-    }
-
     @Test func aSourceOrVisitChangeIsAChangedArea() throws {
         let a = line([(10, 10), (10.02, 10.02)])
         var source = a

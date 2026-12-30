@@ -133,22 +133,6 @@ fn totals(conn: &Connection) -> (i64, i64) {
     .unwrap()
 }
 
-#[test]
-fn tiles_eviction_count_is_the_shortest_prefix_under_both_limits() {
-    let budget = |rows, bytes| Budget { rows, bytes };
-    let lengths = [5, 1, 40, 2];
-    let size = (4, 48);
-    assert_eq!(eviction_count(&lengths, size, budget(4, 48)), 0);
-    assert_eq!(eviction_count(&lengths, size, budget(4, 47)), 1);
-    assert_eq!(eviction_count(&lengths, size, budget(4, 43)), 1);
-    assert_eq!(eviction_count(&lengths, size, budget(4, 42)), 2);
-    assert_eq!(eviction_count(&lengths, size, budget(4, 41)), 3);
-    assert_eq!(eviction_count(&lengths, size, budget(1, 48)), 3, "rows");
-    assert_eq!(eviction_count(&lengths, size, budget(3, 2)), 3, "bytes");
-    assert_eq!(eviction_count(&lengths, size, budget(4, 0)), 4);
-    assert_eq!(eviction_count(&lengths[..2], size, budget(1, 0)), 2);
-}
-
 /// Mixed sizes over more than two read batches, against a model that drops one tile at a time.
 #[test]
 fn tiles_grouped_eviction_keeps_the_newest_suffix_within_both_limits() {

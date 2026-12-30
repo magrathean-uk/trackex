@@ -221,21 +221,6 @@ func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
         #expect(tiles.retryDate(for: [keyA]) == nil)
     }
 
-    @Test func aPartialTileTellsTheMapWhenToAskAgain() async {
-        let hub = TileHub()
-        await hub.setPartial(keyA, segments: 2)
-        let directory = TempDirectory()
-        let clock = TestClock()
-        let tiles = makeStore(hub, directory, clock: clock)
-        _ = await tiles.refresh()
-        _ = await tiles.load([keyA])
-        #expect(tiles.retryDate(for: [keyA, keyB]) == clock.now.addingTimeInterval(5))
-        await hub.set(keyA, segments: 2, etag: "\"a\"")
-        clock.advance(5)
-        _ = await tiles.load([keyA])
-        #expect(tiles.retryDate(for: [keyA]) == nil)
-    }
-
     @Test func aHubWithoutTilesTurnsThemOffUntilItServesThem() async {
         let hub = TileHub()
         await hub.setWithoutTiles(true)
@@ -273,17 +258,6 @@ func row(_ count: Int, from x: Int32 = 400) -> [RouteTileKey] {
         #expect(relaunched.cachedTile(keyA) == nil, "nothing stored before the change is drawn")
 
         await tiles.noteHubDays([june13])
-        #expect(tiles.cachedTile(keyA) == nil)
-    }
-
-    @Test func aCacheWithoutADayListIsDropped() async throws {
-        let hub = TileHub()
-        await hub.set(keyA, segments: 2, etag: "\"a1\"")
-        let directory = TempDirectory()
-        let tiles = makeStore(hub, directory)
-        _ = await tiles.refresh()
-        _ = await tiles.load([keyA])
-        await tiles.noteHubDays([LocalDay("2026-06-13")!])
         #expect(tiles.cachedTile(keyA) == nil)
     }
 

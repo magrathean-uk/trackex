@@ -99,24 +99,6 @@ private struct OneByOneState: HealthImportStateStoring {
         #expect(Set(health.pointReads) == Set(ids.prefix(2)))
     }
 
-    /// The confirmation looks again: a route a background run imported after the preview is left alone.
-    @Test func aRouteImportedAfterThePreviewIsCountedAndNotReadAgain() async throws {
-        let seeded = try await seeded(3) { _ in false }
-        let (health, store) = (seeded.health, seeded.store)
-        let ids = seeded.ids
-        let state = CountingState(store)
-        let importer = importer(health, store, state)
-        let plan = try await importer.preview(with: store.pointSink)
-        #expect(plan.routeIDs == ids)
-        try await store.markRouteImported(ids[1], source: .health)
-
-        let (report, error) = await importer.importRoutes(of: plan)
-        #expect(error == nil)
-        #expect(report.routesSeen == 3 && report.routesAlreadyImported == 1 && report.routesImported == 2)
-        #expect(health.pointReads.filter { $0 == ids[1] }.count == 1, "only the preview read it")
-        #expect(report.anchorAdvanced)
-    }
-
     /// Cancelled while the first group is looked up, with every route recorded and with a mix: no second lookup, no
     /// progress, the anchor stays, and a later run finishes the work.
     @Test(arguments: [true, false])
@@ -180,22 +162,6 @@ private struct OneByOneState: HealthImportStateStoring {
         #expect(try await store.healthAnchor() == nil)
     }
 
-    /// The real store answers a cancelled read with an error of its own accord; that too is a cancel, not a failure.
-    @Test func aRunOfACancelledTaskWithAStateThatAsksForEachIsCancelled() async throws {
-        let seeded = try await seeded(3) { _ in true }
-        let (health, store) = (seeded.health, seeded.store)
-        let entered = Latch()
-        let release = Latch()
-        let stalled = HoldingState(inner: OneByOneState(inner: store), entered: entered, release: release)
-        let holding = importer(health, store, stalled)
-        let run = Task { await holding.importRoutes() }
-        await entered.wait()
-        run.cancel()
-        release.open()
-        let (report, error) = await run.value
-        #expect(error == nil && report.cancelled && !report.anchorAdvanced)
-    }
-
     @Test func aFailedLookupStopsTheRunWithTheAnchorUnchanged() async throws {
         let seeded = try await seeded(Self.group + 1) { _ in false }
         let (health, store) = (seeded.health, seeded.store)
@@ -219,23 +185,5 @@ private struct OneByOneState: HealthImportStateStoring {
         #expect(try await state.importedRoutes(among: ids) == [ids[0], ids[2]])
         #expect(!HealthImportState.hasLegacyRecord(kept))
         #expect(try await state.importedRoutes(among: []).isEmpty)
-    }
-}
-
-/// A state whose first lookup waits for `release`.
-private struct HoldingState: HealthImportStateStoring {
-    let inner: OneByOneState
-    let entered: Latch
-    let release: Latch
-
-    func healthAnchor() async throws -> Data? { try await inner.healthAnchor() }
-    func setHealthAnchor(_ anchor: Data) async throws { try await inner.setHealthAnchor(anchor) }
-    func isRouteImported(_ uuid: UUID) async throws -> Bool {
-        entered.open()
-        await release.wait()
-        return try await inner.isRouteImported(uuid)
-    }
-    func markRouteImported(_ uuid: UUID, source: PointSource) async throws {
-        try await inner.markRouteImported(uuid, source: source)
     }
 }

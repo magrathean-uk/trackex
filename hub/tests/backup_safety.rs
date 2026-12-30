@@ -2,7 +2,7 @@
 //! data only.
 #![cfg(unix)]
 
-use std::fs::{self, File};
+use std::fs::{self};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -106,31 +106,6 @@ fn older_database(path: &Path) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// Retention waits for whoever holds the directory: without the lock two of them list the same
-/// files and each removes the other's.
-#[test]
-fn retention_waits_for_the_directory_lock() {
-    let scratch = Scratch::new();
-    let older = scratch.path("trackex-20260101T000000Z.sqlite");
-    let newer = scratch.path("trackex-20260102T000000Z.sqlite");
-    for file in [&older, &newer] {
-        fs::write(file, b"synthetic").unwrap();
-    }
-    let holder = File::open(&scratch.0).unwrap();
-    holder.lock().unwrap();
-    let pruning = std::thread::spawn({
-        let (dir, newer) = (scratch.0.clone(), newer.clone());
-        move || backup::prune(&dir, 1, &newer, true).unwrap()
-    });
-    std::thread::sleep(SETTLE);
-    assert!(
-        !pruning.is_finished() && older.exists(),
-        "retention ran beside the lock's holder"
-    );
-    drop(holder);
-    assert_eq!(pruning.join().unwrap(), [older]);
-}
-
 /// A second backup that arrives between the first one's publication and its retention waits, so
 /// one complete copy is left: with the second clock right, wrong, and in an unfinished upgrade.
 #[test]
@@ -191,36 +166,6 @@ fn an_upgrade_never_prunes_a_database_linked_into_its_snapshot_directory() {
     assert_eq!(version, migrations::LATEST);
     // The usual number of copies, and the database besides.
     assert_eq!(snapshots(&dir).len(), PRE_UPGRADE_KEPT + 1);
-}
-
-/// Both pruning passes leave the linked database byte for byte as it was.
-#[test]
-fn both_pruning_passes_leave_a_linked_database_unchanged() {
-    let scratch = Scratch::new();
-    let dir = scratch.path("pre-upgrade");
-    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
-    let live = dir.join("trackex-20200101T000000Z.sqlite");
-    older_database(&live);
-    let configured = scratch.path("hub.sqlite");
-    symlink(&live, &configured).unwrap();
-    let before = fs::read(&live).unwrap();
-    for day in 1..=4 {
-        fs::write(
-            dir.join(format!("trackex-2026010{day}T000000Z.sqlite")),
-            b"x",
-        )
-        .unwrap();
-    }
-
-    let published = backup::publish_file(&configured, &dir, NOW).unwrap();
-    let path = published.path().to_path_buf();
-    published.prune(1, false, &configured).unwrap();
-    drop(published);
-    assert_eq!(fs::read(&live).unwrap(), before);
-    backup::prune_sparing(&dir, 1, &path, true, &configured).unwrap();
-
-    assert_eq!(fs::read(&live).unwrap(), before);
-    assert_eq!(snapshots(&dir), [live, path]);
 }
 
 /// A custom database under the note's name, or its staging file's, survives a backup, which

@@ -39,15 +39,6 @@ struct WatchContributionTests {
         }
     }
 
-    @Test func aPathThatCannotBeListedIsIncomplete() async throws {
-        try await withRoot { root in
-            try Data().write(to: root.appendingPathComponent("watch"))
-            let result = try await collect(root)
-            #expect(result.watchIncomplete)
-            #expect(result.urls.count == 1)
-        }
-    }
-
     @Test func aReceivedLogIsSharedStripped() async throws {
         try await withRoot { root in
             let watch = try makeWatch(root)

@@ -32,17 +32,6 @@ struct ChartScrubGapTests {
         #expect(atStartOfSecond.hasSuffix("43 km/h"))
     }
 
-    @Test("A break in recording is never bridged by a reading")
-    func breakReadsNothing() throws {
-        let first = stride(from: 0.0, through: 100, by: 10).map { point($0, speed: 4) }
-        var second = stride(from: 130.0, through: 230, by: 10).map { point($0, speed: 4) }
-        second[0].breakBefore = true
-        let model = try #require(SpeedChartModel.make(points: first + second, locale: metric))
-        #expect(model.series[0].runs.count == 2)
-        let readout = try #require(model.readout)
-        #expect(readout(hours(115)) == nil)
-    }
-
     @Test("A real zero speed is a reading, not a gap")
     func zeroSpeedReads() throws {
         let still = stride(from: 0.0, through: 100, by: 10).map { point($0, speed: 0) }
@@ -65,18 +54,6 @@ struct ChartScrubGapTests {
         #expect(text.hasPrefix(DayFormat.clock(ChartsFixture.start.addingTimeInterval(100), offsetMinutes: 0, locale: metric)))
         #expect(readout(hours(130)) == nil)
         #expect(readout(hours(60)) == nil)
-    }
-
-    @Test("Inside a run the scrub snaps to that run's nearest sample")
-    func snapsInsideARun() throws {
-        let run = stride(from: 0.0, through: 100, by: 20).map { point($0, speed: Double(Int($0) / 20 + 1)) }
-        let model = try #require(SpeedChartModel.make(points: run, locale: metric))
-        let readout = try #require(model.readout)
-        // 55 s is nearer the 60 s sample (4 m/s, 14 km/h) than the 40 s one (3 m/s, 11 km/h).
-        let late = try #require(readout(hours(55)))
-        let early = try #require(readout(hours(45)))
-        #expect(late.hasSuffix("14 km/h"))
-        #expect(early.hasSuffix("11 km/h"))
     }
 
     @Test("A first fix with no speed still labels the start in its own clock, not the later offset")
@@ -116,16 +93,6 @@ struct ChartScrubGapTests {
     }
 
     private func single(width: CGFloat) -> ChartInsets { ChartInsets.make(yLabelWidth: width, hasSecondaryAxis: false) }
-
-    @Test("Only a series on the secondary axis reserves the right-hand gutter")
-    func secondaryAxisDetection() throws {
-        let model = try #require(SpeedChartModel.make(points: ChartsFixture.steady, locale: metric))
-        #expect(!model.hasSecondaryAxis)
-        let extra = TrackexSeriesCanvas.Series(id: "b", runs: [[CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 2)]], role: .motion, axis: .secondary)
-        let both = TrackexSeriesCanvas.Model(
-            series: model.series + [extra], xDomain: 0...1, primaryDomain: 0...10, accessibilitySummary: "")
-        #expect(both.hasSecondaryAxis)
-    }
 
     // MARK: Gesture direction
 

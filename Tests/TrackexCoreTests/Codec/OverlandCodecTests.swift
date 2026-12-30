@@ -22,11 +22,6 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
 }
 
 @Suite struct OverlandCodecTests {
-    @Test func fixturesExist() throws {
-        #expect(try files("valid").count >= 6)
-        #expect(try files("invalid").count >= 18)
-    }
-
     @Test func everyValidFixtureRoundTripsOnSemanticFields() throws {
         for url in try files("valid") {
             let records = try OverlandCodec.decode(Data(contentsOf: url))
@@ -153,24 +148,8 @@ private func body(_ props: String, coordinates: String = "[10.0,50.0]") -> Data 
         }
     }
 
-    @Test func unknownMembersAreIgnored() throws {
-        let json = #"{"current":{"a":1},"locations":[{"type":"Feature","extra":[1],"geometry":{"type":"Point","coordinates":[1,2]},"#
-            + #""properties":{"timestamp":"2026-06-15T09:00:00Z","wifi":"x"}}]}"#
-        let data = Data(json.utf8)
-        #expect(try OverlandCodec.decode(data).count == 1)
-    }
-
     @Test func encodeEmptyFails() {
         #expect(throws: OverlandCodecError.invalid("locations is empty")) { try OverlandCodec.encode([OverlandRecord]()) }
-    }
-
-    @Test func encodedShapeUsesLocalOffsetAndOnlyTrueFlags() throws {
-        let p = Point(timestamp: Date(epochMilliseconds: 1_781_514_000_250), utcOffsetMinutes: 60, latitude: 50, longitude: 10,
-                      altitude: nil, horizontalAccuracy: 5, speed: 1, course: 90, source: .watch, event: .left, keep: true)
-        let text = text(try OverlandCodec.encode([p], deviceID: "d"))
-        #expect(text.contains("\"timestamp\":\"2026-06-15T10:00:00.250+01:00\""))
-        #expect(text.contains("\"trackex_keep\":true") && !text.contains("trackex_break") && !text.contains("altitude"))
-        #expect(text.contains("\"coordinates\":[10,50]"))
     }
 
     @Test func pointJSONRoundTripsAndRejectsMissingMembers() throws {

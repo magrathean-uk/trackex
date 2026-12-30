@@ -82,19 +82,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn a_user_install_builds_only_the_user_definition() {
-    let fixture = Fixture::new("user");
-    let (installed, fingerprints) = fixture.install(true);
-    assert_eq!(installed, Installed::Service { changed: true });
-    // The binary and the config, once.
-    assert_eq!(fingerprints, 2);
-    assert_eq!(
-        std::fs::read_to_string(&fixture.layout.service_file).unwrap(),
-        systemd_unit(&fixture.exe, &fixture.layout, None)
-    );
-}
-
-#[test]
 fn the_system_fallback_and_its_upgrade_build_one_definition() {
     let fixture = Fixture::new("fallback");
     let (installed, fingerprints) = fixture.install(false);

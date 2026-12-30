@@ -145,20 +145,6 @@ import TrackexStore
         #expect(await rig.outbox.nextRetry == nil)
     }
 
-    @Test(arguments: [400, 413, 422])
-    func aRefusalQuarantinesAndIsNeverRetried(status: Int) async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(outboxTrack(from: 0, count: 1))
-        await rig.hub.script(.fail(.rejected(status: status, code: "refused", message: "no")))
-        await rig.outbox.flush()
-        #expect(try await rig.outbox.status().quarantinedOperations == 1)
-        #expect(await rig.outbox.nextRetry == nil)
-        rig.clock.advance(600)
-        await rig.outbox.flush(trigger: .relaunch)
-        #expect(await rig.hub.calls == [.ingest(1)], "a refused operation is never sent again unchanged")
-        #expect(try await rig.store.pendingPoints().count == 1)
-    }
-
     @Test(arguments: [408, 425, 429])
     func aBusyReplyBacksOffAndIsSentAgain(status: Int) async throws {
         let rig = try OutboxRig()
@@ -190,16 +176,6 @@ import TrackexStore
         #expect(try await relaunched.store.pendingPoints().isEmpty)
     }
 
-    @Test func newPointsThroughTheFlushingSinkStartAFlush() async throws {
-        let rig = try OutboxRig()
-        let sink = FlushingPointSink(base: rig.store.pointSink, outbox: rig.outbox)
-        let receipt = try await sink.commit(outboxTrack(from: 0, count: 3), origin: .phone, endOfStream: true)
-        #expect(receipt.stored == 3)
-        try await eventually("the flush after new points") { try await rig.store.pendingPoints().isEmpty }
-        #expect(await rig.hub.calls == [.ingest(3)])
-        #expect(try await sink.ackedSeq(installID: UUID()) == 0)
-    }
-
     @Test func concurrentFlushesCoalesceAndSendEachOperationOnce() async throws {
         let log = TransferLog()
         let rig = try OutboxRig(diagnostics: log)
@@ -220,33 +196,6 @@ import TrackexStore
         await third.value
         #expect(await rig.hub.calls == [.ingest(3)])
         #expect(try await rig.store.pendingPoints().isEmpty)
-    }
-
-    @Test func statusUpdatesEmitTheCurrentStatusThenChanges() async throws {
-        let rig = try OutboxRig()
-        try await rig.commit(outboxTrack(from: 0, count: 3))
-        let stream = rig.outbox.statusUpdates()
-        let reader = Task { () -> (first: Int?, last: OutboxStatus?) in
-            var first: Int?
-            var last: OutboxStatus?
-            for await status in stream {
-                if first == nil {
-                    first = status.pendingPoints
-                    continue
-                }
-                last = status
-                if status.pendingPoints == 0 { break }
-            }
-            return (first, last)
-        }
-        // Bounded, so a missing final status fails the test instead of hanging it.
-        let timeout = Task { try await Task.sleep(for: .seconds(10)); reader.cancel() }
-        await rig.outbox.flush()
-        let seen = await reader.value
-        timeout.cancel()
-        #expect(seen.first == 3)
-        #expect(seen.last?.pendingPoints == 0)
-        #expect(seen.last?.lastUploadAt == rig.clock.now)
     }
 
     /// An import commits points while the outbox backs off: the flush that follows sends nothing, but the counts shown

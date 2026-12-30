@@ -30,7 +30,7 @@ use crate::store::StoreError;
 /// Pause between days, so waiting requests take the store lock.
 const STEP_PAUSE: Duration = Duration::from_millis(5);
 /// Pause before trying again after the store could not be used.
-const ERROR_PAUSE: Duration = Duration::from_secs(5);
+const ERROR_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5_000 });
 
 /// How long uploads must have paused before a pass they asked for starts.
 const QUIET_PAUSE: Duration = Duration::from_secs(5);

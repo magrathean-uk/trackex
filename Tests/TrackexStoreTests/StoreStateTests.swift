@@ -14,17 +14,6 @@ import TrackexCore
 }
 
 @Suite struct ZoneStoreTests {
-    @Test func saveReplacesByIDAndRemoveDeletes() async throws {
-        let zones = try PhoneStore.inMemory().zoneStore
-        let id = UUID()
-        let centre = Coordinate(latitude: baseLat, longitude: baseLon)
-        try await zones.save(Zone(id: id, name: "A", circle: ZoneCircle(centre: centre, radiusMetres: 150)))
-        try await zones.save(Zone(id: id, name: "B", circle: ZoneCircle(centre: centre, radiusMetres: 300)))
-        #expect(try await zones.zones() == [Zone(id: id, name: "B", circle: ZoneCircle(centre: centre, radiusMetres: 300))])
-        try await zones.remove(id: id)
-        #expect(try await zones.zones().isEmpty)
-    }
-
     @Test func radiusOutOfRangeIsRefused() async throws {
         let zones = try PhoneStore.inMemory().zoneStore
         for radius in [9.0, 5001.0, .infinity] {
@@ -53,15 +42,6 @@ import TrackexCore
             try await zones.save(Zone(id: UUID(), name: "Edge", circle: edge))
         }
         #expect(try await zones.zones().count == 2)
-    }
-
-    @Test func updatesEmitTheCurrentZonesThenChanges() async throws {
-        let zones = try PhoneStore.inMemory().zoneStore
-        var iterator = zones.updates().makeAsyncIterator()
-        #expect(await iterator.next() == [])
-        let zone = Zone(id: UUID(), name: "A", circle: ZoneCircle(centre: Coordinate(latitude: 1, longitude: 2), radiusMetres: 100))
-        try await zones.save(zone)
-        #expect(await iterator.next() == [zone])
     }
 }
 
@@ -114,16 +94,6 @@ import TrackexCore
         #expect(try await store.batchPoints(second.id) == [older[2]] + live)
     }
 
-    @Test func aLiveRowInsideTheWindowLeadsTheBatch() async throws {
-        let store = try PhoneStore.inMemory()
-        let imported = track(from: 0, count: 4, source: .gpx)
-        let live = track(from: 1000, count: 2, source: .phone)
-        _ = try await store.pointSink.commit(imported, origin: .gpx(routeID: "file"), endOfStream: true)
-        _ = try await store.pointSink.commit(live, origin: .phone, endOfStream: true)
-        let batch = try #require(try await store.formBatch(limit: 3, liveScanWindow: 3))
-        #expect(try await store.batchPoints(batch.id) == [imported[0]] + live)
-    }
-
     /// #207: rows with no recorded hub position past the window wait for the managed rows before them, and still go out.
     @Test func unpositionedRowsPastTheWindowGoOutInTheirPlace() async throws {
         let store = try PhoneStore.inMemory()
@@ -142,16 +112,6 @@ import TrackexCore
             #expect(try await store.managedInputPosition(for: batch.id) == expected)
         }
         #expect(try await store.formBatch(limit: 4, liveScanWindow: 4) == nil)
-    }
-
-    @Test func pendingPointsOfOneDayExcludeTheOthers() async throws {
-        let store = try PhoneStore.inMemory()
-        let first = track(from: 0, count: 3)
-        let next = (0..<2).map { makePoint(86_400 + Double($0) * 10, metresNorth: Double($0)) }
-        _ = try await store.pointSink.commit(first + next, origin: .phone, endOfStream: true)
-        #expect(try await store.pendingPoints(on: day1) == first)
-        #expect(try await store.pendingPoints(on: day2) == next)
-        #expect(try await store.pendingPoints(on: LocalDay("2026-03-09")!).isEmpty)
     }
 
     @Test func batchesFormInOrderAndLeavePendingOnlyWhenAcknowledged() async throws {

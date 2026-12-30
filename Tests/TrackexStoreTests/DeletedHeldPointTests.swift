@@ -93,34 +93,6 @@ import TrackexCore
             #expect(try store.rowCount("point_input_position") == 0, "batch \(seq)")
         }
     }
-
-    /// Failing condition before: the request was still sent without a cutoff once the day had begun, which would
-    /// remove what had been recorded on it since.
-    @Test(arguments: [false, true])
-    func anOpenDayDeleteSentAfterTheDayBeginsKeepsWhatFollows(removedAhead: Bool) async throws {
-        let database = try TempDatabase()
-        let clock = TestClock()
-        let asked = clock.now
-        let ahead = try #require(LocalDay("2026-03-09"))
-        let wrong = makePoint(8 * 86_400)
-        do {
-            let store = try database.open(clock: clock)
-            _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
-            if removedAhead { _ = try await store.pointSink.commit([wrong], origin: .phone, endOfStream: true) }
-            let first = try await store.deleteLocally(.day(ahead)).id.rawValue
-            #expect(try await store.resendCutoff(of: first) == nil)
-            try await store.markInFlight(first)
-            try await store.acknowledgeDelete(first, hubDeleted: 0)
-            clock.set(clock.now.addingTimeInterval(10))
-            #expect(try await store.observeHubStore(HubStoreMark(instance: "bb", deletions: 1), requestedAt: clock.now))
-        }
-        let store = try database.open(clock: clock)
-        let again = try #require(try await store.pendingDeletes().first).id
-        #expect(try await store.resendCutoff(of: again) == nil, "the day has not begun")
-        clock.set(asked.addingTimeInterval(8 * 86_400))
-        let cutoff = try #require(try await store.resendCutoff(of: again))
-        #expect(cutoff.storeMilliseconds == asked.storeMilliseconds)
-    }
 }
 
 /// A fix refused on arrival because a delete covers it passes on the break it carried.

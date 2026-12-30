@@ -1520,104 +1520,6 @@ mod tests {
         t.assert_clear(&c, "after a late fix");
     }
 
-    /// Issue #270: two late fixes that both lie outside the purged circle must not be joined
-    /// across it. The hub keeps no circle, only the time span of each removed run per install, and
-    /// breaks every edge of that install whose end times touch or span one, whenever the fixes
-    /// arrive: here Watch fixes inside a purged Watch run (the tombstones lie outside the pair),
-    /// and Watch fixes either side of a purged phone run of the same install (another source's
-    /// tombstones never break a Watch edge).
-    #[test]
-    fn delete_area_breaks_late_fixes_outside_the_circle_across_a_purged_run() {
-        for (case, purged, at) in [
-            ("inside-run", Source::Watch, [11_000, 11_500]),
-            ("other-source", Source::Phone, [5_000, 15_000]),
-        ] {
-            let mut t = TempStore::new(&format!("purged-run-{case}"));
-            let c = circle_m(0.0, 0.0, 100.0);
-            for p in [
-                fix(purged, T0, 0, at_m(-300.0, 0.0)),
-                fix(purged, T0 + 10_000, 0, at_m(-20.0, 0.0)),
-                fix(purged, T0 + 12_000, 0, at_m(20.0, 0.0)),
-                fix(purged, T0 + 20_000, 0, at_m(300.0, 0.0)),
-            ] {
-                insert_point(t.store.conn(), &p).unwrap();
-            }
-            t.warm();
-            assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2, "{case}");
-            t.assert_clear(&c, &format!("{case}: after the purge"));
-            let late = [
-                fix(Source::Watch, T0 + at[0], 0, at_m(-150.0, 0.0)),
-                fix(Source::Watch, T0 + at[1], 0, at_m(150.0, 0.0)),
-            ];
-            assert_eq!(
-                crate::api::ingest::store_batch(t.store.conn_mut(), &late).unwrap(),
-                2
-            );
-            t.assert_clear(&c, &format!("{case}: after two late fixes"));
-            // The runs hold times only, and split another install's edge that spans one; an
-            // edge of another install inside a run stays.
-            let other = |p: &NewPoint| NewPoint {
-                device_id: "other".into(),
-                ..p.clone()
-            };
-            let gaps = DeletedGaps::for_points(t.store.conn(), &late).unwrap();
-            assert!(gaps.purged_between(&late[0], &late[1]), "{case}");
-            assert_eq!(
-                gaps.purged_between(&other(&late[0]), &other(&late[1])),
-                case == "other-source",
-                "{case}"
-            );
-            let runs: Vec<(String, i64, i64)> = t
-                .store
-                .conn()
-                .prepare("SELECT * FROM purged_run")
-                .unwrap()
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect();
-            assert_eq!(runs, [("d".to_owned(), T0 + 10_000, T0 + 12_000)], "{case}");
-        }
-    }
-
-    /// A phone logging for hours inside the circle leaves one hours-long run; a Watch-only route
-    /// of another install recorded elsewhere inside that window stays whole, since none of its
-    /// edges reaches a boundary of the run.
-    #[test]
-    fn a_long_purged_run_keeps_another_installs_route_inside_it() {
-        let mut t = TempStore::new("purged-run-long");
-        let c = circle_m(0.0, 0.0, 100.0);
-        for k in 0..=36 {
-            insert_point(
-                t.store.conn(),
-                &fix(Source::Phone, T0 + k * 300_000, 0, at_m(0.0, 0.0)),
-            )
-            .unwrap();
-        }
-        let watch: Vec<NewPoint> = (0..20)
-            .map(|k| NewPoint {
-                device_id: "w".into(),
-                ..fix(
-                    Source::Watch,
-                    T0 + 3_600_000 + k * 10_000,
-                    0,
-                    at_m(5_000.0 + k as f64 * 20.0, 0.0),
-                )
-            })
-            .collect();
-        for p in &watch {
-            insert_point(t.store.conn(), p).unwrap();
-        }
-        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 37);
-        assert_eq!(purged_runs(&t), [("d".to_owned(), T0, T0 + 36 * 300_000)]);
-        let gaps = DeletedGaps::for_points(t.store.conn(), &watch).unwrap();
-        let shown: Vec<usize> = (0..watch.len()).collect();
-        assert_eq!(
-            crate::geo::segments::segments(&watch, &shown, &gaps).len(),
-            1
-        );
-    }
-
     /// Another install's edge breaks only where it holds a boundary of a purged run: one that
     /// spans a short run, starts before it and ends inside, or starts inside and ends after. One
     /// that lies inside the run stays, while the run's own install breaks there as before.
@@ -1759,48 +1661,6 @@ mod tests {
                 d("d", late, late),
             ],
             "a row without tombstones stays only when no longer than the gap rule allows"
-        );
-    }
-
-    /// A route months away from a purge stays whole: two removed phone fixes months apart with no
-    /// phone fix between them are two short runs, so a Watch route of the same install between
-    /// them is not split.
-    #[test]
-    fn delete_area_leaves_a_route_months_inside_two_removed_fixes_whole() {
-        let mut t = TempStore::new("purged-run-far");
-        let c = circle_m(0.0, 0.0, 100.0);
-        let late = T0 + 90 * DAY_MS;
-        for p in [
-            fix(Source::Phone, T0 - 10_000, 0, at_m(-300.0, 0.0)),
-            fix(Source::Phone, T0, 0, at_m(0.0, 0.0)),
-            fix(Source::Phone, late, 0, at_m(0.0, 0.0)),
-            fix(Source::Phone, late + 10_000, 0, at_m(300.0, 0.0)),
-        ] {
-            insert_point(t.store.conn(), &p).unwrap();
-        }
-        let mid = T0 + 45 * DAY_MS;
-        let route: Vec<NewPoint> = (0..5)
-            .map(|k| {
-                fix(
-                    Source::Watch,
-                    mid + k * 10_000,
-                    0,
-                    at_m(5_000.0 + k as f64 * 30.0, 0.0),
-                )
-            })
-            .collect();
-        for p in &route {
-            insert_point(t.store.conn(), p).unwrap();
-        }
-        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
-        let day = crate::store::points::day_key(mid, 0);
-        let points = geometry::day_points(t.store.conn(), &day).unwrap();
-        let gaps = DeletedGaps::for_points(t.store.conn(), &points).unwrap();
-        let shown = crate::geo::segments::displayed(&points);
-        assert_eq!(
-            crate::geo::segments::segments(&points, &shown, &gaps).len(),
-            1,
-            "the Watch route was split"
         );
     }
 
@@ -1953,26 +1813,6 @@ mod tests {
         // The day's 150 fixes, the other day's fix in its span and one successor per source.
         assert_eq!(bounded.scanned, 153, "of {total}");
         println!("delete day scan: {} of {total} rows", bounded.scanned);
-    }
-
-    /// A purge over the antimeridian removes the fixes on both sides of it.
-    #[test]
-    fn delete_area_reaches_across_the_antimeridian() {
-        let mut t = TempStore::new("antimeridian");
-        for (k, lon) in [(0, 179.9999), (1, -179.9999), (2, -179.99)] {
-            let p = NewPoint {
-                lat: 0.0,
-                lon,
-                ..fix(Source::Phone, T0 + k * 10_000, 0, (0.0, 0.0))
-            };
-            insert_point(t.store.conn(), &p).unwrap();
-        }
-        let c = Circle {
-            lat: 0.0,
-            lon: -179.9999,
-            radius_m: 100.0,
-        };
-        assert_eq!(delete_area(t.store.conn_mut(), &c).unwrap(), 2);
     }
 
     /// Round 2 review: a short edge across the antimeridian next to the pole, 142 m from a

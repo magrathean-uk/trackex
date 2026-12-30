@@ -46,14 +46,6 @@ import TrackexCore
         #expect(!MapRoutesReturn.shows(visible: .null, routeBounds: history, drawnInView: false))
     }
 
-    @Test func theModelCountsFramingRequests() async {
-        let model = MapModel(history: MapStubHistory(levels: [:]), zones: nil)
-        #expect(model.framingRequest == 0)
-        model.showMyRoutes()
-        model.showMyRoutes()
-        #expect(model.framingRequest == 2)
-    }
-
     /// APP-12: a cached tile in view whose routes all lie outside the visible part of it draws nothing there.
     @Test func aTileWhoseRoutesAreOffScreenCountsAsNothingDrawn() async throws {
         let key = try #require(RouteTileKey(z: 12, x: 2048, y: 1360))

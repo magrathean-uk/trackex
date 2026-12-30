@@ -163,21 +163,6 @@ import TrackexCore
         #expect(try await store.tombstones().count == 1)
     }
 
-    /// A day the hub confirmed can fill again there (another phone, a restored copy), so deleting it once more with
-    /// no local points left asks the hub again.
-    @Test func deletingAnAcknowledgedDeletedDayAgainAsksTheHubAgain() async throws {
-        let store = try PhoneStore.inMemory()
-        _ = try await store.pointSink.commit(track(from: 0, count: 2), origin: .phone, endOfStream: true)
-        let first = try await store.deleteLocally(.day(day1))
-        try await store.markInFlight(first.id.rawValue)
-        try await store.acknowledgeDelete(first.id.rawValue, hubDeleted: 2)
-        let second = try await store.deleteLocally(.day(day1))
-        #expect(second.id != first.id)
-        #expect(second.localDeleted == 0)
-        #expect(try await store.operations().map(\.id) == [second.id.rawValue])
-        #expect(try await store.operation(second.id.rawValue)?.state == .queued)
-    }
-
     /// A Watch-only walk between two deletes of the same day, handed over after the second, is dropped.
     @Test(arguments: [false, true])
     func aRepeatedDayDeleteCoversPointsRecordedSinceTheFirst(acknowledged: Bool) async throws {

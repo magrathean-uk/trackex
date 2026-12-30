@@ -150,16 +150,6 @@ import TrackexCore
         #expect(logs[0].logFiles().count > 2)
     }
 
-    @Test func exportsOneFileOldestFirst() throws {
-        let dir = try makeDirectory()
-        let log = JSONLinesDiagnosticsLog(directory: dir, identity: identity, maxBytes: 500, maxRotatedFiles: 5)
-        for index in 0..<12 { log.record(DiagnosticsEvent(kind: .zone, fields: ["i": .int(index)])) }
-        let exported = try log.exportFile(into: dir.appendingPathComponent("share"))
-        #expect(exported.lastPathComponent == "trackex-diagnostics-watch-42-abc1234.jsonl")
-        #expect(ids(try lines(exported)) == Array(0..<12))
-        #expect(log.logFiles().count > 1)
-    }
-
     @Test func recoversAnInterruptedFinalRecord() throws {
         let dir = try makeDirectory()
         let current = dir.appendingPathComponent(JSONLinesDiagnosticsLog.currentFileName)

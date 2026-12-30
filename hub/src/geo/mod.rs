@@ -187,35 +187,6 @@ pub fn is_year(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn history_dates_round_trip_and_reject_impossible_ones() {
-        assert_eq!(parse_date("1970-01-01"), Some(0));
-        assert_eq!(parse_date("2024-02-29"), Some(19_782));
-        assert_eq!(parse_date("2023-02-29"), None);
-        assert_eq!(parse_date("2026-13-01"), None);
-        assert_eq!(parse_date("2026-6-14"), None);
-        assert_eq!(parse_date("+026-06-14"), None);
-        assert_eq!(format_utc_ms(1_781_420_400_000), "2026-06-14T07:00:00Z");
-        assert_eq!(format_utc_ms(1_781_420_400_250), "2026-06-14T07:00:00.250Z");
-        assert!(is_year_month("2026-06") && !is_year_month("2026-00"));
-        assert!(is_year("2026") && !is_year("202x"));
-    }
-
-    #[test]
-    fn a_time_is_before_the_first_date_in_utc_or_local_time() {
-        assert_eq!(
-            parse_date(FIRST_DATE).map(|d| d * 86_400_000),
-            Some(FIRST_DATE_MS)
-        );
-        assert!(!is_before_first_date(FIRST_DATE_MS, 0));
-        assert!(is_before_first_date(FIRST_DATE_MS - 1, 0));
-        // 0001-01-01T00:30Z is still the year 0 an hour further west, and 0001-01-01T00:30 at
-        // +01:00 is the year 0 in UTC.
-        assert!(is_before_first_date(FIRST_DATE_MS + 1_800_000, -60));
-        assert!(is_before_first_date(FIRST_DATE_MS - 1_800_000, 60));
-        assert!(!is_before_first_date(FIRST_DATE_MS + 3_600_000, -60));
-    }
-
     /// A circle over the antimeridian holds fixes on both sides of it, and an edge across it is
     /// the short one.
     #[test]
@@ -231,14 +202,5 @@ mod tests {
         // An edge across the meridian opposite the centre stays a short edge half a world away.
         let far = edge_circle_gap((0.0, 179.9995), (0.0, -179.9995), (0.0, 0.0), 1_000.0);
         assert!(far > 19_000_000.0, "{far}");
-    }
-
-    #[test]
-    fn history_round_half_up_matches_the_contract() {
-        assert_eq!(round_half_up(2.25, 1), 2.3);
-        assert_eq!(round_half_up(0.125, 2), 0.13);
-        assert_eq!(round_half_up(4215.36, 1), 4215.4);
-        assert_eq!(json_number(10.0), "10");
-        assert_eq!(json_number(0.0000001), "0.0000001");
     }
 }

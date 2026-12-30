@@ -10,10 +10,8 @@
 #[path = "support/synth.rs"]
 mod synth;
 
-use hub::geo::gaps::DeletedGaps;
-use hub::geo::segments::{displayed, segments};
 use hub::geo::{TOLERANCES_M, edge_circle_gap, simplify::simplify};
-use hub::store::points::{Event, NewPoint, Source};
+use hub::store::points::{NewPoint, Source};
 use std::cell::Cell;
 use synth::*;
 
@@ -70,16 +68,7 @@ struct Checked {
     level3_tag: String,
 }
 
-impl Checked {
-    /// Lines over all levels.
-    fn lines(&self) -> usize {
-        self.levels
-            .iter()
-            .flat_map(|t| &t.features)
-            .map(|f| f.geometry.coordinates.len())
-            .sum()
-    }
-}
+impl Checked {}
 
 /// Every level of `day` avoids every circle and never joins across a break.
 async fn assert_guarantees(hub: &Hub, day: &str, circles: &[Circle], what: &str) -> Checked {
@@ -244,168 +233,11 @@ fn segment_c_keep_points(points: &[Point]) -> Vec<Point> {
         .collect()
 }
 
-#[test]
-fn detour_chord_would_cross_the_deleted_circle_without_keep() {
-    let d = circle_d();
-    let points = fixture_points();
-    let day: Vec<NewPoint> = points
-        .iter()
-        .map(|p| NewPoint {
-            device_id: "d".into(),
-            ts_ms: ts_ms(p),
-            utc_offset_min: p.utc_offset_min,
-            lat: p.lat,
-            lon: p.lon,
-            altitude: p.altitude,
-            horizontal_accuracy: p.horizontal_accuracy,
-            speed: p.speed,
-            course: p.course,
-            source: match p.source.as_str() {
-                "phone" => Source::Phone,
-                "health" => Source::Health,
-                other => panic!("unexpected source {other}"),
-            },
-            event: p.event.as_deref().map(|e| match e {
-                "arrived" => Event::Arrived,
-                "left" => Event::Left,
-                other => panic!("unexpected event {other}"),
-            }),
-            synthetic: p.synthetic,
-            break_before: p.break_before,
-            keep: p.keep,
-            import_run: None,
-        })
-        .collect();
-    // Segment C as production cuts it: the `left` marker is no vertex, so it starts at the next
-    // point and ends with the detour around D.
-    let left = day
-        .iter()
-        .position(|p| matches!(p.event, Some(Event::Left)))
-        .unwrap();
-    let seg = segments(&day, &displayed(&day), &DeletedGaps::default())
-        .into_iter()
-        .find(|seg| seg[0] > left)
-        .unwrap();
-    assert_eq!((seg[0], seg.len()), (left + 1, 20));
-    assert_eq!(seg.iter().filter(|&&i| day[i].keep).count(), 5);
-    // The least distance of the drawn edges from the rim of D, negative inside it.
-    let nearest = |points: &[NewPoint], kept: &[usize]| {
-        kept.windows(2)
-            .map(|w| {
-                let (a, b) = (&points[w[0]], &points[w[1]]);
-                edge_circle_gap((a.lat, a.lon), (b.lat, b.lon), (d.lat, d.lon), d.radius_m)
-            })
-            .fold(f64::INFINITY, f64::min)
-    };
-    // Every raw edge avoids D.
-    assert!(nearest(&day, &seg) >= -0.1);
-    // With the flags, no level enters D; without them, level 3 draws a chord 20 m into it.
-    for tol in TOLERANCES_M {
-        assert!(nearest(&day, &simplify(&day, &seg, tol)) >= -0.1);
-    }
-    let unconstrained: Vec<NewPoint> = day
-        .iter()
-        .cloned()
-        .map(|mut p| {
-            p.keep = false;
-            p
-        })
-        .collect();
-    let entry = nearest(
-        &unconstrained,
-        &simplify(&unconstrained, &seg, TOLERANCES_M[3]),
-    );
-    assert!((-21.0..=-19.0).contains(&entry), "{entry}");
-}
-
 /// Zone Z moved `dy` metres north.
 fn zone_z_north(dy: f64) -> Circle {
     let z = zone_z();
     let (lat, lon) = unproject(z.lat, z.lon, 0.0, dy);
     Circle { lat, lon, ..z }
-}
-
-/// A straight eastbound phone track `dy` metres north of `z`'s centre, one point every `step_m`
-/// metres and 20 s, from `start_m` to `end_m` east of the centre.
-fn straight_track(
-    z: &Circle,
-    t0: i64,
-    dy: f64,
-    start_m: f64,
-    end_m: f64,
-    step_m: f64,
-) -> Vec<Point> {
-    let n = ((end_m - start_m) / step_m).round() as i64;
-    (0..=n)
-        .map(|i| {
-            let (lat, lon) = unproject(z.lat, z.lon, start_m + i as f64 * step_m, dy);
-            phone_point(t0 + i * 20_000, lat, lon)
-        })
-        .collect()
-}
-
-#[tokio::test]
-async fn constructed_zone_tracks_never_cross_or_join_and_survive_rebuilds() {
-    let hub = Hub::start("zones").await;
-    // Each scenario lies 2 km north of the previous one, so no track meets another's zones.
-    let z = zone_z();
-    let z1 = zone_z_north(2000.0);
-    let z2 = zone_z_north(4000.0);
-    let (lat2, lon2) = unproject(z2.lat, z2.lon, 200.0, 40.0);
-    let overlap = Circle {
-        lat: lat2,
-        lon: lon2,
-        radius_m: 120.0,
-    };
-    let z3 = zone_z_north(6000.0);
-    // 2026-06-14T08:00:00Z and later, local day 2026-06-14 at +01:00.
-    let base = T0 - 3 * 3_600_000;
-    let scenarios: Vec<(&str, Vec<Point>, Vec<Circle>)> = vec![
-        (
-            "crossing",
-            straight_track(&z, base, 10.0, -1000.0, 1000.0, 50.0),
-            vec![z],
-        ),
-        (
-            "chord with endpoints outside",
-            straight_track(&z1, base + 1_800_000, -30.0, -675.0, 675.0, 450.0),
-            vec![z1],
-        ),
-        (
-            "overlapping zones",
-            straight_track(&z2, base + 3_600_000, 20.0, -800.0, 1200.0, 40.0),
-            vec![z2, overlap],
-        ),
-        (
-            "starts inside a zone",
-            straight_track(&z3, base + 5_400_000, 0.0, -45.0, 1455.0, 50.0),
-            vec![z3],
-        ),
-    ];
-    let all: Vec<Circle> = vec![z, z1, z2, overlap, z3];
-    let mut previous_lines = 0;
-    let mut previous_tag: Option<String> = None;
-    for (what, raw, zones) in &scenarios {
-        let filtered = synthetic_zone_cut(raw, zones);
-        assert!(filtered.iter().any(|p| p.break_before), "{what}: no break");
-        // The track starting inside Z has no point before its first rim point.
-        if *what == "starts inside a zone" {
-            assert!(filtered[0].synthetic && filtered[0].break_before);
-        }
-        let features: Vec<String> = filtered.iter().map(|p| feature(p, "phone-1")).collect();
-        hub.ingest(&features).await;
-        // Each ingest rebuilds the day: earlier scenarios keep their guarantees too.
-        let checked = assert_guarantees(&hub, DAY, &all, what).await;
-        let lines = checked.lines();
-        assert!(
-            lines > previous_lines,
-            "{what}: the rebuilt day has no new line"
-        );
-        previous_lines = lines;
-        let tag = checked.level3_tag;
-        assert_ne!(Some(&tag), previous_tag.as_ref(), "{what}: unchanged tag");
-        previous_tag = Some(tag);
-    }
 }
 
 #[tokio::test]

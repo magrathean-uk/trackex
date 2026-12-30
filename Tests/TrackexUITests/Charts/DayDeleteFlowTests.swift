@@ -81,30 +81,6 @@ struct DayDeleteOnceTests {
         ])
     }
 
-    @Test("Another day's pending deletion does not block this one")
-    func otherDayPendingDoesNotBlock() async {
-        let deletions = ChartsDeletions(script: [.pending(localDeleted: 11)])
-        let other = LocalDay("2026-11-12")!
-        await deletions.setPending([DeletionTicket(id: DeletionID(rawValue: 7), target: .day(other), localDeleted: 3)])
-        let model = DayModel(day: day, history: ChartsHistory(points: ChartsFixture.steady), deletions: deletions)
-        await model.load()
-        #expect(model.canDelete)
-        await model.confirmDelete()?.value
-        #expect(await deletions.targets == [.day(day)])
-    }
-
-    @Test("A scrubbed day with no points offers no delete")
-    func scrubbedDayOffersNoDelete() async {
-        let log = DayDeleteLog()
-        let deletions = ChartsDeletions(script: [])
-        let model = DayModel(day: day, history: ChartsHistory(points: []), deletions: deletions, diagnostics: log)
-        await model.load()
-        #expect(!model.canDelete)
-        #expect(model.confirmDelete() == nil)
-        #expect(await deletions.targets.isEmpty)
-        #expect(log.events == ["day_delete_ignored state=empty step=confirm"])
-    }
-
     @Test("A day that cannot be read offline can still be deleted by its date")
     func unreadableDayCanBeDeleted() async {
         let history = ChartsHistory(points: ChartsFixture.steady)

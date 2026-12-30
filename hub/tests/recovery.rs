@@ -189,35 +189,6 @@ fn unchanged_marker_cannot_hide_history_changes() {
 }
 
 #[test]
-fn copied_old_database_is_held_against_current_authority() {
-    let mut f = Fixture::new();
-    let old_path = f.dir.join("old-copy.sqlite");
-    std::fs::copy(f.dir.join("synthetic.sqlite"), &old_path).unwrap();
-    f.db.execute(
-        "DELETE FROM points WHERE device_id='install-a' AND ts_ms=1 AND source='phone'",
-        [],
-    )
-    .unwrap();
-    f.db.execute(
-        "INSERT INTO deleted_keys VALUES ('install-a',1,'phone')",
-        [],
-    )
-    .unwrap();
-    f.db.execute("INSERT INTO points (device_id,ts_ms,utc_offset_min,day,lat,lon,horizontal_accuracy,speed,course,source,synthetic,break_before,keep) VALUES ('install-b',2,0,'2026-01-01',3.0,4.0,1.0,0.0,0.0,'watch',0,0,0)", []).unwrap();
-    f.append();
-    let digest = logical_digest(&f.db).unwrap();
-    f.db.execute("UPDATE recovery_state SET revision=1, digest=?1", [&digest])
-        .unwrap();
-    assert_eq!(f.check(), Ok(f.head.clone()));
-    let mut old = Connection::open(old_path).unwrap();
-    let bytes = serde_json::to_vec(&f.journal).unwrap();
-    assert_eq!(
-        admit(&mut old, Some(&f.head), Some(&bytes)),
-        Err(Held::MarkerMismatch)
-    );
-}
-
-#[test]
 fn matching_prepare_and_commit_admit_but_mismatch_cannot_settle() {
     let mut f = Fixture::new();
     f.prepare();

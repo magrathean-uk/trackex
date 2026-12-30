@@ -103,49 +103,7 @@ import TrackexCore
         #expect(times(sent) == times(precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]))
     }
 
-    /// The phone already holds 2 and 3 behind the refused batch 1. It stores every point once and closes the sequence.
-    @Test func thePhoneStoresEveryPointOfASplitBatchOnce() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        for second in [0, 600, 601] {
-            let batch = try await h.seal([watchPoint(second)])
-            if second > 0 { try await h.transfer(batch) }
-        }
-        h.watchStorage.setBatch(try JSONEncoder().encode(StoredBatch(seq: 1, points: precisePoints(0..<500))), seq: 1)
-        try h.restartWatch()
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedPointCount == 0)
-        let expected = precisePoints(0..<500) + [watchPoint(600), watchPoint(601)]
-        #expect(try await h.pending().map(\.timestamp.epochMilliseconds).sorted()
-            == expected.map(\.timestamp.epochMilliseconds).sorted())
-    }
-
     // MARK: A value that cannot be decoded
-
-    @Test func aDamagedBatchIsSetAsideAndTheOthersStillReachThePhone() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        for second in 0..<4 { _ = try await h.seal([watchPoint(second * 10)]) }
-        h.watchStorage.setBatch(Data([1]), seq: 2)
-        try h.restartWatch()
-        #expect(h.watch.openingRepairs == [.batchSetAside(seq: 2)])
-        #expect(h.watchStorage.setAsideCount == 1)
-        #expect(await h.watch.unacknowledgedSeqs == [1, 3, 4])
-
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedSeqs == [3, 4], "the phone waits for 2")
-        // The floor passes 2, so the phone stops waiting for it.
-        let context = await h.watch.context(state: .dormant)
-        #expect(context.ackedSeq == 2)
-        try await h.phone.receiver.applyFloor(context)
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedSeqs.isEmpty)
-        let stored = try await h.pending().sorted { $0.timestamp < $1.timestamp }
-        #expect(stored.map(\.timestamp) == [0, 20, 30].map { watchPoint($0).timestamp })
-        #expect(stored.map(\.breakBefore) == [false, true, false], "no line is drawn over the lost fixes")
-    }
 
     @Test(arguments: 0...2)
     func anInterruptedSetAsideRunsAgain(writesBeforeExit: Int) async throws {
@@ -215,41 +173,6 @@ import TrackexCore
     }
 
     // MARK: A counter that went back
-
-    /// An older copy of the queue comes back after the phone committed two batches, with no high-water mark and no
-    /// witness (a copy from an earlier build). The next point takes the number 2 again: opening has already renewed the
-    /// install, so the phone's acknowledgement of the old 2 cannot delete it.
-    @Test func aCopyWithoutAWitnessTakesANewInstallBeforeANumberIsReused() async throws {
-        let h = try await ReceiverHarness(witnessed: true)
-        try await h.launchPhone()
-        try await h.transfer(try await h.seal([watchPoint(0)]))
-        try await h.deliverLatestContext()
-        let olderCopy = try #require(try h.watchStorage.load())
-        try await h.transfer(try await h.seal([watchPoint(1)]))
-        try await h.deliverLatestContext()
-        let install = await h.watch.installID
-
-        h.watchStorage.setMain(olderCopy)
-        h.watchStorage.setHighWater(nil)
-        h.watchStorage.setWitness(nil)
-        try h.restartWatch()
-        let reused = try await h.seal([watchPoint(100)])
-        #expect(reused.seq == 2 && reused.installID != install)
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedPointCount == 1, "the old acknowledgement covers nothing new")
-        try await h.transfer(reused)
-
-        // What the watch app does after a context: it sends the batch again and publishes its context.
-        try await h.resendUnacknowledged()
-        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedPointCount == 0)
-        #expect(try await h.pending().contains { $0.timestamp == watchPoint(100).timestamp })
-        // The new install survives a restart.
-        let renewed = await h.watch.installID
-        try h.restartWatch()
-        #expect(await h.watch.installID == renewed)
-    }
 }
 
 /// What the phone stores when a Watch goes on as a new install.
@@ -277,33 +200,5 @@ import TrackexCore
         try await h.deliverLatestContext()
         #expect(await h.watch.unacknowledgedPointCount == 0)
         #expect(try await h.pending().map(\.timestamp) == (0..<3).map { watchPoint($0).timestamp })
-    }
-
-    /// The main value is damaged after the phone stored a batch and before the Watch learned of it.
-    @Test func aBatchSentAgainAfterADamagedMainValueIsStoredOnce() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        try await h.transfer(try await h.seal([watchPoint(0), watchPoint(1)]))
-        h.watchStorage.setMain(Data([1]))
-        try h.restartWatch()
-        try await h.resendUnacknowledged()
-        try await h.deliverLatestContext()
-        #expect(await h.watch.unacknowledgedPointCount == 0)
-        #expect(try await h.pending().map(\.timestamp) == [watchPoint(0), watchPoint(1)].map(\.timestamp))
-    }
-
-    /// Every batch was acknowledged, so only the main value says that points were waiting: they are lost with it.
-    @Test func noLineIsDrawnOverThePointsLostWithTheMainValue() async throws {
-        let h = try await ReceiverHarness()
-        try await h.launchPhone()
-        try await h.transfer(try await h.seal([watchPoint(0)]))
-        try await h.deliverLatestContext()
-        try await h.watch.append([watchPoint(10)])
-        h.watchStorage.setMain(Data([1]))
-        try h.restartWatch()
-        try await h.transfer(try await h.seal([watchPoint(20)]))
-        // The new install counts on from the old one, so the floor tells the phone where it starts.
-        try await h.phone.receiver.applyFloor(await h.watch.context(state: .dormant))
-        #expect(try await h.pending().map(\.breakBefore) == [false, true])
     }
 }

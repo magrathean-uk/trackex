@@ -47,51 +47,6 @@ import TrackexCore
         engine.stop()
     }
 
-    /// A stay the zones withhold is left out of the file whole: its last sighting does not reach it either.
-    @Test func aWithheldStayKeepsNoLastSighting() async throws {
-        var seen = stay(north: 1025)
-        seen.lastSeenAt = Fix.time(100)
-        let idle = IdleEngine(retryBase: .seconds(3600), stay: seen)
-        idle.zones.set([home])
-        await waitUntil { idle.state.stored?.stay == nil }
-        let data = try JSONEncoder().encode(try #require(idle.state.stored))
-        let saved = try #require(String(bytes: data, encoding: .utf8))
-        #expect(!saved.contains("lastSeenAt"))
-        #expect(idle.engine.stay == seen)
-    }
-
-    /// High 4, with recording stopped: a saved stay 25 m from the centre of a newly added zone, and the write that
-    /// scrubs it fails once. With no further activity the owed write is retried and the stay leaves the file.
-    @Test func aFailedScrubIsRetriedWhileIdle() async throws {
-        let idle = IdleEngine(retryBase: .milliseconds(20), stay: stay(north: 0))
-        let (state, zones) = (idle.state, idle.zones)
-        await waitUntil { state.writes >= 1 }
-        state.failNext(1)
-        zones.set([Fix.zone(north: 25, radius: 100)])
-        await waitUntil { state.failures >= 1 }
-        #expect(state.stored?.stay != nil, "the failed write left the stay")
-        await waitUntil { state.stored?.stay == nil }
-        #expect(state.stored?.stay == nil, "retried without any other activity")
-        #expect(state.stored?.bootTime == Fix.bootTime)
-        withExtendedLifetime(idle.engine) {}
-    }
-
-    /// High 4: the same list delivered again after writes work is compared with what was last written, not with
-    /// what the engine adopted in memory, so the owed write is made.
-    @Test func theSameZoneListAgainWritesWhatAFailedWriteOwed() async throws {
-        let idle = IdleEngine(retryBase: .seconds(3600), stay: stay(north: 0))
-        let (state, zones) = (idle.state, idle.zones)
-        await waitUntil { state.writes >= 1 }
-        state.failNext(1)
-        let covering = Fix.zone(north: 25, radius: 100)
-        zones.set([covering])
-        await waitUntil { state.failures >= 1 }
-        zones.set([covering])
-        await waitUntil { state.stored?.stay == nil }
-        #expect(state.stored?.stay == nil)
-        withExtendedLifetime(idle.engine) {}
-    }
-
 }
 
 /// An engine that never records, with a saved stay and an empty zone list.

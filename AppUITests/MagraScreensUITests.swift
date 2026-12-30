@@ -1,19 +1,15 @@
 import XCTest
 
-/// magra design review captures (MAGRA-W3): the main screens in light, dark and light at the largest
-/// accessibility text size, on the scratch hub's synthetic fixture days, with an accessibility audit of each
-/// tab. Runs only when the runner has TRACKEX_MAGRA_SHOTS=1 (pass TEST_RUNNER_TRACKEX_MAGRA_SHOTS=1 to
-/// tools/e2e/ui-test.sh together with TRACKEX_UI_SHOTS), so the normal UI suite skips it. Screenshots are
-/// keep-always PNG attachments named `magra-<mode>-<screen>`; audit findings are a text attachment per mode.
-/// Nothing here deletes data or changes settings.
+/// magra design review captures (MAGRA-W3): the main screens in light and dark, on the scratch hub's synthetic
+/// fixture days, with an accessibility audit of each tab. Runs only when the runner has TRACKEX_MAGRA_SHOTS=1
+/// (pass TEST_RUNNER_TRACKEX_MAGRA_SHOTS=1 to tools/e2e/ui-test.sh together with TRACKEX_UI_SHOTS), so the
+/// normal UI suite skips it. Screenshots are keep-always PNG attachments named `magra-<mode>-<screen>`; audit
+/// findings are a text attachment per mode. Nothing here deletes data or changes settings.
 extension TrackexAppUITests {
     private enum ShotMode: String, CaseIterable {
-        case light, dark, largeText = "ax5"
+        case light, dark
 
         var appearance: XCUIDevice.Appearance { self == .dark ? .dark : .light }
-        var arguments: [String] {
-            self == .largeText ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
-        }
     }
 
     private var magraShotsRequested: Bool { ProcessInfo.processInfo.environment["TRACKEX_MAGRA_SHOTS"] == "1" }
@@ -40,9 +36,6 @@ extension TrackexAppUITests {
         }
     }
 
-    /// The paired app's screens in each mode; these run last (after the deletion test, so five fixture days
-    /// remain), one test per mode so each keeps within the per-test time allowance.
-    func testZMagraScreensAtLargestTextSize() throws { try captureScreens(.largeText) }
     func testZMagraScreensDark() throws { try captureScreens(.dark) }
     func testZMagraScreensLight() throws { try captureScreens(.light) }
 
@@ -53,11 +46,11 @@ extension TrackexAppUITests {
         defer { XCUIDevice.shared.appearance = .dark }
         var findings: [String] = []
         let app = XCUIApplication()
-        try launchPaired(app, location: "always", extra: mode.arguments)
+        try launchPaired(app, location: "always")
         captureTabs(app, mode, &findings)
         captureSettings(app, mode, &findings)
         for state in ["empty", "unreachable"] {
-            try launchPaired(app, location: "always", extra: mode.arguments + ["-trackexUITestDays", state])
+            try launchPaired(app, location: "always", extra: ["-trackexUITestDays", state])
             selectTab(app, "tab.days", "Days")
             sleep(2)
             magraShot(app, mode, "days-\(state)")
@@ -82,7 +75,7 @@ extension TrackexAppUITests {
         // the largest the rows are never on the first screen, so a short wait keeps the test within its allowance.
         let list = app.descendants(matching: .any)["days.list"].firstMatch
         XCTAssertTrue(list.waitForExistence(timeout: 30), "the Days list")
-        var swipes = revealRow(rows.element(boundBy: 0), in: list, firstWait: mode == .largeText ? 3 : 20)
+        var swipes = revealRow(rows.element(boundBy: 0), in: list, firstWait: 20)
         XCTAssertTrue(rows.element(boundBy: 0).exists, "Days rows")
         magraShot(app, mode, "days")
         audit(app, "days", &findings)

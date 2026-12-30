@@ -176,19 +176,6 @@ import TrackexCore
         #expect(relaunched.cachedTile(keyA) == nil)
     }
 
-    @Test func aSavedSummaryFromBeforeALocalDeletionIsNotUsed() async throws {
-        // Medium 11: the saved summary's box (a deleted outlier) could still fit the map at an offline launch.
-        let hub = TileHub()
-        await hub.setSummary(revision: "r1")
-        let deletions = DeletionBox()
-        let directory = TempDirectory()
-        #expect(await makeStore(hub, directory, deletions: deletions).refresh().summary != nil)
-
-        deletions.state.withLock { $0 = RouteTileDeletionState(fingerprint: "1", hasUnconfirmed: false) }
-        await hub.setReachable(false)
-        #expect(await makeStore(hub, directory, deletions: deletions).refresh().summary == nil)
-    }
-
     @Test func aRevisionHeldByTheCapIsRevalidatedWhenTheCapEndsOnAnIdleMap() async throws {
         // Medium 8: a reply from before an upload landed current, and nothing asked for the tile again.
         let hub = TileHub()

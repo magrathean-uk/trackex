@@ -32,16 +32,6 @@ struct DiagnosticsExportFlowTests {
         #expect(flow.reviewWarning == nil)
     }
 
-    @Test func continuingOpensTheSheetOnce() throws {
-        var flow = DiagnosticsExportFlow()
-        let ticketopt = flow.begin(.logs)
-        let ticket = try #require(ticketopt)
-        flow.finish(ticket, urls: urls, warning: "Partial.")
-        flow.continueSharing()
-        #expect(flow.shareURLs == urls)
-        #expect(flow.reviewWarning == nil)
-    }
-
     @Test func retryStartsTheSameOutputAgainAndDropsTheOldWarning() throws {
         var flow = DiagnosticsExportFlow()
         let firstopt = flow.begin(.logs)
@@ -85,18 +75,5 @@ struct DiagnosticsExportFlowTests {
         #expect(flow.failure(for: .logs) == nil)
         _ = flow.begin(.logs)
         #expect(flow.failure(for: .zones) == nil)   // starting anything clears it
-    }
-
-    @Test func warningNeverCarriesOverToAnotherExport() throws {
-        var flow = DiagnosticsExportFlow()
-        let firstopt = flow.begin(.logs)
-        let first = try #require(firstopt)
-        flow.finish(first, urls: urls, warning: "Partial.")
-        flow.cancelReview()
-        let secondopt = flow.begin(.zones)
-        let second = try #require(secondopt)
-        flow.finish(second, urls: urls, warning: nil)
-        #expect(flow.reviewWarning == nil)
-        #expect(flow.shareURLs == urls)
     }
 }

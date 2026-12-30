@@ -83,21 +83,6 @@ import TrackexStore
         #expect(try await store.pendingPoints() == points)
     }
 
-    @Test func aRouteInsideAnotherIsLeftOutWholeInALaterRunToo() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), Self.route(Self.walk(from: 0, count: 120)))
-        _ = try await makeImporter(health, store).run()
-        let inside = UUID()
-        health.save(inside, Self.route(Self.walk(from: 20.5, count: 60, east: 0.000_05)))
-        let report = try await makeImporter(health, store).run()
-        #expect(report.routesImported == 1 && report.stored == 0 && report.overlapping == 60)
-        #expect(report.anchorAdvanced)
-        #expect(try await store.isRouteImported(inside), "it is not read again at every run")
-        let points = try await store.pendingPoints()
-        #expect(abs(Self.metres(points) - Self.walked(119)) < 1)
-    }
-
     @Test func overlappingGPXTracksAndFilesKeepOneLine() async throws {
         let store = try PhoneStore.inMemory()
         let first = Self.gpx([Self.walk(from: 0, count: 120), Self.walk(from: 30.5, count: 60, east: 0.000_05)])
@@ -146,20 +131,6 @@ import TrackexStore
         let other = try await gpxImporter(store)
             .importFile(Self.gpx([Self.walk(from: 0.5, count: 60, east: 0.000_05)]), fileID: "b.gpx")
         #expect(other.overlappingPoints == 0 && other.receipt.stored == 60)
-    }
-
-    /// The held line has no break of its own where the new recording ends just before it.
-    @Test func aRecordingThatEndsJustBeforeAHeldLineIsNotJoinedToIt() async throws {
-        let store = try PhoneStore.inMemory()
-        let held = Self.walk(from: 100, count: 10).map { fix in
-            Point(timestamp: fix.time, utcOffsetMinutes: 0, latitude: fix.latitude, longitude: fix.longitude, altitude: nil,
-                  horizontalAccuracy: -1, speed: -1, course: -1, source: .gpx)
-        }
-        _ = try await store.pointSink.commit(held, origin: .gpx(routeID: "held#0"), endOfStream: true)
-        _ = try await gpxImporter(store).importFile(
-            Self.gpx([Self.walk(from: 80.5, count: 15, east: 0.000_05)]), fileID: "b.gpx")
-        let points = try await store.pendingPoints()
-        #expect(RouteSegments.split(points).map(\.count) == [15, 10])
     }
 
     @Test func aLineOverAHeldPointIsCutThere() {

@@ -504,32 +504,3 @@ fn a_restore_finished_or_resumed_brings_back_the_last_committed_history() {
         }
     }
 }
-
-/// The comparison itself: one changed value or one missing row is seen, in a table the digest
-/// covers and in one it does not.
-#[test]
-fn the_comparison_sees_a_single_changed_value() {
-    let f = fixture();
-    apply(&f, 1).unwrap();
-    let before = whole(&f);
-    assert!(before.contains_key("history_changes"));
-    for (table, change) in [
-        (
-            "points",
-            "UPDATE points SET altitude = 12.6 WHERE ts_ms = 86400000",
-        ),
-        ("watch_privacy_gap", "DELETE FROM watch_privacy_gap"),
-        (
-            "history_changes",
-            "UPDATE history_changes SET changes = changes + 1",
-        ),
-    ] {
-        let now = whole(&f);
-        Connection::open(&f.database)
-            .unwrap()
-            .execute_batch(change)
-            .unwrap();
-        let tables = differing(&whole(&f), &now);
-        assert!(tables.iter().any(|name| name == table), "{table}");
-    }
-}

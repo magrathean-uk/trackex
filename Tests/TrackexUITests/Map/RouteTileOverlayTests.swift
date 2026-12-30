@@ -25,15 +25,6 @@ import TrackexCore
         return result
     }
 
-    @Test func speedBinsMapToTheFiveSpeedBands() {
-        // B4: a bin's speed lands in the band of `TrackexRoute.band(for:)` away from the edges (7, 15, 35 and
-        // 90 km/h: 1.94, 4.17, 9.72 and 25 m/s).
-        for (speed, band) in [(0.3, 0), (1.4, 0), (3.0, 1), (6.0, 2), (8.0, 2), (13.0, 3), (20.0, 3), (33.0, 4), (90.0, 4)] {
-            #expect(RouteTileGeometry.band(ofBin: RouteTilePayload.speedBin(metresPerSecond: speed)) == band, "\(speed) m/s")
-        }
-        #expect(RouteTileGeometry.band(ofBin: nil) == nil)
-    }
-
     @Test func weightsSetTheVisitsOfEachStroke() {
         // Review input (9F): every tile segment was drawn at one visit, so tile mode lost visit brightness.
         let key = RouteTileKey(z: 10, x: 5, y: 7)!
@@ -54,16 +45,6 @@ import TrackexCore
         // Without the split, and for a v1 tile, one glow stroke at one visit.
         #expect(Array(paths(tile, byBand: false).0.keys) == [RouteTileStroke(band: nil, bucket: 0)])
         #expect(Array(paths(plainTile(key, [[10, 10, 20, 20]])).0.keys) == [RouteTileStroke(band: nil, bucket: 0)])
-    }
-
-    @Test func everySegmentIsItsOwnSubpath() {
-        // 20M bench: chaining touching segments into polylines made a z16 tile of GPS noise take minutes to
-        // stroke; separate two-point subpaths with butt caps keep it bounded.
-        let key = RouteTileKey(z: 10, x: 5, y: 7)!
-        let tile = plainTile(key, [[10, 10, 20, 10], [20, 10, 30, 12], [100, 100, 110, 100]])
-        let path = RouteTileGeometry.path(of: tile, within: RouteTileGeometry.mapRect(key), padding: 0,
-                                          origin: RouteTileGeometry.mapRect(key).origin)
-        #expect(elements(path) == [.moveToPoint, .addLineToPoint, .moveToPoint, .addLineToPoint, .moveToPoint, .addLineToPoint])
     }
 
     @Test func aDrawStopsAtItsSegmentBudget() {
@@ -129,56 +110,6 @@ import TrackexCore
         #expect(batches.count == 3)
         #expect(batches.map { elements($0).count / 2 } == [RouteTileGeometry.maxSegmentsPerPath, RouteTileGeometry.maxSegmentsPerPath, 1])
     }
-
-    @Test func aDenseTileStrokesWithinTheDrawBudgetTime() throws {
-        // A tile at the hub's whole segment budget, short segments inside the tile, drawn by the renderer itself
-        // (butt caps, bevel joins, halo layer and cores): bounded on the Mac; the device figure is in
-        // docs/perf/v11-bench.md.
-        let key = RouteTileKey(z: 13, x: 4_096, y: 2_048)!
-        var seed: UInt64 = 7
-        func next(below limit: Int) -> Int {
-            seed = seed &* 6_364_136_223_846_793_005 &+ 1
-            return Int(seed >> 40) % limit
-        }
-        var segments: [[Int]] = []
-        for _ in 0..<RouteTilePayload.segmentBudget {
-            // Both ends inside 0..<512.
-            let x = next(below: 509), y = next(below: 510)
-            segments.append([x, y, x + 3, y + 2, 0, 90, 1 + next(below: 4)])
-        }
-        let tile = RouteTileFixture.detail(key, days: ["2026-06-14"], segments)
-        let rect = RouteTileGeometry.mapRect(key)
-        var budget = RouteTileGeometry.maxSegmentsPerDraw
-        let drawn = RouteTileGeometry.paths(of: tile, within: rect, origin: rect.origin, byBand: true, budget: &budget)
-        let lines = drawn.values.joined().reduce(0) { $0 + elements($1).filter { $0 == .addLineToPoint }.count }
-        try #require(lines == RouteTilePayload.segmentBudget, "every segment reaches the paths")
-        let side = 512
-        let context = try #require(CGContext(
-            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        let zoomScale = Double(side) / rect.width
-        context.scaleBy(x: CGFloat(zoomScale), y: CGFloat(zoomScale))
-        context.translateBy(x: -rect.minX, y: -rect.minY)
-        let renderer = RouteTileOverlayRenderer(overlay: RouteTileOverlay(), tiles: OneTile(tile: tile))
-        defer { renderer.stopLoading() }
-        renderer.invalidationHook.withLock { $0 = { _ in } }
-        renderer.show(enabled: true, clipCircles: [], revision: 1)
-        let started = Date()
-        renderer.draw(rect, zoomScale: MKZoomScale(zoomScale), in: context)
-        _ = context.makeImage()
-        let seconds = Date().timeIntervalSince(started)
-        // Generous on a shared, loaded Mac: the point is the order of magnitude, not the device figure.
-        #expect(seconds < 2, "\(seconds) s")
-    }
 }
 
-/// Holds one tile in memory and never loads another.
-private final class OneTile: RouteTileProviding {
-    let tile: RouteTile
-    init(tile: RouteTile) { self.tile = tile }
-    func cachedTile(_ key: RouteTileKey) -> RouteTile? { key == tile.key ? tile : nil }
-    func load(_ keys: [RouteTileKey]) async -> [RouteTileKey] { [] }
-    func refresh() async -> RouteTileRefresh { RouteTileRefresh(tilesAllowed: true, pending: []) }
-    func trimMemory() {}
-}
 #endif

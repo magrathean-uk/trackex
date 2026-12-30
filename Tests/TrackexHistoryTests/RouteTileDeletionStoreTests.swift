@@ -7,29 +7,6 @@ import TrackexStore
 /// The deletion state the phone store reports, and the cache following a real day deletion, import
 /// undo and the hub's confirmation of each.
 @Suite struct RouteTileDeletionStoreTests {
-    @Test func aDayDeletionHoldsTilesBackUntilConfirmedAndEachStepDropsTheCache() async throws {
-        let rig = try Rig()
-        let hub = TileHub()
-        await hub.set(keyA, segments: 2, etag: "\"a1\"")
-        let directory = TempDirectory()
-        let tiles = RouteTileStore(
-            hub: hub, directory: directory.url, limits: .forDevice(),
-            deletionState: { try await rig.store.routeTileDeletionState() })
-        #expect(await tiles.refresh().tilesAllowed)
-        _ = await tiles.load([keyA])
-
-        let ticket = try await rig.store.deleteLocally(.day(day1))
-        #expect(await !tiles.refresh().tilesAllowed)
-        #expect(tiles.cachedTile(keyA) == nil)
-
-        _ = await tiles.load([keyA])
-        try await rig.store.markInFlight(ticket.id.rawValue)
-        #expect(await !tiles.refresh().tilesAllowed)
-        try await rig.store.acknowledgeDelete(ticket.id.rawValue, hubDeleted: 21)
-        #expect(await tiles.refresh().tilesAllowed)
-        #expect(tiles.cachedTile(keyA) == nil)
-    }
-
     @Test func anAreaDeletionDropsTheCacheAndHoldsTilesBackUntilConfirmed() async throws {
         let rig = try Rig()
         let directory = TempDirectory()

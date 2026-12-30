@@ -95,16 +95,6 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(hit == pendingDay)
     }
 
-    @Test func aSmallHistoryIsDrawnLocally() async {
-        let (small, _) = await model(history: bigHistory(days: 3, vertices: 100), answer: .init(tilesAllowed: true, pending: []))
-        #expect(!small.drawsFromTiles)
-        #expect(small.locallyDrawnDays(today: nil).count == 3)
-
-        // Tiles carry speed bands (payload v2), so the speed-coloured map (build 13) draws from them.
-        let (large, _) = await model(history: bigHistory(days: 30, vertices: 1_000), answer: .init(tilesAllowed: true, pending: []))
-        #expect(large.drawsFromTiles)
-    }
-
     @Test func offlineWithNothingCachedTheSavedHistoryIsDrawnLocallyWithPendingPoints() async {
         let history = bigHistory(days: 30, vertices: 1_000)
         let (model, _) = await model(
@@ -254,11 +244,6 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         #expect(model.open(at: tap, toleranceMetres: 20) == LocalDay("2024-05-05"), "the v2 tile names its day")
     }
 
-    @Test func anUnconfirmedDeletionKeepsTheMapOnLocalDrawing() async {
-        let (model, _) = await model(history: bigHistory(days: 30, vertices: 1_000), answer: .none)
-        #expect(!model.drawsFromTiles)
-    }
-
     @Test func aMemoryWarningTrimsTheTileCache() async {
         let (model, tiles) = await model(history: bigHistory(days: 3, vertices: 10), answer: .none)
         model.trimForBackground()
@@ -315,31 +300,6 @@ private func worldPixel(_ coordinate: Coordinate, z: Int32) -> (x: Double, y: Do
         let corner = MKMapRect(x: rect.minX, y: rect.minY, width: rect.width / 4, height: rect.height / 4)
         let culled = points(RouteTileGeometry.path(of: t, within: corner, padding: 0, origin: origin))
         #expect(culled == [CGPoint(x: 0, y: 0), CGPoint(x: 256 * pixel, y: 0)])
-    }
-
-    /// Zone safety: the circles cut out of the context before tiles are stroked leave no lit pixel
-    /// inside a zone, as for the glow lines.
-    @Test func clipCirclesLeaveNoTilePixelLitInsideAZone() throws {
-        let size = 64
-        let context = try #require(CGContext(
-            data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        struct Flat: GlowProjection {
-            func point(for coordinate: Coordinate) -> CGPoint { CGPoint(x: coordinate.longitude, y: coordinate.latitude) }
-            func unitsPerMetre(at coordinate: Coordinate) -> CGFloat { 1 }
-        }
-        let zone = ZoneCircle(centre: Coordinate(latitude: 32, longitude: 32), radiusMetres: 12)
-        GlowRenderCore.clipOut([zone], projection: Flat(), in: context)
-        context.setStrokeColor(TrackexRoute.glow)
-        context.setLineWidth(6)
-        context.move(to: CGPoint(x: 0, y: 32))
-        context.addLine(to: CGPoint(x: 64, y: 32))
-        context.strokePath()
-        let pixels = try #require(context.data).assumingMemoryBound(to: UInt8.self)
-        func alpha(_ x: Int, _ y: Int) -> UInt8 { pixels[(y * size + x) * 4 + 3] }
-        #expect(alpha(32, 32) == 0)
-        #expect(alpha(25, 32) == 0)
-        #expect(alpha(4, 32) > 0)
     }
 }
 

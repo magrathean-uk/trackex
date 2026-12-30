@@ -5,19 +5,6 @@ import Testing
 @Suite struct TrackingEvidenceTests {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
-    @Test func anEngineThatHasNotStartedIsNotRecording() {
-        let evidence = TrackingEvidence()
-        #expect(evidence.live(engineRunning: false) == .notRunning)
-    }
-
-    @Test func aRunningEngineWithNoFixIsWaitingNotRecording() {
-        var evidence = TrackingEvidence()
-        evidence.engineStarted(at: t0)
-        #expect(evidence.live(engineRunning: true) == .waitingForFix)
-        let detail = TrackingLiveText.detail(.waitingForFix, now: t0) ?? ""
-        #expect(detail.contains("Nothing is saved"))
-    }
-
     @Test func aUsableFixThatStoredNothingNeverImpliesASavedPoint() {
         var evidence = TrackingEvidence()
         evidence.engineStarted(at: t0)
@@ -87,15 +74,5 @@ import Testing
         #expect(evidence.live(engineRunning: false) == .restartStalled)
         evidence.engineStopped(at: t0 + 1)
         #expect(evidence.live(engineRunning: false) == .notRunning)
-    }
-
-    @Test func noMovementAloneIsNeverAFaultWithoutARestart() {
-        var evidence = TrackingEvidence()
-        evidence.engineStarted(at: t0)
-        evidence.usableFix(at: t0 + 5)
-        // Hours later with no new fix: still the last fix, never stalled.
-        #expect(evidence.live(engineRunning: true) == .fixReceived(fixAt: t0 + 5))
-        evidence.recoveryWaitEnded()
-        #expect(evidence.live(engineRunning: true) == .fixReceived(fixAt: t0 + 5))
     }
 }

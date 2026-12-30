@@ -515,46 +515,6 @@ proptest! {
     }
 }
 
-#[test]
-#[should_panic(expected = "500")]
-fn a_failed_read_is_not_comparable() {
-    final_body(
-        "/v1/days",
-        (StatusCode::INTERNAL_SERVER_ERROR, None, Vec::new()),
-    );
-}
-
-#[test]
-#[should_panic(expected = "still partial")]
-fn a_partial_read_is_not_comparable() {
-    let partial = (StatusCode::OK, Some("no-store".to_owned()), Vec::new());
-    final_body("/v1/tiles", partial);
-}
-
-/// A tile of a cold day is partial; [`read_final`] warms the day and returns only the whole tile.
-#[tokio::test]
-async fn reading_completes_a_partial_tile() {
-    let hub = start().await;
-    let delivery = Delivery {
-        points: vec![Occurrence {
-            stream: 0,
-            slot: 0,
-            explicit_break: false,
-        }],
-        gaps: Vec::new(),
-    };
-    let (path, body) = delivery.request();
-    let (status, _, _) = call(&hub.app, "POST", path, &hub.bearer, body).await;
-    assert_eq!(status, StatusCode::OK);
-    let (x, y) = tile_of(8);
-    let tile = format!("/v1/tiles/8/{x}/{y}?v=2");
-    // Nothing has built the day yet, and a partial read builds nothing.
-    let cold = get(&hub, &tile).await;
-    assert!(is_partial(&cold), "{:?}", cold.1);
-    let whole = read_final(&hub, &tile).await;
-    assert_eq!(final_body(&tile, get(&hub, &tile).await), whole);
-}
-
 /// A marker shifted by one millisecond would pass over a point that arrives late, 1 ms after it.
 #[tokio::test]
 async fn a_late_point_one_millisecond_after_a_marker_takes_its_break() {

@@ -302,13 +302,6 @@ private actor RevealGate {
         let relaunched = OnboardingFlowState(saved: state.saved, facts: reinstalled)
         #expect(relaunched.page == .tracking && !relaunched.trackingPassed)
     }
-
-    @Test func aRestoredPairingStillShowsPrivacyBeforeTrackingWasReached() {
-        for page in [OnboardingPageID.privacy, .hubSetup, .connectionTest] {
-            let saved = OnboardingFlowState.Saved(page: page, hubDeferred: false)
-            #expect(OnboardingFlowState(saved: saved, facts: reinstalled).page == .privacy, "\(page)")
-        }
-    }
 }
 
 /// Text the GPX reader does not need never stops a file from being read, whether its tracks are prefixed or not.

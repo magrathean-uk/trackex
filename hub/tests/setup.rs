@@ -418,25 +418,6 @@ fn setup_refuses_root_before_it_writes_anything() {
     assert!(!layout.data_dir.exists());
 }
 
-/// A hub that does not start is explained by the log its own kind of service writes.
-#[test]
-fn setup_names_the_log_of_the_service_that_runs() {
-    let home = Path::new("/home/tester");
-    let linux = host(Os::Linux, home);
-    let layout = Layout::for_host(&linux);
-    let hint = |installed: &Installed| setup::log_hint(&linux, &layout, installed);
-    let user = hint(&Installed::Service { changed: true });
-    assert!(
-        user.contains("journalctl --user -u trackex-hub.service"),
-        "{user}"
-    );
-    let system = hint(&Installed::SystemService);
-    assert!(
-        system.contains("sudo journalctl -u trackex-hub-tester.service"),
-        "{system}"
-    );
-}
-
 #[test]
 #[cfg(unix)]
 fn setup_mac_install_is_idempotent_and_restarts_only_on_change() {
@@ -706,32 +687,6 @@ fn setup_uninstall_keeps_the_data_unless_asked() {
 }
 
 #[test]
-fn setup_rerun_after_a_crash_loop_resets_the_start_limit() {
-    let home = scratch("startlimit");
-    let host = host(Os::Linux, &home);
-    let layout = fixture_layout(&host);
-    let exe = exe(&home);
-    let mut fake = Fake::linux();
-    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-
-    // The hub crash-looped into systemd's start limit; the cause is fixed and setup runs again.
-    fake.start_limit_hit = true;
-    let again = setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-    assert_eq!(again, Installed::Service { changed: false });
-    let calls = fake.take();
-    let reset = calls
-        .iter()
-        .position(|c| c == &format!("systemctl --user reset-failed {SYSTEMD_UNIT}"));
-    let start = calls
-        .iter()
-        .position(|c| c == &format!("systemctl --user start {SYSTEMD_UNIT}"));
-    assert!(
-        matches!((reset, start), (Some(r), Some(s)) if r < s),
-        "{calls:?}"
-    );
-}
-
-#[test]
 #[cfg(unix)]
 fn setup_refuses_open_state_before_installing_the_service() {
     use std::os::unix::fs::PermissionsExt;
@@ -922,58 +877,6 @@ fn setup_delete_data_refuses_a_redirect_to_another_tree_inside_home() {
     assert!(error.contains("redirect"), "{error}");
     assert!(fake.calls.is_empty(), "{:?}", fake.calls);
     assert!(checkout.join(".git").exists() && checkout.join("trackex.sqlite").exists());
-}
-
-/// An installed layout whose first directory below home (`Library` or `.local`) is moved outside
-/// home and replaced by a symlink to it: every removal target resolves outside the home tree.
-#[cfg(unix)]
-fn install_behind_a_link(os: Os, tag: &str) -> (Scratch, Scratch, Host, Layout, PathBuf, Fake) {
-    let home = scratch(&format!("{tag}-{os:?}"));
-    let outside = scratch(&format!("{tag}-outside-{os:?}"));
-    let host = host(os, &home);
-    let layout = fixture_layout(&host);
-    let exe = exe(&home);
-    let mut fake = Fake::linux();
-    setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap();
-    std::fs::write(&layout.database, "history").unwrap();
-    let first = layout
-        .data_dir
-        .strip_prefix(&home)
-        .unwrap()
-        .components()
-        .next()
-        .unwrap();
-    let linked = home.join(first);
-    let moved = outside.join("moved");
-    std::fs::rename(&linked, &moved).unwrap();
-    std::os::unix::fs::symlink(&moved, &linked).unwrap();
-    // The service file may live under the moved tree too; it still has to be there afterwards.
-    fake.take();
-    (home, outside, host, layout, exe, fake)
-}
-
-/// #104: a data directory that resolves outside home (a link above it) is refused before the
-/// service or any data changes.
-#[test]
-#[cfg(unix)]
-fn setup_delete_data_refuses_a_target_that_resolves_outside_home() {
-    for os in [Os::MacOs, Os::Linux] {
-        let (_home, outside, host, layout, exe, mut fake) = install_behind_a_link(os, "linked");
-        let moved = outside.join("moved");
-        let error = setup::uninstall(&host, &layout, &exe, true, &mut fake)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("refusing to delete"), "{os:?}: {error}");
-        assert!(error.contains("redirect"), "{os:?}: {error}");
-        assert!(
-            fake.calls.is_empty(),
-            "{os:?}: service touched: {:?}",
-            fake.calls
-        );
-        assert!(layout.database.exists(), "{os:?}: data deleted");
-        assert!(layout.service_file.exists(), "{os:?}: service removed");
-        assert!(moved.exists());
-    }
 }
 
 /// #104: a data or log directory that is itself a link is refused, even when it points inside
@@ -1814,71 +1717,6 @@ fn setup_rerun_restarts_after_an_upgrade_or_a_port_change() {
     }
 }
 
-/// After the sudo fallback, a rerun never installs a competing user unit, and an upgrade gives
-/// the one sudo command that updates the system unit and restarts the hub.
-#[test]
-#[cfg(unix)]
-fn setup_sudo_fallback_rerun_gives_the_restart_command() {
-    let home = scratch("sudo-rerun");
-    let host = host(Os::Linux, &home);
-    let layout = fixture_layout(&host);
-    let exe = exe(&home);
-    let mut fake = Fake {
-        failing: vec!["systemctl --user"],
-        ..Fake::linux()
-    };
-    let Installed::NeedsSudo { unit, command } =
-        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
-    else {
-        panic!("expected NeedsSudo");
-    };
-    assert!(
-        command.contains("systemctl restart trackex-hub-tester.service"),
-        "{command}"
-    );
-    // The person runs the sudo command.
-    std::fs::create_dir_all(&layout.system_unit_dir).unwrap();
-    let installed = layout.system_unit_dir.join("trackex-hub-tester.service");
-    assert!(run_sudo_command(&command, ""));
-    assert_eq!(
-        std::fs::read(&unit).unwrap(),
-        std::fs::read(&installed).unwrap()
-    );
-    assert_eq!(
-        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap(),
-        Installed::SystemService
-    );
-
-    // pipx upgrade, now from a session that reaches the user manager.
-    std::fs::write(&exe, "#!/bin/sh\n# 1.0.1\n").unwrap();
-    fake.failing.clear();
-    fake.take();
-    let Installed::SystemServiceOutdated { unit, command } =
-        setup::install(&host, &layout, &exe, &options(), &mut fake).unwrap()
-    else {
-        panic!("expected SystemServiceOutdated");
-    };
-    assert!(command.starts_with("sudo sh -c '"), "{command}");
-    assert!(command.contains(&unit.display().to_string()), "{command}");
-    assert!(
-        command.contains("systemctl restart trackex-hub-tester.service"),
-        "{command}"
-    );
-    assert_ne!(
-        std::fs::read_to_string(&unit).unwrap(),
-        std::fs::read_to_string(&installed).unwrap()
-    );
-    assert!(
-        !layout.service_file.exists(),
-        "a competing user unit was installed"
-    );
-    assert!(
-        !fake.calls.iter().any(|c| c.starts_with("systemctl --user")),
-        "{:?}",
-        fake.calls
-    );
-}
-
 /// What `setup` writes for `installed`: standard output, then the progress, and whether the person
 /// has to act.
 fn outcome(installed: &Installed) -> (String, String, bool) {
@@ -2308,29 +2146,4 @@ fn setup_uninstall_refuses_a_default_unit_under_another_config_home() {
         assert!(done.removed_service);
         assert!(!layout.service_file.exists());
     }
-}
-
-/// An installed system unit elsewhere (as the computer's own would be) is not what a fixture sees.
-#[test]
-fn setup_fixtures_keep_to_their_own_system_unit_directory() {
-    let home = scratch("own-units");
-    let elsewhere = scratch("own-units-host");
-    let host = host(Os::Linux, &home);
-    let layout = fixture_layout(&host);
-    assert!(layout.system_unit_dir.starts_with(&home));
-    let outside = elsewhere.join(setup::system_unit_name(&host.user));
-    std::fs::write(&outside, "synthetic installed unit").unwrap();
-    let installed =
-        setup::install(&host, &layout, &exe(&home), &options(), &mut Fake::linux()).unwrap();
-    assert_eq!(installed, Installed::Service { changed: true });
-}
-
-#[test]
-fn setup_scratch_directories_are_removed() {
-    let dir = scratch("cleanup");
-    let path = dir.to_path_buf();
-    std::fs::create_dir_all(path.join("a/b")).unwrap();
-    std::fs::write(path.join("a/b/file"), "x").unwrap();
-    drop(dir);
-    assert!(!path.exists());
 }

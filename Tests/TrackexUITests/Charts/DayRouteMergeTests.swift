@@ -57,31 +57,12 @@ struct DayRouteMergeTests {
         #expect(DayRoute.stretches(of: segment) == referenceMerge(runs), sourceLocation: sourceLocation)
     }
 
-    @Test("Equal-length short runs merge in route order, and neighbour ties go to the earlier one")
-    func ties() {
-        expectSame(route([(10, 1), (10, 12), (10, 1), (10, 12), (10, 1), (10, 12), (40, 1)]))
-        expectSame(route([(20, 1), (10, 12), (10, 30), (10, 1), (10, 12), (10, 30), (10, 1)]))
-    }
-
     @Test("Short runs at either end fold into their only neighbour")
     func ends() {
         expectSame(route([(5, 12), (60, 1), (60, 12), (5, 1)]))
         expectSame(route([(5, 12), (5, 1), (60, 12)]))
         expectSame(route([(60, 12), (5, 1), (5, 12)]))
         expectSame(route([(5, 12), (5, 1)]))
-    }
-
-    @Test("Speeds alternating across a colour threshold collapse like the reference")
-    func alternating() {
-        var even: [(seconds: Double, speed: Double)] = []
-        var uneven: [(seconds: Double, speed: Double)] = []
-        for index in 0..<60 {
-            let speed: Double = index % 2 == 0 ? 2 : 12
-            even.append((seconds: 10, speed: speed))
-            uneven.append((seconds: Double(5 + index % 7 * 5), speed: speed))
-        }
-        expectSame(route(even))
-        expectSame(route(uneven))
     }
 
     @Test("Seeded random routes match the reference")

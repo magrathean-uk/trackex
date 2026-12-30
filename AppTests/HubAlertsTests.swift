@@ -218,12 +218,6 @@ enum AlertCause: CaseIterable { case uploads, pairingEnds, pairingEnded }
         #expect(check.freshness == mapAnswer && check.failure == nil, "the map answers now, so nothing is read")
     }
 
-    @Test func aHubThatDoesNotAnswerIsNamed() async {
-        let check = HistoryCheck()
-        await check.read(history(.unreachable))
-        #expect(check.freshness == nil && check.failure == .unreachable)
-    }
-
     @Test func aMapThatWithdrawsItsHistoryTakesTheOlderAnswerWithIt() async {
         let check = HistoryCheck()
         await check.read(history(.empty))

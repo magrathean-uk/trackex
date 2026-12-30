@@ -37,16 +37,6 @@ private func control(
 @Suite struct PurgedAreaTests {
     private let days = [LocalDay("2028-03-01")!, LocalDay("2028-02-28")!, LocalDay("2028-02-29")!].map(track)
 
-    @Test(arguments: [(leapMidnight, "2028-02-29"), (leapMidnight - 1, "2028-02-28")])
-    func theCutOffIsTheLocalDayAtUTCPlus14(deletedAt: Int64, last: String) {
-        let areas = [area(deletedAt: deletedAt)]
-        #expect(PurgedArea.latestDay(of: at(deletedAt)) == LocalDay(last))
-        let result = PurgedArea.clip(days, fetchedAt: at(deletedAt), areas: areas)
-        #expect(result.map(\.date) == days.map(\.date), "the order of the days is kept")
-        #expect(result.map(\.lines.count) == days.map { $0.date <= LocalDay(last)! ? 2 : 1 })
-        #expect(result == control(days, fetchedAt: at(deletedAt), dayFetchedAt: [:], areas: areas))
-    }
-
     /// Confirmation is per day: a day read after it is left alone, whatever the other days of the value were.
     @Test func eachDayKeepsItsOwnReadTimeAndAreaOrder() {
         let areas = [

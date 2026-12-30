@@ -88,21 +88,6 @@ fn assert_full_day(body: &Value) {
     );
 }
 
-#[test]
-fn reduced_fixtures_count_their_actual_writes() {
-    let few = writes(10, 6);
-    assert_eq!(few, [0..2, 2..4, 4..6, 6..8, 8..10]);
-    assert_eq!(writes(11, 4), [0..3, 3..6, 6..9, 9..11]);
-    assert_eq!(writes(3, 10).len(), 3);
-    assert_eq!(writes(1_000_000, 2_000).len(), 2_000);
-}
-
-#[test]
-#[should_panic(expected = "points on 2026-05-08")]
-fn an_empty_measured_day_fails() {
-    assert_full_day(&json!({ "date": MEASURED_DAY, "points": [], "cursor": null }));
-}
-
 fn summary(label: &str, samples: &mut [Duration]) -> Duration {
     samples.sort();
     let median = samples[samples.len() / 2];

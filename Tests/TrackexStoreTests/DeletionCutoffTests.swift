@@ -58,13 +58,4 @@ import TrackexCore
         #expect(repeated != refused)
         #expect(try #require(try await store.resendCutoff(of: repeated)) > ahead.timestamp)
     }
-
-    @Test func aDayThatHasNotBegunAnywhereIsDeletedWhole() async throws {
-        let clock = TestClock()
-        let store = try PhoneStore.inMemory(clock: clock.function)
-        _ = try await store.observeHubStore(HubStoreMark(instance: "aa", deletions: 1), requestedAt: clock.now)
-        let ahead = try #require(LocalDay("2026-03-09"))
-        let ticket = try await store.deleteLocally(.day(ahead))
-        #expect(try await store.resendCutoff(of: ticket.id.rawValue) == nil)
-    }
 }

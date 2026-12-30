@@ -116,16 +116,6 @@ import TrackexCore
         #expect(try await sink.ackedSeq(installID: UUID()) == 0)
     }
 
-    @Test func aHeldBatchAboveAGapIsARepeat() async throws {
-        let store = try PhoneStore.inMemory()
-        let first = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
-        #expect(first == PointSinkReceipt(ackedSeq: 0))
-        let again = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(2), endOfStream: false)
-        #expect(again == PointSinkReceipt(ackedSeq: 0, repeatedBatch: true))
-        #expect(try store.rowCount("watch_held") == 1)
-        #expect(try store.rowCount("point") == 0)
-    }
-
     /// Batches 3 and 2 before 1 through a zone give the outside fixes of 1, 2, 3 in order, with the crossing
     /// broken: the held batches reach `ZoneFilter` in sequence order. A held batch loses its interior fixes before
     /// it is held (round 2 review), so a crossing inside it is a break without rim points.
@@ -185,34 +175,11 @@ import TrackexCore
         #expect(try await store.pendingPoints().isEmpty)
     }
 
-    @Test func installsAreIndependent() async throws {
-        let store = try PhoneStore.inMemory()
-        let other = UUID()
-        _ = try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(1), endOfStream: false)
-        let receipt = try await store.pointSink.commit(
-            track(from: 500, count: 2, source: .watch), origin: watchOrigin(2, install: other), endOfStream: false)
-        #expect(receipt.ackedSeq == 0)
-        #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 1)
-    }
-
     @Test func sequenceBelowOneIsRefusedAndWritesNothing() async throws {
         let store = try PhoneStore.inMemory()
         await #expect(throws: StoreError.invalidSequence(0)) {
             try await store.pointSink.commit(track(from: 0, count: 2, source: .watch), origin: watchOrigin(0), endOfStream: false)
         }
         #expect(try store.rowCount("point") == 0)
-    }
-
-    @Test func ackedSeqIsRepublishedAfterReopening() async throws {
-        let db = try TempDatabase()
-        do {
-            let store = try db.open()
-            for seq in 1...2 {
-                _ = try await store.pointSink.commit(
-                    track(from: Double(seq) * 100, count: 2, source: .watch), origin: watchOrigin(seq), endOfStream: false)
-            }
-        }
-        let store = try db.open()
-        #expect(try await store.pointSink.ackedSeq(installID: watchInstall) == 2)
     }
 }

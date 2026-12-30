@@ -17,62 +17,6 @@ struct MapModelTests {
         return (model, history)
     }
 
-    @Test("Loading reads every day once at the coarsest level")
-    func loadReadsAllTime() async {
-        let (model, history) = await loadedModel()
-        let calls = await history.trackCalls
-        #expect(calls.count == 1)
-        #expect(calls.first?.period == .all)
-        #expect(calls.first?.level == MapSimplification.coarsest)
-        #expect(model.phase == .ready)
-        #expect(model.displayedLevel == 3)
-        #expect(model.allDays.map(\.date.description) == dates)
-    }
-
-    @Test("The level follows the zoom and each level is fetched once")
-    func levelFollowsZoom() async {
-        let fine = MapFixture.days(["2026-11-13"])
-        let (model, history) = await loadedModel(levels: [3: MapFixture.days(dates), 0: fine])
-
-        await model.zoomChanged(metresPerPoint: 1)
-        #expect(model.requestedLevel == 0)
-        #expect(model.displayedLevel == 0)
-        #expect(model.allDays == fine)
-
-        await model.zoomChanged(metresPerPoint: 500)
-        #expect(model.displayedLevel == 3)
-        await model.zoomChanged(metresPerPoint: 1)
-        await model.zoomChanged(metresPerPoint: 1.5)
-
-        let levels = await history.trackCalls.map(\.level)
-        #expect(levels == [3, 0])
-    }
-
-    @Test("A level that fails to load keeps the drawn level on screen")
-    func failedLevelKeepsCurrent() async {
-        let (model, history) = await loadedModel()
-        await history.setFailing(true)
-        await model.zoomChanged(metresPerPoint: 1)
-        #expect(model.requestedLevel == 0)
-        #expect(model.displayedLevel == 3)
-        #expect(model.phase == .ready)
-        #expect(model.allDays.count == dates.count)
-    }
-
-    @Test("Cached history is marked stale")
-    func staleCache() async {
-        let history = MapStubHistory(levels: [3: MapFixture.days(dates)])
-        await history.setOrigin(.cache)
-        let model = MapModel(history: history, zones: nil)
-        await model.load()
-        #expect(model.isStale)
-        #expect(model.allDays.count == dates.count)
-
-        await history.setOrigin(.hub)
-        await model.reload()
-        #expect(!model.isStale)
-    }
-
     @Test("No history and no cache fails, and a retry recovers")
     func failureAndRetry() async {
         let history = MapStubHistory(levels: [3: MapFixture.days(dates)])

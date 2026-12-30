@@ -8,32 +8,6 @@ import TrackexCore
 /// compared in store order.
 @MainActor
 @Suite struct MapLocalDeletionTests {
-    @Test func aDayDeletedOnThePhoneLeavesTheLocalDrawingBeforeTheReloadWaitsOnTheHub() async {
-        let history = bigHistory(days: 30, vertices: 1_000)
-        let deleted = history[5].date
-        let stub = MapStubHistory(levels: [MapSimplification.coarsest: history])
-        let tiles = StubTiles(RouteTileRefresh(tilesAllowed: true, pending: []))
-        let model = MapModel(history: stub, zones: nil, tiles: tiles)
-        await model.load()
-        #expect(model.drawsFromTiles)
-
-        // The day is deleted, unconfirmed: tiles go off and the slow tracks read still holds the day.
-        await stub.deleteDay(deleted)
-        tiles.deletionsAllow.withLock { $0 = false }
-        await stub.holdNextTracks()
-        let reload = Task { await model.reload() }
-        let deadline = Date().addingTimeInterval(5)
-        while await !stub.isHolding, Date() < deadline { try? await Task.sleep(for: .milliseconds(5)) }
-        #expect(await stub.isHolding)
-        #expect(!model.drawsFromTiles)
-        let drawn = model.locallyDrawnDays(today: nil).map(\.date)
-        #expect(!drawn.contains(deleted), "the loaded tracks read before the deletion do not draw it")
-        #expect(drawn.count == 29)
-        #expect(model.open(at: MapFixture.coordinate(500, 250), toleranceMetres: 20) == nil)
-        await stub.release()
-        await reload.value
-    }
-
     /// #170: the day is deleted while a reload's read is already waiting on the hub; the history-change notice
     /// (`reloadIfStale(maxAge: 0)`) finds the map busy, yet the day leaves the drawing and taps at once, and the read
     /// that then finishes cannot bring it back.

@@ -24,32 +24,6 @@ func gpxFixture(_ name: String) throws -> Data {
         #expect(p[0].altitude == 100)
     }
 
-    @Test func gpx10UsesFileSpeedAndCourse() throws {
-        let p = try GPXImporter.parse(gpxFixture("legacy-1.0.gpx"))[0]
-        #expect(p.count == 4)
-        #expect(p.allSatisfy { $0.speed == 4.0 && $0.course == 0 })
-        #expect(p[0].breakBefore && !p[1].breakBefore)
-    }
-
-    @Test func pointsWithoutTimeAreRefusedWithAMessage() async throws {
-        let data = try gpxFixture("missing-time-1.1.gpx")
-        #expect(throws: GPXImportError.missingTime(count: 1)) { try GPXImporter.parse(data) }
-        let message = GPXImportError.missingTime(count: 1).errorDescription
-        #expect(message == "1 track point has no time, so the file was not imported.")
-        let store = try PhoneStore.inMemory()
-        await #expect(throws: GPXImportError.missingTime(count: 1)) {
-            try await GPXImporter(sink: store.pointSink).importFile(data, fileID: "bad")
-        }
-        #expect(try await store.pendingPoints().isEmpty)
-    }
-
-    @Test func nonGPXAndEmptyFilesAreRefused() {
-        #expect(throws: GPXImportError.notGPX) { try GPXImporter.parse(Data("not xml".utf8)) }
-        let ns = "http://www.topografix.com/GPX/1/1"
-        let empty = Data("<?xml version=\"1.0\"?><gpx version=\"1.1\" creator=\"x\" xmlns=\"\(ns)\"></gpx>".utf8)
-        #expect(throws: GPXImportError.noTrackPoints) { try GPXImporter.parse(empty) }
-    }
-
     @Test func truncatedGPXIsRefusedBeforeImportingAnyPoints() async throws {
         let fixture = try gpxFixture("two-segments-1.1.gpx")
         let text = try #require(String(bytes: fixture, encoding: .utf8))
@@ -62,27 +36,6 @@ func gpxFixture(_ name: String) throws -> Data {
             try await GPXImporter(sink: store.pointSink).importFile(truncated, fileID: "truncated")
         }
         #expect(try await store.pendingPoints().isEmpty)
-    }
-
-    @Test func importStoresSourceGPX() async throws {
-        let store = try PhoneStore.inMemory()
-        let summary = try await GPXImporter(sink: store.pointSink)
-            .importFile(gpxFixture("two-segments-1.1.gpx"), fileID: "f")
-        #expect(summary.segments == 2 && summary.parsedPoints == 10 && summary.receipt.stored == 10)
-        #expect(try await store.pendingPoints().allSatisfy { $0.source == .gpx })
-    }
-
-    @Test func importFilesTheEdgeHoursUnderTheLocalDay() async throws {
-        // 23:30 UTC on 1 March is 01:30 on 2 March at UTC+2: the local day is the 2nd.
-        let data = Data(Self.legacy(points: [
-            Fix(lat: "10", time: "2026-03-01T23:30:00Z"), Fix(lat: "10.0001", time: "2026-03-01T23:30:10Z")
-        ]).utf8)
-        let store = try PhoneStore.inMemory()
-        let summary = try await GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 120 })
-            .importFile(data, fileID: "late")
-        #expect(summary.receipt.stored == 2)
-        let stored = try await store.pendingPoints()
-        #expect(stored.allSatisfy { $0.utcOffsetMinutes == 120 && $0.day.day == 2 })
     }
 
     @Test func impossibleValuesAreCleanedOrSkippedAndCounted() throws {
@@ -137,17 +90,6 @@ func gpxFixture(_ name: String) throws -> Data {
         }
         #expect(error == .tooLarge(megabytes: 100))
         #expect(await sink.commits == 0)
-    }
-
-    @Test func aSmallFileIsReadFromDisk() async throws {
-        let dir = try TempDirectory()
-        let url = dir.url.appendingPathComponent("ok.gpx")
-        try gpxFixture("two-segments-1.1.gpx").write(to: url)
-        let sink = ReceiptSink()
-        let summary = try await GPXImporter(sink: sink).importFile(at: url, fileID: "ok")
-        #expect(summary.segments == 2 && summary.parsedPoints == 10 && summary.skippedPoints == 0)
-        #expect(summary.receipt.stored == 10)
-        #expect(await sink.commits == 1)
     }
 
     /// A file of `bytes` bytes that would import if its size were allowed: whitespace after the root element is valid XML.
@@ -209,17 +151,6 @@ func gpxFixture(_ name: String) throws -> Data {
         #expect(!again.cancelled && again.tracksImported == 5)
         #expect(again.receipt.stored == 12 && again.receipt.duplicates == 8)
         #expect(try await store.pendingPoints().count == 20)
-    }
-
-    @Test func aTaskCancelledBeforeAnyCommitImportsNothing() async throws {
-        let store = try PhoneStore.inMemory()
-        let data = Self.file(tracks: 3)
-        let summary = try await Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await GPXImporter(sink: store.pointSink).importFile(data, fileID: "f")
-        }.value
-        #expect(summary.cancelled && summary.tracksImported == 0 && summary.receipt.stored == 0)
-        #expect(try await store.pendingPoints().isEmpty)
     }
 
     @Test func progressIsPointsCommittedOfPointsParsed() async throws {

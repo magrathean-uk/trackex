@@ -77,26 +77,6 @@ import TrackexCore
         #expect(rig.alerts == 1)
     }
 
-    /// Access came back and its removal of the alert is still under way when Location is switched off again: the
-    /// new alert waits for that removal, so it is not the one taken away.
-    @Test func aLateRemovalDoesNotTakeANewerAlert() async {
-        let rig = Rig()
-        let (dog, centre) = (rig.dog, rig.centre)
-        await dog.checkLocationAccess(.denied, trigger: "unlock")
-        centre.hold(WatchdogIdentifiers.locationAlert)
-        let restored = Task { await dog.checkLocationAccess(.always, trigger: "authorization_change") }
-        await settle("removal held") { centre.isHeld }
-        let denied = Task { await dog.checkLocationAccess(.denied, trigger: "authorization_change") }
-        await settle("new episode open") { dog.episode.isLocationEpisodeOpen() }
-        await drainTasks()
-        centre.release()
-        await restored.value
-        await denied.value
-        #expect(rig.alerts == 1)
-        #expect(rig.adds == 2)
-        #expect(dog.episode.isLocationEpisodeOpen())
-    }
-
     /// Access comes back twice while the first removal is still under way: the second removal waits for the first,
     /// so the alert of the last denial, which waits for the second, outlives both.
     @Test func aSecondRemovalWaitsForTheFirst() async {

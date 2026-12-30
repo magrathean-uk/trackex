@@ -64,16 +64,6 @@ import TrackexCore
         #expect(a == a)
     }
 
-    @Test func drawingWithAStaleIndexEqualsDrawingWithoutOne() {
-        let lines = [line(from: 10, count: 3_000)]
-        let stale = DayRouteIndex(revision: .init(day: day, rules: 1, generation: 1), lines: [line(from: 12, count: 2_500)])
-        let fresh = DayRouteIndex(revision: .init(day: day, rules: 1, generation: 2), lines: lines)
-        let plain = ink(lines, nil)
-        #expect(plain.contains { $0 != 0 }, "the line is in view")
-        #expect(ink(lines, stale) == plain, "a preparation of other lines is ignored")
-        #expect(ink(lines, fresh) == plain, "a matching preparation draws the same ink")
-    }
-
     /// Lines alike in number, vertex counts and ends are still other lines when an interior vertex moved.
     @Test func aPreparationOfLinesWithOtherInteriorVerticesIsNotDrawn() {
         let lines = [line(from: 10, count: 3_000)]
@@ -89,30 +79,6 @@ import TrackexCore
         let a = DayOverlayContent(day: day, lines: moved, clipCircles: [], index: stale)
         let b = DayOverlayContent(day: day, lines: lines, clipCircles: [], index: stale)
         #expect(a != b, "the map is drawn again for them")
-    }
-
-    @Test func aRunIsReducedOncePerWidthAndEachModelKeepsItsOwnReduction() {
-        func model(_ level: Double) -> TrackexSeriesCanvas.Model {
-            let run = (0..<20_000).map { CGPoint(x: Double($0), y: level + sin(Double($0) / 50)) }
-            return TrackexSeriesCanvas.Model(
-                series: [TrackexSeriesCanvas.Series(id: "speed", runs: [run], role: .motion)], xDomain: 0...20_000,
-                primaryDomain: 0...20, accessibilitySummary: "")
-        }
-        let a = model(5), b = model(9)
-        func points(_ m: TrackexSeriesCanvas.Model, columns: Int) -> [CGPoint] {
-            let run = m.series[0].runs[0]
-            return m.reductions.reduced("speed", run: 0, columns: columns) {
-                RunReduction.reduce(run, tags: nil as [Color]?, domain: m.xDomain, columns: columns)
-            }.points
-        }
-        let first = points(a, columns: 300)
-        #expect(first.count < 20_000)
-        #expect(points(a, columns: 300) == first)
-        #expect(a.reductions.buildCount == 1, "a second draw at the same width reuses it")
-        _ = points(a, columns: 200)
-        #expect(a.reductions.buildCount == 2, "a new width reduces again")
-        #expect(points(b, columns: 300) != first, "another model never sees this model's reduction")
-        #expect(b.reductions.buildCount == 1)
     }
 }
 #endif

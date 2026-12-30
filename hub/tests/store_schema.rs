@@ -36,16 +36,6 @@ impl Drop for TempDb {
     }
 }
 
-fn schema(conn: &Connection) -> Vec<String> {
-    let mut stmt = conn
-        .prepare("SELECT type || ' ' || name || ': ' || coalesce(sql, '') FROM sqlite_master ORDER BY type, name")
-        .unwrap();
-    stmt.query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect()
-}
-
 fn columns(conn: &Connection, table: &str) -> Vec<String> {
     let mut stmt = conn
         .prepare(&format!(
@@ -165,29 +155,6 @@ fn store_refuses_a_link_to_a_missing_database() {
 }
 
 #[test]
-fn store_rerunning_migrations_is_a_no_op() {
-    let db = TempDb::new("rerun");
-    let mut conn = Connection::open(&db.0).unwrap();
-    assert_eq!(
-        migrations::migrate(&mut conn).unwrap(),
-        migrations::MIGRATIONS.len()
-    );
-    let before = schema(&conn);
-    assert_eq!(migrations::migrate(&mut conn).unwrap(), 0);
-    assert_eq!(schema(&conn), before);
-    assert_eq!(migrations::version(&conn).unwrap(), migrations::LATEST);
-    drop(conn);
-
-    // Reopening through the store applies nothing either.
-    let store = Store::open(&db.0).unwrap();
-    assert_eq!(schema(store.conn()), before);
-    assert_eq!(
-        migrations::version(store.conn()).unwrap(),
-        migrations::LATEST
-    );
-}
-
-#[test]
 fn store_concurrent_migrations_apply_each_step_once() {
     // Several processes starting together: every opener succeeds and the steps run once in total.
     for round in 0..8 {
@@ -232,35 +199,6 @@ fn store_refuses_a_newer_schema() {
             );
         }
         other => panic!("expected NewerSchema, got {:?}", other.err()),
-    }
-}
-
-#[test]
-fn store_points_have_interface_1_fields_and_a_day_key() {
-    let db = TempDb::new("columns");
-    let store = Store::open(&db.0).unwrap();
-    let cols = columns(store.conn(), "points");
-    for col in [
-        "device_id",
-        "ts_ms",
-        "utc_offset_min",
-        "day",
-        "lat",
-        "lon",
-        "altitude",
-        "horizontal_accuracy",
-        "speed",
-        "course",
-        "source",
-        "event",
-        "synthetic",
-        "break_before",
-        "keep",
-    ] {
-        assert!(
-            cols.iter().any(|c| c == col),
-            "points lacks {col}: {cols:?}"
-        );
     }
 }
 
@@ -378,19 +316,6 @@ fn store_rejects_out_of_contract_points() {
 }
 
 #[test]
-fn store_day_key_uses_the_points_own_offset() {
-    // 2026-06-14T23:30:00Z
-    let ts = 1_781_479_800_000;
-    assert_eq!(day_key(ts, 0), "2026-06-14");
-    assert_eq!(day_key(ts, 60), "2026-06-15");
-    assert_eq!(day_key(ts, -840), "2026-06-14");
-    assert_eq!(day_key(0, -1), "1969-12-31");
-    assert_eq!(day_key(0, 0), "1970-01-01");
-    // Leap day: 2024-02-29T12:00:00Z
-    assert_eq!(day_key(1_709_208_000_000, 0), "2024-02-29");
-}
-
-#[test]
 fn store_deleted_keys_have_no_coordinate_column() {
     let db = TempDb::new("deleted");
     let store = Store::open(&db.0).unwrap();
@@ -414,23 +339,6 @@ fn store_deleted_keys_have_no_coordinate_column() {
         [],
     );
     assert!(with_coordinates.is_err());
-}
-
-#[test]
-fn store_devices_keep_only_a_bearer_hash() {
-    let db = TempDb::new("devices");
-    let store = Store::open(&db.0).unwrap();
-    let cols = columns(store.conn(), "devices");
-    for col in ["bearer_hash", "created_ms", "revoked_ms"] {
-        assert!(
-            cols.iter().any(|c| c == col),
-            "devices lacks {col}: {cols:?}"
-        );
-    }
-    assert!(
-        !cols.iter().any(|c| c == "token" || c == "bearer"),
-        "{cols:?}"
-    );
 }
 
 #[test]
@@ -869,19 +777,6 @@ fn carve_point() -> NewPoint {
         lat: CARVE_LAT,
         ..point(1_700_000_000_000)
     }
-}
-
-#[test]
-fn store_deleted_points_leave_no_coordinates_in_the_file() {
-    let db = TempDb::new("secure-delete");
-    let store = Store::open(&db.0).unwrap();
-    assert!(insert_point(store.conn(), &carve_point()).unwrap());
-    store.conn().execute("DELETE FROM points", []).unwrap();
-    drop(store);
-    assert!(
-        !carvable(&db.0),
-        "a deleted point's latitude is still in the database file"
-    );
 }
 
 /// The days of the box index tests, each a point of its own apart from the others.

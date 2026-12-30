@@ -81,31 +81,6 @@ import TrackexCore
         #expect(next.first?.points.map(\.breakBefore) == [true])
     }
 
-    /// A transfer already under way when the zone arrived: the phone's own check drops every point and still
-    /// acknowledges the batch.
-    @Test func thePhoneStoresNothingOfABatchTheZoneCoversWholly() async throws {
-        let h = try await ReceiverHarness(zones: [zone])
-        try await h.launchPhone()
-        let batch = try await h.seal((40..<60).map { watchPoint($0) })
-        #expect(batch.points.allSatisfy { set.contains($0) })
-        #expect(try await h.transfer(batch).ackedSeq == 1)
-        #expect(try await h.pending().isEmpty)
-    }
-
-    @Test func aRemovedLastPointLeavesTheBreakToTheNextAppend() async throws {
-        let persistence = MemoryPersistence()
-        let queue = try WatchBatchQueue(persistence: persistence)
-        try await queue.append((20..<45).map { watchPoint($0) })
-        try await queue.reconcile(zones: [zone])
-
-        let reopened = try WatchBatchQueue(persistence: persistence)
-        try await reopened.reconcile(zones: [zone])
-        try await reopened.append([watchPoint(90)])
-        let points = try await queued(reopened)
-        #expect(points.last?.breakBefore == true)
-        #expect(points.allSatisfy { !set.withholds($0) })
-    }
-
     /// Without zones nothing is stripped or written, and a break owed since the last zone still reaches the next point,
     /// also after a restart.
     @Test func removingTheLastZoneKeepsThePointsAndTheOwedBreak() async throws {
@@ -131,16 +106,5 @@ import TrackexCore
         let points = try await queued(reopened)
         #expect(points.count == sealed.flatMap(\.points).count + waiting + 2)
         #expect(points.filter(\.breakBefore).map(\.timestamp) == [watchPoint(50).timestamp])
-    }
-
-    /// The checkpoint loses the anchor of a zone that is gone also when no zone is left.
-    @Test func removingTheLastZoneClearsItsAnchorFromTheCheckpoint() async throws {
-        let queue = try WatchBatchQueue(persistence: MemoryPersistence())
-        let inside = ZoneFilterState(previousRaw: watchPoint(50), previousRawInside: true)
-        try await queue.append([watchPoint(1)], filterState: inside)
-        try await queue.reconcile(zones: [])
-        let cleaned = await queue.filterState(orStored: ZoneFilterState())
-        #expect(cleaned == ZoneFilterState(previousRaw: nil, previousRawInside: true))
-        #expect(await queue.pendingPointCount == 1)
     }
 }

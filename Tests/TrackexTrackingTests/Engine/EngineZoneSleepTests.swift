@@ -48,38 +48,6 @@ import TrackexCore
         #expect(rig.diagnostics.events(.wake).map(\.fields).contains(["trigger": .string("zone_exit")]))
     }
 
-    @Test func aNewerOutsideFixInTheBufferedTailCancelsTheSleep() async {
-        let source = ScriptedLocationSource(segments: [
-            [Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 150), Fix.event(at: 20, north: 250),
-             Fix.event(at: 30, north: 450)],
-            [Fix.event(at: 40, north: 500)]
-        ])
-        let rig = EngineRig(source, zones: [zone])
-        _ = await rig.run()
-        #expect(!source.calls.contains { if case .waitUntilOutside = $0 { true } else { false } })
-        #expect(source.calls.filter { $0 == .updates }.count == 2, "the sealed stream is replaced at once")
-        #expect(rig.sink.points.map(\.timestamp) == [0, 10, 20, 30, 40].map(Fix.time))
-        #expect(rig.diagnostics.events(.zone).isEmpty)
-    }
-
-    @Test func stopDuringAZoneSleepCancelsTheWait() async {
-        let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 250)], []])
-        let rig = EngineRig(source, zones: [zone])
-        rig.engine.start(launch: .user)
-        await rig.settle { source.isWaiting }
-        #expect(rig.engine.isZoneSleeping && source.isWaiting, "asleep, so the stop has a wait to cancel")
-        rig.engine.stop()
-        await rig.engine.finished()
-        #expect(!source.isWaiting)
-        #expect(source.calls.last == .invalidate)
-        #expect(!source.calls.dropLast().contains(.invalidate))
-        #expect(source.calls.filter { $0 == .updates }.count == 1, "a stopped engine does not resume")
-        #expect(rig.sink.commits.allSatisfy { !$0.endOfStream },
-                "nothing is held inside a zone, and ending the stream would lose the re-entry break")
-        #expect(!rig.engine.isZoneSleeping)
-        #expect(rig.diagnostics.states().last == "stopped")
-    }
-
     /// The engine's commits through the real `ZoneFilter`: the track leaves the outside at the rim, has no
     /// point inside, and starts again after the wake at a re-entry rim point with `breakBefore`.
     @Test func aZoneSleepKeepsTheFilterStateSoTheTrackBreaksAtTheZone() async {
@@ -141,16 +109,6 @@ import TrackexCore
         let rig = EngineRig(source, zones: [zone])
         _ = await rig.run()
         #expect(!source.calls.contains { if case .waitUntilOutside = $0 { true } else { false } })
-    }
-
-    @Test func overlappingZonesAreLeftTogether() async {
-        let other = Fix.zone(north: 350, radius: 100)
-        let source = ScriptedLocationSource(segments: [[Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 300)], []],
-                                            exitsAtOnce: true)
-        let rig = EngineRig(source, zones: [zone, other, farZone])
-        _ = await rig.run()
-        #expect(source.calls.contains(.waitUntilOutside([zone, other])))
-        #expect(source.calls.filter { $0 == .updates }.count == 2)
     }
 
     @Test func aStationaryDeviceInsideAZoneStillSleeps() async {

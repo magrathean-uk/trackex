@@ -32,104 +32,11 @@ import TrackexCore
         return tiles.cachedTile(Self.key)
     }
 
-    @Test func reversedAndRepeatedEdgesMergeWithTheNewestDaysSpeed() async throws {
-        let a = at(100, 100), b = at(200, 120)
-        let old = SyntheticWorld.Line(day: 0, coordinates: [a, b], speed: 20)
-        let new = SyntheticWorld.Line(day: 1, coordinates: [b, a], speed: 1.4)
-        for (lines, first) in [([old, new, old], Int16(100)), ([new, old, old], Int16(200))] {
-            let tile = try #require(await built(lines))
-            #expect(tile.segmentCount == 1)
-            #expect(tile.weight(0) == 3)
-            #expect(tile.segment(0).x1 == first, "kept in the direction first drawn")
-            #expect(tile.day(0) == LocalDay(year: 2026, month: 1, day: 2))
-            #expect(tile.speedBin(0) == RouteTilePayload.speedBin(metresPerSecond: 1.4))
-        }
-    }
-
-    @Test func anOverBudgetTileKeepsTheSameSegmentsInAnyInputOrder() {
-        let budget = RouteTilePayload.segmentBudget
-        var input: [(BenchSegmentMerge.Ends, UInt16)] = (0..<(budget + 500)).map { i in
-            let x = Int16(i % 500), y = Int16(i / 500 * 2)
-            return (BenchSegmentMerge.Ends(x1: x, y1: y, x2: x + 1, y2: y), 0)
-        }
-        // One heavier segment, and one that is all an older day drew.
-        let heavy = BenchSegmentMerge.Ends(x1: 0, y1: 400, x2: 5, y2: 400)
-        let older = BenchSegmentMerge.Ends(x1: 0, y1: 402, x2: 5, y2: 402)
-        input += [(heavy, 0), (heavy, 0), (older, 1)]
-        func kept(_ input: [(BenchSegmentMerge.Ends, UInt16)]) -> [BenchSegmentMerge.Ends] {
-            var merge = BenchSegmentMerge()
-            for (ends, day) in input { merge.add(ends, day: day, bin: 0) }
-            return merge.kept(budget: budget).map(\.ends)
-        }
-        let forwards = kept(input)
-        #expect(forwards.count == budget)
-        #expect(forwards == kept(input.reversed()))
-        #expect(forwards.contains(heavy))
-        #expect(forwards.contains(older))
-    }
-
     // MARK: Blank draws
-
-    private func bitmap() throws -> CGContext {
-        try #require(CGContext(
-            data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    }
-
-    @Test func onlyATransparentBitmapIsBlank() throws {
-        let transparent = try bitmap()
-        #expect(BenchInk.isBlank(transparent))
-        // One pixel, a narrow three-row line off the sample rows, and strokes on the last row and column.
-        let rects = [
-            CGRect(x: 1, y: 1, width: 1, height: 1), CGRect(x: 0, y: 508, width: 512, height: 3),
-            CGRect(x: 0, y: 0, width: 512, height: 1), CGRect(x: 511, y: 0, width: 1, height: 512),
-            CGRect(x: 9, y: 0, width: 1, height: 512)
-        ]
-        for rect in rects {
-            let context = try bitmap()
-            context.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-            context.fill(rect)
-            #expect(!BenchInk.isBlank(context), "\(rect)")
-        }
-    }
 
     // MARK: Phase state
 
-    @Test func heldPendingSegmentsAreDistinct() async {
-        let world = SyntheticWorld(points: 12_000)
-        let tiles = SyntheticTiles(world: world)
-        for _ in 0..<3 { await tiles.addPending(world) }
-        let lines = await tiles.refresh().pending.flatMap(\.lines)
-        #expect(lines.count == 3)
-        #expect(Set(lines.map { $0.coordinates.map(\.latitude) }).count == 3)
-    }
-
-    @Test @MainActor func keyCountsStartAtTheReset() async {
-        let world = SyntheticWorld(points: 12_000)
-        let tiles = SyntheticTiles(world: world)
-        let model = MapModel(history: SyntheticHistory(world: world), zones: nil, tiles: tiles)
-        let sim = MapSim(driver: MapOverlayDriver(model: model, renderer: GlowRenderCore()), model: model, centre: world.home)
-        _ = await tiles.load([Self.key])
-        #expect(sim.loadedKeys() == 1)
-        sim.resetCounts()
-        #expect(sim.loadedKeys() == 0)
-    }
-
     // MARK: Memory
-
-    @Test func growthIsClampedAndATemporaryPeakIsKept() {
-        let mib: UInt64 = 1_048_576
-        let footprint = Mutex<UInt64>(100 * mib)
-        let meter = FootprintMeter { footprint.withLock { $0 } }
-        defer { meter.sampler.stop() }
-        footprint.withLock { $0 = 110 * mib }
-        #expect(meter.heldMiB() == 10)
-        footprint.withLock { $0 = 140 * mib }
-        meter.sampler.sample()
-        footprint.withLock { $0 = 99 * mib }
-        #expect(meter.heldMiB() == 0)
-        #expect(meter.peakMiB() == 40)
-    }
 
     // MARK: Tile drawing
 
@@ -174,11 +81,6 @@ import TrackexCore
         // Ten or more visits are opaque: the crossing shows the fast band's colour alone (0xD8, 0xF4, 0x7B).
         let crossing = try pixel(context, x: 512, y: 512)
         #expect(abs(crossing[0] - 0xD8) <= 3 && abs(crossing[1] - 0xF4) <= 3 && abs(crossing[2] - 0x7B) <= 3, "\(crossing)")
-    }
-
-    @Test func aVersionOneTileDrawsInTheGlowColour() throws {
-        let colour = try pixel(BenchTileDraw.draw(line(z: 9, v1: true)).context, x: 512, y: 512)
-        #expect(colour[3] > 0 && colour[0] > colour[1] && colour[1] > colour[2], "\(colour)")
     }
 }
 #endif

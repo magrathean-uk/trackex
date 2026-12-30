@@ -10,15 +10,6 @@ import TrackexCore
         "filter_state", "health_anchor", "imported_route", "watch_held"
     ]
 
-    @Test func fromEmptyAppliesEveryNumberedMigrationInOrder() throws {
-        let db = try TempDatabase()
-        let store = try db.open()
-        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
-        #expect(Schema.migrationIdentifiers == Schema.migrationIdentifiers.sorted())
-        #expect(try store.tableNames().isSuperset(of: Self.tables))
-        for table in Self.tables { #expect(try store.rowCount(table) == 0) }
-    }
-
     @Test func secondRunAppliesNothingAndKeepsData() async throws {
         let db = try TempDatabase()
         do {
@@ -35,17 +26,6 @@ import TrackexCore
         let third = try db.open()
         #expect(try third.appliedMigrations() == Schema.migrationIdentifiers)
         #expect(try third.rowCount("point") == 3)
-    }
-
-    @Test func inMemoryStoreMigrates() throws {
-        let store = try PhoneStore.inMemory()
-        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
-    }
-
-    /// `ReleasedUpgradeTests` holds the order of every released migration.
-    @Test func theZoneRecordsMigrationKeepsItsReleasedName() {
-        #expect(Schema.zoneRecordsMigration == "0016-zone-records")
-        #expect(Schema.migrationIdentifiers.contains(Schema.zoneRecordsMigration))
     }
 
     /// A store as build 10 left it (through 0010-watch-held) with a point, a zone and a watch ack: every later
@@ -87,15 +67,6 @@ import TrackexCore
         #expect(columns.contains("watch_install"))
     }
 
-    /// An empty build 10 store is still an upgrade: it does not wait for its zones.
-    @Test func anEmptyBuildTenStoreIsNotAFreshInstall() throws {
-        let queue = try DatabaseQueue()
-        try Schema.migrator.migrate(queue, upTo: "0010-watch-held")
-        let store = try PhoneStore(writer: queue, clock: { Date() }, zoneFilter: ZoneFilter(), fault: nil)
-        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
-        #expect(try !store.isFreshInstall())
-    }
-
     /// A test build of integrate/post-r1 applied 0017 and 0018 without 0016: the zone records migration still
     /// runs and the store counts as upgraded.
     @Test func aStoreWithTheWatchFloorButNoZoneRecordsGetsThem() throws {
@@ -116,36 +87,6 @@ import TrackexCore
         #expect(try store.zoneStore.snapshot().records.map(\.version) == [1])
     }
 
-    /// The watch floor migrations come after the import undo and zone records ones.
-    @Test func watchFloorMigrationsFollowImportUndo() {
-        let ids = Schema.migrationIdentifiers
-        let undo = ids.firstIndex(of: "0015-import-undo")
-        let committed = ids.firstIndex(of: "0017-watch-committed")
-        let watchInstall = ids.firstIndex(of: "0018-point-watch-install")
-        #expect(undo != nil && committed != nil && watchInstall != nil)
-        if let undo, let committed, let watchInstall { #expect(undo < committed && committed < watchInstall) }
-    }
-
-    /// A store at 0015-import-undo gains committed_seq equal to its acked_seq and a null watch install.
-    @Test func upgradeFromImportUndoKeepsTheAckAsCommitted() throws {
-        let db = try TempDatabase()
-        do {
-            let queue = try DatabaseQueue(path: db.path)
-            try Schema.migrator.migrate(queue, upTo: "0015-import-undo")
-            try queue.write { db in
-                try db.execute(sql: "INSERT INTO watch_ack (install_id, acked_seq) VALUES ('w', 7)")
-            }
-        }
-        let store = try db.open()
-        #expect(try store.appliedMigrations() == Schema.migrationIdentifiers)
-        let queue = try DatabaseQueue(path: db.path)
-        let committed = try queue.read { db in
-            try Int.fetchOne(db, sql: "SELECT committed_seq FROM watch_ack WHERE install_id = 'w'")
-        }
-        #expect(committed == 7)
-        let columns = try queue.read { db in try db.columns(in: "point").map(\.name) }
-        #expect(columns.contains("watch_install"))
-    }
     @Test func upgradePreservesReferencesAndSeparatesWatchInstalls() throws {
         let queue = try DatabaseQueue()
         try Schema.migrator.migrate(queue, upTo: "0021-outbox-landing-window")

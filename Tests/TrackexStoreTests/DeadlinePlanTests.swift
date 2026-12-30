@@ -5,46 +5,6 @@ import Testing
 import TrackexCore
 @testable import TrackexStore
 
-/// #86: the landing-window index of migration 0032, taken away and put back to compare with the schema before it.
-enum DeadlineIndex {
-    static let name = Schema.landingIndex
-
-    /// Drops the index and returns the migration's own statement for `create`.
-    static func drop(_ store: PhoneStore) throws -> String {
-        try store.writer.write { db in
-            let sql = try #require(
-                try String.fetchOne(db, sql: "SELECT sql FROM sqlite_schema WHERE name = ?", arguments: [name]))
-            try db.execute(sql: "DROP INDEX \(name)")
-            return sql
-        }
-    }
-
-    static func create(_ sql: String, _ store: PhoneStore) throws {
-        try store.writer.write { db in try db.execute(sql: sql) }
-    }
-
-    /// The statements naming `landing_until_ms` that `work` runs, with their values bound in, so the plans are those
-    /// of the store's own SQL and not of a copy of it.
-    static func statements(_ store: PhoneStore, of work: () async throws -> Void) async throws -> [String] {
-        let seen = Mutex<[String]>([])
-        try await store.writer.write { db in
-            db.trace { event in
-                if case .statement(let statement) = event { seen.withLock { $0.append(statement.expandedSQL) } }
-            }
-        }
-        try await work()
-        try await store.writer.write { db in db.trace(options: []) }
-        return seen.withLock { $0.filter { $0.contains("landing_until_ms") } }
-    }
-
-    static func plan(_ sql: String, _ store: PhoneStore) throws -> String {
-        try store.writer.write { db in
-            try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN \(sql)")
-                .map { $0["detail"] as String }.joined(separator: "; ")
-        }
-    }
-}
-
 /// #86: what the store ran before the landing index, kept as the reference for results and cost. It needs no index,
 /// so it also runs on a schema that stops at 0031. The two updates are the store's own, which did not change.
 enum ReleasedDeadline {

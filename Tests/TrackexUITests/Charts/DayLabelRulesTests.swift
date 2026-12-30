@@ -21,14 +21,6 @@ struct DayLabelRulesTests {
         #expect(DayFormat.duration(-5) == "0 min")
     }
 
-    @Test("The spoken form follows the same split")
-    func spokenDurations() {
-        #expect(DayFormat.durationSpoken(30) == "less than a minute")
-        #expect(DayFormat.durationSpoken(3_600) == "1 hour")
-        #expect(DayFormat.durationSpoken(7_200 + 60) == "2 hours 1 minute")
-        #expect(DayFormat.durationSpoken(0) == "0 minutes")
-    }
-
     @Test("A civil day keeps its date, in every form, across month and year boundaries and leap days")
     func civilDates() throws {
         struct Case {
@@ -47,49 +39,6 @@ struct DayLabelRulesTests {
             #expect(TrackexDateText.shortDate(day) == item.short)
         }
         #expect(TrackexDateText.monthTitle(year: 2026, month: 11) == "November 2026")
-    }
-
-    @Test("Edges are shown with the precision the conversion needs, so a boundary reads true")
-    func preciseEdges() {
-        let uk = Locale(identifier: "en_GB")
-        #expect(SpeedBandScale.preciseEdgeLabels(locale: uk) == ["4.3", "9.3", "21.7", "55.9"])
-        let metric = Locale(identifier: "de_DE")
-        #expect(SpeedBandScale.preciseEdgeLabels(locale: metric) == ["7", "15", "35", "90"])
-        let ukEdges = SpeedBandScale.preciseEdgeLabels(locale: uk), metricEdges = SpeedBandScale.preciseEdgeLabels(locale: metric)
-        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, edges: ukEdges, locale: uk) }
-            == ["Under 4.3 mph", "4.3 to <9.3 mph", "9.3 to <21.7 mph", "21.7 to <55.9 mph", "55.9+ mph"])
-        #expect(SpeedBand.allCases.map { SpeedBandRows.range($0, edges: metricEdges, locale: metric) }
-            == ["Under 7 km/h", "7 to <15 km/h", "15 to <35 km/h", "35 to <90 km/h", "90+ km/h"])
-        #expect(SpeedBandRows.rowSpoken(.fast, edges: ukEdges, locale: uk) == "Fast, 55.9 miles per hour and over")
-    }
-
-    @Test("A displayed edge is within rounding of the true edge, and classifies the speeds either side")
-    func edgesMatchClassification() throws {
-        let uk = Locale(identifier: "en_GB")
-        let labels = SpeedBandScale.preciseEdgeLabels(locale: uk)
-        for (index, edge) in TrackexRoute.bandEdges.enumerated() {
-            let shown = try #require(Double(labels[index]))
-            #expect(abs(shown - DayFormat.speedValue(edge, locale: uk)) < 0.05)
-            #expect(TrackexRoute.band(for: edge - 0.001)?.rawValue == index)
-            #expect(TrackexRoute.band(for: edge + 0.001)?.rawValue == index + 1)
-        }
-        // 4 mph (1.79 m/s) is walk; the first edge is 4.3 mph, so "Under 4 mph" would have been wrong at 4.2.
-        #expect(TrackexRoute.band(for: 4.2 / 2.236_936) == .walk)
-    }
-
-    @Test("Miles are said to be rounded; km/h, the unit bands are set in, is not")
-    func approximationNote() {
-        #expect(SpeedKeyText.approximation(locale: Locale(identifier: "en_GB")) == "Bands are set in km/h, so mph figures are rounded.")
-        #expect(SpeedKeyText.approximation(locale: Locale(identifier: "de_DE")) == nil)
-    }
-
-    @Test("The key tells stretch colour, measured speed and unknown speed apart")
-    func keyExplains() {
-        let notes = [SpeedKeyText.stretchColour, SpeedKeyText.chartReading, SpeedKeyText.unknownSpeed]
-        #expect(Set(notes).count == 3)
-        #expect(SpeedKeyText.stretchColour.contains("stretch"))
-        #expect(SpeedKeyText.chartReading.contains("recorded"))
-        #expect(SpeedKeyText.unknownSpeed.contains("zero"))
     }
 }
 

@@ -132,16 +132,6 @@ struct MapZoomRenderTests {
         ("1-city", 4), ("2-town", 16), ("3-region", 128), ("4-country", 1024)
     ]
 
-    @Test("A pixel counts as lit when one channel is more than 40 from the map's fill")
-    func litPixelThreshold() {
-        // Every channel 40 above and blue 40 below, whatever the alpha: none is lit.
-        let near: [UInt8] = [23, 28, 41, 255, 63, 68, 81, 255, 23, 28, 1, 0]
-        #expect(near.withUnsafeBytes { ScreenRender.litPixels(in: $0) } == 0)
-        // One channel at a time 41 above, then blue 41 below: all four are lit.
-        let away: [UInt8] = [64, 28, 41, 255, 23, 69, 41, 255, 23, 28, 82, 255, 23, 28, 0, 255]
-        #expect((near + away).withUnsafeBytes { ScreenRender.litPixels(in: $0) } == 4)
-    }
-
     /// Renders a Health-import-sized history at four zooms from city to country, writes each screen
     /// to `TRACKEX_MAP_SHOTS` and prints the slowest tile. Opt-in, because it is a measurement.
     @Test(

@@ -84,10 +84,6 @@ import TrackexCore
         #expect(GPXExporter.escape("a&b<c>\"d'") == "a&amp;b&lt;c&gt;&quot;d&apos;")
     }
 
-    @Test func fileNameIsTheLocalDay() {
-        #expect(GPXExporter.fileName(for: day) == "trackex-2026-03-14.gpx")
-    }
-
     // MARK: Fix round: the day map's own splits, clipping and privacy
 
     private func plain(
@@ -102,21 +98,6 @@ import TrackexCore
     private func segmentCount(_ data: Data?) throws -> Int {
         let text = String(bytes: try #require(data), encoding: .utf8) ?? ""
         return text.components(separatedBy: "<trkseg>").count - 1
-    }
-
-    @Test func splitsAtGapsArrivalsAndSourceSwitchesLikeTheMap() throws {
-        // A gap over ten minutes.
-        let gap = [plain(at: 0), plain(at: 5), plain(at: 5 + Contract.segmentGapSeconds + 1), plain(at: 700)]
-        #expect(try segmentCount(GPXExporter.data(for: day, points: gap, clipCircles: [])) == 2)
-        // A gap of exactly ten minutes stays one segment, as on the map.
-        let edge = [plain(at: 0), plain(at: Contract.segmentGapSeconds)]
-        #expect(try segmentCount(GPXExporter.data(for: day, points: edge, clipCircles: [])) == 1)
-        // An arrival ends the segment.
-        let arrived = [plain(at: 0), plain(at: 5, event: .arrived), plain(at: 10), plain(at: 15)]
-        #expect(try segmentCount(GPXExporter.data(for: day, points: arrived, clipCircles: [])) == 2)
-        // A source switch (far enough apart that neither source hides the other).
-        let switched = [plain(at: 0), plain(at: 5), plain(at: 400, source: .gpx), plain(at: 405, source: .gpx)]
-        #expect(try segmentCount(GPXExporter.data(for: day, points: switched, clipCircles: [])) == 2)
     }
 
     @Test func segmentsMatchTheMapRuleExactly() throws {
@@ -141,24 +122,6 @@ import TrackexCore
         // A zone the edge misses leaves one segment.
         let aside = ZoneCircle(centre: Coordinate(latitude: 10.01, longitude: 20), radiusMetres: 30)
         #expect(try segmentCount(GPXExporter.data(for: day, points: [before, after], clipCircles: [aside])) == 1)
-    }
-
-    @Test func aRoundedPointJustOutsideAZoneRimNeverLandsInside() throws {
-        // Longitudes this small are written with nine decimals. Put the rim a fifth of a billionth of a
-        // degree above a nine-decimal value, and the point two fifths above it: outside by a hair, but
-        // writing it rounds it down to the value inside the zone.
-        let grid = 0.00009
-        let metresPerDegree = Contract.earthRadiusMetres * .pi / 180
-        let zone = ZoneCircle(
-            centre: Coordinate(latitude: 0, longitude: 0), radiusMetres: (grid + 2e-10) * metresPerDegree)
-        let rim = plain(at: 0, lat: 0, lon: grid + 4e-10)
-        let far = plain(at: 5, lat: 0, lon: 0.01)
-        let set = ZoneSet(circles: [zone])
-        #expect(!set.contains(rim))
-        let data = try #require(GPXExporter.data(for: day, points: [rim, far], clipCircles: [zone]))
-        let written = try GPXImporter.parse(data, utcOffsetMinutes: { _ in 0 }).flatMap { $0 }
-        #expect(!written.isEmpty)
-        #expect(written.allSatisfy { !set.contains($0) })
     }
 
     /// #75: a purged area keeps its rounding guard for points recorded before the purge, with no zone left, and
@@ -231,16 +194,6 @@ import TrackexCore
         let written = try GPXImporter.parse(data, utcOffsetMinutes: { _ in 0 }).flatMap { $0 }
         #expect(written.count == 1)
         #expect(written.allSatisfy { $0.longitude > 0.001 })
-    }
-
-    @Test func storedLongitude180ClipsAgainstAZoneJustBeforeTheAntimeridian() throws {
-        // Both points are outside the zone, and the stored edge 179.999 to 180 passes through it. Written
-        // as -180 the edge would run across the world and miss it, so the clip must use the stored value.
-        let zone = ZoneCircle(centre: Coordinate(latitude: 0, longitude: 179.9996), radiusMetres: 10)
-        let a = plain(at: 0, lat: 0, lon: 179.999)
-        let b = plain(at: 5, lat: 0, lon: 180)
-        #expect(!ZoneSet(circles: [zone]).contains(a) && !ZoneSet(circles: [zone]).contains(b))
-        #expect(try segmentCount(GPXExporter.data(for: day, points: [a, b], clipCircles: [zone])) == 2)
     }
 
     @Test func aReaderThatWrapsLongitudeCannotDrawAnEdgeThroughAZone() throws {

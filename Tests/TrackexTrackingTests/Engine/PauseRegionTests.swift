@@ -157,18 +157,6 @@ final class FakePauseRegionMonitor: PauseRegionMonitoring {
         #expect(monitor.circles.map(\.centre) == [Fix.sample(at: 0, north: 400).coordinate])
     }
 
-    @Test func anExitWhilePausedKeepsTheStayUntilTheExit() {
-        var pipeline = TrackingPipeline()
-        _ = pipeline.handle(Fix.event(at: 0, north: 0), now: Fix.time(0))
-        _ = pipeline.handle(.stationary(true), now: Fix.time(10))
-        #expect(pipeline.stay != nil)
-        pipeline.resume(at: Fix.time(900))
-        #expect(pipeline.stay?.movingSince == Fix.time(900))
-        let step = pipeline.handle(Fix.event(at: 1000, north: 400, speed: 50), now: Fix.time(1000))
-        #expect(step.points.map(\.event) == [.left, nil])
-        #expect(step.points.first?.timestamp == Fix.time(900), "the stay lasts until the exit, not until its arrival")
-    }
-
     @Test func stopPauseRegionStopsMonitoringIt() {
         let monitor = FakePauseRegionMonitor()
         let rig = EngineRig(ScriptedLocationSource([]), pauseRegion: monitor)

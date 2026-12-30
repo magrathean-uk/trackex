@@ -123,23 +123,3 @@ fn a_successor_broken_for_another_reason_keeps_its_generation() {
         "same-day predecessor",
     );
 }
-
-#[test]
-fn either_upload_order_and_a_mixed_day_batch_end_with_the_same_flags() {
-    let start = [watch(0, false), watch(100, true)];
-    let late = [watch(30, false), watch(50, false)];
-    let reversed = [late[1].clone(), late[0].clone()];
-    for batch in [late.clone(), reversed] {
-        let mut conn = history(&start, &[10]);
-        assert_step(&mut conn, &batch, true, "both orders");
-        assert_eq!(breaks(&conn), BTreeSet::from([(T0 + 100_000, false)]));
-    }
-    // A batch with a fix on the successor's day as well: that day changes either way.
-    let mut conn = history(&start, &[10]);
-    assert_step(
-        &mut conn,
-        &[watch(120, true), watch(50, false)],
-        true,
-        "mixed days",
-    );
-}

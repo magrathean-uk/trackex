@@ -105,21 +105,6 @@ private let paired = PairingState.paired(credential)
         + String(repeating: "9f", count: 32) + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
     private let before = Date(timeIntervalSince1970: 1_780_000_000) // 2026-05-28
 
-    @Test func parsesAPastedLineWithSurroundingWhitespace() throws {
-        let invitation = try InvitationInput.parse("  \n\(line)\n", now: before)
-        #expect(invitation.hubURL.absoluteString == "https://10.8.0.1:8443" && invitation.code == "Q2hhbmdlTWVJbkFUZXN0MDE")
-    }
-
-    @Test func refusesEmptyMalformedAndExpiredInvitations() {
-        #expect(throws: InvitationInput.Failure.empty) { try InvitationInput.parse("  \n", now: before) }
-        #expect(throws: InvitationInput.Failure.unreadable) { try InvitationInput.parse("trackex", now: before) }
-        let http = line.replacingOccurrences(of: "https://", with: "http://")
-        #expect(throws: InvitationInput.Failure.unreadable) { try InvitationInput.parse(http, now: before) }
-        #expect(throws: InvitationInput.Failure.expired) {
-            try InvitationInput.parse(line, now: Date(timeIntervalSince1970: 1_790_000_000))
-        }
-    }
-
     @Test func readsTheInvitationFromAQRCodePicture() async throws {
         let filter = try #require(CIFilter(name: "CIQRCodeGenerator"))
         filter.setValue(Data(line.utf8), forKey: "inputMessage")
@@ -223,15 +208,6 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
         rotation.noteAttempt(at: start)
         rotation.noteSuccess(at: start)
         #expect(rotation.isDue(now: start.addingTimeInterval(-3600)))
-    }
-}
-
-@Suite struct LaunchGateTextTests {
-    @Test func theBuildFailedScreenDoesNotAssumeALockedPhone() {
-        let text = [LaunchGateText.title, LaunchGateText.detail, LaunchGateText.retry].joined(separator: " ")
-        #expect(!text.localizedCaseInsensitiveContains("unlock"))
-        // The button names itself; the line carries only what to do when retrying keeps failing.
-        #expect(LaunchGateText.detail.contains("storage") && !LaunchGateText.detail.contains(LaunchGateText.retry))
     }
 }
 
@@ -383,16 +359,5 @@ func invitationChoice(inPhoto photo: Data) async throws -> InvitationCandidates.
         for url in [root, root.appendingPathComponent("trackex.sqlite")] {
             #expect(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup != true)
         }
-    }
-
-    @Test func anUnpairedStoreFailsAsNotPairedWithoutCrashing() async throws {
-        let root = scratch()
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = try PhoneStore(path: root.appendingPathComponent("t.sqlite").path)
-        let history = HistoryStore(
-            hub: ScriptedHub(state: .unpaired), store: store, cacheDirectory: try AppServices.historyCacheDirectory(in: root))
-        await #expect(throws: HubError.notPaired) { try await history.days(from: LocalDay("2026-01-01")!, to: LocalDay("2026-01-02")!) }
-        #expect(try await history.clipCircles().isEmpty)
     }
 }

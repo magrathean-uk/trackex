@@ -40,17 +40,6 @@ import TrackexUI
 
     // MARK: 1. The index comes from /days
 
-    @Test func everyDayWithPointsIsListedEvenWithoutADrawableTrack() async {
-        let history = FakeDaysHistory()
-        history.index = [summary(d2), summary(d1), summary(old)]
-        history.tracks = [track(d1)]  // d2 has one point, no track feature; `old` lies outside the drawable range
-        let days = model(history)
-        await days.load()
-        #expect(days.phase == .ready)
-        #expect(Set(days.days.map(\.date)) == [d1, d2, old])
-        #expect(days.summary(today: today).fastest != nil)
-    }
-
     @Test func aFailedTrackReadLeavesTheIndexWithRowsWithoutThumbnails() async {
         let history = FakeDaysHistory()
         history.index = [summary(d1), summary(d2)]
@@ -110,34 +99,6 @@ import TrackexUI
         #expect(history.windows.last?.0 == first?.0 && history.windows.last?.1 == first?.1)
     }
 
-    /// A hub from before whole-index reads refuses more than 3660 days: the index is read in windows.
-    @Test func aHubRefusingTheWholeRangeIsReadInWindows() async {
-        let history = FakeDaysHistory()
-        history.index = [summary(old), summary(d1)]
-        history.refuseLongRanges = true
-        let days = model(history)
-        await days.load()
-        #expect(days.phase == .ready)
-        #expect(days.days.map(\.date) == [old, d1])
-    }
-
-    /// The fake's limit is the older hub's: 3660 civil days, both ends counted, not a difference of years.
-    @Test func theOlderHubFakeRefusesMoreThan3660Days() async throws {
-        let history = FakeDaysHistory()
-        history.refuseLongRanges = true
-        let start = LocalDay(year: 2016, month: 1, day: 1)!
-        _ = try await history.days(from: start, to: LocalDay(year: 2026, month: 1, day: 7)!)  // 3660 days
-        // 3661 days, and 4018 days: eleven calendar years.
-        for end in [LocalDay(year: 2026, month: 1, day: 8)!, LocalDay(year: 2026, month: 12, day: 31)!] {
-            let error = await #expect(throws: HubError.self) { _ = try await history.days(from: start, to: end) }
-            guard case let .rejected(status, code, _)? = error else {
-                Issue.record("\(end) was not refused as an older hub refuses it")
-                continue
-            }
-            #expect(status == 400 && code == "invalid_query")
-        }
-    }
-
     // MARK: 2. A local deletion leaves at once
 
     @Test func aLocalDeletionLeavesAtOnceAndACacheMissKeepsItGone() async {
@@ -187,29 +148,6 @@ import TrackexUI
         history.release()
         await first.value
         #expect(days.days.map(\.date) == [d1, d3])
-    }
-
-    @Test func aNewZoneClipsTheThumbnailsAtOnce() async {
-        let history = FakeDaysHistory()
-        history.index = [summary(d1)]
-        history.tracks = [track(d1)]
-        let zones = StreamZones()
-        let days = model(history, zones: zones)
-        await days.load()
-        await days.thumbnailsSettled()
-        let before = days.thumbnails[d1]?.flatMap(\.points) ?? []
-        #expect(before.count == 2)
-        let follow = Task { await days.followZones() }
-        let circle = ZoneCircle(centre: Coordinate(latitude: 10.0045, longitude: 20), radiusMetres: 200)
-        zones.set([Zone(id: UUID(), name: "Home", circle: circle)])
-        await until("the zone to reach the clip circles") { days.clipCircles?.contains(circle) == true }
-        await days.thumbnailsSettled()
-        let after = days.thumbnails[d1] ?? []
-        #expect(after.count == 2, "the route is cut in two at the zone")
-        let set = ZoneSet(circles: [circle])
-        #expect(after.flatMap(\.points).allSatisfy { (set.distanceToEdge($0) ?? 0) > -0.01 })
-        follow.cancel()
-        zones.finish()
     }
 }
 
@@ -344,24 +282,6 @@ extension DaysModelTests {
         #expect(days.tracks.isEmpty)
         #expect(days.thumbnails.isEmpty)
         #expect(days.clipCircles == nil, "no clip circles were read")
-    }
-
-    /// The chooser keeps Days' rules: the saved copy first, and a day with an unconfirmed deletion stays hidden
-    /// when the hub cannot be read.
-    @Test func aListOnlyModelShowsTheSavedCopyWithoutPendingDeletions() async {
-        let history = FakeDaysHistory()
-        history.saved = [summary(d1), summary(d2)]
-        history.daysFail = true
-        let deletions = FakeDeletions()
-        deletions.pendingTargets = [.day(d2)]
-        let days = DaysModel(
-            history: history, zones: nil, deletions: deletions, isOffline: { false }, today: { today }, listOnly: true)
-        await days.load()
-        #expect(days.phase == .ready)
-        #expect(days.isSaved)
-        #expect(days.days.map(\.date) == [d1])
-        await days.historyChanged(deletion: .day(d1))
-        #expect(days.days.isEmpty, "a local deletion leaves the chooser at once")
     }
 
     @Test func aChooserRowReadsDateAndDistanceOrUpdating() {

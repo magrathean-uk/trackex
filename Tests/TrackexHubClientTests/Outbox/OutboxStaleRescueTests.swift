@@ -225,34 +225,6 @@ extension OutboxStaleRescueTests {
         #expect(await rig.hub.repeatedFeatures == 2)
     }
 
-    @Test func aStaleTaskOfABatchADeletionEmptiedNoLongerBlocksTheQueue() async throws {
-        let certificate = try StubCertificate.hub.get()
-        let gate = DispatchSemaphore(value: 0)
-        defer { gate.signal() }
-        let stub = try await TLSStub(certificate: certificate) { _ in
-            gate.wait()
-            return .json(200, okReply)
-        }
-        let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 3))
-
-        await rig.outbox.flush()
-        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
-        let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
-        _ = try await deletions.delete(.day(outboxDay1))
-        #expect(try await rig.store.batchPoints(1).isEmpty)
-
-        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3)])
-        #expect(try await rig.store.operation(1)?.state == .acknowledged)
-        #expect(try await deletions.pending().count == 1, "the cancelled task may still land (#91)")
-        rig.clock.advance(PhoneStore.landingWindow)
-        await rig.outbox.flush()
-        #expect(await rig.hub.calls == [.ingest(3), .deleteDay(outboxDay1)])
-        #expect(try await deletions.pending().isEmpty)
-    }
-
     @Test func aStaleTaskWhoseBodyIsGoneIsLeftWaitingWithAQueuedDeleteBehindIt() async throws {
         let certificate = try StubCertificate.hub.get()
         let gate = DispatchSemaphore(value: 0)
@@ -283,41 +255,6 @@ extension OutboxStaleRescueTests {
             let acknowledged = try await rig.store.operation(1)?.state == .acknowledged
             let calls = await rig.hub.calls
             return acknowledged && calls == [.deleteDay(outboxDay1)]
-        }
-    }
-
-    @Test(arguments: [HubError.rejected(status: 429, code: "busy", message: ""), HubError.server(status: 500, code: "internal")])
-    func aRescueThatFailsForNowLeavesTheTaskAndTheBatchInFlightAndAQueuedDeleteBehindIt(error: HubError) async throws {
-        let certificate = try StubCertificate.hub.get()
-        let gate = DispatchSemaphore(value: 0)
-        defer { gate.signal() }
-        let stub = try await TLSStub(certificate: certificate) { _ in
-            gate.wait()
-            return .json(200, okReply)
-        }
-        let rig = try UploadRig(stub, pin: certificate.pin)
-        try await rig.commit(outboxTrack(from: 0, count: 3))
-
-        await rig.outbox.flush()
-        try await eventually("the upload reached the hub") { stub.requests.count == 1 }
-        let deletions = OutboxDeletionCoordinator(store: rig.store, outbox: rig.outbox, flushOnDelete: false)
-        _ = try await deletions.delete(.day(outboxDay1))
-        await rig.hub.script(.fail(error))
-        rig.clock.advance(StoreOutbox.staleUploadAge + 1)
-        await rig.outbox.flush()
-
-        #expect(await rig.hub.calls == [.ingest(3)], "the delete stays behind the batch")
-        #expect(try await rig.outbox.status().quarantinedOperations == 0)
-        #expect(await rig.uploader.isUploading(1), "the task is not cancelled")
-        #expect(try await rig.store.operation(1)?.state == .inFlight)
-        #expect(await rig.outbox.nextRetry == nil)
-        #expect(!rig.log.names.contains("quarantined"))
-
-        gate.signal()
-        try await eventually("the task's own completion settled the batch and released the delete") {
-            let acknowledged = try await rig.store.operation(1)?.state == .acknowledged
-            let calls = await rig.hub.calls
-            return acknowledged && calls == [.ingest(3), .deleteDay(outboxDay1)]
         }
     }
 

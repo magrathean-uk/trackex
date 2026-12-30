@@ -34,13 +34,6 @@ struct BenchSettings {
         let description: String
     }
 
-    /// The reply pages the hub benchmark dumped for this size and level, in order, after `readPages` has checked
-    /// them. A shorter or mixed history must never be reported as the benchmark row for the full one.
-    /// A caller that decodes the pages itself should use `readPages`, which reads each page once.
-    func pageURLs() throws -> [URL] {
-        try readPages { try HubWire.tracksPage($0) }
-    }
-
     /// Reads each page once, decodes it with `decode` and checks what was decoded: period `all`, this level, days
     /// ascending and after the previous cursor, a cursor issued by the hub for this query at or after the page's
     /// last day, and no cursor on the final page only. Returns the page files in order.

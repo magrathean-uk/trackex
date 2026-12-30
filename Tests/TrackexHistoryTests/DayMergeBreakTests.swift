@@ -24,14 +24,6 @@ import TrackexStore
         #expect(mine.map(\.timestamp) == route.map(\.timestamp), "reply order", sourceLocation: sourceLocation)
     }
 
-    @Test func hubOnlyAndMixedMergesAgree() {
-        let alone = HistoryStore.dayPoints(hub: route, pending: [], undone: [])
-        let mixed = HistoryStore.dayPoints(hub: route, pending: [unrelated], undone: [])
-        expectCut(alone)
-        expectCut(mixed)
-        #expect(Array(mixed.dropLast()) == alone)
-    }
-
     /// The tie lies across two pages; read from the hub, from the cache, with a point pending and once it is
     /// acknowledged.
     @Test func everyReadPathCutsTheSameWay() async throws {

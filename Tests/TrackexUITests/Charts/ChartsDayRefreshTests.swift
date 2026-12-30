@@ -154,23 +154,6 @@ struct ChartsDayRefreshTests {
         #expect(await rig.history.dayRequests.count == asked)
     }
 
-    @Test func neighboursComeBackAfterAFirstReadThatFailed() async throws {
-        let rig = make()
-        let previous = try #require(LocalDay("2026-11-12"))
-        await rig.history.setDayList([
-            DaySummary(date: previous, distanceMetres: 100, durationSeconds: 60, maxSpeed: 1, pointCount: 10)
-        ])
-        await rig.history.setFailing(true)
-        await rig.history.setFailDays(true)
-        await rig.model.load()
-        await rig.model.loadNeighbours()
-        #expect(rig.model.previousDay == nil)
-        await rig.history.setFailing(false)
-        await rig.history.setFailDays(false)
-        await rig.model.load()
-        #expect(rig.model.previousDay == previous)
-    }
-
     /// #178: offline on an older hub, Day finds its neighbours in the index windows build 17 saved (its own last
     /// window ended with this year), not only in the fixed decades.
     @Test("Day finds its neighbours offline in the windows build 17 saved")

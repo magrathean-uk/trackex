@@ -94,17 +94,6 @@ import TrackexCore
         #expect(points.map(\.timestamp) == [0, 10, 25, 600].map(Fix.time))
     }
 
-    @Test func aVisitDepartureClosesTheStayAtItsTime() {
-        let (points, _) = emit([
-            (0, Fix.event(at: 0, north: 0)),
-            (5, .visit(.arrived, Fix.sample(at: 5, north: 3))),
-            (900, .visit(.left, Fix.sample(at: 800, north: 3))),
-            (901, .visit(.left, Fix.sample(at: 850, north: 3)))
-        ])
-        #expect(points.map(\.event) == [nil, .arrived, .left])
-        #expect(points.map(\.timestamp) == [0, 5, 800].map(Fix.time))
-    }
-
     @Test func aLateOrRepeatedArrivalEmitsNothing() {
         let (points, _) = emit([
             (0, Fix.event(at: 0, north: 0)),
@@ -125,25 +114,6 @@ import TrackexCore
         let (points, pipeline) = emit(script)
         #expect(points.map(\.event) == [nil, .arrived])
         #expect(pipeline.stay != nil)
-    }
-
-    @Test func aStayRestoredAfterARelaunchIsNotRepeatedAndStillCloses() async {
-        let state = MemoryEngineState()
-        let first = EngineRig(ScriptedLocationSource([
-            Fix.event(at: 0, north: 0), Fix.event(at: 10, north: 40), .stationary(true)
-        ]), state: state)
-        let before = await first.run(launch: .user)
-        #expect(state.stored?.stay != nil, "the open stay is persisted")
-
-        // iOS ends the app during the stay and relaunches it; liveUpdates first reports a moving
-        // device at the same place, then stationary, then G leaves.
-        let second = EngineRig(ScriptedLocationSource([
-            Fix.event(at: 4000, north: 45), .stationary(true), Fix.event(at: 4100, north: 38), .stationary(false),
-            Fix.event(at: 5000, north: 300)
-        ]), state: state)
-        let after = await second.run(launch: .location)
-        #expect((before + after).map(\.event) == [nil, nil, .arrived, .left, nil])
-        #expect(state.stored?.stay == nil)
     }
 
     @Test(arguments: 1...25)

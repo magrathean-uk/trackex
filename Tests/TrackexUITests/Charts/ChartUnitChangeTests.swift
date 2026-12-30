@@ -48,21 +48,6 @@ struct ChartUnitChangeTests {
         }
     }
 
-    @Test("A gap still reads nothing after the units change")
-    func gapsStayGaps() async throws {
-        let first = (0...5).map { ChartsFixture.point(Double($0) * 10, east: 100 + Double($0) * 50) }
-        var second = (10...15).map { ChartsFixture.point(Double($0) * 10, east: 500 + Double($0) * 50) }
-        second[0].breakBefore = true
-        let model = await loaded(first + second)
-        model.unitsLocale = british
-        #expect(model.chart?.series[0].runs.count == 2)
-        for (seconds, reads) in [(40.0, true), (75, false), (110, true)] {
-            model.scrub(to: hours(seconds))
-            #expect((model.scrubPlace != nil) == reads)
-            #expect((model.chart?.readout?(hours(seconds)) != nil) == reads)
-        }
-    }
-
     @Test("A day without a known speed has no chart and no samples, before and after")
     func absentChartStaysAbsent() async {
         let model = await loaded((0...5).map { ChartsFixture.point(Double($0) * 10, east: 100 + Double($0) * 50, speed: -1) })

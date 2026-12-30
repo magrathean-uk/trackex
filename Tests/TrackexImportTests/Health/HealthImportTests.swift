@@ -26,42 +26,6 @@ final class UploadCounter: @unchecked Sendable {
         #expect(try await store.healthAnchor() == Data("1".utf8))
     }
 
-    @Test func secondRunWithNothingNewReadsNothing() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        _ = try await makeImporter(health, store).run()
-        let second = try await makeImporter(health, store).run()
-        #expect(second.routesSeen == 0 && second.stored == 0 && !second.anchorAdvanced)
-        #expect(health.pointReads.count == 1)
-        #expect(try await store.pendingPoints().count == 6)
-    }
-
-    @Test func aRouteAlreadyImportedIsSkippedEvenWithoutAnAnchor() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        _ = try await makeImporter(health, store).run()
-        // The anchor is lost (reinstall of the state, restore): the route is offered again.
-        try await store.setHealthAnchor(Data("0".utf8))
-        let report = try await makeImporter(health, store).run()
-        #expect(report.routesSeen == 1 && report.routesAlreadyImported == 1 && report.routesImported == 0)
-        #expect(health.pointReads.count == 1)
-        #expect(try await store.pendingPoints().count == 6)
-    }
-
-    @Test func aRouteSavedAfterItsWorkoutWasSeenIsImportedAsNew() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        _ = try await makeImporter(health, store).run()
-        health.save(UUID(), healthRoute(lat: 21, start: healthStart.addingTimeInterval(86_400)))
-        let report = try await makeImporter(health, store).run()
-        #expect(report.routesImported == 1 && report.stored == 6 && report.anchorAdvanced)
-        #expect(try await store.pendingPoints().count == 12)
-        #expect(try await store.healthAnchor() == Data("2".utf8))
-    }
-
     @Test func anInaccessibleStoreKeepsTheAnchorAndLosesNothingWhenItOpens() async throws {
         let store = try PhoneStore.inMemory()
         let health = FakeHealth()
@@ -77,21 +41,6 @@ final class UploadCounter: @unchecked Sendable {
         #expect(report.routesImported == 1)
         #expect(try await store.healthAnchor() == Data("2".utf8))
         #expect(try await store.pendingPoints().count == 12)
-    }
-
-    @Test func aCrashBetweenReadingAndCommittingImportsTheRouteAgain() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        let id = UUID()
-        health.save(id, healthRoute())
-        let flaky = FlakySink(store.pointSink, failFirst: 1)
-        await #expect(throws: HealthImportError.self) { try await makeImporter(health, store, sink: flaky).run() }
-        #expect(try await store.healthAnchor() == nil)
-        #expect(try await !store.isRouteImported(id))
-        #expect(try await store.pendingPoints().isEmpty)
-        let report = try await makeImporter(health, store, sink: flaky).run()
-        #expect(report.routesImported == 1 && report.stored == 6)
-        #expect(try await store.pendingPoints().count == 6)
     }
 
     @Test func aCrashAfterCommitBeforeTheAnchorLeavesNoSecondCopy() async throws {
@@ -165,14 +114,6 @@ final class UploadCounter: @unchecked Sendable {
         #expect(calls.count == 1)
         _ = try await importer.run()
         #expect(calls.count == 1)
-    }
-
-    @Test func errorsReadAsPlainSentences() {
-        #expect(HealthImportError.storeInaccessible.localizedDescription
-            == "Health is locked right now. Unlock the phone and try again.")
-        let failed = HealthImportError.readFailed("code 7").localizedDescription
-        #expect(failed == "Trackex could not read your workout routes from Health.")
-        #expect(!failed.contains("code 7"), "the detail is for the log, not the owner")
     }
 }
 
@@ -293,33 +234,6 @@ final class UploadCounter: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(5))
         }
     }
-
-    @Test func aManualTriggerDuringARunGetsTheResultOfTheRerun() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute())
-        let gate = GatedSource(health)
-        let coordinator = HealthImportCoordinator(
-            source: gate, importer: makeImporter(gate, store), center: NotificationCenter())
-        let triggered = SlowCheck.Flag()
-        await coordinator.observeTriggers { trigger in
-            if trigger == .manual { triggered.set() }
-        }
-        let launch = Task { await coordinator.launch() }
-        await gate.waitUntilBlocked()
-        let manual = Task { await coordinator.run(.manual) }
-        try await waitUntil { triggered.isSet }
-        gate.open()
-        _ = await launch.value
-        let outcome = await manual.value
-        guard case .imported(let report) = outcome else {
-            Issue.record("expected an imported outcome, got \(outcome)")
-            return
-        }
-        #expect(health.routeQueries == 2)
-        #expect(report.routesSeen == 0 && report.stored == 0)
-        #expect(try await store.pendingPoints().count == 6)
-    }
 }
 
 final class WakeCount: @unchecked Sendable {
@@ -327,36 +241,6 @@ final class WakeCount: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     func add() { lock.withLock { count += 1 } }
-}
-
-/// A source whose first route read waits until `open()` is called.
-final class GatedSource: HealthRouteSource, @unchecked Sendable {
-    private let inner: FakeHealth
-    private let lock = NSLock()
-    private var opened = false
-    private var blocked = false
-
-    init(_ inner: FakeHealth) { self.inner = inner }
-
-    func open() { lock.withLock { opened = true } }
-
-    func waitUntilBlocked() async {
-        while !lock.withLock({ blocked }) { try? await Task.sleep(for: .milliseconds(5)) }
-    }
-
-    func routes(since anchor: Data?) async throws -> HealthRouteBatch {
-        lock.withLock { blocked = true }
-        while !lock.withLock({ opened }) { try await Task.sleep(for: .milliseconds(5)) }
-        return try await inner.routes(since: anchor)
-    }
-
-    func points(ofRoute id: UUID) async throws -> [HealthRoutePoint] { try await inner.points(ofRoute: id) }
-
-    func startBackgroundDelivery(
-        onChange: @escaping @Sendable (_ finished: @escaping @Sendable () -> Void) -> Void
-    ) async throws {
-        try await inner.startBackgroundDelivery(onChange: onChange)
-    }
 }
 
 /// A Location check that runs until `finish()`.

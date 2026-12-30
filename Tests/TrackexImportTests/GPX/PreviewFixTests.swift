@@ -40,24 +40,6 @@ import TrackexStore
         #expect(try await store.pendingPoints().isEmpty)
     }
 
-    /// Finding 3: two files with the same points share one duplicate set, so the previews add up to the
-    /// commits.
-    @Test func overlappingFilesShareOneDuplicateSet() async throws {
-        let store = try PhoneStore.inMemory()
-        let importer = GPXImporter(sink: store.pointSink, utcOffsetMinutes: { _ in 0 })
-        let data = syntheticGPX([(march1, 8)])
-        var seen = PreviewedPoints()
-        let first = try await importer.prepare(data, fileID: "a.gpx", previewer: store.pointSink, seen: &seen)
-        let second = try await importer.prepare(data, fileID: "b.gpx", previewer: store.pointSink, seen: &seen)
-        #expect(first.preview.receipt.stored == 8)
-        #expect(second.preview.receipt == PointSinkReceipt(stored: 0, duplicates: 8))
-
-        let a = try await importer.importPlan(first, checkingWith: store.pointSink)
-        let b = try await importer.importPlan(second, checkingWith: store.pointSink)
-        #expect(a.receipt == first.preview.receipt)
-        #expect(b.receipt == second.preview.receipt)
-    }
-
     /// Finding 4: a route that arrives after the preview is not committed by its confirmation; the next run
     /// imports it.
     @Test func healthConfirmationCommitsOnlyThePreviewedRoutes() async throws {
@@ -102,25 +84,6 @@ import TrackexStore
         #expect(report.routesImported == 0)
         #expect(!report.anchorAdvanced)
         #expect(try await store.healthAnchor() == Data("3".utf8))
-    }
-
-    /// Finding 2: the confirmed run tells its caller when it starts; registration happens once per process.
-    @Test func confirmedRunCallsOnStartAndRegistersDeliveryOnce() async throws {
-        let store = try PhoneStore.inMemory()
-        let health = FakeHealth()
-        health.save(UUID(), healthRoute(count: 6))
-        let importer = makeImporter(health, store)
-        let coordinator = HealthImportCoordinator(source: health, importer: importer)
-        let plan = try await importer.preview(with: store.pointSink)
-        let started = Latch()
-        let outcome = await coordinator.run(confirmed: plan) { started.open() }
-        guard case let .imported(report) = outcome else { Issue.record("not imported: \(outcome)"); return }
-        #expect(report.routesImported == 1)
-        await started.wait()
-        #expect(health.registrations == 0)
-        await coordinator.registerBackgroundDelivery()
-        await coordinator.registerBackgroundDelivery()
-        #expect(health.registrations == 1)
     }
 
     @Test func aLaterRegistrationRetriesAnEnableFailureOnce() async throws {

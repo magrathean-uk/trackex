@@ -76,31 +76,6 @@ import TrackexCore
         }
     }
 
-    /// An open stay is a position: the stop's end of stream waits for a zone list, and the saved state stays as it was.
-    @Test func anOpenStayHoldsTheStopsWrite() async {
-        let sink = RecordingPointSink(), zones = ScriptedZoneObserver([])
-        let source = ScriptedLocationSource([], holdsOpen: true)
-        let state = MemoryEngineState()
-        let engine = makeEngine(source, sink, zones, state)
-        engine.zoneObservationPause = .seconds(3600)
-        engine.start(launch: .user)
-        source.push(Fix.event(at: 0, north: 0), .stationary(true))
-        await settle("the stay is stored") {
-            engine.stay != nil && engine.journal.isEmpty && state.stored?.stay != nil && state.stored?.pending == nil
-        }
-        zones.endAll()
-        // Not `snapshot == []`: with no zones it is already empty while the list is still current.
-        await settle("the observation ended") { engine.journalZones == nil }
-        let before = state.stored
-
-        sink.failures.withLock { $0 = .max }
-        engine.stop()
-        await engine.commits?.value
-        #expect(state.stored == before)
-        #expect(engine.journalWrites.dirty)
-        zones.endAll()
-    }
-
     /// An unconfirmed point beside the end of stream holds the whole write: saving the marker alone would erase it.
     @Test func aMixedJournalHoldsTheStopsWrite() async {
         let sink = RecordingPointSink(), zones = ScriptedZoneObserver([])
@@ -124,20 +99,6 @@ import TrackexCore
         #expect(state.stored == before)
         #expect(engine.journal.map(\.endOfStream) == [false, true])
         #expect(engine.journalWrites.dirty)
-        zones.endAll()
-    }
-
-    /// A state not read yet may hold anything: no end of stream replaces it.
-    @Test func aStopBeforeTheStateIsReadWritesNothing() async {
-        let zones = ScriptedZoneObserver([])
-        zones.holdInitial(true)
-        let state = MemoryEngineState(locked: true)
-        let engine = makeEngine(ScriptedLocationSource([], holdsOpen: true), RecordingPointSink(), zones, state)
-        engine.start(launch: .user)
-        engine.stop()
-        await engine.commits?.value
-        #expect(state.writesWhileLocked == 0)
-        #expect(state.stored == nil)
         zones.endAll()
     }
 

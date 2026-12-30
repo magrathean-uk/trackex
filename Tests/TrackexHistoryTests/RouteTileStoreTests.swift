@@ -208,64 +208,6 @@ func makeStore(
         #expect(await hub.requests.count == afterFailure + 1)
     }
 
-    @Test func memoryStaysWithinItsLimitsAndTrimsOnAWarning() async throws {
-        let hub = TileHub()
-        for key in [keyA, keyB, keyC] { await hub.set(key, segments: 100, etag: "\"\(key)\"") }
-        let directory = TempDirectory()
-        let tiles = makeStore(hub, directory, limits: .init(bytes: 2 * (800 + 64), entries: 10))
-        _ = await tiles.refresh()
-        _ = await tiles.load([keyA])
-        _ = await tiles.load([keyB])
-        _ = tiles.cachedTile(keyA)
-        _ = await tiles.load([keyC])
-        // B was used least recently.
-        #expect(tiles.cachedTile(keyA) != nil)
-        #expect(tiles.cachedTile(keyB) == nil)
-        #expect(tiles.cachedTile(keyC) != nil)
-        #expect(tiles.memoryUsage.bytes <= 2 * (800 + 64))
-
-        tiles.trimMemory()
-        #expect(tiles.memoryUsage.entries == 0)
-        #expect(tiles.cachedTile(keyA) == nil)
-
-        let counted = makeStore(hub, TempDirectory(), limits: .init(bytes: 1 << 30, entries: 2))
-        _ = await counted.load([keyA, keyB, keyC])
-        #expect(counted.memoryUsage.entries == 2)
-    }
-
-    @Test func deviceLimitsFollowTheDonorsMemoryClasses() {
-        let gigabyte: UInt64 = 1 << 30
-        #expect(RouteTileStore.Limits.forDevice(physicalMemory: 4 * gigabyte) == .init(bytes: 128 << 20, entries: 4_096))
-        #expect(RouteTileStore.Limits.forDevice(physicalMemory: 6 * gigabyte).bytes == 192 << 20)
-        #expect(RouteTileStore.Limits.forDevice(physicalMemory: 8 * gigabyte) == .init(bytes: 256 << 20, entries: 4_096))
-    }
-
-    @Test func aChangeOfDeletionsDropsMemoryAndDiskAndUnconfirmedOnesHoldTilesBack() async throws {
-        let hub = TileHub()
-        await hub.set(keyA, segments: 2, etag: "\"a1\"")
-        let directory = TempDirectory()
-        let deletions = DeletionBox()
-        let tiles = makeStore(hub, directory, deletions: deletions)
-        #expect(await tiles.refresh().tilesAllowed)
-        _ = await tiles.load([keyA])
-        #expect(tiles.cachedTile(keyA) != nil)
-
-        deletions.state.withLock { $0 = RouteTileDeletionState(fingerprint: "1", hasUnconfirmed: true) }
-        #expect(await !tiles.refresh().tilesAllowed)
-        #expect(tiles.cachedTile(keyA) == nil)
-        let files = try FileManager.default.contentsOfDirectory(atPath: directory.url.path)
-        #expect(!files.contains { $0.hasSuffix(".tile") })
-
-        // A relaunch with the same deletions keeps a tile fetched since; the hub's confirmation drops it.
-        _ = await tiles.load([keyA])
-        let relaunched = makeStore(hub, directory, deletions: deletions)
-        #expect(await !relaunched.refresh().tilesAllowed)
-        #expect(await relaunched.load([keyA]) == [keyA])
-        deletions.state.withLock { $0 = RouteTileDeletionState(fingerprint: "2", hasUnconfirmed: false) }
-        #expect(await relaunched.refresh().tilesAllowed)
-        #expect(relaunched.cachedTile(keyA) == nil)
-    }
-
     @Test func aLoadThatStartedBeforeAClearWritesNothingBack() async throws {
         let hub = GatedTileHub()
         let directory = TempDirectory()

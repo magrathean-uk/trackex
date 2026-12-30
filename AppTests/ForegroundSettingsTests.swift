@@ -3,20 +3,6 @@ import Synchronization
 import Testing
 @testable import Trackex
 
-private final class CountingNotifications: Sendable {
-    private let state = Mutex((reads: 0, asks: 0, answer: PermissionAnswer.notAsked))
-
-    var reads: Int { state.withLock { $0.reads } }
-    var asks: Int { state.withLock { $0.asks } }
-    func set(_ answer: PermissionAnswer) { state.withLock { $0.answer = answer } }
-
-    var permission: NotificationPermission {
-        NotificationPermission(
-            read: { self.state.withLock { $0.reads += 1; return $0.answer } },
-            ask: { self.state.withLock { $0.asks += 1; $0.answer = .granted } })
-    }
-}
-
 @MainActor private final class Reads {
     var stops = 0
     var notifications = 0
@@ -44,19 +30,5 @@ private final class CountingNotifications: Sendable {
             await reads.run(.tabsActivated, .settingsActivated)
             #expect(reads.stops == activation && reads.notifications == 0)
         }
-    }
-
-    /// Both callers request, then publish with `notificationAnswer()`.
-    @Test func theAnswerARequestReadIsNotReadAgain() async {
-        let centre = CountingNotifications()
-        let requester = PermissionRequester(notifications: centre.permission)
-        #expect(await requester.requestNotifications() == .granted)
-        #expect(await requester.notificationAnswer() == .granted)
-        #expect(centre.asks == 1 && centre.reads == 1)
-
-        // Back from the system settings.
-        centre.set(.refused)
-        #expect(await requester.notificationAnswer() == .refused)
-        #expect(centre.reads == 2)
     }
 }

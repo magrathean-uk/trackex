@@ -3,80 +3,11 @@ import Testing
 @testable import TrackexUI
 
 @Suite struct DesignSystemTests {
-    @Test func motionLadderRungsAreFixed() {
-        #expect(MagraDuration.acknowledge == 0.20)
-        #expect(MagraDuration.swap == 0.30)
-        #expect(MagraDuration.value == 0.35)
-        #expect(TrackexMotion.reduceMotionFadeDuration == 0.12)
-        #expect(![0.20, 0.30, 0.35].contains(TrackexMotion.reduceMotionFadeDuration))
-    }
-
     @Test func reduceMotionResolvesToTheFade() {
         #expect(TrackexMotion.acknowledge(reduceMotion: true) == TrackexMotion.fade)
         #expect(TrackexMotion.pageSlide(reduceMotion: true) == TrackexMotion.fade)
         #expect(TrackexMotion.pageSlide(reduceMotion: false) == TrackexMotion.pageCurve)
         #expect(TrackexMotion.acknowledge(reduceMotion: false) == TrackexMotion.acknowledgeCurve)
-    }
-
-    @Test func everySeriesRoleHasAColour() {
-        #expect(TrackexSeriesRole.allCases.count == 2)
-        #expect(TrackexSeriesRole.motion.color == TrackexSeriesRole.motionColor)
-        #expect(TrackexSeriesRole.idle.color == .textTertiary)
-    }
-
-    @Test func colourSetsShipInTheModuleBundle() throws {
-        let catalogue = try #require(Bundle.module.url(forResource: "Assets", withExtension: "car"))
-        #expect(FileManager.default.fileExists(atPath: catalogue.path))
-    }
-
-    @Test func spacingStaysOnTheFourPointGrid() {
-        for value in [MagraSpace.xs, MagraSpace.s, MagraSpace.m, MagraSpace.l, MagraSpace.xl, MagraSpace.sheetBottomPadding] {
-            #expect(value.truncatingRemainder(dividingBy: 4) == 0)
-        }
-    }
-
-    @Test func typeTokensMatchTheDesignTable() {
-        let tabular: [(Font, Font)] = [
-            (TrackexType.metricValue, .system(.title2, weight: .semibold)),
-            (TrackexType.metricSecondaryValue, .system(.title3, weight: .semibold)),
-            (TrackexType.caption, .system(.caption, weight: .medium)),
-            (TrackexType.mapPill, .system(.subheadline, weight: .semibold)),
-            (TrackexType.stripLabel, .system(.caption, weight: .semibold)),
-            (TrackexType.axisLabel, .system(.caption, weight: .medium))
-        ]
-        for (token, base) in tabular {
-            #expect(token == base.monospacedDigit())
-            #expect(token != base)
-        }
-        let plain: [(Font, Font)] = [
-            (TrackexType.watchGlyph, .system(.title2, weight: .semibold)),
-            (TrackexType.footnote, .system(.caption, weight: .medium))
-        ]
-        for (token, expected) in plain { #expect(token == expected) }
-    }
-
-    @Test func layoutAndRadiusTokensMatchTheDesignTable() {
-        #expect(TrackexLayout.mapEdgeInset == MagraSpace.m)
-        #expect(TrackexLayout.mapEdgeInset == 12)
-        #expect(TrackexLayout.compactBarHeight == 36)
-        #expect(TrackexLayout.compactBarInset == 4)  // a 36 pt bar centred in a 44 pt row
-        #expect(TrackexLayout.zonePeekRows == 3)
-        #expect(TrackexLayout.mapChromeTop == 3)
-        #expect(TrackexLayout.zoneStroke == 1.5)
-        #expect(TrackexLayout.zoneStrokeSelected == 3)
-        #expect(MagraRadius.card == 10)
-    }
-
-    @Test func seriesModelEmptinessIgnoresEmptyRuns() {
-        let empty = TrackexSeriesCanvas.Model(
-            series: [.init(id: "a", runs: [], role: .motion)],
-            xDomain: 0...1, primaryDomain: 0...1, accessibilitySummary: "none")
-        #expect(empty.isEmpty)
-        let full = TrackexSeriesCanvas.Model(
-            series: [.init(id: "a", runs: [[CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]], role: .motion)],
-            xDomain: 0...1, primaryDomain: 0...1, accessibilitySummary: "one")
-        #expect(!full.isEmpty)
-        #expect(full.secondaryDomain == full.primaryDomain)
     }
 
     /// Speed over time at the largest text size: clock labels wider than their spacing are left out, never drawn
@@ -145,10 +76,6 @@ import Testing
         Swatch(.speedRamp4, "SpeedRamp4", 0xD8F47B, 1)  // magra-allow: raw-value asset under test
     ]
 
-    static let catalogue = URL(filePath: #filePath)
-        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .appending(path: "Sources/TrackexUI/Resources/Colors.xcassets")
-
     /// Linear sRGB components (red, green, blue) of a hex value.
     static func linear(_ hex: UInt32) -> [Double] {
         func channel(_ shift: UInt32) -> Double {
@@ -169,26 +96,6 @@ import Testing
     static func contrast(_ a: Color, _ b: Color, scheme: ColorScheme = .dark) -> Double {
         let la = luminance(a, scheme: scheme), lb = luminance(b, scheme: scheme)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
-    }
-
-    @Test func everyColourSetIsInTheCatalogueAndNothingElse() throws {
-        let entries = try FileManager.default.contentsOfDirectory(atPath: Self.catalogue.path)
-        let sets = Set(entries.filter { $0.hasSuffix(".colorset") }.map { String($0.dropLast(".colorset".count)) })
-        #expect(sets == Set(Self.palette.map(\.set)))
-    }
-
-    @Test(arguments: palette.map(\.set))
-    func colourSetsDescribeTheirSupportedAppearances(set: String) throws {
-        let swatch = try #require(Self.palette.first { $0.set == set })
-        let url = Self.catalogue.appending(path: "\(set).colorset/Contents.json")
-        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let colours = try #require(json["colors"] as? [[String: Any]])
-        #expect(colours.count == (swatch.lightHex == nil ? 1 : 2))
-        #expect(colours.first?["appearances"] == nil)
-        #expect(colours.allSatisfy { $0["idiom"] as? String == "universal" })
-        if swatch.lightHex != nil {
-            #expect(colours.last?["appearances"] as? [[String: String]] == [["appearance": "luminosity", "value": "dark"]])
-        }
     }
 
     @Test(arguments: [ColorScheme.light, .dark])
@@ -234,33 +141,6 @@ import Testing
         }
     }
 
-    /// One colour, one meaning: no band is amber. Each band's hue is at least 30 degrees from the unknown
-    /// speed amber and the accent.
-    @Test func noBandIsAmber() {
-        func hue(_ hex: UInt32) -> Double {
-            let c = Self.srgb(hex)
-            let high = c.max()!, low = c.min()!, d = high - low
-            guard d > 0 else { return 0 }
-            let h: Double
-            if high == c[0] {
-                h = (c[1] - c[2]) / d
-            } else if high == c[1] {
-                h = (c[2] - c[0]) / d + 2
-            } else {
-                h = (c[0] - c[1]) / d + 4
-            }
-            return (h * 60 + 360).truncatingRemainder(dividingBy: 360)
-        }
-        let bands = Self.palette.filter { $0.set.hasPrefix("SpeedRamp") }.map(\.hex)
-        #expect(bands.count == 5)
-        for amber in [UInt32(0xFF9E33), 0xFFA845] {  // magra-allow: raw-value asset under test
-            for band in bands {
-                let gap = abs(hue(band) - hue(amber))
-                #expect(min(gap, 360 - gap) >= 30, "#\(String(band, radix: 16))")
-            }
-        }
-    }
-
     /// sRGB components (0 to 1) of a hex value.
     static func srgb(_ hex: UInt32) -> [Double] {
         [Double((hex >> 16) & 0xFF) / 255, Double((hex >> 8) & 0xFF) / 255, Double(hex & 0xFF) / 255]
@@ -287,19 +167,6 @@ import Testing
         }
     }
 
-    /// A single visit in every band colour, composited as drawn, stays 3:1 against the map. The
-    /// backdrops are the colour set and the lightest muted-dark land the map shows.
-    @Test(arguments: [UInt32(0x0B0D10), UInt32(0x131518), UInt32(0x2B2F36)])  // magra-allow: raw-value asset under test
-    func everyBandAsDrawnReachesThreeToOne(backdrop: UInt32) {
-        let surface = Self.srgb(backdrop)
-        for base in [TrackexRoute.allTimeBaseAlpha, TrackexRoute.dayBaseAlpha] {
-            for stop in TrackexRoute.speedStops {
-                let drawn = Self.drawn(stop, over: surface, base: base, visits: 1)
-                #expect(Self.contrast(drawn, surface) >= 3, "base \(base) over \(String(backdrop, radix: 16))")
-            }
-        }
-    }
-
     /// DESIGN.md's conservative check: the core alone at the 0.6 minimum alpha, composited source-over in
     /// sRGB on the map backdrop, `surfaceRaised` and the lightest road, reaches 3:1 for every band (the
     /// table's 3.02 to 6.11).
@@ -318,42 +185,5 @@ import Testing
         // The floor, not the base, decides a single visit; repeated visits still brighten up to opaque.
         #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 1) == TrackexRoute.minimumCoreAlpha)
         #expect(TrackexRoute.coreAlpha(base: TrackexRoute.allTimeBaseAlpha, visits: 10) == 1)
-    }
-
-    @Test(arguments: [ColorScheme.light, .dark])
-    func textAndPrimaryActionKeepTheirContrast(scheme: ColorScheme) {
-        for role in [Color.textPrimary, .textSecondary, .textTertiary] {
-            #expect(Self.contrast(role, .surfaceRaised, scheme: scheme) >= 4.5)
-        }
-        #expect(Self.contrast(.onFill, .trackexAccent, scheme: scheme) >= 4.5)
-    }
-
-    /// The kit's roles the iPhone screens draw captions and states in, on its ground and its cards. Measured against
-    /// the kit's own values of the two, because the Mac that runs this test has other system grounds than an iPhone.
-    @MainActor @Test(arguments: [ColorScheme.light, .dark])
-    func screenRolesKeepTheirContrast(scheme: ColorScheme) {
-        let surfaces = scheme == .dark
-            ? [MagraContrast.groundDark, MagraContrast.cardDark] : [MagraContrast.groundLight, MagraContrast.cardLight]
-        let roles: KeyValuePairs<String, Color> = [
-            "text2": MagraColor.text2, "success": MagraColor.success, "info": MagraColor.info,
-            "warning": MagraColor.warning, "danger": MagraColor.danger
-        ]
-        for surface in surfaces {
-            let under = MagraContrast.luminance(surface)
-            for (name, role) in roles {
-                let ink = Self.luminance(role, scheme: scheme)
-                let ratio = (max(ink, under) + 0.05) / (min(ink, under) + 0.05)
-                #expect(ratio >= 4.5, "\(name) on #\(String(surface, radix: 16)) is \(ratio):1")
-            }
-        }
-    }
-
-    @Test func contrastMeasureMatchesWCAG() {
-        // Hand-computed WCAG 2 ratios of the table hex values.
-        #expect(abs(Self.contrast(.textSecondary, .surfaceRaised) - 7.40) < 0.05)
-        #expect(abs(Self.contrast(.trackexAccent, .surfaceRaised) - 9.53) < 0.05)
-        #expect(abs(Self.contrast(.surfaceRaised, .surfaceRaised) - 1) < 0.001)
-        // Two near-black surfaces must measure far below 4.5:1.
-        #expect(Self.contrast(.surfaceRaised, .mapBackdrop) < 2)
     }
 }

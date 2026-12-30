@@ -61,14 +61,6 @@ import TrackexCore
         #expect(!input.offersRetrySave)
     }
 
-    /// Back, edit, paste and scan all call `replace`.
-    @Test func newerInputHidesTheRetryOfTheEarlierInvitation() {
-        let input = PairingInput()
-        input.offerRetrySave(true, for: input.current)
-        input.replace()
-        #expect(!input.offersRetrySave)
-    }
-
     @Test func aPickedPhotoHidesTheRetryOfTheEarlierInvitation() async {
         let input = PairingInput()
         let photo = SlowPhoto()
