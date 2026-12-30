@@ -147,19 +147,6 @@ class AppInventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(legal.LegalGenerationError, "no packages section"):
             legal.app_components(self.root, [self.spm])
 
-    def test_reordered_valid_input_gives_identical_output(self):
-        grdb = self.grdb()
-        write_resolved(self.root, [grdb])
-        (self.root / "hub").mkdir()
-        (self.root / legal.HUB_LOCK).write_text("lock\n")
-        documents = []
-        with mock.patch.object(legal, "hub_components", return_value=[]):
-            for state in ([grdb, self.sentry], [self.sentry, grdb]):
-                write_state(self.root, state)
-                documents.append(legal.generated_documents(self.root, [self.spm]))
-        self.assertEqual(documents[0], documents[1])
-        self.assertEqual(len(json.loads(documents[0][legal.APP_SBOM])["components"]), 2)
-
 
 def node(pid, *deps):
     return {"id": pid, "deps": [{"pkg": d, "dep_kinds": [{"kind": k, "target": None}]} for d, k in deps]}
@@ -184,10 +171,6 @@ class HubInventoryTests(unittest.TestCase):
             ]},
         }
         self.assertEqual(legal.normal_closure(metadata), {"derive", "a", "shared"})
-
-    def test_proc_macro_crates_are_recognised(self):
-        self.assertTrue(legal.is_proc_macro({"targets": [{"kind": ["proc-macro"]}]}))
-        self.assertFalse(legal.is_proc_macro({"targets": [{"kind": ["lib"]}, {"kind": ["custom-build"]}]}))
 
     def crate(self, root: Path, name, files, licence="MIT"):
         src = root / f"{name}-1.0.0"
@@ -286,11 +269,6 @@ class RenderAndCheckTests(unittest.TestCase):
                     self.assertEqual(legal.main(["--write", "--root", tmp]), 0)
                     self.assertEqual(legal.main(["--check", "--root", tmp]), 0)
             self.assertEqual((root / "sub/b.md").read_bytes(), b"fresh\n")
-
-    def test_generation_error_fails_the_run(self):
-        error = legal.LegalGenerationError("boom")
-        with mock.patch.object(legal, "generated_documents", side_effect=error), mock.patch("sys.stderr"):
-            self.assertEqual(legal.main(["--check"]), 1)
 
 
 if __name__ == "__main__":

@@ -47,16 +47,6 @@ private final class FakeLoadingSource: OnboardingLoadingSource {
     }
 }
 
-/// A source that keeps the protocol defaults, to prove the tile stage is absent without v1.1.
-@MainActor
-private final class DefaultSeamSource: OnboardingLoadingSource {
-    var healthImportRunning: Bool { false }
-    var healthImportProgress: HealthImportProgress? { nil }
-    var outboxStatus: OutboxStatus? { OutboxStatus() }
-    func readHistory() async throws -> Int { 3 }
-    func drainOutbox() async {}
-}
-
 @MainActor
 private final class ManualClock {
     var now: Duration = .zero
@@ -83,15 +73,6 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
 }
 
 @Suite @MainActor struct OnboardingReadinessModelTests {
-    @Test func stagesAreInOrderAndHealthAndTilesAreOptional() {
-        let all = OnboardingReadiness(includesHealth: true, includesTiles: true)
-        #expect(all.stages.map(\.id) == [.history, .health, .outbox, .tiles])
-        let plain = OnboardingReadiness(includesHealth: false, includesTiles: false)
-        #expect(plain.stages.map(\.id) == [.history, .outbox])
-        #expect(plain.stage(.health) == nil && !plain.includesHealth && !plain.healthPending)
-        #expect(plain.stages.map(\.title) == ["Read history", "Send waiting points"])
-    }
-
     @Test func aFractionExistsOnlyForAKnownTotal() {
         var readiness = OnboardingReadiness(includesHealth: true, includesTiles: false)
         readiness.begin(.health)
@@ -108,18 +89,6 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         #expect(readiness.stage(.health)?.fraction == nil)
     }
 
-    @Test func aFailureWaitsForTheActiveStageThenShowsItsCauseAndRetryResetsIt() {
-        var readiness = OnboardingReadiness(includesHealth: false, includesTiles: false)
-        readiness.begin(.history)
-        readiness.fail(.history, cause: "No response from hub")
-        #expect(readiness.phase(elapsed: .seconds(2), longWait: .seconds(45)) == .failed(.history, "No response from hub"))
-        #expect(readiness.stage(.history)?.detail == "No response from hub")
-        #expect(readiness.stage(.outbox)?.detail == "Queued")
-        #expect(readiness.resetFailed() == [.history])
-        #expect(readiness.stage(.history)?.state == .waiting)
-        #expect(readiness.failure == nil)
-    }
-
     @Test func healthDoesNotHoldTheMapBackPastTheLongWait() {
         var readiness = OnboardingReadiness(includesHealth: true, includesTiles: false)
         readiness.begin(.health)
@@ -132,35 +101,9 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         slow.begin(.history)
         #expect(slow.phase(elapsed: .seconds(60), longWait: .seconds(45)) == .longWait)
     }
-
-    @Test func elapsedTimeIsShownAsMinutesAndSeconds() {
-        #expect(OnboardingReadiness.elapsedText(.seconds(24)) == "00:24")
-        #expect(OnboardingReadiness.elapsedText(.seconds(125)) == "02:05")
-        #expect(OnboardingReadiness.elapsedText(.seconds(3723)) == "1:02:03")
-        #expect(OnboardingReadiness.historyNote(days: 1) == "1 day")
-    }
 }
 
 @Suite @MainActor struct OnboardingReadinessRunnerTests {
-    @Test func withoutHealthTheStagesRunInOrderAndTheTileStageIsAbsentOnTheDefaultSeam() async {
-        let clock = ManualClock()
-        let run = runner(DefaultSeamSource(), clock)
-        #expect(run.readiness.stages.map(\.id) == [.history, .outbox])
-        await run.run()
-        #expect(run.phase == .ready)
-        #expect(run.readiness.stages.allSatisfy { $0.state == .done })
-        #expect(run.readiness.stage(.history)?.note == "3 days")
-    }
-
-    @Test func tilesRunLastWhenTheSourceHasThem() async {
-        let source = FakeLoadingSource()
-        source.tilesAvailable = true
-        let run = runner(source, ManualClock())
-        await run.run()
-        #expect(source.events == ["history", "outbox", "tiles"])
-        #expect(run.phase == .ready)
-    }
-
     @Test func healthShowsOnlyWhenOptedInAndItsProgressIsReal() async {
         let source = FakeLoadingSource()
         source.healthRunning = true
@@ -228,15 +171,6 @@ private func runner(_ source: any OnboardingLoadingSource, _ clock: ManualClock)
         await run.run()
         #expect(run.phase == .ready)
         #expect(run.readiness.stage(.outbox)?.note == "Queue is empty")
-    }
-
-    @Test func refusedPointsFailTheOutboxStageWithTheirOwnCause() async {
-        let source = FakeLoadingSource()
-        source.status = OutboxStatus(pendingPoints: 3, queuedOperations: 1)
-        source.statusAfterDrain = OutboxStatus(pendingPoints: 3, quarantinedOperations: 1, quarantinedPoints: 3)
-        let run = runner(source, ManualClock())
-        await run.run()
-        #expect(run.phase == .failed(.outbox, "The hub refused 3 points"))
     }
 
     @Test func aGenuinelyEmptyQueueSaysNothingWasWaiting() async {

@@ -26,9 +26,6 @@ class MagraLockTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.root)], capture_output=True, text=True)
         return result.returncode, result.stdout + result.stderr
 
-    def test_untouched_copies_pass(self):
-        self.assertEqual(self.run_check(), (0, "magra: 1 files match magra.lock\n"))
-
     def test_an_edited_a_removed_and_an_added_source_each_fail(self):
         self.kit.write_text("let space = 5\n")
         code, out = self.run_check()

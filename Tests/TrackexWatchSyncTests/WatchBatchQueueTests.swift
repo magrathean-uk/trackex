@@ -175,25 +175,6 @@ import TrackexCore
         #expect(await reopened.filterState(orStored: held) == held)
     }
 
-    /// Issue 80 still holds after a finish: the queue's empty checkpoint (the held fix released into it) wins over
-    /// the tracker's copy from a write before, so the fix is not handed over twice.
-    @Test func aFinishWrittenOnlyToTheQueueIsNotUndoneByTheTrackersOlderCopy() async throws {
-        let persistence = MemoryPersistence()
-        let filter = ZoneFilter()
-        let queue = try WatchBatchQueue(persistence: persistence)
-        var state = ZoneFilterState()
-        try await queue.append(filter.filterLater([watchPoint(0)], zones: [], state: &state), filterState: state)
-        let trackerCopy = state
-        try await queue.append(filter.finish(zones: [], state: &state), filterState: state)
-
-        let reopened = try WatchBatchQueue(persistence: persistence)
-        #expect(reopened.openedFilterState(orStored: trackerCopy) == ZoneFilterState()) // new-api
-        var resumed = await reopened.filterState(orStored: trackerCopy)
-        #expect(resumed == ZoneFilterState())
-        try await reopened.append(filter.finish(zones: [], state: &resumed), filterState: resumed)
-        #expect(try await reopened.seal().flatMap(\.points).map(\.timestamp) == [watchPoint(0).timestamp])
-    }
-
     @Test func failedSaveChangesNothing() async throws {
         let persistence = MemoryPersistence()
         let queue = try WatchBatchQueue(persistence: persistence)

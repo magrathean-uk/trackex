@@ -62,34 +62,28 @@ import Testing
         #expect(outcome == .noPreview && !outcome.movesOn && fake.confirmed == 0)
     }
 
-    @Test func aRunningImportMovesOn() async {
-        let fake = FakeImport()
-        fake.confirmDelay = .milliseconds(30)
-        let outcome = await start(fake, makesPreview: true)
-        #expect(outcome == .started && outcome.movesOn && fake.running)
-    }
-
-    @Test func aShortRunThatIsAlreadyOverMovesOn() async {
-        let fake = FakeImport()
-        fake.effect = .finishesAtOnce
-        let outcome = await start(fake, makesPreview: true)
-        #expect(outcome == .finishedQuickly && outcome.movesOn)
-    }
-
-    @Test func aSlowStartDoesNotMoveOnAndSaysSo() async {
-        let fake = FakeImport()
-        fake.confirmDelay = .seconds(3)
-        let outcome = await start(fake, makesPreview: true, timeout: .milliseconds(100))
-        #expect(outcome == .slowStart && !outcome.movesOn)
-        #expect(HealthImportStart.note(outcome)?.contains("slow to start") == true)
-    }
-
-    @Test func aFailedStartIsRefusedNotStarted() async {
-        let fake = FakeImport()
-        fake.effect = .refuses
-        let outcome = await start(fake, makesPreview: true)
-        #expect(outcome == .refused && !outcome.movesOn)
-        #expect(HealthImportStart.note(outcome)?.contains("did not start") == true)
+    @Test func healthImportStartOutcomes() async {
+        // swiftlint:disable:next large_tuple
+        typealias Case = (
+            name: String, effect: FakeImport.Effect, delay: Duration, timeout: Duration,
+            outcome: HealthImportStartOutcome, movesOn: Bool, running: Bool, phrase: String, noted: Bool?)
+        // `noted` is nil where there is no note at all.
+        let cases: [Case] = [
+            ("running", .runs, .milliseconds(30), .seconds(2), .started, true, true, "", nil),
+            ("short run already over", .finishesAtOnce, .zero, .seconds(2), .finishedQuickly, true, false, "", nil),
+            ("slow start", .runs, .seconds(3), .milliseconds(100), .slowStart, false, false, "slow to start", true),
+            ("failed start", .refuses, .zero, .seconds(2), .refused, false, false, "did not start", true)
+        ]
+        for row in cases {
+            let fake = FakeImport()
+            fake.effect = row.effect
+            fake.confirmDelay = row.delay
+            let outcome = await start(fake, makesPreview: true, timeout: row.timeout)
+            #expect(outcome == row.outcome, "\(row.name)")
+            #expect(outcome.movesOn == row.movesOn, "\(row.name)")
+            #expect(fake.running == row.running, "\(row.name)")
+            #expect(HealthImportStart.note(outcome).map { $0.contains(row.phrase) } == row.noted, "\(row.name)")
+        }
     }
 
     @Test func cancellationIsNotASuccess() async {

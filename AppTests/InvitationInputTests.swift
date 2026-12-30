@@ -6,6 +6,15 @@ import TrackexHubClient
 
 @testable import Trackex
 
+/// First run's Connect page: what pasted or scanned text amounts to, what the confirmation card shows, and the
+/// pairing words that no longer assume WireGuard. (The suite named `InvitationInputTests` in AppTests.swift
+/// covers `parse`.)
+@Suite struct InvitationIntakeTests {
+    private let pin = String(repeating: "9f", count: 32)
+    private var line: String {
+        #"{"hub_url":"https://192.0.2.7:8443","tls_pin":""# + pin
+            + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
+    }
     private let before = Date(timeIntervalSince1970: 1_780_000_000) // 2026-05-28
     private let after = Date(timeIntervalSince1970: 1_790_000_000)
 

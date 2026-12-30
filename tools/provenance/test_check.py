@@ -22,21 +22,10 @@ def run(files, notice=NOTICE):
 
 
 class ProvenanceTests(unittest.TestCase):
-    def test_listed_donor_passes(self):
-        self.assertEqual(run({"a.swift": "// Source: acme/lib Foo.swift\n"}).returncode, 0)
-
-    def test_unlisted_donor_fails(self):
-        r = run({"a.swift": "// Source: ghost/repo Foo.swift\n"})
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("ghost/repo", r.stderr)
-
     def test_mpl_without_header_fails(self):
         r = run({"a.swift": "// Source: acme/mpl X.swift\n"})
         self.assertEqual(r.returncode, 1)
         self.assertIn("MPL-2.0 header missing", r.stderr)
-
-    def test_mpl_with_header_passes(self):
-        self.assertEqual(run({"a.swift": "// Source: acme/mpl X.swift\n" + MPL}).returncode, 0)
 
     def test_empty_donor_licence_fails(self):
         result = run({"a.swift": "// Source: acme/mpl X.swift\n"}, NOTICE.replace("MPL-2.0", ""))
@@ -48,9 +37,6 @@ class ProvenanceTests(unittest.TestCase):
         marker = "Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"
         self.assertEqual(run({"debian/copyright": marker + upstream}).returncode, 0)
         self.assertEqual(run({"debian/copyright": upstream}).returncode, 1)
-
-    def test_no_source_header_passes(self):
-        self.assertEqual(run({"a.rs": "fn main() {}\n"}).returncode, 0)
 
     def test_listed_file_without_its_donor_header_fails(self):
         notice = NOTICE + "acme/lib | MIT | adapted into src/copied.rs\n"

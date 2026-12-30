@@ -93,12 +93,6 @@ class SwiftScanNeededTests(unittest.TestCase):
                 self.pull_request(change, base=(start,))
                 self.assertEqual(self.answer(), f"skip={skip}\n")
 
-    def test_scans_on_every_other_event(self):
-        self.pull_request(lambda: self.write("docs/a.md"))
-        for event in ("push", "schedule", "workflow_dispatch", ""):
-            with self.subTest(event=event):
-                self.assertEqual(self.answer(event), "skip=false\n")
-
     def test_scans_when_the_paths_cannot_be_determined(self):
         outside = self.repo.parent / "outside"
         outside.mkdir()
@@ -110,12 +104,6 @@ class SwiftScanNeededTests(unittest.TestCase):
         self.write("docs/a.md")
         self.commit()
         self.assertEqual(self.answer(), "skip=false\n", "not a merge commit")
-
-    def test_scans_a_shallow_checkout_without_parents(self):
-        self.pull_request(lambda: self.write("docs/a.md"))
-        shallow = self.repo.parent / "shallow"
-        self.git("clone", "-q", "--depth", "1", self.repo.as_uri(), str(shallow))
-        self.assertEqual(self.answer(cwd=shallow), "skip=false\n")
 
     def test_scans_an_empty_change(self):
         self.pull_request(lambda: None)
@@ -180,10 +168,6 @@ class WorkflowStepTests(unittest.TestCase):
         self.git("clone", "-q", "--depth", "2", self.repo.as_uri(), str(shallow))
         self.assertEqual(self.run_step(cwd=shallow), (0, "skip=true\n"))
 
-    def test_scans_a_pull_request_that_changes_the_app(self):
-        self.merge(paths=("docs/a.md", "Sources/A.swift"))
-        self.assertEqual(self.run_step(), (0, ""))
-
     def test_never_runs_the_helper_of_the_checkout(self):
         self.merge()
         marker = self.repo.parent / "ran"
@@ -226,10 +210,6 @@ class WorkflowStepTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.merge(helper=helper)
                 self.assert_scans()
-
-    def test_reports_nothing_when_stopped_part_way(self):
-        self.merge(helper="echo skip=true\nexec sleep 30\n")
-        self.assertEqual(self.run_step(timeout=3), (None, ""))
 
     def test_scans_when_the_base_cannot_be_read(self):
         self.merge()

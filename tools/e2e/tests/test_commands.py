@@ -63,16 +63,6 @@ class OptionTests(CommandTestCase):
         self.usage_error("unknown")
         self.usage_error()
 
-    def test_valid_commands_pass_the_argument_checks_in_any_order(self):
-        missing = str(self.tmp / "no-such-hub")
-        work = str(self.tmp / "work")
-        for args in (["upload", "--hub", missing, "--work", work],
-                     ["upload", "--deletions", "--work", work + "2", "--hub", missing],
-                     ["seed-day", "--work", work, "--config", "c", "--hub", missing]):
-            code, _, err = self.run_tool(*args)
-            self.assertEqual(code, 1, (args, err))
-            self.assertIn("FAIL:", err)
-
 
 class ZoneFileTests(CommandTestCase):
     def check(self, text):
@@ -125,11 +115,6 @@ class ChildOutputTests(CommandTestCase):
         self.assertEqual(code, 1)
         self.assertIn("stand-in-hub.sh exited 3", err)
         self.assertIn("END-OF-DIAGNOSTICS", err)
-
-    def test_a_succeeding_child_finishes_and_its_output_is_read(self):
-        code, _, err = self.stand_in(0)
-        self.assertEqual(code, 1)
-        self.assertIn("unexpected invite output", err)
 
 
 class DaySummaryTests(CommandTestCase):

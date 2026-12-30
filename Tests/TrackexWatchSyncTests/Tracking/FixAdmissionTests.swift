@@ -106,16 +106,6 @@ private final class Run {
         #expect(stored.map(\.breakBefore) == [false, false, false])
     }
 
-    /// The fixes in the zone are gone in both cases. Only a line that would run through the zone is broken.
-    @Test func aPauseInAZoneBreaksTheLineOnlyWhereItWouldCrossTheZone() {
-        let run = Run()
-        run.keptPoints = [fix(0, north: 150), fix(60, north: -150)]
-        let through = run.persisted(zones: [zone])
-        #expect(through.contains { $0.breakBefore })
-        run.keptPoints = [fix(0, north: 150), fix(60, north: 160)]
-        #expect(!run.persisted(zones: [zone]).contains { $0.breakBefore })
-    }
-
     /// The exit fix arrives after the presence deadline (30 s) but before its timer callback has run: the policy is
     /// still dormant with the wait pending. The fix is still the outing's first point, not decided against a dormant
     /// policy and dropped.

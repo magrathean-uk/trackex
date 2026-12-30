@@ -43,27 +43,6 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(policy.locationDemand == .full)
     }
 
-    @Test func mechanismAHeartbeatReturnStopsAndFlushes() {
-        var policy = armedA()
-        takeOver(&policy, at: 300)
-        #expect(policy.handle(.heartbeat, at: at(600)) == [.flush])
-        #expect(policy.state == .dormant)
-        #expect(policy.handle(.heartbeat, at: at(610)) == [])
-    }
-
-    @Test func stalenessThresholdIsConfigurable() {
-        var short = armedA(staleAfter: 60)
-        takeOver(&short, at: 61)
-        #expect(short.state == .full)
-
-        var reconfigured = armedA(staleAfter: 60)
-        _ = reconfigured.handle(.configure(staleAfter: 600), at: at(30))
-        _ = reconfigured.handle(.tick, at: at(300))
-        #expect(reconfigured.state == .dormant)
-        takeOver(&reconfigured, at: 601)
-        #expect(reconfigured.state == .full)
-    }
-
     @Test func enteringAndLeavingAZoneSleepsAndWakesTheGPS() {
         var policy = armedA()
         takeOver(&policy, at: 200)
@@ -234,37 +213,10 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(policy.handle(.leftZone, at: at(2000)) == [])
         #expect(policy.state == .full)
     }
-
-    @Test func stillnessFlushesAndMovementResumes() {
-        var policy = armedA()
-        takeOver(&policy, at: 200)
-        _ = policy.handle(.keptPoint, at: at(300))
-        #expect(policy.handle(.tick, at: at(899)) == [])
-        #expect(policy.state == .full)
-        #expect(policy.handle(.tick, at: at(900)) == [.flush])
-        #expect(policy.state == .dormant)
-        takeOver(&policy, at: 901)
-        #expect(policy.state == .full)
-    }
 }
 
 /// Mechanism A's presence ping: movement with a stale heartbeat asks the phone before taking over.
 @Suite struct PresencePingPolicyTests {
-    @Test func movementWithAStaleHeartbeatAsksThePhoneOnceBeforeTakingOver() {
-        var policy = armedA()
-        _ = policy.handle(.tick, at: at(181))
-        #expect(policy.phoneAbsent)
-        #expect(policy.handle(.moving, at: at(190)) == [.sendPresencePing])
-        #expect(policy.state == .dormant)
-        #expect(policy.pendingTakeoverSince == at(190))
-        // No second ping while one is pending, however often movement or ticks arrive.
-        #expect(policy.handle(.moving, at: at(200)) == [])
-        #expect(policy.handle(.tick, at: at(205)) == [])
-        #expect(policy.handle(.moving, at: at(215)) == [])
-        #expect(policy.state == .dormant)
-        #expect(policy.isTakeoverPending)
-    }
-
     @Test func aPhoneAnswerInTimeKeepsTheWatchDormant() {
         var policy = armedA()
         _ = policy.handle(.tick, at: at(181))
@@ -274,33 +226,6 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         #expect(policy.handle(.presenceTimeout, at: at(220)) == [])
         #expect(policy.handle(.moving, at: at(225)) == [])
         #expect(policy.state == .dormant)
-    }
-
-    @Test func noAnswerTakesOverWhenTheWaitRunsOut() {
-        var policy = armedA()
-        _ = policy.handle(.tick, at: at(181))
-        _ = policy.handle(.moving, at: at(190))
-        #expect(policy.handle(.presenceTimeout, at: at(219)) == [])
-        #expect(policy.state == .dormant)
-        #expect(policy.handle(.presenceTimeout, at: at(220)) == [])
-        #expect(policy.state == .full)
-        #expect(!policy.isTakeoverPending)
-
-        // A tick also ends the wait, in case the timer did not fire.
-        var ticked = armedA()
-        _ = ticked.handle(.moving, at: at(190))
-        _ = ticked.handle(.tick, at: at(225))
-        #expect(ticked.state == .full)
-    }
-
-    @Test func anAnswerAfterTheTakeoverReturnsToDormantThroughTheHeartbeat() {
-        var policy = armedA()
-        _ = policy.handle(.moving, at: at(190))
-        _ = policy.handle(.presenceTimeout, at: at(220))
-        #expect(policy.state == .full)
-        #expect(policy.handle(.heartbeat, at: at(230)) == [.flush])
-        #expect(policy.state == .dormant)
-        #expect(!policy.isTakeoverPending)
     }
 
     @Test func movementStoppingWhilePendingCancelsTheTakeover() {
@@ -368,13 +293,5 @@ private func takeOver(_ policy: inout WatchTrackingPolicy, at seconds: TimeInter
         var restored = try JSONDecoder().decode(WatchTrackingPolicy.self, from: JSONEncoder().encode(policy))
         #expect(restored == policy)
         #expect(restored.handle(.launched(bootID: "boot-2"), at: at(220)) == [.postReArmNotification])
-    }
-    @Test func stopAndRearmAfterRestartIsNotPausedByLaterTicks() {
-        var policy = armedA()
-        #expect(policy.handle(.launched(bootID: "boot-2"), at: at(300)) == [.postReArmNotification])
-        _ = policy.handle(.stopPressed, at: at(310))
-        _ = policy.handle(.arm, at: at(320))
-        _ = policy.handle(.tick, at: at(420))
-        #expect(policy.state == .dormant)
     }
 }

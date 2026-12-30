@@ -102,6 +102,13 @@ final class FakeWatchdogCentre: WatchdogNotificationCentre {
     /// The system showed the time-triggered notification `id` (it is in Notification Centre).
     func markFired(_ id: String) { state.withLock { _ = $0.fired.insert(id) } }
 
+    /// Marked as fired, or with a clock shown by now.
+    func isDelivered(_ identifier: String) async -> Bool? {
+        if state.withLock({ $0.fired.contains(identifier) }) { return true }
+        guard clock != nil else { return false }
+        return await delivered.contains { $0.identifier == identifier }
+    }
+
     func seedLegacy() {
         let note = WatchdogNotification(
             identifier: WatchdogIdentifiers.leaveCircle, reason: .notRunningWhileMoving,

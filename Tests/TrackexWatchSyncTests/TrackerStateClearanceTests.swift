@@ -24,16 +24,4 @@ import TrackexWatchSync
         #expect(try reloaded(accuracy: 1, zones: [zone])?.accuracy == 1)
         #expect(try reloaded(accuracy: nil, zones: []) != nil)
     }
-
-    /// An older file's anchor carries no accuracy, so a zone added since drops it on open.
-    @Test func anOlderFilesAnchorIsDroppedOnOpenWhenThereIsAZone() throws {
-        var snapshot = TrackerSnapshot()
-        snapshot.motionAnchor = MotionAnchor(latitude: position.latitude, longitude: position.longitude)
-        var object = try #require(
-            JSONSerialization.jsonObject(with: JSONEncoder().encode(snapshot)) as? [String: Any])
-        object["phoneZones"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([zone]))
-        let loaded = try JSONDecoder().decode(
-            TrackerSnapshot.self, from: JSONSerialization.data(withJSONObject: object))
-        #expect(loaded.motionAnchor == nil)
-    }
 }

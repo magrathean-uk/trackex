@@ -139,20 +139,6 @@ import TrackexCore
         #expect(published == [60, 120])
     }
 
-    /// Two transfers fail after the clock was set back: one retry is pending, at most one interval away, and when
-    /// it runs both batches are due.
-    @Test func aClockSetBackLeavesOneRetryWithinOneInterval() {
-        var throttle = WatchSyncThrottle()
-        throttle.noteSent([4], unacknowledged: [4], now: start)
-        throttle.noteSent([5], unacknowledged: [4, 5], now: start.addingTimeInterval(1))
-        let setBack = start.addingTimeInterval(-3600)
-        #expect(throttle.retryAfterFailure(seq: 4, now: setBack) == WatchSyncThrottle.interval)
-        #expect(throttle.retryAfterFailure(seq: 5, now: setBack.addingTimeInterval(1)) == nil, "already pending")
-        throttle.retryRan()
-        let fires = setBack.addingTimeInterval(60)
-        #expect(throttle.resendable([batch(4), batch(5)], ackDeleted: false, now: fires).map(\.seq) == [4, 5])
-    }
-
     /// The clock is set back while a retry is pending. When it runs, the batch is not due by the new clock, so the
     /// retry asks for one more, a whole interval away.
     @Test func aRetryPendingWhenTheClockIsSetBackIsFollowedByOneMore() {

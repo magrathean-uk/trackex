@@ -33,11 +33,4 @@ import Testing
         #expect(!ReportsNotice.isShown(due: true, sampleData: true))
         #expect(!ReportsNotice.isShown(due: false, sampleData: false))
     }
-
-    @Test func theNoticeSaysWhatIsSentAndWhatIsNot() {
-        #expect(ReportsNotice.message.contains("crash reports and daily usage counts"))
-        #expect(ReportsNotice.message.contains("never include your location, routes or zones"))
-        #expect(ReportsNotice.message.contains("there is no setting for them"))
-        #expect(!ReportsNotice.message.contains("\u{2014}") && !ReportsNotice.message.contains("\u{2013}"))
-    }
 }

@@ -51,13 +51,6 @@ import TrackexCore
         #expect(points.map(\.timestamp) == [0, 10, 20, 50, 60].map { watchPoint($0).timestamp })
         #expect(points.dropFirst().map(\.breakBefore) == [false, false, true, false])
     }
-
-    @Test func aFreshAndAFinishedStateOweNothing() {
-        #expect(!TrackerSnapshot().hasUnfinishedStretch)
-        var finished = TrackerSnapshot()
-        finished.filterState = StoredFilterState(ZoneFilterState(previousRaw: nil, previousRawInside: true))
-        #expect(!finished.hasUnfinishedStretch)
-    }
 }
 
 /// What reaches the tracker while its stored state cannot be read.

@@ -96,6 +96,10 @@ private let savedCopy = HistoryFreshness(origin: .cache, fetchedAt: Date(timeInt
     }
 }
 
+@Suite struct ScannerAndZoneGuardTests {
+    private let line = #"{"hub_url":"https://10.8.0.1:8443","tls_pin":""#
+        + String(repeating: "9f", count: 32) + #"","code":"Q2hhbmdlTWVJbkFUZXN0MDE","expires_at":"2026-06-16T11:00:00Z"}"#
+
     @Test func theScannerAcceptsOnlyAnInvitation() {
         #expect(InvitationInput.isInvitation(line))
         #expect(InvitationInput.isInvitation("  \(line)\n"))

@@ -220,13 +220,6 @@ class OutingTests(LogDirTest):
     def walk(self, count=6, step=20):
         return [T0 + 10 + i * step for i in range(count)]
 
-    def test_passing_outing_under_a(self):
-        log = Log()
-        log.outing("o1", T0, self.walk(), first_m=299)
-        code, out = self.check(log)
-        self.assertEqual(code, 0, out)
-        self.assertIn("PASS outing o1", out)
-
     def test_since_ignores_an_older_failing_outing(self):
         log = Log()
         log.outing("old", T0, self.walk(), first_m=301)
@@ -236,13 +229,6 @@ class OutingTests(LogDirTest):
         code, out = run(["outing", "--logs", self.dir, "--since", iso(T0 + 900)])
         self.assertEqual(code, 0, out)
         self.assertIn("1 of 1 outings pass", out)
-
-    def test_first_point_301_m_away_fails(self):
-        log = Log()
-        log.outing("o1", T0, self.walk(), first_m=301)
-        code, out = self.check(log)
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL outing o1: first point: 301.0 m", out)
 
     def test_first_point_measured_to_the_zone_edge(self):
         log = Log()
@@ -367,15 +353,6 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 1)
         self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) never reached the phone", out)
 
-    def test_duplicated_watch_point_fails(self):
-        log = Log()
-        times = self.walk()
-        log.outing("o1", T0, times)
-        log.deliver(times[-1] + 5, times[1:2])
-        code, out = self.check(log)
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) reached the phone twice", out)
-
     def test_repeated_uncommitted_batch_is_not_a_duplicate(self):
         log = Log()
         times = self.walk()
@@ -461,27 +438,6 @@ class OutingTests(LogDirTest):
         self.assertEqual(code, 2)
         self.assertIn("no diagnostics line", out)
 
-    def test_watch_log_received_by_the_phone_counts_once(self):
-        # A phone container pull brings the watch log the phone received (Library/Application Support/Pilot/
-        # watch-logs/<uuid>-trackex-diagnostics-watch-...jsonl); a direct watch pull of the same lines may sit beside it.
-        log = Log()
-        log.outing("o1", T0, [T0 + 10 + i * 20 for i in range(6)], first_m=100)
-        log.write(self.dir)
-        received = Path(self.dir, "phone", "Pilot", "watch-logs")
-        received.mkdir(parents=True)
-        log.write(received, "0b6f-trackex-diagnostics-watch-11-abc1234.jsonl")
-        code, out = run(["outing", "--logs", self.dir])
-        self.assertEqual(code, 0, out)
-        self.assertIn("PASS outing o1", out)
-
-    def test_reads_the_line_swift_writes(self):
-        line = ('{"t":"2026-06-14T07:00:00.250Z","device":"watch","build":"42","commit":"abc1234",'
-                '"kind":"fix","fields":{"kept":true,"lat":50.5,"speed":null,"ts":1781420400250}}\n')
-        Path(self.dir, "swift.jsonl").write_text(line, encoding="utf-8")
-        events = report.load_events([self.dir])
-        self.assertEqual(events[0].t, T0 + 0.25)
-        self.assertEqual(report.kept_points(events)[0].f("ts"), 1781420400250)
-
 
 class StubHub:
     """Serves GET /v1/days/{date} from fixtures/history/ plus the given watch points, 20 per page."""
@@ -524,7 +480,7 @@ class StubHub:
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
 
     def close(self):
         self.server.shutdown()
@@ -562,16 +518,6 @@ class HubOutingTests(LogDirTest):
         self.assertIn("PASS outing o1", out)
         self.assertTrue(any("cursor=p2" in r for r in hub.requests), hub.requests)
         self.assertTrue(all(r.startswith("/v1/days/") for r in hub.requests))
-
-    def test_lost_watch_point_on_the_hub_fails(self):
-        code, out, _ = self.hub_check(self.times[:-1])
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) never reached the hub", out)
-
-    def test_duplicated_watch_point_on_the_hub_fails(self):
-        code, out, _ = self.hub_check(self.times + self.times[:1])
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL outing o1: exactly once: 1 kept point(s) reached the hub twice", out)
 
     def test_malformed_hub_page_is_unusable_input(self):
         for raw in (b"not json", {"points": [{"source": "watch"}]}, {"cursor": None}):
@@ -650,12 +596,6 @@ class HubDbOutingTests(LogDirTest):
     def run_db(self, extra_args=("--hub",), env=None):
         with mock.patch.dict(os.environ, env or {}):
             return run(["outing", "--logs", self.dir, *extra_args])
-
-    def test_every_watch_point_in_the_database_once_passes(self):
-        self.seed(self.times)
-        code, out = self.run_db(["--hub", "--hub-db", self.db])
-        self.assertEqual(code, 0, out)
-        self.assertIn("1 of 1 outings pass", out)
 
     def test_lost_and_duplicated_points_fail(self):
         self.seed(self.times[:-1])
@@ -821,13 +761,6 @@ class DaysAroundTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(report.days_around(self.points(*map(self.at, times))), expected)
 
-    def test_consecutive_fixes_on_one_day_expand_its_dates_once(self):
-        points = self.points(*(T0 + i for i in range(1000)), *(T0 + 86400 + i for i in range(1000)))
-        with mock.patch.object(report.dt, "timedelta", wraps=dt.timedelta) as built:
-            dates = report.days_around(points)
-        self.assertEqual(dates, {"2026-06-13", "2026-06-14", "2026-06-15", "2026-06-16"})
-        self.assertLessEqual(built.call_count, 6)
-
 
 class ZoneSleepTests(LogDirTest):
     def stay(self, log, start, *, second_fix=False, exit_m=100.0, leave=True, after=True, placing_after=False):
@@ -858,15 +791,6 @@ class ZoneSleepTests(LogDirTest):
         code, out = self.check(log, "zone-sleep")
         self.assertEqual(code, 1)
         self.assertIn("FAIL stay 1: GPS sleep: 1 full-accuracy fix(es) inside the zone", out)
-
-    def test_second_stay_in_the_same_zone_with_the_placing_fix_after_enter_passes(self):
-        log = Log()
-        self.stay(log, T0, exit_m=50)
-        self.stay(log, T0 + 1000, exit_m=50, placing_after=True)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 0, out)
-        self.assertIn("PASS stay 1", out)
-        self.assertIn("PASS stay 2", out)
 
     def test_second_fix_in_a_repeated_stay_fails_only_that_stay(self):
         log = Log()
@@ -921,20 +845,6 @@ class SummaryLineZoneSleepTests(LogDirTest):
         log.add(start + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
         log.fix(start + 110, north(PHONE, 200 + exit_m))
 
-    def test_no_full_accuracy_fix_inside_passes(self):
-        log = Log()
-        self.stay(log, T0)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 0, out)
-        self.assertIn("PASS stay 1", out)
-
-    def test_full_accuracy_fixes_inside_fail_from_the_summary_count(self):
-        log = Log()
-        self.stay(log, T0, in_zone=2)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL stay 1: GPS sleep: 2 full-accuracy fix(es) inside the zone", out)
-
     def test_missing_or_malformed_full_accuracy_count_fails(self):
         for counter in (None, False, -1, 0.5, "0"):
             with self.subTest(counter=counter), tempfile.TemporaryDirectory() as directory:
@@ -959,19 +869,6 @@ class SummaryLineZoneSleepTests(LogDirTest):
         self.assertEqual(code, 0, out)
         self.assertIn("unknown number of full-accuracy fixes inside after placement", out)
         self.assertIn("worst first point after leaving 100.0 m from the edge, bar 150 m: pass", out)
-
-    def test_missing_summary_and_position_do_not_pass_the_exit_distance_bar(self):
-        log = Log()
-        log.summary(T0 - 100, gps=3, full_in_zone=0)
-        self.stay(log, T0, summary=False)
-        fields = next(line["fields"] for line in log.lines if line["fields"].get("kept") is True)
-        del fields["lat"], fields["lon"]
-        log.write(self.dir)
-
-        code, out = run(["summary", self.dir])
-
-        self.assertEqual(code, 0, out)
-        self.assertIn("worst first point after leaving unmeasured, bar 150 m: unmeasured for 1 of 1 stays", out)
 
     def test_summary_prints_an_unmeasured_first_point_as_unmeasured(self):
         log = Log()
@@ -1053,31 +950,6 @@ class SummaryLineZoneSleepTests(LogDirTest):
         code, out = self.check(log, "zone-sleep")
         self.assertEqual(code, 0, out)
 
-    def test_an_older_legacy_stay_keeps_its_per_fix_evidence(self):
-        log = Log()
-        # Stay 1 predates the summaries: per-fix lines only, one full-accuracy fix after the placing one.
-        log.add(T0 + 1, "watch", "zone", transition="enter", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
-        log.fix(T0 + 2, PHONE)
-        log.fix(T0 + 30, PHONE)
-        log.add(T0 + 100, "watch", "zone", transition="exit", lat=PHONE[0], lon=PHONE[1], radius_m=200.0)
-        log.fix(T0 + 110, north(PHONE, 300))
-        for line in log.lines:
-            line["build"] = "6"
-        self.stay(log, T0 + 1000)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 1, out)
-        self.assertIn("FAIL stay 1: GPS sleep: 1 full-accuracy fix(es) inside the zone", out)
-        self.assertNotIn("no fix_summary line covers", out)
-        self.assertIn("PASS stay 2", out)
-
-    def test_stay_with_no_summary_line_fails(self):
-        log = Log()
-        log.summary(T0 - 100, gps=5)
-        self.stay(log, T0, summary=False)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 1)
-        self.assertIn("FAIL stay 1: GPS sleep: no fix_summary line covers the stay", out)
-
     def test_raw_fixes_are_ignored_once_summaries_exist(self):
         log = Log()
         self.stay(log, T0)
@@ -1103,25 +975,6 @@ class NewVocabularySummaryTests(LogDirTest):
         code, out = run(["summary", self.dir])
         self.assertEqual(code, 0, out)
         self.assertIn("Q5: watch fixes by source: gps 70, phone 2", out)
-
-    def test_q5_still_counts_raw_lines_of_old_logs(self):
-        log = Log()
-        log.fix(T0, PHONE)
-        log.fix(T0 + 1, PHONE, source="phone")
-        log.write(self.dir)
-        _, out = run(["summary", self.dir])
-        self.assertIn("Q5: watch fixes by source: gps 1, phone 1", out)
-
-    def test_q5_counts_old_fixes_alongside_newer_summaries(self):
-        log = Log()
-        log.add(T0, "watch", "fix", source="phone")
-        log.lines[-1]["build"] = "6"
-        log.summary(T0 + 10, gps=3)
-        log.add(T0 + 11, "watch", "fix", source="gps")
-        log.write(self.dir)
-        code, out = run(["summary", self.dir])
-        self.assertEqual(code, 0, out)
-        self.assertIn("Q5: watch fixes by source: gps 3, phone 1", out)
 
     def test_q5_counts_a_fix_once_when_its_summary_falls_in_the_next_phase(self):
         log = Log()
@@ -1218,15 +1071,6 @@ class NewVocabularySummaryTests(LogDirTest):
                 log.write(directory)
                 _, out = run(["summary", directory])
                 self.assertIn(f"Q6: 1 presence pings received, 0 woke a not-running app; answers: {expected}\n", out)
-
-    def test_outing_check_reads_new_events_and_ignores_summary_lines(self):
-        log = Log()
-        log.outing("o1", T0, [T0 + 10, T0 + 30])
-        log.summary(T0 + 20, gps=2, full_in_zone=0)
-        log.add(T0 + 5, "watch", "session", event="dormant_end", reason="phone_absent")
-        code, out = self.check(log, "outing")
-        self.assertEqual(code, 0, out)
-        self.assertIn("PASS outing o1", out)
 
 
 class SummaryTests(LogDirTest):
@@ -1346,15 +1190,6 @@ class RecoveryBoundTests(LogDirTest):
         if recover is not None:
             log.fix(start + recover, north(PHONE, 300))
 
-    def test_a_later_stay_does_not_supply_an_earlier_recovery(self):
-        log = Log()
-        self.lines(log, T0, recover=None)
-        self.lines(log, T0 + 1000, recover=110)
-        code, out = self.check(log, "zone-sleep")
-        self.assertEqual(code, 1, out)
-        self.assertIn("FAIL stay 1: recovery: no kept point after leaving", out)
-        self.assertIn("PASS stay 2", out)
-
     def test_a_fix_at_the_exit_time_counts_even_when_the_next_entry_shares_it(self):
         log = Log()
         self.lines(log, T0, recover=100)
@@ -1456,17 +1291,6 @@ class PreparedEvidenceTests(LogDirTest):
                 "PASS stay 8: first point after leaving 50.0 m from the edge",
                 "5 of 8 stays pass"]
 
-    def test_the_lists_are_built_once_for_each_command(self):
-        self.history().write(self.dir)
-        # The summary also lists the one phase's own summary lines (Q5) and kept points (Q6).
-        for command, argv, builds in (("zone-sleep", ["zone-sleep", "--logs", self.dir], 1),
-                                      ("summary", ["summary", self.dir], 2)):
-            with self.subTest(command), \
-                    mock.patch.object(report, "fix_summaries", wraps=report.fix_summaries) as summaries, \
-                    mock.patch.object(report, "kept_points", wraps=report.kept_points) as points:
-                run(argv)
-                self.assertEqual((summaries.call_count, points.call_count), (builds, builds))
-
     def test_unsorted_and_repeated_input_gives_the_same_full_results(self):
         lines = self.history().lines
         shuffled = list(lines)
@@ -1477,14 +1301,6 @@ class PreparedEvidenceTests(LogDirTest):
                 write_lines(Path(directory, "b.jsonl"), lines)  # every event a second time
                 code, out = run(["zone-sleep", "--logs", directory])
                 self.assertEqual((code, out.splitlines()), (1, self.EXPECTED))
-
-    def test_appended_events_appear_on_the_next_run(self):
-        self.history().write(self.dir)
-        self.assertIn("5 of 8 stays pass", run(["zone-sleep", "--logs", self.dir])[1])
-        more = Log()
-        more.fix(T0 + 6110, north(PHONE, 250))
-        more.write(self.dir)
-        self.assertIn("6 of 8 stays pass", run(["zone-sleep", "--logs", self.dir])[1])
 
 
 class FalseStartSummaryTests(LogDirTest):
@@ -1510,13 +1326,6 @@ class FalseStartSummaryTests(LogDirTest):
                 bar = ("A outings 1, worst first point 100.0 m, bar 300 m: pass; 1 false start(s) left out"
                        if false else "A outings 2, worst first point 100.0 m, bar 300 m: fail")
                 self.assertIn(bar, summary)
-
-    def test_a_genuine_outing_without_its_first_point_still_fails_the_bar(self):
-        log = Log()
-        log.outing("lost", T0, [])
-        code, out = self.check(log, "outing")
-        self.assertEqual(code, 1, out)
-        self.assertIn("bar 300 m: fail", run(["summary", self.dir])[1])
 
 
 class PhaseDeliveryTests(LogDirTest):

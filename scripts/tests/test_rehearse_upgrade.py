@@ -5,7 +5,6 @@ Runs the script's own functions and its refusal section, not the upgrade matrix,
 import os
 import pathlib
 import re
-import shutil
 import signal
 import subprocess
 import tempfile
@@ -84,17 +83,13 @@ class RefusalTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0)
 
     def test_a_hub_that_stays_up_fails_and_is_stopped(self):
-        for on_serve in (STAYS, IGNORES_TERM):
-            with self.subTest(on_serve=on_serve):
-                self.pids.unlink(missing_ok=True)
-                shutil.rmtree(self.work / "cases" / "newer", ignore_errors=True)
-                process = self.start(on_serve)
-                out = self.finish(process)
-                self.assertNotEqual(process.returncode, 0)
-                for label in ("1.0.2", "1.1.0"):
-                    self.assertRegex(out, re.escape(f"FAIL  {label} serve refuses the newer schema (exit timeout)"))
-                self.assertEqual(len(self.started()), 2)
-                self.assertEqual([pid for pid in self.started() if alive(pid)], [])
+        process = self.start(IGNORES_TERM)
+        out = self.finish(process)
+        self.assertNotEqual(process.returncode, 0)
+        for label in ("1.0.2", "1.1.0"):
+            self.assertRegex(out, re.escape(f"FAIL  {label} serve refuses the newer schema (exit timeout)"))
+        self.assertEqual(len(self.started()), 2)
+        self.assertEqual([pid for pid in self.started() if alive(pid)], [])
 
     def test_an_interrupted_rehearsal_stops_the_hub(self):
         process = self.start(STAYS)

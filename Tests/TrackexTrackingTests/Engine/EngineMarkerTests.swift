@@ -43,55 +43,44 @@ import TrackexCore
         #expect(rig.engine.stay == nil)
     }
 
-    @Test func markerTimesComeFromTheStillAndMovingSignals() {
-        let (points, pipeline) = emit([
-            (0, Fix.event(at: 0, north: 0)),
-            (10, Fix.event(at: 10, north: 40)),
-            (25, .stationary(true)),                        // arrived at 25 s, at the fix of 10 s
-            (300, .stationary(false)),                      // moving since 300 s
-            (310, Fix.event(at: 310, north: 60)),           // 20 m: still at the stay
-            (330, Fix.event(at: 330, north: 200))           // gone: left when last seen there, then this fix
-        ])
-        #expect(points.map(\.event) == [nil, nil, .arrived, .left, nil])
-        #expect(points.map(\.timestamp) == [0, 10, 25, 310, 330].map(Fix.time))
-        #expect(pipeline.stay == nil)
-    }
-
-    @Test func aFixWithASpeedPlacesLeftWhereItsTravelBegan() {
-        let (points, _) = emit([
-            (0, Fix.event(at: 0, north: 0)),
-            (10, Fix.event(at: 10, north: 40)),
-            (25, .stationary(true)),
-            (600, .stationary(false)),
-            (640, Fix.event(at: 640, north: 300))           // 260 m from the stay at 3 m/s: began about 87 s earlier
-        ])
-        #expect(points.map(\.event) == [nil, nil, .arrived, .left, nil])
-        #expect(abs(points[3].timestamp.timeIntervalSince(Fix.time(640 - 260.0 / 3))) < 0.01)
-        #expect(points[3].timestamp > points[2].timestamp, "never before the arrival")
-        #expect(points[4].timestamp == Fix.time(640))
-    }
-
-    @Test func theMovingSignalStillBoundsLeftWhenTheTravelEstimateIsLater() {
-        let (points, _) = emit([
-            (0, Fix.event(at: 0, north: 0)),
-            (10, Fix.event(at: 10, north: 40)),
-            (25, .stationary(true)),
-            (600, .stationary(false)),
-            (640, Fix.event(at: 640, north: 300, speed: 15))    // 260 m at 15 m/s is about 17 s: after the signal
-        ])
-        #expect(points.map(\.timestamp) == [0, 10, 25, 600, 640].map(Fix.time))
-    }
-
-    @Test func movementWithoutASpeedStampsLeftAtTheMovingSignal() {
-        let (points, _) = emit([
-            (0, Fix.event(at: 0, north: 0)),
-            (10, Fix.event(at: 10, north: 40)),
-            (25, .stationary(true)),
-            (600, .stationary(false)),
-            (640, Fix.event(at: 640, north: 300, speed: -1))    // no reference to derive a speed from
-        ])
-        #expect(points.map(\.event) == [nil, nil, .arrived, .left])
-        #expect(points.map(\.timestamp) == [0, 10, 25, 600].map(Fix.time))
+    /// Each row goes on from the same start: two fixes, then still from 25 s at the fix of 10 s.
+    @Test func theMarkerTimes() {
+        // swiftlint:disable:next large_tuple
+        typealias Case = (
+            name: String, then: [(TimeInterval, LocationEvent)], events: [PointEvent?], times: [TimeInterval],
+            tolerance: TimeInterval)
+        let cases: [Case] = [
+            ("from the still and moving signals", [
+                (300, .stationary(false)),                      // moving since 300 s
+                (310, Fix.event(at: 310, north: 60)),           // 20 m: still at the stay
+                (330, Fix.event(at: 330, north: 200))           // gone: left when last seen there, then this fix
+            ], [nil, nil, .arrived, .left, nil], [0, 10, 25, 310, 330], 0),
+            ("a fix with a speed places left where its travel began", [
+                (600, .stationary(false)),
+                (640, Fix.event(at: 640, north: 300))           // 260 m from the stay at 3 m/s: began about 87 s earlier
+            ], [nil, nil, .arrived, .left, nil], [0, 10, 25, 640 - 260.0 / 3, 640], 0.01),
+            ("the moving signal bounds a later travel estimate", [
+                (600, .stationary(false)),
+                (640, Fix.event(at: 640, north: 300, speed: 15))    // 260 m at 15 m/s is about 17 s: after the signal
+            ], [nil, nil, .arrived, .left, nil], [0, 10, 25, 600, 640], 0),
+            ("without a speed, left is at the moving signal", [
+                (600, .stationary(false)),
+                (640, Fix.event(at: 640, north: 300, speed: -1))    // no reference to derive a speed from
+            ], [nil, nil, .arrived, .left], [0, 10, 25, 600], 0)
+        ]
+        let start: [(TimeInterval, LocationEvent)] = [
+            (0, Fix.event(at: 0, north: 0)), (10, Fix.event(at: 10, north: 40)), (25, .stationary(true))
+        ]
+        for row in cases {
+            let (points, pipeline) = emit(start + row.then)
+            #expect(points.map(\.event) == row.events, "\(row.name)")
+            #expect(points.count == row.times.count, "\(row.name)")
+            for (point, time) in zip(points, row.times) {
+                #expect(abs(point.timestamp.timeIntervalSince(Fix.time(time))) <= row.tolerance, "\(row.name): \(time) s")
+            }
+            #expect(points[3].timestamp > points[2].timestamp, "\(row.name): never before the arrival")
+            #expect(pipeline.stay == nil, "\(row.name)")
+        }
     }
 
     @Test func aLateOrRepeatedArrivalEmitsNothing() {

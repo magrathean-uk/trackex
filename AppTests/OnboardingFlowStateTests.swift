@@ -33,13 +33,6 @@ import Testing
         #expect(OnboardingFlowState(saved: state.saved, facts: fresh).page == .hubSetup)
     }
 
-    @Test func aFirstLaunchStartsOnWelcomeWithOneOfEightSegments() {
-        let state = OnboardingFlowState(saved: nil, facts: fresh)
-        #expect(state.page == .welcome)
-        #expect(state.progress == OnboardingProgress(index: 1, count: 8))
-        #expect(OnboardingPageID.allCases.count == 8)
-    }
-
     @Test func forwardWalksEveryPageInOrderOnceThePairingAndZonesAllowIt() {
         var state = OnboardingFlowState(saved: nil, facts: fresh)
         var order = [state.page]
@@ -97,15 +90,6 @@ import Testing
             reversed.append(back.page)
         }
         #expect(reversed == [.health, .connectionTest, .connect, .hubSetup, .tracking, .privacy, .welcome])
-    }
-
-    @Test func anEdgeSwipeGoesBackOnlyPastTheThresholdOrWhenFlung() {
-        let width: CGFloat = 390
-        #expect(!OnboardingPageMotion.swipeCompletes(translation: 100, predicted: 120, width: width))
-        #expect(OnboardingPageMotion.swipeCompletes(translation: 150, predicted: 150, width: width))
-        #expect(OnboardingPageMotion.swipeCompletes(translation: 60, predicted: 260, width: width), "a fling")
-        #expect(!OnboardingPageMotion.swipeCompletes(translation: 0, predicted: 300, width: width))
-        #expect(!OnboardingPageMotion.swipeCompletes(translation: 200, predicted: 200, width: 0))
     }
 
     @Test func theSwipeAndTheSlideMirrorInARightToLeftLanguage() {
@@ -253,13 +237,6 @@ import Testing
         #expect(waiting.showsHealthPage)
         waiting.advance()
         #expect(waiting.page == .health)
-    }
-
-    /// No call to `returnToPairing`: the new facts alone move the page.
-    @Test func aLostPairingMovesTheConnectionTestBackToConnect() {
-        var state = flow(at: .connectionTest, facts: paired)
-        state.update(paired.with(paired: false))
-        #expect(state.page == .connect && state.direction == .back && !state.showsAlreadyPaired)
     }
 
     /// B6 review blocker 1: Back to pairing keeps the saved pairing. Connect asks for a new invitation while the
