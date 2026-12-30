@@ -2,9 +2,11 @@
 //! keeping the data, and the command line. Services are driven through a recording fake, so
 //! nothing here touches launchd or systemd.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use hub::cli::CliError;
 use hub::cli::{self, Command};
@@ -12,8 +14,42 @@ use hub::setup::{
     self, Host, Installed, LAUNCHD_LABEL, Layout, Os, Ran, SYSTEMD_UNIT, SetupOptions, System,
 };
 
+/// A lock file stays locked while any copy of its handle is open, and a process that a test starts
+/// holds copies of every handle until it runs its program. A lock that another test had just
+/// released then read as "in use". So a test that starts a process runs [`alone`]; the others run
+/// side by side.
+static TURN: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    /// Whether this test has its turn already.
+    static IN_TURN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The turn of one test, for as long as it lives.
+#[expect(dead_code, reason = "held for its drop")]
+enum Turn {
+    Shared(RwLockReadGuard<'static, ()>),
+    Alone(RwLockWriteGuard<'static, ()>),
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        IN_TURN.set(false);
+    }
+}
+
+/// Waits until no other test here works, and keeps them waiting. Call it before [`scratch`].
+#[must_use]
+fn alone() -> Turn {
+    assert!(!IN_TURN.replace(true), "call alone() first in a test");
+    Turn::Alone(TURN.write().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// A test's own temporary directory, removed with everything in it on drop.
-struct Scratch(PathBuf);
+struct Scratch(
+    PathBuf,
+    #[expect(dead_code, reason = "held for its drop")] Option<Turn>,
+);
 
 impl std::ops::Deref for Scratch {
     type Target = Path;
@@ -39,7 +75,9 @@ fn scratch(tag: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("trackex-setup-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    Scratch(dir.canonicalize().unwrap())
+    let turn = (!IN_TURN.replace(true))
+        .then(|| Turn::Shared(TURN.read().unwrap_or_else(PoisonError::into_inner)));
+    Scratch(dir.canonicalize().unwrap(), turn)
 }
 
 /// The layout for a fixture: system units are looked for in the test's own directory, never in the
@@ -267,6 +305,7 @@ fn setup_layout_per_platform() {
 
 #[test]
 fn setup_launch_agent_matches_the_mac_app() {
+    let _turn = alone();
     let home = Path::new("/Users/a&b");
     let layout = Layout::for_host(&host(Os::MacOs, home));
     let exe = Path::new("/Users/a&b/.local/pipx/venvs/trackex-hub/bin/trackex-hub");
@@ -1422,6 +1461,7 @@ fn setup_linux_default_config_prefers_the_per_user_one() {
 fn setup_waits_for_a_real_hub_to_be_ready() {
     use std::time::{Duration, Instant};
 
+    let _turn = alone();
     let dir = scratch("ready");
     let data = dir.join("data");
     let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1555,6 +1595,7 @@ fn new_file_mode(dir: &Path, name: &str) -> u32 {
 #[test]
 #[cfg(unix)]
 fn setup_writes_private_files_whatever_the_umask() {
+    let _turn = alone();
     if let Some(result) = std::env::var_os(UMASK_RESULT) {
         let mask: libc::mode_t = std::env::var(UMASK_START).unwrap().parse().unwrap();
         // SAFETY: umask has no preconditions, and this child process runs only this test.
@@ -1805,6 +1846,7 @@ fn setup_reports_an_unwritten_command_without_repeating_it() {
 #[test]
 #[cfg(unix)]
 fn setup_sudo_command_quotes_an_unusual_user_name() {
+    let _turn = alone();
     let home = scratch("odd-user");
     let name = setup::system_unit_name("o'dd $(false) name");
     let unit = home.join(&name);
@@ -2010,6 +2052,7 @@ fn setup_readiness_read_ends_at_the_deadline() {
 #[test]
 #[cfg(unix)]
 fn setup_sudo_fallback_asks_until_the_restart_succeeds() {
+    let _turn = alone();
     for failing in ["daemon-reload", "enable", "restart"] {
         // The quote and space check the command's quoting of the marker's path.
         let home = scratch(&format!("unfinished o'{failing} x"));
